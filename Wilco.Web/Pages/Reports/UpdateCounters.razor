@@ -1,0 +1,54 @@
+@*
+    The 4 update counters (home page tile, top of the report): up to date (green), to update (blue), many updates
+    (orange), waiting for reboot (red). With OnSelect (top of the report), each counter is a filter: one click shows only its
+    hosts, a second click brings them all back.
+*@
+<div class="uc @(Large ? "uc-large" : "") @(Counts.Unread > 0 ? "uc-five" : "") @(Selected is null ? "" : "uc-filtered")"
+     title="@T("Chaque nœud est compté dans une seule case, la plus urgente d'abord.")">
+    @Counter(UpdateCategory.UpToDate, "ok", "bi-check-lg", Counts.UpToDate, T("à jour"), T("Nœuds sans paquet en attente"))
+    @Counter(UpdateCategory.ToUpdate, "info", "bi-arrow-up", Counts.ToUpdate, T("à mettre à jour"), T("Nœuds avec quelques paquets en attente"))
+    @Counter(UpdateCategory.Many, "warn", "bi-upload", Counts.Many, T("urgentes ou nombreuses"), T("Nœuds avec un correctif de sécurité, ou beaucoup de paquets en attente"))
+    @Counter(UpdateCategory.Reboot, "bad", "bi-arrow-clockwise", Counts.Reboot, T("en attente de redémarrage"), T("Nouveau noyau installé, pas encore chargé"))
+    @if (Counts.Unread > 0)
+    {
+        @Counter(UpdateCategory.Unknown, "muted", "bi-question-lg", Counts.Unread, T("non lus"), T("Nœuds hors ligne ou dont la liste des paquets est illisible"))
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public UpdateCounts Counts { get; set; } = new(0, 0, 0, 0);
+
+    [Parameter]
+    public bool Large { get; set; }
+
+    /// <summary>Counter chosen as a filter (highlighted, the others faded); null: no filter.</summary>
+    [Parameter]
+    public UpdateCategory? Selected { get; set; }
+
+    /// <summary>Click on a counter: without a delegate, the counters are not clickable (home page tile).</summary>
+    [Parameter]
+    public EventCallback<UpdateCategory> OnSelect { get; set; }
+
+    private RenderFragment Counter(UpdateCategory category, string tone, string icon, int value, string label, string title) => __builder =>
+    {
+        if (OnSelect.HasDelegate)
+        {
+            <button type="button" class="uc-item uc-btn @(Selected == category ? "uc-on" : "")" aria-pressed="@(Selected == category ? "true" : "false")"
+                    title="@(Selected == category ? T("Afficher tous les nœuds") : T("N'afficher que : {0}", label))" @onclick="() => OnSelect.InvokeAsync(category)">
+                @Body(tone, icon, value, label)
+            </button>
+        }
+        else
+        {
+            <div class="uc-item" title="@title">@Body(tone, icon, value, label)</div>
+        }
+    };
+
+    private static RenderFragment Body(string tone, string icon, int value, string label) => __builder =>
+    {
+        <span class="uc-ico uc-@tone" aria-hidden="true"><i class="bi @icon"></i></span>
+        <strong class="uc-num uc-text-@tone">@value</strong>
+        <span class="uc-label">@label</span>
+    };
+}

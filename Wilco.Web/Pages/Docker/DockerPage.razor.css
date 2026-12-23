@@ -1,0 +1,275 @@
+/* Docker page, consistent with the VM inventory: tabs, key figures, bulk bar, table of
+   containers grouped by stack or host. Shared styles (dk-*) in proxmox.css; theme tokens only (light and dark). */
+
+.dkp-tabs { margin: 0; }
+
+/* Wrapper of the bulk bar: without a box of its own, the bar floats at the bottom of the screen along the list (sticky within its
+   own frame only, it stayed under the last line, off screen). */
+.dkp-bulk { display: contents; }
+
+.dkp-tabs .dc-tab-count {
+    margin-left: 0.15rem;
+    padding: 0;
+    background: none;
+    color: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.dkp-tools { display: inline-flex; align-items: center; gap: 0.5rem; margin-left: auto; }
+
+/* Key figures like the inventory: icon circle on the left, number and label aligned left. */
+/* Five tiles on one line from 1400 px: tile slightly narrower than the shared small tile (16 rem), all equal. */
+.dk-tiles { --tile-s-w: 12.5rem; }
+.dk-tiles ::deep .px-stat-content { align-items: flex-start; gap: 0.2rem; text-align: left; }
+.dk-tiles ::deep .px-stat-label { font-size: 0.85rem; }
+.dk-tiles ::deep .dk-tile-stopped .px-stat-icon { background: var(--badge-neutral-bg); }
+
+/* Table: fixed layout, the name takes the rest, at least 200 px (the table scrolls sideways below that). */
+.dk-list ::deep .data-table { table-layout: fixed; }
+
+@media (min-width: 640px) {
+    .dk-list ::deep .data-table { min-width: var(--dk-table-min); }
+}
+
+/* Medium width: Image, then Ports collapse (zero width) and the name keeps its 200 px, without sideways scrolling. Thresholds:
+   DockerColumns.Thresholds (tested). */
+.dk-list { container: dk / inline-size; }
+
+@container dk (max-width: 1071.98px) {
+    .dk-list ::deep .data-table thead th:nth-child(4),
+    .dk-list ::deep .data-table tbody tr:not(.group-row) > td:nth-child(4) { width: 0 !important; padding: 0 !important; border: 0; visibility: hidden; }
+    .dk-list ::deep .data-table { --dk-w-image: 0px; }
+}
+
+@container dk (max-width: 851.98px) {
+    .dk-list ::deep .data-table thead th:nth-child(5),
+    .dk-list ::deep .data-table tbody tr:not(.group-row) > td:nth-child(5) { width: 0 !important; padding: 0 !important; border: 0; visibility: hidden; }
+    .dk-list ::deep .data-table { --dk-w-ports: 0px; }
+}
+
+.dk-list ::deep .data-table tbody tr:not(.group-row) > td { padding: 0.55rem 0.6rem; overflow: hidden; white-space: nowrap; vertical-align: middle; }
+.dk-list ::deep .data-table thead th { padding-right: 0.6rem; padding-left: 0.6rem; }
+.dk-list ::deep .data-table tbody tr:not(.group-row) > td.dk-row-actions { overflow: visible; }
+
+.dkp-name-cell { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.dkp-state { font-size: 0.75rem; cursor: help; }
+.dkp-kind { color: var(--text-muted); font-size: 0.875rem; }
+
+/* Stack: link to its page; card background and border, readable on a striped line as on a checked line (light and dark). */
+.dkp-chip {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    padding: 0.1rem 0.55rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    text-decoration: none;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+}
+
+.dkp-chip:hover { border-color: var(--primary); color: var(--primary-text); text-decoration: none; }
+
+/* Action bar on hover, tighter than in the inventory: it only covers the RAM column, never the CPU. */
+.dk-list ::deep .inv-act-bar { gap: 0.25rem; padding: 0.25rem; }
+.dk-list ::deep .inv-act-btn { width: 30px; height: 30px; font-size: 0.9rem; }
+.dk-list ::deep .inv-act-sep { margin: 0 0.15rem; }
+
+/* Actions of a line: neutral, except Delete…, the only red button. */
+
+
+/* Stop ▾ and Restart ▾: the button and its chevron stuck together, the forced variant in the menu. */
+.dkp-split { position: relative; display: inline-flex; }
+.dkp-split ::deep .bb-btn { border-radius: var(--radius-12) 0 0 var(--radius-12); }
+
+.dkp-arrow {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    border: none;
+    border-left: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+    border-radius: 0 var(--radius-12) var(--radius-12) 0;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.dkp-arrow:disabled { opacity: 0.45; cursor: not-allowed; }
+.dkp-arrow:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.dkp-split-menu { top: calc(100% + 0.25rem); right: 0; min-width: 200px; }
+
+[data-theme="dark"] .dkp-arrow.act-red { background: var(--bg-secondary); }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .dkp-arrow.act-red { background: var(--bg-secondary); }
+}
+
+.dkp-image { overflow: hidden; color: var(--text-muted); font-size: 0.75rem; text-overflow: ellipsis; }
+.dkp-image .dk-where { display: block; overflow: visible; text-overflow: clip; white-space: normal; }
+
+.dkp-ports { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.8125rem; }
+.dkp-port { color: var(--primary-text); font-variant-numeric: tabular-nums; text-decoration: none; }
+.dkp-port:hover { color: var(--primary); text-decoration: none; }
+.dkp-muted { color: var(--text-muted); font-size: 0.75rem; }
+
+.dk-list .inv-console:disabled { color: var(--text-muted); cursor: not-allowed; }
+
+/* Group header: icon, name, "3/4" running, VM load (CPU, RAM) or stack menu at the end. */
+.dkp-group { display: inline-flex; align-items: center; gap: 0.6rem; width: calc(100% - 1.5rem); min-width: 0; vertical-align: middle; }
+.dkp-group-icon { color: var(--ops-deep); font-size: 1rem; }
+.dkp-group-name { color: var(--text-primary); font-size: 0.875rem; font-weight: 600; text-decoration: none; }
+a.dkp-group-name:hover { color: var(--primary-text); text-decoration: none; }
+.dkp-group-count { display: inline-flex; align-items: center; gap: 0.3rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.dkp-group-count .bi { font-size: 0.55rem; }
+.dkp-group-menu { margin-left: auto; font-weight: 400; }
+
+.dkp-load { display: inline-flex; align-items: center; gap: 1.5rem; margin-left: auto; }
+.dkp-load-item { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 500; }
+.dkp-load-item strong { min-width: 2.5rem; color: var(--text-primary); text-align: right; }
+.dkp-load-label { letter-spacing: 0.03em; }
+.dkp-load-item ::deep .dkp-peak { --peak-h: 6px; flex: none; width: 90px; }
+.dkp-load-item ::deep .dkp-peak .peak-fill.usage-ok { background: color-mix(in srgb, var(--primary) 45%, var(--text-secondary)); }
+
+/* Phone: name and actions; stack, image, ports, CPU and RAM stay on the host page. */
+@media (max-width: 639px) {
+    .dkp-tools { margin-left: 0; flex-wrap: wrap; }
+    .dkp-arrow { display: none; }
+    .dkc-where-dc { display: none; }
+    .dkp-split ::deep .bb-btn { border-radius: var(--radius-12); }
+    .dkp-split { flex: 1 1 0; }
+    .dkp-split ::deep .bb-btn { flex: 1 1 auto; }
+    .dk-list ::deep .data-table thead th:nth-child(n+3):not(:last-child),
+    .dk-list ::deep .data-table tbody tr:not(.group-row) > td:nth-child(n+3):not(:last-child) { display: none; }
+    .dkp-load { display: none; }
+    /* Group lines also cover the hidden columns: automatic layout, the name cut at the screen width. */
+    .dk-list ::deep .data-table { table-layout: auto; }
+    .dkp-name-cell { max-width: calc(var(--vw100) - 210px); }
+}
+
+/* State of a stack as a pill: green all running, orange partly, grey stopped. */
+.dkp-stack-state { padding: 0.1rem 0.55rem; border-radius: var(--radius-pill); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.dkp-stack-ok { background: var(--success-bg); color: var(--success-text); }
+.dkp-stack-partial { background: var(--warning-bg); color: var(--warning-text); }
+.dkp-stack-off { background: var(--bg-secondary); color: var(--text-muted); }
+/* A failed container puts its stack in failure (the worst state wins). */
+.dkp-stack-error { background: var(--danger-bg); color: var(--danger-text); }
+
+/* "Stacks" view: containers indented under their stack, Stack column hidden (it repeats the group title). */
+.dk-by-stack ::deep .data-table thead th:nth-child(3),
+.dk-by-stack ::deep .data-table tbody tr:not(.group-row) > td:nth-child(3) { width: 0 !important; padding: 0 !important; border: 0; visibility: hidden; }
+.dk-by-stack .dkp-name-cell { padding-left: 2rem; }
+
+/* Docker by datacenter: "hosts" tile red if a host is unreadable, unreadable host said on its line (its
+   containers greyed out), VMs to connect as lines under the list (By host view), tab without Docker. */
+.dk-tiles ::deep .dk-tile-failed .px-stat-icon { background: var(--danger-bg); color: var(--danger); }
+.dkc-where { overflow: hidden; color: var(--text-muted); font-size: 0.75rem; font-weight: 400; white-space: nowrap; text-overflow: ellipsis; }
+.dkc-end { display: inline-flex; align-items: center; gap: 0.5rem; margin-left: auto; }
+.dkc-dim { opacity: 0.6; }
+.dk-list ::deep tr.dkc-stale > td { opacity: 0.45; }
+.dkc-hint-muted { color: var(--text-muted); font-size: 0.75rem; font-weight: 400; }
+.dkc-cands { display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border-color); border-top: 0; border-radius: 0 0 var(--radius-12) var(--radius-12); }
+.dk-list ::deep .table-container:has(+ .dkc-cands) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.dkc-cand { display: flex; align-items: center; gap: 0.6rem; min-width: 0; padding: 0.55rem 1rem 0.55rem 3.4rem; border-top: 1px solid var(--border-color); background: var(--bg-secondary); }
+.dkc-intro { margin: -0.25rem 0 0.75rem; color: var(--text-muted); font-size: 0.8125rem; }
+.dk-candidates .dkc-end { margin-left: auto; }
+.dkc-empty { display: flex; flex-direction: column; align-items: center; gap: 0.55rem; padding: 3rem 1rem; text-align: center; }
+.dkc-empty-icon { display: grid; place-items: center; width: 60px; height: 60px; border-radius: 50%; background: var(--bg-secondary); color: var(--text-muted); font-size: 1.5rem; }
+.dkc-empty h2 { margin: 0.4rem 0 0; font-size: 1.05rem; font-weight: 600; }
+.dkc-empty p { max-width: 30rem; margin: 0; color: var(--text-muted); font-size: 0.875rem; }
+.dkc-empty .btn { margin-top: 0.6rem; }
+@media (max-width: 639.98px) {
+    .dkc-cand { flex-wrap: wrap; padding-left: 1rem; }
+    .dkc-cand .dkc-where { flex-basis: 100%; order: 3; white-space: normal; }
+}
+.dk-mod { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.1rem 0.55rem; border-radius: var(--radius-pill); background: var(--info-bg); color: var(--info-text); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.dk-upd { background: var(--warning-bg); color: var(--warning-text); }
+
+.dkp-group-sub { margin-left: 1.5rem; width: calc(100% - 3rem); }
+
+/* "Stacks" view: the stack is the strong line (tinted background, icon, bold name, cumulated CPU and RAM in % of the host),
+   its containers smaller, indented, on a lighter background; lone containers form a grey flat block, without chevron. */
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile) td,
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile):hover td {
+    padding: 0.7rem 1rem;
+    background-color: color-mix(in srgb, var(--primary) 9%, var(--bg-card));
+}
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile-off) td,
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile-off):hover td { background-color: var(--bg-secondary); }
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile-error) td,
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile-error):hover td { background-color: var(--danger-bg); color: var(--danger-text); }
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-alone) { cursor: default; }
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-alone) .group-chevron { display: none; }
+/* The arrow of a stack is next to its icon, on the same line (fixed width, centered), never above. */
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile) td { white-space: nowrap; }
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile) .group-chevron { display: inline-block; box-sizing: border-box; width: 1.25rem; margin-right: 0.25rem; text-align: center; vertical-align: middle; font-size: 0.9rem; color: var(--primary-text); }
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile) .dkp-pile { width: calc(100% - 1.75rem); }
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile-off) .group-chevron { color: var(--text-muted); }
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile-error) .group-chevron { color: var(--danger-text); }
+.dk-by-stack ::deep .data-table tbody tr:not(.group-row) > td { background-color: color-mix(in srgb, var(--bg-secondary) 55%, var(--bg-card)); font-size: 0.8125rem; }
+
+.dkp-pile { display: inline-flex; align-items: center; width: 100%; min-width: 0; vertical-align: middle; }
+.dkp-pile-icon { display: grid; flex: none; margin-right: 0.9rem; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: var(--radius-12); background: var(--bg-card); color: var(--primary-text); font-size: 1.219rem; }
+.dkp-pile-off .dkp-pile-icon { color: var(--text-muted); }
+.dkp-pile-error .dkp-pile-icon { color: var(--danger-text); }
+/* Stack: state and pills fit under Image and Ports, gauges under CPU and RAM, menu under the last column; the widths
+   are those of DockerColumns (list variables), Image and Ports at 0 when they collapse. */
+.dkp-pile-info { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.4rem; min-width: 0; padding: 0 0.6rem; width: max(calc(var(--dk-w-image) + var(--dk-w-ports)), 9rem); box-sizing: border-box; }
+.dkp-pile .dkp-group-menu { display: flex; flex: none; justify-content: flex-end; margin-left: 0; width: calc(var(--dk-w-actions) - 1.25rem); }
+.dkp-pile-title { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
+.dkp-pile-name { color: var(--text-primary); font-size: 1rem; font-weight: 600; text-decoration: none; }
+/* Stack line in nowrap (arrow next to the icon): a long stack or host name is cut with "…" (full name in tooltip) instead of
+   overflowing onto the next column or widening the table. */
+.dkp-pile-title > .dkp-pile-name,
+.dkp-pile-title > .dkc-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+a.dkp-pile-name:hover { color: var(--primary-text); text-decoration: none; }
+.dkp-pile-error .dkp-pile-name { color: var(--danger-text); }
+.dkp-pile-load { display: inline-flex; flex: none; }
+.dkp-pile-gauge:first-child { width: var(--dk-w-cpu); }
+.dkp-pile-gauge:last-child { width: var(--dk-w-ram); }
+.dkp-pile-gauge { display: flex; flex-direction: column; gap: 0.25rem; box-sizing: border-box; flex: none; padding: 0 0.3rem 0 0.6rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 500; }
+.dkp-pile-gauge strong { color: var(--text-primary); font-size: 0.8125rem; }
+.dkp-pile-error .dkp-pile-gauge strong { color: var(--danger-text); }
+.dkp-pile-bar { display: block; height: 5px; overflow: hidden; border-radius: 3px; background: var(--bg-card); }
+.dkp-pile-bar i { display: block; height: 100%; border-radius: 3px; background: var(--primary); }
+.dkp-pile-error .dkp-pile-bar i { background: var(--danger); }
+.dkp-alone { color: var(--text-muted); }
+.dkp-alone .dkp-group-icon { color: var(--text-muted); }
+/* Unfolded stack without containers: neither frame nor margin (the bottom of the frame comes from the last container). */
+/* Frame of an unfolded stack: its line and containers are enclosed in the same thin rounded outline
+   (4 sides, no edge stripe) on a barely tinted background; collapsed, no frame. The outline is an inner halo of the cells, the space
+   between
+   two frames a transparent border (the background is cut at the inner edge). */
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile):has(.group-chevron.bi-chevron-down):has(+ tr.dkp-in-pile) td,
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile):has(.group-chevron.bi-chevron-down):has(+ tr.dkp-in-pile):hover td {
+    border-top: 0.6rem solid transparent;
+    background-clip: padding-box;
+    box-shadow: inset 0 1px 0 var(--docker-stack-frame);
+}
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile):has(.group-chevron.bi-chevron-down):has(+ tr.dkp-in-pile) td:first-child { box-shadow: inset 1px 1px 0 var(--docker-stack-frame); border-top-left-radius: var(--radius-12); }
+.dk-by-stack ::deep .data-table tbody tr.group-row:has(.dkp-pile):has(.group-chevron.bi-chevron-down):has(+ tr.dkp-in-pile) td:last-child { box-shadow: inset -1px 1px 0 var(--docker-stack-frame); border-top-right-radius: var(--radius-12); }
+.dk-by-stack ::deep .data-table tbody tr.dkp-in-pile > td { background-color: var(--docker-stack-bg); background-clip: padding-box; box-shadow: none; }
+.dk-by-stack ::deep .data-table tbody tr.dkp-in-pile:hover > td { background-color: var(--table-row-hover); }
+.dk-by-stack ::deep .data-table tbody tr.dkp-in-pile > td:first-child { box-shadow: inset 1px 0 0 var(--docker-stack-frame); }
+.dk-by-stack ::deep .data-table tbody tr.dkp-in-pile > td:last-child { box-shadow: inset -1px 0 0 var(--docker-stack-frame); }
+/* Container of a stack: shifted to the right relative to the stack name. */
+.dk-by-stack ::deep .data-table tbody tr.dkp-in-pile .dkp-name-cell { padding-left: 4rem; }
+/* Last container of the stack: the bottom of the frame, then the space before what follows. */
+.dk-by-stack ::deep .data-table tbody :is(tr.dkp-in-pile:last-child, tr.dkp-in-pile:has(+ tr:not(.dkp-in-pile))) > td { border-bottom: 0.6rem solid transparent; box-shadow: inset 0 -1px 0 var(--docker-stack-frame); }
+.dk-by-stack ::deep .data-table tbody :is(tr.dkp-in-pile:last-child, tr.dkp-in-pile:has(+ tr:not(.dkp-in-pile))) > td:first-child { box-shadow: inset 1px -1px 0 var(--docker-stack-frame); border-bottom-left-radius: var(--radius-12); }
+.dk-by-stack ::deep .data-table tbody :is(tr.dkp-in-pile:last-child, tr.dkp-in-pile:has(+ tr:not(.dkp-in-pile))) > td:last-child { box-shadow: inset -1px -1px 0 var(--docker-stack-frame); border-bottom-right-radius: var(--radius-12); }
+@media (max-width: 899.98px) {
+    .dkp-pile-load { display: none; }
+}
+
+/* Phone: "New stack" as a round button like "Create" of the Inventory (the label is still read). */
+@media (max-width: 639px) {
+    .dk-head-end .btn-cmd.btn-primary { width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 0; justify-content: center; }
+    .dk-head-end .btn-cmd.btn-primary .bi { margin: 0; font-size: 1.15rem; }
+}
+.dkp-keep { display: inline-flex; align-items: center; gap: 0.5rem; }
+
+/* Stacks | Containers | By host views: icon and label always separated by the same space (E8). */
+.dk-pill { display: inline-flex; align-items: center; gap: 0.4rem; }

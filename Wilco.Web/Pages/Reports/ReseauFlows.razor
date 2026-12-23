@@ -1,0 +1,70 @@
+@*
+    Open ports, and to where: what the Proxmox and PBS configuration and the PVE firewall open (PBS storages, remotes, cluster,
+    inbound rules); a rule that opens a sensitive port to all sources is "to check". A rule towards a VM is cross-checked with its
+    services read: "nobody listens" if nothing is listening on this port (rule to clean up).
+*@
+@{
+    var check = Flows.Count(f => f.ToCheck);
+}
+<section class="net-card net-card-accent" aria-label="@T("Ports ouverts")">
+    <div class="net-card-head">
+        <h2><i class="bi bi-door-open" aria-hidden="true"></i> @T("Ports ouverts, et vers où")</h2>
+        <span class="text-muted">@T("ce que la configuration Proxmox, PBS et le pare-feu PVE ouvrent ; une règle vers une VM est croisée avec ses services")</span>
+        <span class="net-spacer"></span>
+        @if (check > 0)
+        {
+            <span class="net-chip net-chip-warning">@T("{0} à vérifier : port sensible ouvert à toutes les sources", check)</span>
+        }
+        <CsvExportButton FileName="reseau-ports" Build="Export"/>
+    </div>
+    @if (Flows.Count == 0)
+    {
+        <p class="text-muted mb-0">@T("Aucun port ouvert déduit de la configuration.")</p>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-sm net-table">
+                <thead>
+                <tr><th>@T("Depuis")</th><th>@T("Vers")</th><th>@T("Port")</th><th>@T("Sert à")</th><th>@T("D'où on le sait")</th></tr>
+                </thead>
+                <tbody>
+                @foreach (var flow in Flows.OrderByDescending(f => f.ToCheck))
+                {
+                    <tr class="@(flow.ToCheck ? "net-row-warning" : "")">
+                        <td>@flow.From</td>
+                        <td>
+                            @flow.To
+                            @if (flow.ToVmId is { } vm && GuestServiceRules.Listening(ServicesOf(flow.ToDatacenterId, vm), flow.Port) == false)
+                            {
+                                <span class="net-chip net-chip-warning" title="@T("Aucun service de la VM n'écoute sur ce port : règle à nettoyer")">@T("personne n'écoute")</span>
+                            }
+                        </td>
+                        <td class="text-nowrap fw-semibold">@flow.Port</td>
+                        <td>@flow.Purpose</td>
+                        <td class="text-muted">@flow.Origin</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<NetworkFlowDto> Flows { get; set; } = [];
+
+    /// <summary>VM services (last reading), for "nobody listens".</summary>
+    [Parameter]
+    public IReadOnlyList<DatacenterServicesDto>? Services { get; set; }
+
+    private GuestServicesDto? ServicesOf(string? datacenterId, int vmId) =>
+        Services?.FirstOrDefault(d => d.DatacenterId == datacenterId)?.Guests.FirstOrDefault(g => g.VmId == vmId);
+
+    private string Export() => CsvExport.Build(Flows,
+    [
+        new CsvColumn<NetworkFlowDto>(T("Depuis"), f => f.From), new(T("Vers"), f => f.To), new(T("Port"), f => f.Port), new(T("Sert à"), f => f.Purpose),
+        new(T("D'où on le sait"), f => f.Origin), new(T("À vérifier"), f => f.ToCheck ? T("oui") : "")
+    ]);
+}

@@ -1,0 +1,163 @@
+@using Entities.Services
+@*
+    Rights of an API token: three choices at the top ("Read everything" by default); "Advanced" unfolds the domains, each with
+    a Read / None / Write selector (Write includes Read), and the tools one by one. Greyed position: the person does not have this right
+    (the API refuses too).
+*@
+<fieldset class="tkr-choices" disabled="@Disabled">
+    <legend class="form-label">@T("Droits")</legend>
+    <label class="tkr-choice @(Mode == ApiTokenScopes.ReadAll ? "on" : "")">
+        <input type="radio" name="@_Group" checked="@(Mode == ApiTokenScopes.ReadAll)" @onchange="() => SetAsync(ApiTokenScopes.ReadAll)"/>
+        <span class="tkr-choice-label">@T("Lecture de tout")</span><span class="tkr-choice-hint">@T("Voir, sans rien modifier")</span>
+    </label>
+    <label class="tkr-choice @(Mode == ApiTokenScopes.WriteAll ? "on" : "")">
+        <input type="radio" name="@_Group" checked="@(Mode == ApiTokenScopes.WriteAll)" @onchange="() => SetAsync(ApiTokenScopes.WriteAll)"/>
+        <span class="tkr-choice-label">@T("Écriture de tout")</span><span class="tkr-choice-hint">@T("Voir et modifier, comme vous")</span>
+    </label>
+    <label class="tkr-choice @(Mode == Advanced ? "on" : "")">
+        <input type="radio" name="@_Group" checked="@(Mode == Advanced)" @onchange="AdvancedAsync"/>
+        <span class="tkr-choice-label">@T("Avancé")</span><span class="tkr-choice-hint">@T("Choisir domaine par domaine")</span>
+    </label>
+</fieldset>
+@if (Scope is null)
+{
+    <p class="tkr-note">@T("Clé d'avant : tous vos droits, jusqu'à ce que vous les choisissiez")</p>
+}
+@if (Mode == Advanced)
+{
+    <div class="tkr-advanced">
+        @foreach (var group in ApiTokenRightsLabels.Groups)
+        {
+            <p class="tkr-group">@group.Title</p>
+            @foreach (var domain in group.Domains.Where(Shown))
+            {
+                <div class="tkr-row">
+                    <span class="tkr-row-name" title="@(ApiTokenScopes.IsExplicit(domain) ? T("Jamais inclus dans « Écriture de tout » : à choisir ici") : null)">@ApiTokenRightsLabels.Domain(domain)</span>
+                    @{ var level = Has(domain, true) ? 2 : Has(domain, false) ? 1 : 0; }
+                    <span class="slide-seg tkr-seg" style="--n:@(ApiTokenScopes.IsExplicit(domain) ? 2 : 3);--i:@(ApiTokenScopes.IsExplicit(domain) ? (level == 0 ? 0 : 1) : (level == 1 ? 0 : level == 0 ? 1 : 2))" role="group" aria-label="@ApiTokenRightsLabels.Domain(domain)">
+                        @if (!ApiTokenScopes.IsExplicit(domain))
+                        {
+                            <button type="button" class="btn btn-cmd @(level == 1 ? "on" : "")" disabled="@(Disabled || !Can($"{domain}:r"))" aria-pressed="@(level == 1 ? "true" : "false")"
+                                    title="@(Can($"{domain}:r") ? null : Can($"{domain}:w") ? T("Pas de lecture seule ici : choisissez Écriture") : T("Vous n'avez pas ce droit"))" @onclick="() => SetLevelAsync(domain, 1)"><i class="bi bi-eye"></i> @T("Lecture@@droit")</button>
+                        }
+                        <button type="button" class="btn btn-cmd @(level == 0 ? "on" : "")" disabled="@Disabled" aria-pressed="@(level == 0 ? "true" : "false")"
+                                @onclick="() => SetLevelAsync(domain, 0)"><i class="bi bi-slash-circle"></i> @T("Aucun")</button>
+                        <button type="button" class="btn btn-cmd @(level == 2 ? "on" : "")" disabled="@(Disabled || !Can($"{domain}:w"))" aria-pressed="@(level == 2 ? "true" : "false")"
+                                title="@(Can($"{domain}:w") ? null : T("Vous n'avez pas ce droit"))" @onclick="() => SetLevelAsync(domain, 2)"><i class="bi bi-pencil"></i> @T("Écriture")</button>
+                    </span>
+                </div>
+            }
+            @if (group.Domains.Contains(ApiTokenScopes.Tools) && !Has(ApiTokenScopes.Tools, true))
+            {
+                @* The tools one by one, grouped under one line (collapsed by default), with "Check all" (those the person has). *@
+                var toolsOn = ApiTokenScopes.ToolList.Count(t => _Grants.Contains($"{ApiTokenScopes.ToolPrefix}{t}:w"));
+                <div class="tkr-row tkr-tools-head">
+                    <button type="button" class="btn btn-link btn-sm tkr-tools-toggle" aria-expanded="@(_ToolsOpen ? "true" : "false")" @onclick="() => _ToolsOpen = !_ToolsOpen">
+                        <i class="bi @(_ToolsOpen ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Outils un par un") <span class="tkr-tools-count">@toolsOn / @ApiTokenScopes.ToolList.Count</span>
+                    </button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(Disabled || !ToolGrants.Any(Can))" @onclick="AllToolsAsync"><i class="bi bi-check2-all" aria-hidden="true"></i> @T("Tout cocher")</button>
+                </div>
+            }
+            @if (group.Domains.Contains(ApiTokenScopes.Tools) && (_ToolsOpen || Has(ApiTokenScopes.Tools, true)))
+            {
+                @foreach (var tool in ApiTokenScopes.ToolList)
+                {
+                    var grant = $"{ApiTokenScopes.ToolPrefix}{tool}:w";
+                    <div class="tkr-row tkr-tool">
+                        <span class="tkr-row-name">@ApiTokenRightsLabels.Tool(tool)</span>
+                        @{ var on = _Grants.Contains(grant) || Has(ApiTokenScopes.Tools, true); }
+                        <span class="slide-seg tkr-seg" style="--n:2;--i:@(on ? 1 : 0)" role="group" aria-label="@ApiTokenRightsLabels.Tool(tool)">
+                            <button type="button" class="btn btn-cmd @(on ? "" : "on")" disabled="@(Disabled || Has(ApiTokenScopes.Tools, true))" aria-pressed="@(on ? "false" : "true")"
+                                    @onclick="() => SetToolAsync(grant, false)"><i class="bi bi-slash-circle"></i> @T("Aucun")</button>
+                            <button type="button" class="btn btn-cmd @(on ? "on" : "")" disabled="@(Disabled || !Can(grant) || Has(ApiTokenScopes.Tools, true))" aria-pressed="@(on ? "true" : "false")"
+                                    title="@(Can(grant) ? null : T("Vous n'avez pas ce droit"))" @onclick="() => SetToolAsync(grant, true)"><i class="bi bi-pencil"></i> @T("Écriture")</button>
+                        </span>
+                    </div>
+                }
+            }
+        }
+        <p class="tkr-note">@T("Grisé : vous n'avez pas ce droit")</p>
+    </div>
+}
+
+@code {
+    private const string Advanced = "advanced";
+    private readonly string _Group = "tkr-" + Guid.NewGuid().ToString("N")[..8];
+    private HashSet<string> _Grants = [];
+    private string? _Seen;
+    private bool _ToolsOpen;
+
+    /// <summary>Rights (<see cref="ApiTokenScopes" />); null: old token ("All my rights"), shown as "Write everything".</summary>
+    [Parameter]
+    public string? Scope { get; set; }
+
+    [Parameter]
+    public EventCallback<string?> ScopeChanged { get; set; }
+
+    /// <summary>Rights the person can give (the other boxes are greyed out).</summary>
+    [Parameter]
+    public IReadOnlyList<string> Available { get; set; } = [];
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    private string Mode => Scope is null or ApiTokenScopes.WriteAll ? ApiTokenScopes.WriteAll : Scope == ApiTokenScopes.ReadAll ? ApiTokenScopes.ReadAll : Advanced;
+
+    protected override void OnParametersSet()
+    {
+        if (Scope == _Seen)
+            return;
+        _Seen = Scope;
+        _Grants = Mode == Advanced ? [.. ApiTokenScopes.Parse(Scope) ?? []] : [];
+    }
+
+    private bool Can(string grant) => Available.Contains(grant);
+
+    /// <summary>"Metrics" (/metrics, admins only): not offered at all to whoever cannot give it; the other domains stay greyed out.</summary>
+    private bool Shown(string domain) => domain != "metrics" || Can("metrics:r") || Can("metrics:w");
+
+    private bool Has(string domain, bool write) => _Grants.Contains($"{domain}:w") || (!write && _Grants.Contains($"{domain}:r"));
+
+    private Task SetAsync(string scope) => EmitAsync(scope);
+
+    /// <summary>"Advanced": starts from read access to everything the person can read.</summary>
+    private Task AdvancedAsync()
+    {
+        _Grants = [.. Available.Where(g => g.EndsWith(":r", StringComparison.Ordinal))];
+        return EmitAsync(string.Join(',', _Grants));
+    }
+
+    /// <summary>0: none, 1: read, 2: write (write includes read).</summary>
+    private Task SetLevelAsync(string domain, int level)
+    {
+        _Grants.Remove($"{domain}:r");
+        _Grants.Remove($"{domain}:w");
+        if (level > 0)
+            _Grants.Add(level == 2 ? $"{domain}:w" : $"{domain}:r");
+        return EmitAsync(string.Join(',', _Grants));
+    }
+
+    private static IEnumerable<string> ToolGrants => ApiTokenScopes.ToolList.Select(t => $"{ApiTokenScopes.ToolPrefix}{t}:w");
+
+    /// <summary>"Check all": every tool the person can give.</summary>
+    private Task AllToolsAsync()
+    {
+        _Grants.UnionWith(ToolGrants.Where(Can));
+        return EmitAsync(string.Join(',', _Grants));
+    }
+
+    private Task SetToolAsync(string grant, bool on)
+    {
+        if (on)
+            _Grants.Add(grant);
+        else
+            _Grants.Remove(grant);
+        return EmitAsync(string.Join(',', _Grants));
+    }
+
+    private async Task EmitAsync(string scope)
+    {
+        _Seen = Scope = scope;
+        await ScopeChanged.InvokeAsync(scope);
+    }
+}

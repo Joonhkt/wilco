@@ -1,0 +1,11 @@
+@* End of support of a system: "end of support" (Danger) or "end of support in N days" (Warning); nothing if the system is maintained. *@
+@if (OsSupportRules.Badge(Support) is { } text)
+{
+    <span class="os-support @(Support!.State == OsSupportState.Ended ? "os-support-ended" : "os-support-soon")"
+          title="@(Support.Date is { } date ? date.ToString("dd/MM/yyyy", CultureInfo.CurrentCulture) : null)">@text</span>
+}
+
+@code {
+    [Parameter]
+    public OsSupportDto? Support { get; set; }
+}

@@ -1,0 +1,246 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+@inject AccessState _Access
+
+@*
+    "Timeline" view of the Tasks page: one row per node (grouped by datacenter), the tasks as bars over the chosen period (lanes
+    when they overlap), the operations (jobs) as frames linking to their page, a "now" marker. A click on a bar shows
+    the task log below (copy, interruption); datacenter, node and target lead to their page.
+*@
+@{
+    var now = DateTimeOffset.UtcNow;
+    var window = TaskTimeline.Window(Period, now);
+    var groups = TaskTimeline.Groups(Tasks, Jobs.GroupBy(j => j.Id).ToDictionary(g => g.Key, g => g.First()), window, now);
+    var ticks = TaskTimeline.Ticks(window, TimeZoneInfo.Local);
+    var nowAt = CssLength.Percent(window.Position(now), 3);
+}
+<section class="frise" aria-label="@T("Frise des tâches par nœud")">
+    <div class="frise-line frise-head">
+        <span class="frise-legend">
+            <span><span class="frise-swatch frise-running"></span>@T("en cours")</span>
+            <span><span class="frise-swatch frise-ok"></span>OK</span>
+            <span><span class="frise-swatch frise-warning"></span>@T("avertissements")</span>
+            <span><span class="frise-swatch frise-error"></span>@T("erreur")</span>
+        </span>
+        <div class="frise-axis" aria-hidden="true">
+            @* Marker too close to "now" (less than 6 % of the width): not written, the two times overlapped. *@
+            @foreach (var tick in ticks.Where(k => Math.Abs(k.Position - window.Position(now)) >= 0.06))
+            {
+                <span class="frise-tick" style="left:@CssLength.Percent(tick.Position, 3)">@tick.At.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)</span>
+            }
+            <span class="frise-now-label" style="left:@nowAt">@now.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)</span>
+        </div>
+    </div>
+
+    @if (groups.Count == 0)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Aucune tâche ne répond aux filtres.")" AdditionalClass="empty-state-compact"/>
+    }
+    @foreach (var group in groups)
+    {
+        <div class="frise-group">
+            <a href="@TaskTargets.EndpointHref(group.Sample)" title="@TaskTargets.EndpointTitle(group.Sample)">@group.Name</a>
+        </div>
+        @foreach (var row in group.Rows)
+        {
+            var hasJobs = row.Jobs.Count > 0;
+            var (top, barHeight, pitch) = (hasJobs ? 26 : 11, row.Lanes > 1 ? 14 : 18, 18);
+            var height = top + (row.Lanes - 1) * pitch + barHeight + (hasJobs ? 14 : 11);
+            <div class="frise-line frise-row" @key="(group.Sample.DatacenterId, row.Node)">
+                @if (TaskTargets.NodeHref(row.Sample) is { } nodeHref)
+                {
+                    <a class="frise-node" href="@nodeHref" title="@TaskTargets.NodeTitle(row.Sample)">@row.Node</a>
+                }
+                else
+                {
+                    <span class="frise-node">@row.Node</span>
+                }
+                <div class="frise-track" style="height:@(height)px">
+                    @foreach (var tick in ticks)
+                    {
+                        <span class="frise-grid" style="left:@CssLength.Percent(tick.Position, 3)"></span>
+                    }
+                    @foreach (var job in row.Jobs)
+                    {
+                        var waiting = job.State == JobState.Waiting;
+                        var jobLabel = waiting ? T("{0} · action attendue", job.Title) : job.Title;
+                        <a class="frise-job @(waiting ? "frise-job-waiting" : "")" href="@JobRules.PagePath(job.JobId)" style="left:@CssLength.Percent(job.Left, 3);width:@CssLength.Percent(job.Width, 3)"
+                           title="@T("{0} · voir l'opération", jobLabel)">
+                            <i class="bi @(waiting ? "bi-person-raised-hand" : "bi-gear-wide-connected")" aria-hidden="true"></i>
+                            <span>@jobLabel</span>
+                        </a>
+                    }
+                    @foreach (var bar in row.Bars)
+                    {
+                        var label = BarTitle(bar.Task, now);
+                        <button type="button" class="frise-bar @StateCss(bar.Task.State) @(bar.Task.Upid == _Selected?.Upid ? "selected" : "")"
+                                style="left:@CssLength.Percent(bar.Left, 3);width:@CssLength.Percent(bar.Width, 3);top:@(top + bar.Lane * pitch)px;height:@(barHeight)px"
+                                title="@label" aria-label="@label" aria-pressed="@(bar.Task.Upid == _Selected?.Upid ? "true" : "false")"
+                                @onclick="() => SelectAsync(bar.Task)" @key="bar.Task.Upid"></button>
+                    }
+                    <span class="frise-now" style="left:@nowAt"></span>
+                </div>
+            </div>
+        }
+    }
+</section>
+
+@if (_Selected is { } task)
+{
+    <section class="frise-log" aria-label="@T("Journal de la tâche sélectionnée")">
+        <div class="frise-log-facts">
+            <div class="frise-log-title">
+                <TaskStateIcon State="Session.State" ExitStatus="@task.ExitStatus"/>
+                <b>@TaskDisplay.Title(task)</b>
+                @if (TaskDisplay.Title(task) != task.Type)
+                {
+                    <span class="frise-log-type">@task.Type</span>
+                }
+                <button type="button" class="btn btn-link btn-sm btn-icon ms-auto" title="@T("Fermer le journal")" aria-label="@T("Fermer le journal")" @onclick="Deselect">
+                    <i class="bi bi-x-lg" aria-hidden="true"></i>
+                </button>
+            </div>
+            <dl class="frise-log-grid">
+                <dt>@T("Nœud")</dt>
+                <dd>
+                    @if (TaskTargets.NodeHref(task) is { } nodeHref)
+                    {
+                        <a href="@nodeHref" title="@TaskTargets.NodeTitle(task)">@task.Node</a>
+                    }
+                    else
+                    {
+                        @task.Node
+                    }
+                    · <a href="@TaskTargets.EndpointHref(task)" title="@TaskTargets.EndpointTitle(task)">@task.DatacenterName</a>
+                </dd>
+                <dt>@T("Cible")</dt>
+                <dd><TaskTargetLink Task="task"/></dd>
+                <dt>@T("Début")</dt>
+                <dd>@DisplayFormat.DateTime(task.StartedAt)</dd>
+                <dt>@T("Durée")</dt>
+                <dd>@TaskDisplay.Duration(task, now)</dd>
+                <dt>@T("Utilisateur")</dt>
+                <dd title="@TaskTable.UserTitle(task)">@TaskTable.UserName(task)</dd>
+            </dl>
+            @if (task.JobId is { } jobId)
+            {
+                <a class="frise-log-job" href="@JobRules.PagePath(jobId)" title="@T("Étape d'une opération : voir l'opération entière")">
+                    <i class="bi bi-diagram-3" aria-hidden="true"></i><span>@(task.JobTitle ?? T("Voir l'opération"))</span>
+                </a>
+            }
+            <code class="frise-log-upid" title="UPID">@(task.UpidText ?? task.Upid)</code>
+            <div class="frise-log-actions">
+                @if (Session.Log is not null)
+                {
+                    <CopyButton @key="task.Upid" GetText="Session.CopyText" Label="@T("Copier le journal")"
+                                Title="@T("Copier l'en-tête de la tâche (type, cible, nœud, statut, début, UPID) puis son journal, pour un ticket")"/>
+                }
+                @if (Session.CanStop)
+                {
+                    <AuthorizeView Roles="@Session.StopRoles">
+                        <span title="@Session.StopTitle">
+                            <button type="button" class="btn btn-outline-danger btn-cmd" @onclick="Session.StopAsync" disabled="@(Session.StopMissing is not null)">
+                                <i class="bi bi-stop-circle" aria-hidden="true"></i> @T("Interrompre")
+                            </button>
+                        </span>
+                    </AuthorizeView>
+                }
+            </div>
+        </div>
+        <div class="frise-log-body">
+            @if (Session.Missing)
+            {
+                <p class="task-log-missing"><i class="bi bi-question-circle" aria-hidden="true"></i> @T("Journal effacé par Proxmox.")</p>
+            }
+            else
+            {
+                <ApiErrorAlert Error="Session.Error"/>
+            }
+            @if (Session.Log is { } log)
+            {
+                <pre class="frise-log-pre">@(log.Lines.Count == 0 ? T("(journal vide)") : ClipboardText.Lines(log.Lines))</pre>
+                @if (log.State != TaskState.Running && log.Lines.Count > 0)
+                {
+                    <AiExplainButton @key="task.Upid" Request="@AiSolutionRules.ForTask(task, log.Lines)" Target="@AiSolutionRunner.ForTask(task)"/>
+                }
+            }
+            else if (Session.Error is null)
+            {
+                <LoadingSpinner/>
+            }
+        </div>
+    </section>
+}
+else if (groups.Count > 0)
+{
+    <p class="frise-hint">@T("Un clic sur une barre affiche le journal de la tâche ici.")</p>
+}
+
+@code {
+    private TaskDto? _Selected;
+    private TaskLogSession? _Session;
+
+    /// <summary>Tasks kept by the page filters.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<TaskDto> Tasks { get; set; } = [];
+
+    /// <summary>Recent jobs (in progress and last finished): operation frames.</summary>
+    [Parameter]
+    public IReadOnlyList<JobDto> Jobs { get; set; } = [];
+
+    /// <summary>Displayed period ("1h", "6h", "24h").</summary>
+    [Parameter]
+    public string Period { get; set; } = TaskTimeline.DefaultPeriod;
+
+    private TaskLogSession Session => _Session ??= new TaskLogSession(_Api, _Dialogs, _Toasts, _Settings, _Access, InvokeAsync,
+        () => _ = InvokeAsync(StateHasChanged));
+
+    protected override void OnParametersSet()
+    {
+        // Re-read of the list: the chosen task takes its up-to-date state (or stays as is if it is no longer listed).
+        if (_Selected is { } selected && Tasks.FirstOrDefault(t => t.Upid == selected.Upid) is { } fresh)
+            _Selected = fresh;
+    }
+
+    private async Task SelectAsync(TaskDto task)
+    {
+        if (_Selected?.Upid == task.Upid)
+            return;
+        _Selected = task;
+        await Session.OpenAsync(task);
+    }
+
+    private void Deselect()
+    {
+        _Selected = null;
+        Session.Close();
+    }
+
+    private static string StateCss(TaskState state) => state switch
+    {
+        TaskState.Running => "frise-running",
+        TaskState.Ok => "frise-ok",
+        TaskState.Warning => "frise-warning",
+        _ => "frise-error"
+    };
+
+    private static string BarTitle(TaskDto task, DateTimeOffset now)
+    {
+        var parts = new List<string>
+        {
+            task.StartedAt.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture),
+            TaskDisplay.Title(task) == task.Type ? task.Type : $"{TaskDisplay.Title(task)} ({task.Type})"
+        };
+        if (!string.IsNullOrWhiteSpace(task.TargetId) && task.Description is null)
+            parts.Add(TaskTargets.DecodeWorkerId(task.TargetId));
+        parts.Add(TaskTable.UserName(task));
+        parts.Add(TaskDisplay.Duration(task, now));
+        parts.Add(ClipboardText.TaskStateText(task.State, task.ExitStatus));
+        return string.Join(" · ", parts.Where(p => !string.IsNullOrWhiteSpace(p)));
+    }
+
+    public void Dispose() => _Session?.Dispose();
+}

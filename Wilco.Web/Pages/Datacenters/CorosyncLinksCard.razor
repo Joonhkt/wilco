@@ -1,0 +1,102 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    "Corosync links" card of the Nodes tab: quorum and cluster name, then one tile per link (reachable nodes,
+    priority, pencil and bin; link 0 has neither) and the table of addresses per node. "Add a link" opens Health,
+    where the action already exists. Nothing is read for a single node (no cluster).
+*@
+@if (_State is { Links.Count: > 0 } state)
+{
+    <section class="np-card ccl" aria-label="@T("Liens corosync")">
+        <div class="ccl-head">
+            <i class="bi bi-diagram-3 ccl-icon" aria-hidden="true"></i>
+            <strong>@T("Liens corosync")</strong>
+            <span class="ccl-count">@state.Links.Count</span>
+            <span class="@(state.Quorate && state.VotesPresent == state.VotesExpected ? "ccl-ok" : "ccl-bad")">@T("quorum : {0} / {1}", state.VotesPresent, state.VotesExpected)</span>
+            <span class="ccl-muted">@T("cluster « {0} » · {1} votes sur {2} suffisent · {3}", state.ClusterName, state.VotesNeeded, state.VotesExpected, state.QDevice ? T("QDevice") : T("aucun QDevice"))</span>
+            <a class="btn btn-sm btn-outline-secondary ccl-add" href="@AppLinks.Health(Datacenter.Id)" title="@T("Le lien s'ajoute depuis la Santé (« Un seul lien corosync »)")"><i class="bi bi-heart-pulse" aria-hidden="true"></i> @T("Ajouter un lien")</a>
+        </div>
+        @if (state.Blocked is { } blocked)
+        {
+            <p class="ccl-note"><i class="bi bi-info-circle" aria-hidden="true"></i> @blocked</p>
+        }
+        <div class="ccl-links">
+            @foreach (var link in state.Links)
+            {
+                <div class="ccl-link">
+                    <div class="ccl-link-head">
+                        <strong>@T("Lien {0}", link.Number)</strong>
+                        @if (link.Number == 0)
+                        {
+                            <span class="ccl-tag">@T("principal")</span>
+                        }
+                        else if (CanChange)
+                        {
+                            <span class="ccl-tools">
+                                <button type="button" class="btn btn-icon" title="@(state.Blocked ?? T("Modifier le lien {0}", link.Number))" aria-label="@T("Modifier le lien {0}", link.Number)"
+                                        disabled="@(state.Blocked is not null)" @onclick="() => _Dialog.ShowAsync(link.Number, false)">
+                                    <i class="bi bi-pencil" aria-hidden="true"></i>
+                                </button>
+                                <button type="button" class="btn btn-icon" title="@(link.RemoveBlocked ?? state.Blocked ?? T("Retirer le lien {0}", link.Number))" aria-label="@T("Retirer le lien {0}", link.Number)"
+                                        disabled="@(state.Blocked is not null)" @onclick="() => _Dialog.ShowAsync(link.Number, true)">
+                                    <i class="bi bi-trash" aria-hidden="true"></i>
+                                </button>
+                            </span>
+                        }
+                    </div>
+                    <span class="@(link.Reachable is { } r && r < state.Nodes.Count ? "ccl-bad" : "ccl-muted")">
+                        @(link.Reachable is { } reach ? Words.N(reach, T("nœud joignable"), T("nœuds joignables")) : T("état non lu"))
+                    </span>
+                    <small class="ccl-muted">@(link.Priority is { } p ? T("priorité {0}", p) : T("priorité par défaut"))</small>
+                </div>
+            }
+        </div>
+        <table class="ccl-table">
+            <thead>
+                <tr>
+                    <th>@T("Nœud")</th>
+                    @foreach (var link in state.Links)
+                    {
+                        <th>@T("Lien {0}", link.Number)</th>
+                    }
+                    <th>@T("Votes")</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var node in state.Nodes)
+                {
+                    <tr>
+                        <td><i class="bi @(node.Online ? "bi-check-circle-fill ccl-ok" : "bi-x-circle-fill ccl-bad")" aria-hidden="true"></i> @node.Name</td>
+                        @foreach (var link in state.Links)
+                        {
+                            <td class="font-mono">@(link.Addresses.GetValueOrDefault(node.Name) ?? "—")</td>
+                        }
+                        <td>@node.Votes</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </section>
+}
+<CorosyncLinkDialog @ref="_Dialog" Datacenter="Datacenter" OnDone="LoadAsync"/>
+
+@code {
+    private CorosyncLinkDialog _Dialog = null!;
+    private CorosyncLinksDto? _State;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>The person can edit or remove a link (right and node maintenance): otherwise the card is read-only.</summary>
+    [Parameter]
+    public bool CanChange { get; set; }
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        // Single node or unreadable links: the card is not displayed (nothing to set here).
+        _State = (await _Api.GetCorosyncLinksAsync(Datacenter.Id)).Data;
+        StateHasChanged();
+    }
+}

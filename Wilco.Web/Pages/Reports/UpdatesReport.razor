@@ -1,0 +1,300 @@
+@implements IDisposable
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject IJSRuntime _Js
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@inject HubService _Hub
+@inject PublicSettingsState _Settings
+
+@*
+    Updates: at the top the 4 counters; one section per datacenter (then the PBS servers) with one
+    card per host to handle: server icon, version, colored package count (green below the threshold, orange beyond, red for a security
+    fix), badges "Kernel pending", "Ceph", "Waiting for reboot"; "Update" and "Reboot…" icons (wizard), "Refresh the list",
+    "View the packages" (console-style window).
+    Up-to-date hosts fit on one collapsed line. A click on a counter shows only its hosts (filter).
+*@
+@if (_Loaded == 0)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    var groups = Datacenters.Select(d => (Id: d.Id, d.Name, Pbs: false, Nodes: _Nodes.GetValueOrDefault(d.Id), Error: _Errors.GetValueOrDefault(d.Id)))
+        .Concat(_Pbs.Count == 0 ? [] : [("pbs", "Proxmox Backup Server", true, (IReadOnlyList<NodeUpdatesDto>?)_Pbs, (ErrorDetail?)null)])
+        .ToList();
+    @* Counters: datacenter hosts and PBS servers, like the tile on the Reports home page; a filter also shows the PBS servers in its box. *@
+    <section class="up-top" aria-label="@T("Compteurs")"><UpdateCounters Counts="UpdateTriage.ReportCounts(groups.Select(g => g.Nodes), _Many)" Large Selected="_Filter" OnSelect="ToggleFilter"/></section>
+
+    @foreach (var group in groups.OrderBy(g => g.Pbs).ThenBy(g => UpdateTriage.ToTreat(g.Nodes ?? [], _Many).Count == 0).ThenBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase))
+    {
+        var nodes = group.Nodes ?? [];
+        var toTreat = UpdateTriage.ToTreat(nodes, _Many);
+        // The counters make the total: an offline or unreadable host is reported separately.
+        var counted = UpdateTriage.Counts(nodes, _Many);
+        var unread = nodes.Count - counted.Total;
+        var shown = _Filter is { } filter ? [.. toTreat.Where(n => UpdateTriage.Category(n, _Many) == filter)] : toTreat;
+        if (shown.Count == 0 && (group.Error is null || _Filter is not null))
+            continue;
+        <ReportSection @key="(group.Id, Generation)" Open="!Collapsed" Title="@group.Name" Sub="@(unread == 0 ? T("{0} / {1} à jour", counted.UpToDate, counted.Total) : unread == 1 ? T("{0} / {1} à jour · {2} non lu", counted.UpToDate, counted.Total, unread) : T("{0} / {1} à jour · {2} non lus", counted.UpToDate, counted.Total, unread))"
+                       Pill="@(toTreat.Count == 1 ? T("1 nœud") : T("{0} nœuds", toTreat.Count))" PillTone="@(toTreat.Any(n => UpdateTriage.Category(n, _Many) is UpdateCategory.Reboot or UpdateCategory.Unknown) || toTreat.Any(n => UpdateTriage.Level(n, _Many) == UpdateLevel.Security) ? "bad" : "warn")">
+            <ApiErrorAlert Error="group.Error"/>
+            <div class="up-cards">
+                @foreach (var node in shown)
+                {
+                    @Card(group.Id, group.Pbs, node)
+                }
+            </div>
+        </ReportSection>
+    }
+
+    var upToDate = groups.SelectMany(g => (g.Nodes ?? []).Where(n => UpdateTriage.Category(n, _Many) == UpdateCategory.UpToDate).Select(n => (Group: g.Name, g.Pbs, Node: n))).ToList();
+    @if (upToDate.Count > 0 && (_Filter == UpdateCategory.UpToDate || (_Filter is null && !OnlyToTreat)))
+    {
+        <details class="up-done" open="@(_Filter == UpdateCategory.UpToDate)">
+            <summary>
+                <i class="bi bi-chevron-right up-chev" aria-hidden="true"></i>
+                <span class="up-dot" aria-hidden="true"></span>
+                @* Same count as the tile; up-to-date PBS servers reported separately. *@
+                @{ var servers = upToDate.Count(x => x.Pbs); var hosts = upToDate.Count - servers; }
+                <strong>@Words.N(hosts, T("nœud à jour"), T("nœuds à jour"))@(servers > 0 ? T(" · {0} PBS à jour", servers) : "")</strong>
+                <span class="up-versions">@string.Join(" · ", upToDate.GroupBy(x => x.Pbs ? $"PBS {x.Node.PveVersion}" : $"PVE {x.Node.PveVersion}").Select(g => g.Key))</span>
+            </summary>
+            <div class="up-done-list">
+                @foreach (var (groupName, _, node) in upToDate)
+                {
+                    <span class="up-done-host"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>@node.Node<span class="up-muted"> · @groupName</span></span>
+                }
+            </div>
+        </details>
+    }
+    <p class="up-legend">
+        @T("Nombre de paquets :") <span><i class="up-key up-key-few"></i>@T("moins de {0}", _Many)</span> <span><i class="up-key up-key-many"></i>@T("{0} et plus, beaucoup", _Many)</span>
+        <span><i class="up-key up-key-security"></i>@T("correctif de sécurité urgent")</span> @T("(seuil dans les Paramètres)")
+    </p>
+}
+
+@code {
+    private readonly Dictionary<string, IReadOnlyList<NodeUpdatesDto>> _Nodes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ErrorDetail?> _Errors = new(StringComparer.Ordinal);
+    private IReadOnlyList<NodeUpdatesDto> _Pbs = [];
+    private int _Many = 10;
+    private int _LoadedKey = -1;
+    private int _Loaded;
+    private string? _PbsKey;
+    private UpdateCategory? _Filter;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DatacenterDto> Datacenters { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<DatacenterDto> PbsServers { get; set; } = [];
+
+    [Parameter]
+    public int RefreshKey { get; set; }
+
+    /// <summary>New reading announced in the header ("Read now"): in progress, then finished with the time of the reading.</summary>
+    [Parameter]
+    public EventCallback<ReportReading> Reading { get; set; }
+
+    /// <summary>"Only items to handle": the line of up-to-date hosts disappears.</summary>
+    [Parameter]
+    public bool OnlyToTreat { get; set; }
+
+    [Parameter]
+    public bool Collapsed { get; set; }
+
+    [Parameter]
+    public int Generation { get; set; }
+
+    protected override void OnInitialized() => _Hub.JobUpdated += OnJobUpdated;
+
+    /// <summary>Click on a counter: shows only its hosts; the same click a second time brings them all back.</summary>
+    private void ToggleFilter(UpdateCategory category) => _Filter = _Filter == category ? null : category;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // PBS servers read by the page after the datacenters: the list arrives (or changes) after the first reading, the PBS servers are then re-read.
+        var pbsKey = ReportsPageRules.PbsKey(PbsServers.Select(s => s.Id));
+        if (RefreshKey == _LoadedKey)
+        {
+            if (pbsKey != _PbsKey)
+            {
+                _PbsKey = pbsKey;
+                await LoadPbsAsync();
+            }
+
+            return;
+        }
+
+        _PbsKey = pbsKey;
+        // First display: the last background reading; "Read now" (key changed afterwards) reads Proxmox again.
+        var refresh = _LoadedKey != -1;
+        _LoadedKey = RefreshKey;
+        _Many = (int)await _Settings.GetIntegerAsync(RapportsSettings.ManyUpdates);
+        await _Access.EnsureLoadedAsync();
+        DateTimeOffset? readAt = null;
+        try
+        {
+            // "Read now": one job for all the datacenters (seen in Tasks), then the reading done, the failure of each one next to it.
+            var failures = refresh && Datacenters.Count > 0 ? await RefreshAllAsync() : null;
+            readAt = failures is { Count: 0 } ? DateTimeOffset.UtcNow : null;
+            await Task.WhenAll([.. Datacenters.Select(d => LoadAsync(d.Id, false, failures?.GetValueOrDefault(d.Name))), LoadPbsAsync()]);
+            _Loaded++;
+        }
+        finally
+        {
+            await Reading.InvokeAsync(new ReportReading(false, readAt));
+        }
+    }
+
+    /// <summary>Reads all datacenters again in one job; returns the failure of each one, by name (the job step carries its name).</summary>
+    private async Task<IReadOnlyDictionary<string, ErrorDetail>> RefreshAllAsync()
+    {
+        var response = await _Api.RefreshReportAsync("updates");
+        if (response.Error is { } error)
+            return Datacenters.ToDictionary(d => d.Name, _ => error, StringComparer.Ordinal);
+        return (response.Data?.Steps ?? []).Where(s => s.State == JobState.Error)
+            .ToDictionary(s => s.Label, s => new ErrorDetail { Code = ApiErrorCodes.InternalError, Message = s.Message ?? "" }, StringComparer.Ordinal);
+    }
+
+    private async Task LoadAsync(string datacenterId, bool refresh, ErrorDetail? failure = null)
+    {
+        var response = await _Api.GetUpdatesAsync(datacenterId, refresh);
+        if (response.Success)
+            _Nodes[datacenterId] = response.Data ?? [];
+        // New reading failed: the previous reading stays, with the reason (never silently).
+        _Errors[datacenterId] = failure ?? response.Error;
+        StateHasChanged();
+    }
+
+    /// <summary>PBS servers: their packages read like a host's (no reboot detection, no maintenance wizard).</summary>
+    private async Task LoadPbsAsync()
+    {
+        var reads = await Task.WhenAll(PbsServers.Select(async server =>
+        {
+            var response = await _Api.GetPbsUpdatesAsync(server.Id);
+            return response.Data is { } pbs
+                ? UpdateTriage.PbsAsNode(server.Name, pbs)
+                : new NodeUpdatesDto { Node = server.Name, Online = false, Error = response.Error?.Message };
+        }));
+        _Pbs = reads;
+    }
+
+    // End of a node maintenance: the package list of its datacenter is re-read (an update empties it).
+    private void OnJobUpdated(JobDto job)
+    {
+        if (!job.IsFinished || job.Tool != ToolIds.Maintenance || job.DatacenterId is not { } id || Datacenters.All(d => d.Id != id))
+            return;
+        _ = InvokeAsync(() => LoadAsync(id, true));
+    }
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+
+    /// <summary>Packages of the host in a separate console-style window; window blocked by the browser: the page opens here.</summary>
+    private async Task OpenPackagesAsync(string datacenterId, bool pbs, string node)
+    {
+        var id = pbs ? PbsServers.FirstOrDefault(s => s.Name == node)?.Id : datacenterId;
+        if (id is null)
+            return;
+        var url = $"/updates-packages/{Uri.EscapeDataString(id)}/{Uri.EscapeDataString(node)}{(pbs ? "?pbs=1" : "")}";
+        if (!await _Js.InvokeAsync<bool>("consoleWindow.open", url, $"paquets-{id}-{node}"))
+            _Navigation.NavigateTo(url);
+    }
+
+    /// <summary>apt update on a node (nothing is installed), then the list of its datacenter is re-read after the configured delay.</summary>
+    private async Task RefreshPackagesAsync(string datacenterId, string node)
+    {
+        if (Datacenters.FirstOrDefault(d => d.Id == datacenterId) is not { } dc)
+            return;
+        var result = await _Runner.RunAsync(new ConfirmDialogRequest(
+                T("Rafraîchir les paquets de {0} ?", node),
+                T("Lance apt update sur le nœud : la liste des paquets disponibles est relue, rien n'est installé. Demande le privilège Sys.Modify, compris dans le rôle du jeton sur / (sans lui, la liste est quand même rafraîchie chaque nuit par pve-daily-update)."),
+                T("Rafraîchir"),
+                Target: new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("nœud {0}", node), Passkey: PasskeyPlan.ForAudits([AuditActions.AptRefresh], count: 1)),
+                Icon: CommandIcons.RefreshUpdates),
+            () => _Api.RefreshUpdatesAsync(dc.Id, node), T("apt update sur {0}", node));
+        if (result is null)
+            return;
+        await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, await _Settings.GetIntegerAsync(NoeudsSettings.UpdatesReloadSeconds))));
+        await InvokeAsync(() => LoadAsync(dc.Id, true));
+    }
+
+    private RenderFragment Card(string datacenterId, bool pbs, NodeUpdatesDto node) => __builder =>
+    {
+        var category = UpdateTriage.Category(node, _Many);
+        var level = UpdateTriage.Level(node, _Many);
+        var tone = category is UpdateCategory.Reboot or UpdateCategory.Unknown || level == UpdateLevel.Security ? "bad" : level == UpdateLevel.Many ? "warn" : "info";
+        var security = node.Packages.Where(p => p.Security).ToList();
+        var canMaintain = !pbs && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, datacenterId);
+        <div class="up-card">
+            <div class="up-card-head">
+                <span class="up-ico up-ico-@tone" aria-hidden="true"><i class="bi @(pbs ? "bi-archive" : "bi-hdd-rack")"></i></span>
+                <span class="up-card-title">
+                    @if (pbs)
+                    {
+                        <strong>@node.Node</strong>
+                    }
+                    else
+                    {
+                        <a class="up-name" href="@AppLinks.Node(datacenterId, node.Node, "updates")" title="@T("Fiche du nœud, onglet Mises à jour")">@node.Node</a>
+                    }
+                    <span class="up-muted">@(pbs ? "PBS" : "PVE") @(node.PveVersion ?? "?")@(node.Packages.FirstOrDefault(p => p.Package == "pve-manager")?.Version is { } next ? $" → {next}" : "")</span>
+                </span>
+            </div>
+            @if (category == UpdateCategory.Unknown)
+            {
+                <p class="up-text up-tone-bad">@(node.Online ? node.Error : T("Hors ligne : paquets non lus."))</p>
+            }
+            else if (node.Packages.Count > 0)
+            {
+                <p class="up-count"><strong class="up-num up-level-@level.ToString().ToLowerInvariant()">@node.Packages.Count</strong> @Words.Of(node.Packages.Count, T("paquet"), T("paquets"))</p>
+            }
+            else if (node.RebootRequired)
+            {
+                <p class="up-text">@T("Paquets installés, noyau {0} pas encore chargé.", node.InstalledKernel ?? "?")</p>
+            }
+            <div class="up-pills">
+                @if (node.KernelUpdatePending)
+                {
+                    <span class="up-pill up-pill-kernel" title="@T("Nouveau noyau : redémarrage après la mise à jour")"><i class="bi bi-cpu" aria-hidden="true"></i> @T("Noyau en attente")</span>
+                }
+                @if (node.CephUpdate)
+                {
+                    <span class="up-pill up-pill-ceph" title="@T("Paquets Ceph : un nœud à la fois")"><i class="bi bi-device-hdd" aria-hidden="true"></i> @T("Ceph")</span>
+                }
+                @if (security.Count > 0)
+                {
+                    <span class="up-pill up-pill-security" title="@T("Correctif de sécurité : {0}", ObjectList.Lines(security.Select(p => p.Package)))">@T("Sécurité urgente")</span>
+                }
+                @if (node.RebootRequired)
+                {
+                    <span class="up-pill up-pill-reboot" title="@(T("Noyau {0} installé, {1} en cours", node.InstalledKernel, node.RunningKernel))">@T("En attente de redémarrage")</span>
+                }
+            </div>
+            <div class="up-actions">
+                @if (canMaintain && node.RebootRequired && node.Packages.Count == 0)
+                {
+                    <a class="btn btn-sm btn-cmd up-main act-yellow" href="@MaintenancePlanner.WizardPath(datacenterId, node.Node, MaintenancePlanner.PresetReboot)"
+                       title="@T("Assistant de maintenance : évacuer, redémarrer, contrôler et récupérer")"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Redémarrer")</a>
+                }
+                else if (canMaintain && node.Packages.Count > 0)
+                {
+                    <a class="btn btn-sm btn-cmd up-main act-blue" href="@MaintenancePlanner.WizardPath(datacenterId, node.Node)"
+                       title="@T("Assistant de maintenance : évacuer, mettre à jour, redémarrer et récupérer")"><i class="bi bi-arrow-down-circle-fill" aria-hidden="true"></i> @T("Mettre à jour")</a>
+                }
+                @if (!pbs && node.Online && _Access.CanOnDatacenter(Capabilities.NodesUpdate, datacenterId))
+                {
+                    <button type="button" class="up-icon" @onclick="() => RefreshPackagesAsync(datacenterId, node.Node)" aria-label="@T("Rafraîchir la liste")"
+                            title="@T("Rafraîchir la liste (apt update, n'installe rien ; privilège Sys.Modify ; pve-daily-update le fait déjà chaque nuit)")"><i class="bi @CommandIcons.RefreshUpdates" aria-hidden="true"></i></button>
+                }
+                @if (node.Packages.Count > 0)
+                {
+                    <button type="button" class="up-icon" @onclick="() => OpenPackagesAsync(datacenterId, pbs, node.Node)" aria-label="@T("Voir les paquets")"
+                            title="@T("Voir les paquets (fenêtre à part)")"><i class="bi bi-terminal" aria-hidden="true"></i></button>
+                }
+            </div>
+        </div>
+    };
+}

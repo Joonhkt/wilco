@@ -1,0 +1,941 @@
+@implements IDisposable
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+@inject IJSRuntime _Js
+
+@*
+    "New VM…" window of the inventory: everything is proposed by default, with the last choices made on this datacenter. The name
+    first, then the source: "Ready image" (cloud-init template of the Templates page, the most recent ticked
+    image, chosen by default when the node has one) or "Install from an ISO" (ISOs of the node sorted into Linux / Windows / Other, the most
+    recent one ticked; VirtIO drivers mounted by default for Windows); a home-made template through the "From a template" link. Then, in a
+    single column: the resources (− / + arrows),
+    the node (recommended: the most free RAM), the VNet (which gives the start of the IP; only the last number is chosen, checked while
+    typing, hence the VM number), then the disks (network before disks; resources, nodes and network centered).
+    What blocks is written under the field and next to the greyed out button. "Create the VM" launches a job: creation of the empty VM,
+    start. The API checks everything again.
+    Ready image or template: full clone, first configuration (summed up in one line, "Edit" opens it: account, keys, fixed address of the VNet, DNS,
+    package update; values proposed from Settings), disk enlarged, start.
+*@
+<DetailDialog @ref="_Dialog" Title="@KindTitle" CssClass="@(ScriptMode ? "vm-dialog vm-dialog-wide" : "vm-dialog")" CloseLabel="@T("Annuler")" OnClose="OnClosed">
+    <ChildContent>
+        @* Opened from "All": the datacenter chosen in the menu, recalled by a
+           pill; a click chooses another one (node, storage and network taken again for it, the rest kept). *@
+        @if (Targets is { Count: > 0 } targets && targets.FirstOrDefault(t => t.DatacenterId == Datacenter.Id) is { } here)
+        {
+            <div class="nv-dc vm-more">
+                <button type="button" class="nv-dc-pill @(_DcMenuOpen ? "on" : "")" aria-haspopup="menu" aria-expanded="@(_DcMenuOpen ? "true" : "false")"
+                        title="@T("Changer de datacenter")" @onclick="() => _DcMenuOpen = !_DcMenuOpen">
+                    @if (here.Color.Length > 0)
+                    {
+                        <span class="nv-dc-swatch" style="background:@here.Color" aria-hidden="true"></span>
+                    }
+                    @here.Name
+                    <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                </button>
+                @if (_DcMenuOpen)
+                {
+                    <div class="vm-more-backdrop" @onclick="() => _DcMenuOpen = false"></div>
+                    <div class="vm-more-menu nv-dc-menu" role="menu" aria-label="@T("Créer sur quel datacenter ?")">
+                        @foreach (var target in targets)
+                        {
+                            var id = target.DatacenterId;
+                            <button type="button" class="vm-more-item @(id == Datacenter.Id ? "on" : "")" role="menuitemradio" aria-checked="@(id == Datacenter.Id ? "true" : "false")"
+                                    disabled="@(!target.Enabled)" @onclick="() => ChooseDatacenterAsync(id)">
+                                @if (target.Color.Length > 0)
+                                {
+                                    <span class="nv-dc-swatch" style="background:@target.Color" aria-hidden="true"></span>
+                                }
+                                else
+                                {
+                                    <i class="bi bi-building" aria-hidden="true"></i>
+                                }
+                                @target.Name
+                                <span class="nv-dc-state">@InventoryCreateRules.StateText(target)</span>
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        @if (!_Ready)
+        {
+            @* Locked: arm before going further (the form opens once armed); otherwise the arming is read again. *@
+            @if (_TargetCard?.Locked == true)
+            {
+                <p class="nv-arm-first"><i class="bi bi-lock-fill" aria-hidden="true"></i> @T("Avant d'aller plus loin, armez « {0} ».", Datacenter.Name)</p>
+            }
+        }
+        else if (_Options is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else
+        {
+            <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+            @if (_Options is { } options)
+            {
+                @if (LimitedToGroups && options.Pools.Count == 0)
+                {
+                    <EmptyState Icon="bi-folder-x" Title="@T("Aucun pool dans vos groupes d'objets : une VM naît dans un de vos pools.")" AdditionalClass="empty-state-compact"/>
+                }
+                else if (LimitedToGroups && options.Storages.Count == 0)
+                {
+                    <EmptyState Icon="bi-inbox" Title="@T("Aucun stockage dans vos groupes d'objets.")" AdditionalClass="empty-state-compact"/>
+                }
+                else if (options.Vnets.Count == 0 && options.UnusableVnets.Count == 0)
+                {
+                    <EmptyState Icon="bi-inbox" Title="@(LimitedToGroups ? T("Aucun réseau dans vos groupes d'objets.") : T("Aucun VNet avec un réseau connu."))" AdditionalClass="empty-state-compact"/>
+                }
+                else
+                {
+                    var defaults = options.Defaults;
+                    @* A single window, the VM / LXC / stack choice at the top; the rest follows. Centered. *@
+                    <div class="nv-top">
+                        @* Limited to its object groups: VMs only (LXC and stack require the whole datacenter). *@
+                        <div class="nv-kinds" role="tablist" aria-label="@T("Que créer")" hidden="@LimitedToGroups">
+                            @foreach (var (kind, label, icon) in _Kinds.Where(k => !LimitedToGroups ? k.Kind != CreateKind.Stack || CanCreateStacks : k.Kind == CreateKind.Vm))
+                            {
+                                <button type="button" role="tab" class="nv-kind @(kind == _Kind ? "on" : "")" aria-selected="@(kind == _Kind ? "true" : "false")"
+                                        @onclick="() => SelectKind(kind)"><i class="bi @icon" aria-hidden="true"></i> @label</button>
+                            }
+                        </div>
+                        @if (_Kind == CreateKind.Lxc)
+                        {
+                            @* An LXC from a template, or through a community-scripts Helper-Scripts script. *@
+                            <div class="nv-kinds" role="tablist" aria-label="@T("Source du LXC")">
+                                <button type="button" role="tab" class="nv-kind @(_FromScript ? "" : "on")" aria-selected="@(_FromScript ? "false" : "true")"
+                                        @onclick="() => SelectSourceAsync(false)">@T("Modèle")</button>
+                                <button type="button" role="tab" class="nv-kind @(_FromScript ? "on" : "")" aria-selected="@(_FromScript ? "true" : "false")"
+                                        @onclick="() => SelectSourceAsync(true)">@T("Script Helper-Scripts")</button>
+                            </div>
+                        }
+                    </div>
+                    @if (_Kind == CreateKind.Stack)
+                    {
+                        <NewStackForm @ref="_StackForm" @key="Datacenter.Id" Datacenter="Datacenter" OnReadyChanged="StateHasChanged"/>
+                    }
+                    else
+                    {
+                    @* Script: catalog on the left, values of the chosen script (editable) on the right. *@
+                    <div class="@(ScriptMode ? "nv-script-layout" : "nv-plain")">
+                        @if (ScriptMode)
+                        {
+                            <div class="nv-field nv-script-catalog">
+                                <span class="vmx-label nv-label" id="nv-script">@T("Script")</span>
+                                @if (_Catalog is null)
+                                {
+                                    <LoadingSpinner/>
+                                }
+                                else if (_Catalog.Scripts.Count == 0)
+                                {
+                                    <span class="nv-empty">@T("Catalogue pas encore lu : il l'est chaque nuit.")</span>
+                                }
+                                else
+                                {
+                                    var found = HelperScriptRules.Search(_Catalog.Scripts, _ScriptQuery);
+                                    <input type="search" class="form-control form-control-sm" placeholder="@T("Chercher un script")" aria-label="@T("Chercher un script")"
+                                           @bind="_ScriptQuery" @bind:event="oninput" autocomplete="off" spellcheck="false"/>
+                                    <div class="nv-scripts" role="radiogroup" aria-labelledby="nv-script">
+                                        @foreach (var script in ShownScripts(found))
+                                        {
+                                            var current = script;
+                                            var on = _Script?.Slug == script.Slug;
+                                            <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="nv-script @(on ? "on" : "")"
+                                                    title="@(script.Os is { } os ? T("{0} · script du {1}", os, script.Updated) : script.Name)" @onclick="() => SelectScript(current)">
+                                                <b>@script.Name</b>
+                                                <span class="nv-hint">@script.Category</span>
+                                                <span class="nv-hint">@HelperScriptRules.ResourcesText(script.Cores, script.MemoryMb, script.DiskGb)</span>
+                                            </button>
+                                        }
+                                    </div>
+                                    @if (found.Count > ScriptsShown)
+                                    {
+                                        <span class="nv-hint">@T("{0} autres : affinez la recherche.", (found.Count - ScriptsShown))</span>
+                                    }
+                                    else if (found.Count == 0)
+                                    {
+                                        <span class="nv-empty">@T("Aucun script ne correspond.")</span>
+                                    }
+                                    <span class="nv-hint">@T("Catalogue de community-scripts, relu chaque nuit ; le script lancé est celui du jour, sa version notée au journal.")</span>
+                                }
+                            </div>
+                        }
+                    <div class="nv-main">
+                    @if (ScriptMode && _Script is { } chosen)
+                    {
+                        <b class="nv-script-title">@chosen.Name</b>
+                    }
+                    @* VMs in series: "Count" next to the name, 1 by default; at 1, the window stays as before. *@
+                    <div class="@(_Kind == CreateKind.Vm ? "sv-namerow" : "")">
+                    <label class="nv-field nv-name">
+                        <span class="vmx-label nv-label">@T("Nom")</span>
+                        <input type="text" class="form-control form-control-sm" @ref="_NameInput" @bind="_Name" @bind:event="oninput" @bind:after="SyncFirstRow"
+                               autocomplete="off" spellcheck="false" autofocus/>
+                        @if (Series)
+                        {
+                            @* The names are checked on their line, in Network. *@
+                        }
+                        else if (NameError is { } nameError)
+                        {
+                            <span class="nv-refusal">@nameError</span>
+                        }
+                        else if (_Options is { } named && GuestNameRules.Suggestion(_Name, named.UsedNames) is { } nextName)
+                        {
+                            @* VMs in series: a name already taken, the next free one in one click (web-01 → web-02). *@
+                            <span class="nv-note">@T("« {0} » existe déjà.", _Name.Trim())
+                                <button type="button" class="dcb-new" @onclick="() => _Name = nextName">@T("Prendre {0}", nextName)</button>
+                            </span>
+                        }
+                    </label>
+                    @if (_Kind == CreateKind.Vm)
+                    {
+                        <div class="nv-field sv-count">
+                            <span class="vmx-label nv-label">@T("Nombre")</span>
+                            <NumberStepper @bind-Value="_Count" @bind-Value:after="OnCountChangedAsync" Min="1" Max="@Math.Max(1, defaults.SeriesMax)" AriaLabel="@T("Nombre de VM")" Invalid="@(CountRefusal is not null)"/>
+                            @if (CountRefusal is { } countRefusal)
+                            {
+                                <span class="nv-refusal">@countRefusal</span>
+                            }
+                            else if (_Count >= defaults.SeriesMax && defaults.SeriesMax > 1)
+                            {
+                                <span class="sv-count-note">@T("{0} au plus (Paramètres › Opérations)", defaults.SeriesMax)</span>
+                            }
+                            else if (Series)
+                            {
+                                <span class="sv-count-note">@T("{0}, puis les noms suivants", _Series[0].Name.Trim())</span>
+                            }
+                        </div>
+                    }
+                    </div>
+
+                    @if (_Kind == CreateKind.Lxc && _FromScript)
+                    {
+                        <span class="nv-note">@T("Valeurs du script, modifiables ; le script tourne sans question.")</span>
+                    }
+                    else if (_Kind == CreateKind.Lxc)
+                    {
+                        <div class="nv-field">
+                            <span class="vmx-label nv-label">@T("Modèle")</span>
+                            @if (_LxcTemplateOptions.Count == 0)
+                            {
+                                <span class="nv-empty">@T("Aucun modèle sur ce nœud ni dans le dépôt.")</span>
+                            }
+                            else
+                            {
+                                <SingleSelect TValue="string" Options="_LxcTemplateOptions" Value="@(_LxcTemplate ?? "")" ValueChanged="v => _LxcTemplate = v" Searchable="true"
+                                              AriaLabel="@T("Modèle")" Placeholder="@T("Choisir un modèle")"/>
+                                @if (LxcDownload is { } download)
+                                {
+                                    <span class="nv-note">@T("Absent de {0} : téléchargé sur {1} au début de la création.", _Node, download.Storage)</span>
+                                }
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                    @* Source: ready image or ISO, as two squares; a home-made template through the discreet link below. *@
+                    var images = NewVmSourceRules.Images(options.Templates);
+                    var imageRefusal = images.Count == 0 ? NewVmSourceRules.NoImageText(NewVmSourceRules.HomeTemplates(options.Templates).Count)
+                        : NewVmSourceRules.DefaultImage(options.Templates, _Node) is null ? T("aucune image pour ce nœud") : null;
+                    var isoRefusal = _IsoGroups.Count == 0 ? (LimitedToGroups ? T("aucune ISO de vos groupes") : T("aucune ISO sur {0}", _Node ?? "?")) : null;
+                    <div class="nv-field">
+                        <span class="vmx-label nv-label" id="nv-system">@T("Système")</span>
+                        <PickSquares LabelledBy="nv-system" CssClass="vmx-squares nv-sources">
+                            <PickSquare Icon="bi-cloud" Name="@T("Image prête")" Hint="@(imageRefusal is null ? T("prête à l'emploi") : "cloud-init")"
+                                        Disabled="@(imageRefusal is not null)" DisabledReason="@imageRefusal" ShowReason
+                                        Selected="@(_System == NewVmSystem.Image)" OnClick="SelectImageSource"/>
+                            <PickSquare Icon="bi-disc" Name="@T("Installer depuis une ISO")" Hint="@(isoRefusal is not null ? null : _System == NewVmSystem.Iso ? T("montée d'office") : T("Debian, Windows, autre"))"
+                                        Disabled="@(isoRefusal is not null)" DisabledReason="@isoRefusal" ShowReason
+                                        Selected="@(_System == NewVmSystem.Iso)" OnClick="() => SelectSystem(NewVmSystem.Iso)"/>
+                            @* Three modes at the same level: the home-made template is no longer a discreet link. *@
+                            @if (_TemplateOptions.Count > 0)
+                            {
+                                <PickSquare Icon="bi-copy" Name="@T("Depuis un modèle")" Hint="@(_System == NewVmSystem.Template ? null : TemplateReadinessRules.DefaultTemplate(options.Templates, _Node) is not null ? T("prête à l'emploi") : T("un des vôtres"))"
+                                            Selected="@(_System == NewVmSystem.Template)" OnClick="SelectHomeTemplate"/>
+                            }
+                        </PickSquares>
+                        @if (imageRefusal is not null && isoRefusal is not null && _System != NewVmSystem.Template)
+                        {
+                            <div class="alert alert-warning nv-nothing">@Strong(LimitedToGroups ? T("Rien à installer dans vos groupes d'objets.") : T("Rien à installer sur **{0}**.", _Node ?? "?"))</div>
+                            @if (!LimitedToGroups)
+                            {
+                            <div class="nv-other">
+                                <a class="btn btn-secondary btn-sm" href="@($"/isos?dc={AppLinks.Dc(Datacenter.Id)}")"><i class="bi bi-upload" aria-hidden="true"></i> @T("Envoyer une ISO")</a>
+                                <a class="btn btn-secondary btn-sm" href="@($"/isos?dc={AppLinks.Dc(Datacenter.Id)}&view=templates")"><i class="bi bi-images" aria-hidden="true"></i> @T("Préparer les images")</a>
+                                <span class="nv-unit">@T("ou choisir un autre nœud")</span>
+                            </div>
+                            }
+                        }
+                        else if (_System == NewVmSystem.Image)
+                        {
+                            <div class="nv-list" role="radiogroup" aria-label="@T("Image prête")">
+                                @foreach (var image in images)
+                                {
+                                    var refusal = NewVmRules.TemplateRefusal(image, _Node);
+                                    var vmId = image.VmId;
+                                    <label class="nv-row @(_Template == vmId ? "on" : "") @(refusal is not null ? "off" : "")" title="@image.Name">
+                                        <input type="radio" name="nv-image" checked="@(_Template == vmId)" disabled="@(refusal is not null)" @onchange="() => SelectTemplate(vmId)"/>
+                                        <span class="nv-row-name">
+                                            @NewVmSourceRules.ImageLabel(image)
+                                            @if (image == images[0])
+                                            {
+                                                <span class="nv-tag">@T("dernière")</span>
+                                            }
+                                        </span>
+                                        <span class="nv-unit">@(refusal ?? (NewVmSourceRules.ImageDay(image) is { } day ? T("image du {0:dd/MM}", day) : ""))</span>
+                                    </label>
+                                }
+                            </div>
+                        }
+                        else if (_System == NewVmSystem.Iso && _IsoGroups.Count > 0)
+                        {
+                            var newest = _IsoGroups.SelectMany(g => g.Isos).MaxBy(i => i.CTime)?.VolId;
+                            <div class="nv-list" role="radiogroup" aria-label="ISO">
+                                @foreach (var group in _IsoGroups)
+                                {
+                                    <div class="nv-group">@NewVmLabelRules.IsoGroupName(group.Kind)</div>
+                                    @foreach (var iso in group.Isos)
+                                    {
+                                        var volId = iso.VolId;
+                                        <label class="nv-row @(_Iso == volId ? "on" : "")" title="@iso.Name">
+                                            <input type="radio" name="nv-iso" checked="@(_Iso == volId)" @onchange="() => { _Iso = volId; _OsFamily = null; }"/>
+                                            <span class="nv-row-name">
+                                                @IsoNames.Describe(iso.Name).Label
+                                                @if (volId == newest)
+                                                {
+                                                    <span class="nv-tag">@T("la plus récente")</span>
+                                                }
+                                            </span>
+                                            <span class="nv-unit">@NewVmLabelRules.IsoMeta(iso, DateTimeOffset.Now)</span>
+                                        </label>
+                                    }
+                                }
+                            </div>
+                            @* "Upload an ISO" under the list, Windows included; then the VirtIO drivers of a Windows ISO. *@
+                            <div class="nv-other">
+                                <span class="nv-unit">@T("Pas dans la liste ?")</span>
+                                <a class="nv-link" href="@($"/isos?dc={AppLinks.Dc(Datacenter.Id)}")">@T("Envoyer une ISO")</a>
+                            </div>
+                            @* System: Linux or Windows according to the ISO name, changeable in one click for BSD, Solaris or another system. *@
+                            @if (_Iso is not null)
+                            {
+                                <div class="nv-field">
+                                    <span class="nv-unit">@T("Système")</span>
+                                    <span class="nv-chips" role="group" aria-label="@T("Système")">
+                                        @foreach (var family in Enum.GetValues<NewVmOsFamily>())
+                                        {
+                                            var pick = family;
+                                            <button type="button" class="nv-chip @(EffectiveFamily == pick ? "on" : "")" aria-pressed="@(EffectiveFamily == pick ? "true" : "false")"
+                                                    @onclick="() => _OsFamily = pick">@FamilyLabel(pick)</button>
+                                        }
+                                    </span>
+                                </div>
+                            }
+                            @if (WindowsHardware is { } windows)
+                            {
+                                <div class="alert alert-info nv-drivers">
+                                    <i class="bi bi-info-circle" aria-hidden="true"></i>
+                                    @if (windows.DriversIso is { } drivers)
+                                    {
+                                        <span>@T("Pilotes VirtIO montés en 2e lecteur ({0}). Disque en SCSI.", IsoNames.Describe(NewVmRules.IsoName(drivers)).Label)</span>
+                                    }
+                                    else if (_DownloadDrivers)
+                                    {
+                                        <span>@T("Pilotes VirtIO téléchargés avant la création, montés en 2e lecteur. Disque en SCSI.")</span>
+                                        <button type="button" class="nv-link nv-link-end" @onclick="() => _DownloadDrivers = false">@T("Garder SATA")</button>
+                                    }
+                                    else if (_Options?.Defaults.DriversDownload == true)
+                                    {
+                                        <span>@T("Pas de pilotes VirtIO sur ce nœud : disque en SATA, carte e1000.")</span>
+                                        <button type="button" class="nv-link nv-link-end" @onclick="() => _DownloadDrivers = true">@T("Télécharger les pilotes VirtIO")</button>
+                                    }
+                                    else
+                                    {
+                                        <span>@T("Pas de pilotes VirtIO sur ce nœud : disque en SATA, carte e1000.")</span>
+                                        <a class="nv-link nv-link-end" href="@($"/isos?dc={AppLinks.Dc(Datacenter.Id)}")">@T("Les télécharger")</a>
+                                    }
+                                </div>
+                            }
+                        }
+                        else if (_System == NewVmSystem.Template)
+                        {
+                            @* Home-made template: titled, none taken by default; a link leads back to the default source. *@
+                            <div class="nv-field nv-template">
+                                <span class="vmx-label nv-label" id="nv-template">@T("Modèle")</span>
+                                <SingleSelect TValue="int" Options="_TemplateOptions" Value="@(_Template ?? 0)" ValueChanged="SelectTemplate" Searchable="true"
+                                              AriaLabel="@T("Modèle")" Placeholder="@T("Choisir un modèle")"/>
+                                @* Ready to use (wilco sets the IP and system name) or to be finished by hand, in one line. *@
+                                @if (ReadyTemplate)
+                                {
+                                    <span class="nv-ready"><i class="bi bi-rocket-takeoff" aria-hidden="true"></i> @T("prête à l'emploi")</span>
+                                }
+                                else if (SelectedTemplate is { } manual && TemplateReadinessRules.ManualReason(manual) is { } manualReason)
+                                {
+                                    <span class="nv-note"><i class="bi bi-wrench" aria-hidden="true"></i> @T("à finir à la main : {0}", manualReason)</span>
+                                }
+                                @if (SelectedTemplate is not null)
+                                {
+                                    @* The template's note ("clones essai-*.") stays on the template, the new VM is born without a note. *@
+                                    <span class="nv-note">@T("La note du modèle n'est pas copiée.")</span>
+                                }
+                            </div>
+                        }
+                        @if (AgentSnippetRules.Warns(options.SnippetStorage, options.SnippetStorageMissingOn, SelectedTemplate, _Node))
+                        {
+                            @* QEMU agent: snippets storage absent or without this content on the node; creation remains possible. *@
+                            <span class="nv-note nv-note-wrap"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @(_SeesSettings ? T("L'agent QEMU ne sera pas installé : « {0} » ne prend pas les snippets sur {1}. Choisissez un autre stockage pour le cloud-init dans Paramètres (Templates : stockage des snippets).", options.SnippetStorage!, AutoNode ? T("le nœud retenu") : _Node!) : T("L'agent QEMU ne sera pas installé : « {0} » ne prend pas les snippets sur {1}. Demandez à un administrateur de choisir un autre stockage des snippets.", options.SnippetStorage!, AutoNode ? T("le nœud retenu") : _Node!))</span>
+                        }
+                        @if (Clone && ReadyTemplate && !_CiOpen && CloudInitError is null)
+                        {
+                            @* First configuration summed up under the list, without a border: "Edit" opens it at the same place; an error opens it by default. *@
+                            <div class="alert alert-info nv-ci-summary">
+                                <span>@CloudInitSummary</span>
+                                <button type="button" class="nv-link" @onclick="() => _CiOpen = true" data-tone="none">@T("Modifier")</button>
+                            </div>
+                        }
+                        else if (Clone && ReadyTemplate)
+                        {
+                            <fieldset class="ci-group nv-first">
+                                <legend>@T("Première configuration") <span class="text-muted small">cloud-init</span></legend>
+                                <div class="ci-pair">
+                                    <label class="ci-field">@T("Utilisateur")
+                                        <input class="form-control form-control-sm" @bind="_CiUser" @bind:event="oninput" maxlength="32" autocomplete="off" spellcheck="false"/>
+                                        @if (_CiUser == _CiUserProposed && TemplateUserKnown)
+                                        {
+                                            <span class="nv-note">@(FromImage ? T("celui de l'image") : T("celui du modèle"))</span>
+                                        }
+                                    </label>
+                                    @if (SelectedTemplate is not { Windows: true })
+                                    {
+                                    <div class="ci-field">@T("Clés SSH")
+                                        <div class="ci-keys">
+                                            @KeyChips
+                                            <button type="button" class="ci-add" @onclick="() => _Pasting = !_Pasting">@T("Coller une clé")</button>
+                                        </div>
+                                        @MyKeysHint
+                                        @if (_Pasting)
+                                        {
+                                            <SshKeyPaste @bind-Value="_Pasted" OnAdd="AddPasted"/>
+                                        }
+                                        @foreach (var pasted in _CiKeys.Where(k => _Team.All(t => t.Line != k) && _Mine.All(m => m.Line != k)))
+                                        {
+                                            <span class="ci-key">@(CloudInitRules.ParseKey(pasted)?.Name ?? T("clé collée"))
+                                                <button type="button" class="ci-key-remove" aria-label="@T("Retirer la clé")" @onclick="() => _CiKeys.Remove(pasted)">✕</button></span>
+                                        }
+                                    </div>
+                                    }
+                                </div>
+                                <span class="nv-note">@T("Nom système : le nom de la VM.")</span>
+                                <label class="vmx-check"><input type="checkbox" class="form-check-input" @bind="_Dhcp"/> @T("IP automatique (DHCP)")</label>
+                                @if (_Dhcp)
+                                {
+                                    <span class="nv-note">@T("Le dernier nombre choisi plus bas donne seulement le n° de la VM.")</span>
+                                }
+                                else if (_Vnet is { } ipVnet && _Octet is { } ipOctet)
+                                {
+                                    var (address, gateway) = NewVmRules.StaticAddress(ipVnet, ipOctet);
+                                    <span class="nv-note">@T("IP fixe {0}, passerelle {1} (du sous-réseau SDN)", address, gateway)</span>
+                                }
+                                <div class="ci-pair">
+                                    <label class="ci-field">@T("Serveurs DNS")
+                                        <input class="form-control form-control-sm" @bind="_CiDns" @bind:event="oninput" placeholder="@T("ceux du nœud")"/>
+                                    </label>
+                                    <label class="ci-field">@T("Domaine de recherche")
+                                        <input class="form-control form-control-sm" @bind="_CiDomain" @bind:event="oninput" placeholder="@T("celui du nœud")"/>
+                                    </label>
+                                </div>
+                                @if (SelectedTemplate is not { Windows: true })
+                                {
+                                    <label class="vmx-check"><input type="checkbox" class="form-check-input" @bind="_CiUpgrade"/> @T("Mettre à jour les paquets au premier démarrage")</label>
+                                    <label class="vmx-check">
+                                        <input type="checkbox" class="form-check-input" checked="@_DockerReady" @onchange="ToggleDockerAsync"/>
+                                        @T("Prête pour Docker") <span class="nv-unit">@T("clé de {app} posée")</span>
+                                    </label>
+                                    @if (_DockerError is { } dockerError)
+                                    {
+                                        <span class="nv-refusal">@dockerError</span>
+                                    }
+                                }
+                                @if (CloudInitError is { } ciError)
+                                {
+                                    <span class="nv-refusal">@ciError</span>
+                                }
+                            </fieldset>
+                        }
+                    </div>
+                    }
+                    <div class="nv-col">
+                        @* Cores and RAM side by side, before the node: the space taken shows in the node rings. *@
+                        <div class="nv-field nv-resources">
+                            <span class="vmx-label nv-label">@T("Ressources")</span>
+                            <div class="nv-pair">
+                                <NumberStepper @bind-Value="_Cores" Min="defaults.CoresMin" Max="defaults.CoresMax" Step="@(_Kind == CreateKind.Lxc ? 1 : defaults.CoresStep)"
+                                               Unit="vCPU" AriaLabel="vCPU"/>
+                                @if (_Kind == CreateKind.Lxc)
+                                {
+                                    <div class="nv-ram">
+                                        <span class="nv-halfstep">
+                                            <button type="button" class="btn btn-secondary btn-sm btn-icon" title="@T("Moins de RAM")" aria-label="@T("Moins de RAM")" disabled="@(_LxcMemoryMb <= NewLxcRules.MemoryStepMb)"
+                                                    @onclick="() => _LxcMemoryMb = Math.Max(NewLxcRules.MemoryStepMb, _LxcMemoryMb - NewLxcRules.MemoryStepMb)"><i class="bi bi-dash-lg" aria-hidden="true"></i></button>
+                                            <span class="nv-halfstep-value">@T("{0} de RAM", NewLxcRules.MemoryText(_LxcMemoryMb))</span>
+                                            <button type="button" class="btn btn-secondary btn-sm btn-icon" title="@T("Plus de RAM")" aria-label="@T("Plus de RAM")" disabled="@(_LxcMemoryMb >= defaults.MemoryGbMax * 1024)"
+                                                    @onclick="() => _LxcMemoryMb = Math.Min(defaults.MemoryGbMax * 1024, _LxcMemoryMb + NewLxcRules.MemoryStepMb)"><i class="bi bi-plus-lg" aria-hidden="true"></i></button>
+                                        </span>
+                                        <span class="nv-chips" role="group" aria-label="@T("RAM en un clic")">
+                                            @foreach (var gb in defaults.LxcMemoryChoicesGb)
+                                            {
+                                                var mb = gb * 1024;
+                                                <button type="button" class="nv-chip @(_LxcMemoryMb == mb ? "on" : "")" aria-pressed="@(_LxcMemoryMb == mb ? "true" : "false")"
+                                                        @onclick="() => _LxcMemoryMb = mb">@gb</button>
+                                            }
+                                        </span>
+                                    </div>
+                                }
+                                else
+                                {
+                                <div class="nv-ram">
+                                    <NumberStepper @bind-Value="_MemoryGb" Min="defaults.MemoryGbMin" Max="defaults.MemoryGbMax" Step="defaults.MemoryGbStep"
+                                                   Unit="@T("Go de RAM")" AriaLabel="@T("RAM en Go")"/>
+                                    <span class="nv-chips" role="group" aria-label="@T("RAM en un clic")">
+                                        @foreach (var gb in defaults.MemoryChoicesGb)
+                                        {
+                                            var size = gb;
+                                            <button type="button" class="nv-chip @(_MemoryGb == size ? "on" : "")" aria-pressed="@(_MemoryGb == size ? "true" : "false")"
+                                                    @onclick="() => _MemoryGb = size">@size</button>
+                                        }
+                                    </span>
+                                </div>
+                                }
+                            </div>
+                            @foreach (var refusal in new[] { CoresRefusal, MemoryRefusal }.OfType<string>())
+                            {
+                                <span class="nv-refusal">@refusal</span>
+                            }
+                            @if (_Kind == CreateKind.Vm)
+                            {
+                                @* CPU type greyed out: the best common to the hosts (the VM migrates anywhere); "Advanced" changes it. *@
+                                <div class="nv-cpu">
+                                    <span class="nv-hint">@NewVmLabelRules.CpuText(_CpuType, options.Cpu)</span>
+                                    <DiskAdvancedToggle Open="_CpuOpen" OnToggle="() => _CpuOpen = !_CpuOpen" AriaLabel="@T("Changer le type de CPU")"/>
+                                </div>
+                                @if (_CpuOpen)
+                                {
+                                    <div class="nv-cpu">
+                                        <SingleSelect TValue="string" Options="NewVmLabelRules.CpuOptions(options.Cpu)" Value="@(_CpuType ?? options.Cpu.Best)" Searchable="true"
+                                                      ValueChanged="v => _CpuType = v == options.Cpu.Best ? null : v" AriaLabel="@T("Type de CPU")"/>
+                                    </div>
+                                    @if (CpuTypeRules.IsHost(_CpuType) && options.Cpu.Hosts != 1)
+                                    {
+                                        <span class="nv-cpu-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("host : bloque la migration vers un nœud différent.")</span>
+                                    }
+                                }
+                            }
+                        </div>
+
+                        @* All nodes as squares: allocated vCPUs per physical core and RAM, after creation (rings like the migration). *@
+                        @if (AutoNode)
+                        {
+                            @* Without a node to choose (object groups): the API takes the freest one, never named (otherwise a node outside their scope). *@
+                            <div class="nv-field">
+                                <span class="vmx-label nv-label">@T("Nœud")</span>
+                                <span class="nv-note">@T("Automatique : le plus libre.")</span>
+                            </div>
+                        }
+                        else
+                        {
+                        <div class="nv-field">
+                            <span class="vmx-label nv-label" id="nv-node">@T("Nœud")</span>
+                            <div class="nv-nodes" role="radiogroup" aria-labelledby="nv-node">
+                                @{ var recommendedNode = NewVmRules.RecommendNode(options.Nodes, AddedMemoryBytes, defaults.RamCeilingPercent, _Kind == CreateKind.Lxc);
+                                   var advisedNode = NewVmRules.AdvisedNode(options.Nodes, AddedMemoryBytes, defaults.RamCeilingPercent, _Kind == CreateKind.Lxc); }
+                                @foreach (var node in options.Nodes)
+                                {
+                                    var refusal = NewVmRules.NodeRefusal(node, _Kind == CreateKind.Lxc);
+                                    var selected = node.Name == _Node;
+                                    var cpuBefore = NewVmRules.CpuRatio(node);
+                                    var cpuAfter = NewVmRules.CpuRatio(node, _Cores ?? 0);
+                                    var ramBefore = NewVmSizeRules.MemFraction(node) ?? 0;
+                                    var ramAfter = NewVmSizeRules.MemFraction(node, AddedMemoryBytes) ?? 0;
+                                    <button type="button" role="radio" aria-checked="@(selected ? "true" : "false")" class="nv-node @(selected ? "on" : "") @(refusal is not null ? "off" : "")"
+                                            disabled="@(refusal is not null)" title="@(refusal ?? NewVmLabelRules.NodeTitle(node))" @onclick="() => SelectNode(node.Name)">
+                                        <b>@node.Name@(node.Name == advisedNode ? T(" · conseillé") : "")</b>
+                                        <span class="nv-rings">
+                                            <span class="nv-ring">
+                                                <RamRing Before="@(cpuBefore / defaults.CpuRatioFull)" After="@(cpuAfter / defaults.CpuRatioFull)" Tone="@NewVmSizeRules.CpuTone(cpuAfter, defaults)"
+                                                         Text="@NewVmRules.RatioText(cpuAfter)" AriaLabel="@(T("{0} vCPU par cœur", NewVmRules.RatioText(cpuAfter)))"/>
+                                                @T("vCPU")
+                                            </span>
+                                            <span class="nv-ring">
+                                                @* Scale from 0 to 100%: beyond it, the ring is full and red (creation is refused if the RAM exceeds that of the node). *@
+                                                <RamRing Before="ramBefore" After="@Math.Min(ramAfter, 1)" Tone="@RebalanceProjection.Tone(ramAfter, (defaults.RamWarningPercent, defaults.RamCriticalPercent))"
+                                                         AriaLabel="@($"RAM {DisplayFormat.Percent(Math.Min(ramAfter, 1))}")"/>
+                                                @T("RAM")
+                                            </span>
+                                        </span>
+                                        @if (refusal is not null)
+                                        {
+                                            <small class="nv-node-why">@refusal</small>
+                                        }
+                                        else if (node.Name == recommendedNode && NewVmRules.TightNote(node, AddedMemoryBytes, defaults.RamCeilingPercent) is { } tight)
+                                        {
+                                            <small class="nv-node-why">@tight</small>
+                                        }
+                                    </button>
+                                }
+                            </div>
+                            @if (advisedNode is null && NewVmRules.NoAdvisedNodeReason(options.Nodes, AddedMemoryBytes, _Kind == CreateKind.Lxc) is { } noAdvice)
+                            {
+                                <span class="nv-note">@noAdvice</span>
+                            }
+                            <span class="nv-note">@T("vCPU : attribués par cœur réel ; RAM : % après création.")</span>
+                        </div>
+                        }
+
+                        <div class="nv-field nv-network">
+                            <span class="vmx-label nv-label" id="nv-vnet">@T("Réseau")</span>
+                            <SingleSelect TValue="string" Options="_VnetOptions" Value="@(_Vnet?.Name ?? "")" ValueChanged="ChooseVnetAsync" Searchable="true" CssClass="nv-vnet"
+                                          AriaLabel="VNet" Placeholder="@T("Choisir un VNet")"/>
+                            @if (_VnetOrigin is { } origin)
+                            {
+                                <span class="nv-hint">@origin</span>
+                            }
+                            @if (_Vnet is { } serieVnet && Series)
+                            {
+                                @* One line per VM: name and last number of the IP, proposed and editable, checked one by one; the error on its line with the
+                                   next free one in one click. *@
+                                var proposal = SeriesProposal;
+                                var octetSuggestions = NewVmSeriesRules.OctetSuggestions(_Series, Enumerable.Range(0, _Series.Count).Where(r => RowIpRefusal(r) is not null), IpRange,
+                                    RefusedOctets, serieVnet.SuggestedOctet);
+                                <div class="sv-serie">
+                                    <div class="sv-serie-head">
+                                        <i class="bi bi-list-ol" aria-hidden="true"></i>
+                                        <span>@T("Noms et IP suivants proposés ; chacun se modifie.")</span>
+                                        @if (_Series.Select((_, i) => i).Any(i => NewVmSeriesRules.Edited(_Series, proposal, i)))
+                                        {
+                                            <button type="button" class="nv-link" @onclick="ResumeSeriesAsync"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Reprendre la suite")</button>
+                                        }
+                                    </div>
+                                    @for (var row = 0; row < _Series.Count; row++)
+                                    {
+                                        var i = row;
+                                        var item = _Series[i];
+                                        var nameRefusal = RowNameRefusal(i);
+                                        var ipRefusal = RowIpRefusal(i);
+                                        <div class="sv-row">
+                                            <span class="sv-i">@(i + 1)</span>
+                                            <input type="text" class="form-control form-control-sm sv-name @(nameRefusal is null ? "" : "is-invalid")" value="@item.Name"
+                                                   aria-label="@T("Nom de la VM {0}", i + 1)" autocomplete="off" spellcheck="false" @oninput="e => SetRowName(i, e.Value)"/>
+                                            <span class="nv-ip">
+                                                <span class="nv-prefix">@($"{serieVnet.Prefix}.")</span>
+                                                <input type="number" class="form-control form-control-sm nv-number @(ipRefusal is null ? "" : "is-invalid")" min="@IpRange.From" max="@IpRange.To"
+                                                       value="@(item.Octet > 0 ? item.Octet : null)" aria-label="@T("Dernier nombre de l'IP de la VM {0}", i + 1)"
+                                                       @oninput="e => SetRowOctetAsync(i, e.Value)"/>
+                                            </span>
+                                            <span class="sv-state">
+                                                @if (nameRefusal is not null)
+                                                {
+                                                    <span class="nv-ip-state ko">@nameRefusal</span>
+                                                    <button type="button" class="nv-link" @onclick="() => SetRowName(i, NewVmSeriesRules.NameSuggestion(_Series, i, UsedNames))">@T("Prendre {0}", NewVmSeriesRules.NameSuggestion(_Series, i, UsedNames))</button>
+                                                }
+                                                @if (ipRefusal is not null)
+                                                {
+                                                    <span class="nv-ip-state ko">@ipRefusal</span>
+                                                    @if (octetSuggestions.TryGetValue(i, out var free))
+                                                    {
+                                                        <button type="button" class="nv-link" @onclick="() => SetRowOctetAsync(i, free)">@T("Prendre .{0}", free)</button>
+                                                    }
+                                                }
+                                                else if (RowCheck(i) is { VmId: { } rowVmId })
+                                                {
+                                                    @if (nameRefusal is null)
+                                                    {
+                                                        <span class="nv-ip-state ok">@T("libre · N° {0}", rowVmId)</span>
+                                                    }
+                                                }
+                                                else
+                                                {
+                                                    <span class="nv-note">@T("vérification")</span>
+                                                }
+                                                @if (NewVmSeriesRules.Edited(_Series, proposal, i))
+                                                {
+                                                    <span class="sv-edited" title="@T("Différente de la suite proposée ; « Reprendre la suite » la remet")"><i class="bi bi-pencil" aria-hidden="true"></i> @T("modifiée à la main")</span>
+                                                }
+                                            </span>
+                                        </div>
+                                    }
+                                </div>
+                                <span class="nv-hint">@T("Vérifié pour chaque VM : VM et nœuds de tous les datacenters, appareils connus du réseau, ping depuis le nœud.")</span>
+                            }
+                            else if (_Vnet is { } vnet)
+                            {
+                                <div class="nv-ip">
+                                    <span class="nv-prefix">@($"{vnet.Prefix}.")</span>
+                                    <input type="number" class="form-control form-control-sm nv-number" min="@IpRange.From" max="@IpRange.To"
+                                           aria-label="@T("Dernier nombre de l'IP")" @bind="_Octet" @bind:event="oninput" @bind:after="OnOctetChangedAsync"/>
+                                    @* IP typed by hand (no list of free ones), within the configured range (Settings); taken, it is refused
+                                       with its reason (who holds it, or the ping). *@
+                                    @if (OctetRefusal is { } refusal)
+                                    {
+                                        <span class="nv-ip-state ko">@refusal</span>
+                                        @* Developer profile: the first free no. of the VNet in one click, never filled in by default (IP typed by hand). *@
+                                        @if (vnet.SuggestedOctet is { } free && free != _Octet)
+                                        {
+                                            <button type="button" class="nv-link" @onclick="() => TakeOctetAsync(free)">@T("Prendre .{0}", free)</button>
+                                        }
+                                    }
+                                    else if (CheckedVmId is { } vmId)
+                                    {
+                                        <span class="nv-ip-state ok">@T("libre · N° {0}", vmId)</span>
+                                        @if (_Check?.Warning is { } backupWarning)
+                                        {
+                                            <span class="nv-note" role="status">@backupWarning</span>
+                                        }
+                                    }
+                                    else if (_Octet is not null)
+                                    {
+                                        <span class="nv-note">@T("vérification")</span>
+                                    }
+                                    else if (vnet.SuggestedOctet is { } first)
+                                    {
+                                        @* Empty field: the first free IP offered in one click, never filled in by default. *@
+                                        <button type="button" class="nv-link" @onclick="() => TakeOctetAsync(first)">@T("Prendre .{0}", first)</button>
+                                    }
+                                </div>
+                                <span class="nv-hint">@T("Vérifié : VM et nœuds de tous les datacenters, appareils connus du réseau, ping depuis le nœud.")</span>
+                            }
+                            @* VNet without a known network or SDN not applied yet: greyed out in the list with its reason; a subnet is added, or the
+                               SDN is applied, in the SDN of the datacenter. *@
+                            @if (options.UnusableVnets.Any(v => v.NotApplied))
+                            {
+                                <a class="nv-link" href="@AppLinks.Sdn(Datacenter.Id)" data-tone="none"><i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Appliquer dans SDN")</a>
+                            }
+                            @if (options.UnusableVnets.Any(v => !v.NotApplied))
+                            {
+                                <a class="nv-link" href="@AppLinks.Sdn(Datacenter.Id)"><i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Ajouter un sous-réseau dans SDN")</a>
+                            }
+                        </div>
+
+                        @* Disks as lines: the blue line is the disk to place, a click on a line changes it; its
+                           storage is chosen in the squares (the only way to choose), the space counted with the disks combined. *@
+                        <div class="nv-field nv-disks-field">
+                            <span class="vmx-label nv-label" id="nv-storage">@T("Disques")</span>
+                            <div class="nv-disks">
+                                @for (var i = 0; i <= _ExtraDisks.Count; i++)
+                                {
+                                    var row = i;
+                                    var storageOf = DiskStorage(row);
+                                    <div class="nv-disk @(row == _ActiveDisk ? "on" : "")" @onclick="() => _ActiveDisk = row">
+                                        <button type="button" class="nv-disk-name" aria-pressed="@(row == _ActiveDisk ? "true" : "false")"
+                                                @onclick="() => _ActiveDisk = row">@T("Disque {0}", (row + 1))</button>
+                                        @if (row == 0)
+                                        {
+                                            <NumberStepper @bind-Value="_DiskGb" @bind-Value:after="OnDiskTyped" Min="MinDiskGb" Max="defaults.DiskGbMax"
+                                                           Step="defaults.DiskGbStep" Unit="@T("Go")" AriaLabel="@T("Taille du disque 1 en Go")"/>
+                                        }
+                                        else
+                                        {
+                                            <NumberStepper Value="_ExtraDisks[row - 1].SizeGb" ValueChanged="v => SetExtraSize(row - 1, v)" Min="DiskAddRules.MinGb" Max="DiskAddRules.MaxGb"
+                                                           Step="defaults.DiskGbStep" Unit="@T("Go")" AriaLabel="@(T("Taille du disque {0} en Go", row + 1))"/>
+                                            @if (_Kind == CreateKind.Lxc)
+                                            {
+                                                <input type="text" class="form-control form-control-sm nv-mount" aria-label="@(T("Chemin du disque {0}", row + 1))" placeholder="@T("/data")"
+                                                       value="@MountPath(row - 1)" @oninput="e => SetMountPath(row - 1, e.Value?.ToString())"/>
+                                            }
+                                        }
+                                        <span class="nv-disk-on">@(storageOf is null ? T("stockage à choisir") : T("sur {0}", storageOf))</span>
+                                        @* "Advanced" on each disk: VM only; disk 1 of a template keeps its options. *@
+                                        @if (_Kind == CreateKind.Vm && TemplateDisk(row))
+                                        {
+                                            <span class="nv-hint">@(FromImage ? T("options de l'image") : T("options du modèle"))</span>
+                                        }
+                                        else if (_Kind == CreateKind.Vm)
+                                        {
+                                            <DiskAdvancedToggle Open="_OpenDiskOptions.Contains(row)" OnToggle="() => ToggleDiskOptions(row)"
+                                                                Changes="DiskAddRules.Changes(DiskOptionsOf(row), _DefaultWriteBack, IoThreadAccepted)"
+                                                                AriaLabel="@(T("Options avancées du disque {0}", row + 1))"/>
+                                        }
+                                        @if (row > 0)
+                                        {
+                                            <button type="button" class="btn btn-icon btn-sm nv-extra-remove" aria-label="@(T("Retirer le disque {0}", row + 1))" title="@T("Retirer")"
+                                                    @onclick="() => RemoveExtraDisk(row - 1)" @onclick:stopPropagation><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                                        }
+                                    </div>
+                                    @if (_Kind == CreateKind.Vm && _OpenDiskOptions.Contains(row) && !TemplateDisk(row))
+                                    {
+                                        <div class="nv-disk-options @(row == _ActiveDisk ? "on" : "")" @onclick="() => _ActiveDisk = row">
+                                            <DiskOptionsFields Options="DiskOptionsOf(row)" OptionsChanged="o => SetDiskOptions(row, o)" IoThreadAccepted="IoThreadAccepted"/>
+                                        </div>
+                                    }
+                                }
+                                @if (_ExtraDisks.Count < defaults.ExtraDisksMax && NodeStorages.Count > 0 && !(_Kind == CreateKind.Lxc && _FromScript))
+                                {
+                                    <button type="button" class="btn btn-secondary btn-sm nv-add-disk" @onclick="AddExtraDisk"><i class="bi bi-device-hdd" aria-hidden="true"></i> @(_Kind == CreateKind.Lxc ? T("Ajouter un point de montage") : T("Ajouter un disque"))</button>
+                                }
+                            </div>
+                            @if (DiskRefusal is { } diskRefusal)
+                            {
+                                <span class="nv-refusal">@diskRefusal</span>
+                            }
+                            else if (SelectedTemplate is { } fromTemplate && _DiskGb is { } wanted)
+                            {
+                                var templateGb = NewVmRules.TemplateDiskGb(fromTemplate);
+                                var grown = wanted > templateGb ? T(", agrandi à {0} Go", wanted) : "";
+                                <span class="nv-note">@(FromImage ? T("Disque 1 : celui de l'image ({0} Go){1}.", templateGb, grown) : T("Disque 1 : celui du modèle ({0} Go){1}.", templateGb, grown))</span>
+                            }
+                            else if (SelectedTemplate is null && (_DiskGb ?? 0) < MinDiskGb)
+                            {
+                                @* The minimum under the field, only when below it. *@
+                                <span class="nv-note">@T("Disque 1 : minimum {0} Go", MinDiskGb)</span>
+                            }
+                            @if (NodeStorages.Count == 0)
+                            {
+                                <EmptyState Icon="bi-inbox" Title="@T("Aucun stockage de disques sur ce nœud.")" AdditionalClass="empty-state-compact"/>
+                            }
+                            else
+                            {
+                                @if (CloneNoSharedRefusal is { } noShared)
+                                {
+                                    <span class="nv-refusal">@noShared</span>
+                                }
+                                @if (_ExtraDisks.Count > 0)
+                                {
+                                    <span class="nv-hint">@T("Stockage du disque {0} (la ligne en bleu) : un clic sur une ligne change le disque à placer.", (_ActiveDisk + 1))</span>
+                                }
+                                <PickSquares LabelledBy="nv-storage" CssClass="vmx-squares nv-disk-squares">
+                                    @foreach (var storage in NodeStorages)
+                                    {
+                                        var current = storage;
+                                        var storageRefusal = (_ActiveDisk == 0 ? CloneStorageRefusal(storage) : null) ?? NewVmRules.DiskPlacementRefusal(storage, Disks, Copies);
+                                        var tags = Enumerable.Range(0, _ExtraDisks.Count + 1).Where(i => DiskStorage(i) == storage.Storage).ToList();
+                                        <PickSquare Icon="bi-database-fill" Name="@storage.Storage" CssClass="nv-disk-square"
+                                                    Hint="@(T("{0} libres{1}", DisplayFormat.Bytes(NewVmRules.Free(storage)), (storage.Shared ? T(" · partagé") : "")))"
+                                                    Fraction="@(storage.Total > 0 ? (double)storage.Used / storage.Total : null)"
+                                                    Disabled="@(storageRefusal is not null && DiskStorage(_ActiveDisk) != storage.Storage)" DisabledReason="@storageRefusal" ShowReason
+                                                    Selected="@(storage.Storage == DiskStorage(_ActiveDisk))" OnClick="() => PlaceActiveDisk(current.Storage)">
+                                            <NameExtra>
+                                                @foreach (var tag in tags)
+                                                {
+                                                    @* Read "nfs-lab, disk 1", never "nfs-labD1". *@
+                                                    <span class="visually-hidden">@T(", disque {0}", tag + 1)</span>
+                                                    <span class="nv-disk-tag @(tag == _ActiveDisk ? "on" : "")" aria-hidden="true" title="@T("Disque {0}", tag + 1)">@T("D{0}", (tag + 1))</span>
+                                                }
+                                            </NameExtra>
+                                            <ChildContent>
+                                                @if (storageRefusal is not null && DiskStorage(_ActiveDisk) == storage.Storage)
+                                                {
+                                                    <span class="nv-refusal">@storageRefusal</span>
+                                                }
+                                            </ChildContent>
+                                        </PickSquare>
+                                    }
+                                </PickSquares>
+                                @if (ExtraDisksRefusal is { } extraRefusal)
+                                {
+                                    <span class="nv-refusal">@extraRefusal</span>
+                                }
+                            }
+                        </div>
+
+                    </div>
+
+                    @if (_Kind == CreateKind.Lxc && !_FromScript)
+                    {
+                        <fieldset class="ci-group nv-first">
+                            <legend>@T("Accès root")</legend>
+                            <div class="ci-pair">
+                                <label class="ci-field">@T("Mot de passe")
+                                    <input type="password" class="form-control form-control-sm" @bind="LxcPassword" @bind:event="oninput" @onblur="() => _AccessAsked = true" autocomplete="new-password"/>
+                                </label>
+                                <div class="ci-field">@T("Clés SSH")
+                                    <div class="ci-keys">
+                                        @KeyChips
+                                    </div>
+                                    @MyKeysHint
+                                </div>
+                            </div>
+                            @* The window footer already says this same refusal when it is what blocks: a single message, near the button. *@
+                            @if (AccessReasonShown && LxcAccessRefusal is { } accessRefusal)
+                            {
+                                @if (Blocker != accessRefusal || _Options is not { Vnets.Count: > 0 })
+                                {
+                                    <span class="nv-refusal">@accessRefusal</span>
+                                }
+                            }
+                        </fieldset>
+                    }
+
+                    @if (!(_Kind == CreateKind.Lxc && _FromScript))
+                    {
+                        @* Pool and tags: set at creation, editable afterwards from the page. *@
+                        <div class="nv-field">
+                            <span class="vmx-label nv-label" id="nv-pool">@T("Pool")</span>
+                            <SingleSelect TValue="string" Options="_PoolOptions" Value="@_Pool" ValueChanged="v => _Pool = v" Searchable="true" AriaLabel="@T("Pool")"/>
+                        </div>
+                        <div class="nv-field">
+                            <span class="vmx-label nv-label">@T("Tags")</span>
+                            <TagsInput Value="_Tags" ValueChanged="v => _Tags = v" Suggestions="@(_Options?.Tags ?? [])"/>
+                        </div>
+                        @* A checkable square choice, like "Start after the restore". *@
+                        <PickSquares Inline Multi CssClass="vmx-opt-squares">
+                            <PickSquare Multi Icon="bi-play-circle" Name="@T("Démarrer après la création")" Selected="@_Start" OnClick="() => _Start = !_Start"/>
+                        </PickSquares>
+                    }
+                    </div>
+                    </div>
+                    }
+                }
+            }
+        }
+        <div @ref="_ActionErrorBox"><ApiErrorAlert Error="_ActionError"/></div>
+        <OperationTargetCard @ref="_TargetCard" Target="@Target"
+                             ReadyChanged="OnReadyChangedAsync"/>
+    </ChildContent>
+    <Footer>
+        @if (_Ready && _Kind != CreateKind.Stack && _Options is { Vnets.Count: > 0 } && Blocker is { } blocker && (!AccessPending || _AccessAsked))
+        {
+            <span class="vm-dialog-hint nv-blocker">@blocker</span>
+        }
+        else if (_Ready && Series)
+        {
+            <span class="vm-dialog-hint">@T("Une opération, une ligne par VM ; un échec n'arrête pas les autres.")</span>
+        }
+        @if (_Kind == CreateKind.Stack)
+        {
+            <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_StackForm?.CanCreate != true || !_Ready || _Busy)" @onclick="CreateStackAsync"><i class="bi bi-stack" aria-hidden="true"></i> @T("Créer la pile")</button>
+        }
+        else
+        {
+            <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@((!CanCreate && !AccessPending) || !_Ready)" @onclick="CreateAsync"><i class="bi bi-pc-display" aria-hidden="true"></i> @(Series ? T("Créer les {0} VM", _Series.Count) : _Kind != CreateKind.Lxc ? T("Créer la VM") : _FromScript ? T("Lancer le script") : T("Créer le LXC"))</button>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    /// <summary>Team keys (one click ticks them), then mine next to them: ticked by default, one click unticks them.</summary>
+    private RenderFragment KeyChips => __builder =>
+    {
+        @foreach (var team in _Team)
+        {
+            var on = _CiKeys.Contains(team.Line);
+            <button type="button" class="ci-key @(on ? "" : "ci-key-off")" aria-pressed="@(on ? "true" : "false")" title="@team.Fingerprint"
+                    @onclick="() => ToggleKey(team.Line)">@(on ? "✓ " : "")@team.Name</button>
+        }
+        @foreach (var mine in _Mine.Where(m => _Team.All(t => t.Line != m.Line)))
+        {
+            var on = _CiKeys.Contains(mine.Line);
+            <button type="button" class="ci-key @(on ? "" : "ci-key-off")" aria-pressed="@(on ? "true" : "false")" title="@T("Ma clé (Mon compte) · {0}", mine.Fingerprint)"
+                    @onclick="() => ToggleKey(mine.Line)"><i class="bi bi-person" aria-hidden="true"></i> @(on ? "✓ " : "")@mine.Name</button>
+        }
+    };
+
+    private RenderFragment MyKeysHint => __builder =>
+    {
+        @if (_Mine.Count > 0)
+        {
+            <span class="nv-note">@T("Les vôtres, cochées d'office") · <a href="/account#cles-ssh" target="_blank">@T("Mon compte")</a></span>
+        }
+    };
+}

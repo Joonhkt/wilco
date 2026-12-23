@@ -1,0 +1,374 @@
+@using Microsoft.AspNetCore.SignalR.Client
+@using Entities.Settings
+@implements IDisposable
+@inject HubService _Hub
+@inject IProxmoxApiClient _Api
+@inject ViewAsState _ViewAs
+@inject PublicSettingsState _Settings
+
+@*
+    Header connection pills: one per family of infrastructures visible to the person (Proxmox VE: stack of servers; PBS:
+    archive box with the small circular arrow), none for an absent family, always on one line. The icon takes the colour of
+    the state: green with a breathing halo when everything answers, orange (degraded) or red (unreachable, token or certificate refused) with a
+    small badge whose glyph says the cause (ConnectivityRules.IssueGlyph), grey until anything has been checked. Then "reachable / total",
+    then, if there is a problem, only the name of the worst infrastructure and "+N" for the others ("2/3 Datacenter A +1"); the reason is in the
+    button's label and in the list. Hover, keyboard focus or click: the list of all the connections of the family, problems first,
+    with state, ping (current and maximum over 24 h), reason, quorum if lost and nodes online. Connection to the application lost: everything
+    turns greyed out and struck through.
+*@
+@if (_Lost || _Statuses.Count > 0)
+{
+    var families = ConnectivityRules.Families(_Statuses);
+    <div class="infra-pills @(_Lost ? "infra-lost" : "")">
+        <span class="visually-hidden" role="status" aria-live="polite">@(_Lost ? LostText : ConnectivityRules.Announcement(families))</span>
+        @if (_Statuses.Count == 0)
+        {
+            <span class="infra-pill infra-unknown" title="@LostText">
+                <span class="infra-icon" aria-hidden="true"><i class="bi bi-plug-fill"></i></span>
+                <span class="infra-count">Application</span>
+            </span>
+        }
+        @foreach (var family in families)
+        {
+            @Family(family)
+        }
+    </div>
+}
+
+@code {
+    private static string LostText => T("Connexion à l'application perdue : reconnexion en cours.");
+
+    private IReadOnlyList<InfraStatusDto> _Statuses = [];
+    private Timer? _Timer;
+    /// <summary>Family whose list is opened by a click (or Enter), null: none.</summary>
+    private EndpointKind? _Open;
+    /// <summary>Family whose list has been closed (Escape, second click): hidden even on hover or focus, until it is left.</summary>
+    private EndpointKind? _Dismissed;
+    private bool _EverConnected;
+    private bool _Lost;
+    private readonly ReloadGate _Reads = new();
+    private bool _Disposed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Connection already established before the header was shown (no state change to come): an outage must still grey it out.
+        _EverConnected = _Hub.State == HubConnectionState.Connected;
+        _Hub.StateChanged += OnHubStateChanged;
+        _Hub.InfraStatusChanged += OnInfraStatusChanged;
+        _Hub.Reconnected += OnReconnected;
+        // "View as" started or left: the infrastructures visible to the viewed person, or one's own again (PBS pill).
+        _ViewAs.Changed += OnInfraStatusChanged;
+        // Public settings kept for the circuit, plus one API reading on each opening.
+        var refresh = (int)await _Settings.GetIntegerAsync(DashboardSettings.ConnectionRefreshSeconds);
+
+        // Disposed while the settings were being read: no timer that would outlive the header.
+        if (_Disposed)
+            return;
+        _Timer = new Timer(_ => _ = InvokeAsync(LoadAsync), null, TimeSpan.FromSeconds(refresh), TimeSpan.FromSeconds(refresh));
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        // Requested during a reading ("View as" changed): read again once at the end, never dropped.
+        if (!_Reads.TryStart())
+            return;
+        try
+        {
+            do
+            {
+                var response = await _Api.GetConnectivityAsync();
+                if (response.Success && response.Data is not null)
+                    _Statuses = response.Data;
+            }
+            while (_Reads.Finish());
+        }
+        finally
+        {
+            _Reads.Reset();
+        }
+
+        StateHasChanged();
+    }
+
+    /// <summary>
+    ///     Pill of a family: state icon, counter, and the name of the worst infrastructure with a problem; the list of its connections on
+    ///     hover, focus or click.
+    /// </summary>
+    private RenderFragment Family(ConnectivityFamily family) => __builder =>
+    {
+        var kind = family.Kind;
+        var state = _Lost ? InfraState.Unknown : family.State;
+        var open = _Open == kind;
+        var panelId = $"infra-panel-{kind}";
+        var headline = _Lost ? null : family.Headline;
+        var label = _Lost ? T("{0} : {1}", ConnectivityRules.FamilyLabel(kind), LostText) : ConnectivityRules.Describe(family);
+        if (family.Items.Count > 0 && family.Items.All(s => s.StateOnly))
+        {
+            @* Lab-only account: the state icon, without counter, name, ping or connection list. *@
+            var text = T("{0} : {1}", family.Items[0].Name, _Lost ? LostText : ConnectivityRules.Label(state));
+            <div class="infra-family @StateClass(state)">
+                <span class="infra-pill" role="img" title="@text" aria-label="@text">@StateIcon(kind, state, null)</span>
+            </div>
+            return;
+        }
+        <div class="infra-family @StateClass(state) @(open ? "infra-open" : "") @(_Dismissed == kind ? "infra-dismissed" : "")"
+             data-own-enter @onkeydown="e => OnKey(e, kind)" @onfocusout="() => OnFocusOut(kind)" @onmouseleave="() => OnMouseLeave(kind)">
+            <button type="button" class="infra-pill" aria-expanded="@(open ? "true" : "false")" aria-controls="@panelId" aria-label="@label"
+                    @onclick="() => Toggle(kind)">
+                @StateIcon(kind, state, headline is null ? null : ConnectivityRules.StatusGlyph(headline))
+                @* Small family label: "3/3" alone does not say what it is about. *@
+                <span class="infra-kind" aria-hidden="true">@(kind == EndpointKind.Pbs ? "PBS" : "PVE")</span>
+                <span class="infra-count">@family.Reachable/@family.Total</span>
+                @if (headline is not null)
+                {
+                    <span class="infra-headline">@headline.Name</span>
+                    @if (family.OtherProblems > 0)
+                    {
+                        <span class="infra-more">+@family.OtherProblems</span>
+                    }
+                }
+            </button>
+            <div class="infra-panel" id="@panelId">
+                @* Box inside a transparent frame stuck to the pill: the mouse goes from one to the other without leaving the hover. *@
+                <div class="infra-panel-box">
+                    <div class="infra-panel-head">
+                        <strong>@ConnectivityRules.FamilyLabel(kind)</strong>
+                        <span class="text-muted">@(family.Total > 1 ? T("{0} sur {1} joignables", family.Reachable, family.Total) : T("{0} sur {1} joignable", family.Reachable, family.Total))</span>
+                    </div>
+                    @if (_Lost)
+                    {
+                        <div class="infra-panel-lost">@LostText @T("Dernier état connu :")</div>
+                    }
+                    <ul class="infra-list">
+                        @foreach (var status in family.Items)
+                        {
+                            @Item(status)
+                        }
+                    </ul>
+                </div>
+            </div>
+        </div>
+    };
+
+    /// <summary>
+    ///     A connection of the list: name (to its page), state, current ping and maximum over the period, problems, quorum only if
+    ///     lost, nodes online as a pill (green, orange with the offline nodes named, red), entry nodes, last check.
+    /// </summary>
+    private RenderFragment Item(InfraStatusDto status) => __builder =>
+    {
+        var state = _Lost ? InfraState.Unknown : status.State;
+        <li class="infra-item @StateClass(state)">
+            <div class="infra-item-head">
+                @StateIcon(status.Kind, state, _Lost ? null : ConnectivityRules.StatusGlyph(status))
+                @if (status.Link is not null)
+                {
+                    <a class="infra-item-name" href="@status.Link" @onclick="Close">@status.Name</a>
+                }
+                else
+                {
+                    <span class="infra-item-name">@status.Name</span>
+                }
+                <span class="infra-item-state">@TextRules.Capitalize(ConnectivityRules.Label(status.State))</span>
+                @if (status.LatencyMs is { } ping)
+                {
+                    <span class="infra-item-ping">@ping ms</span>
+                }
+            </div>
+            @foreach (var issue in status.Issues)
+            {
+                <div class="infra-issue @(issue.Severity == InfraState.Down ? "infra-issue-down" : "infra-issue-degraded")">
+                    <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                    <span>
+                        <strong>@issue.Text</strong>
+                        @if (issue.Detail is { } detail && !string.Equals(detail, issue.Text, StringComparison.Ordinal))
+                        {
+                            <span class="text-muted"> — @detail</span>
+                        }
+                    </span>
+                </div>
+            }
+            <div class="infra-item-facts">
+                @if (status.LatencyMs is { } last)
+                {
+                    <span>@T("Ping : {0} ms", last)@(status.MaxLatencyMs is { } max ? T(" · max sur {0} h : {1} ms", status.MaxHours, max) : "")</span>
+                }
+                @if (status.RecentFailures > 0)
+                {
+                    <span>@T("Pertes : {0} sur les {1} dernières vérifications", Words.N(status.RecentFailures, T("échec isolé"), T("échecs isolés")), status.RecentChecks)</span>
+                }
+                @if (status.Kind == EndpointKind.Pve && status.Quorate == false)
+                {
+                    <span class="infra-quorum-lost"><i class="bi bi-exclamation-octagon-fill" aria-hidden="true"></i> @T("Quorum perdu")</span>
+                }
+                @if (status.Kind == EndpointKind.Pve && status.NodesTotal > 0)
+                {
+                    var nodes = ConnectivityRules.NodesState(status.NodesOnline, status.NodesTotal);
+                    <span class="infra-nodes">
+                        @T("Nœuds en ligne")
+                        <span class="infra-nodes-pill @StateClass(nodes)">@status.NodesOnline/@status.NodesTotal</span>
+                        @if (status.NodesOffline.Count > 0 && nodes == InfraState.Degraded)
+                        {
+                            <span class="infra-nodes-off">@T("hors ligne : {0}", ObjectList.Values(status.NodesOffline))</span>
+                        }
+                    </span>
+                }
+                @if (status.Entries.Count > 0)
+                {
+                    var differ = ConnectivityRules.EntryVersionsDiffer(status.Entries);
+                    <ul class="infra-entries">
+                        @foreach (var entry in status.Entries)
+                        {
+                            var pingState = ConnectivityRules.EntryLatencyState(entry, status.SlowMs);
+                            var shortName = entry.Name.Length > 0 ? entry.Name : ConnectivityRules.EntryShortName(entry.Url);
+                            var tip = entry.Active ? $"{entry.Url} : {T("En service (principal)")}" : entry.Url;
+                            <li class="infra-entry @StateClass(pingState) @(entry.Active ? "infra-entry-active" : "")" title="@tip">
+                                <span class="infra-entry-icon" aria-hidden="true">
+                                    @if (entry.Active)
+                                    {
+                                        <svg class="infra-entry-crown" viewBox="0 0 16 12" focusable="false"><title>@T("En service (principal)")</title><path d="M1 11 0 3l4 3.5L8 1l4 5.5L16 3l-1 8z" /></svg>
+                                    }
+                                    <i class="bi bi-hdd-rack-fill"></i>
+                                </span>
+                                <span class="infra-entry-name font-mono">@shortName</span>
+                                @if (entry.Error is null)
+                                {
+                                    <span class="infra-entry-ping">@entry.LatencyMs ms</span>
+                                }
+                                else
+                                {
+                                    <span class="infra-entry-ping"><i class="bi bi-x-circle" aria-hidden="true"></i> @T("Sans réponse")</span>
+                                    <span class="infra-entry-error">@entry.Error</span>
+                                }
+                                @if (differ && entry.Version is { } entryVersion)
+                                {
+                                    <span class="infra-entry-version">@T("version {0}", entryVersion)</span>
+                                }
+                                <span class="visually-hidden">
+                                    @entry.Url@(entry.Active ? T(" (en service)") : "")@T(" : ")
+                                    @(entry.Error is null ? $"{entry.LatencyMs} ms" : entry.Error)@(entry.Version is { } version ? " · " + T("version {0}", version) : "")
+                                </span>
+                            </li>
+                        }
+                    </ul>
+                    @if (!differ && status.Entries.Select(e => e.Version).OfType<string>().FirstOrDefault() is { } sameVersion)
+                    {
+                        <span class="text-muted">@T("version {0}", sameVersion)</span>
+                    }
+                }
+                @if (status.CheckedAt is { } checkedAt)
+                {
+                    <span class="text-muted">@T("Dernière vérification : {0}", DisplayFormat.TimeSeconds(checkedAt))</span>
+                }
+            </div>
+        </li>
+    };
+
+    /// <summary>
+    ///     Icon of the family, coloured by the state (parent's state class): breathing halo when everything answers; in case of a problem, small
+    ///     round badge in the bottom-right corner whose glyph says the cause. Decorative: the reason is in the button's label and in the list.
+    /// </summary>
+    private static RenderFragment StateIcon(EndpointKind kind, InfraState state, string? glyph) => __builder =>
+    {
+        <span class="infra-icon" aria-hidden="true">
+            @if (state == InfraState.Up)
+            {
+                <span class="infra-halo"></span>
+            }
+            @if (kind == EndpointKind.Pbs)
+            {
+                <i class="bi bi-archive-fill"></i>
+                <i class="bi bi-arrow-repeat infra-icon-badge"></i>
+            }
+            else
+            {
+                <i class="bi bi-hdd-stack-fill"></i>
+            }
+            @if (glyph is not null)
+            {
+                <span class="infra-state-badge"><i class="bi @glyph"></i></span>
+            }
+        </span>
+    };
+
+    private static string StateClass(InfraState state) => state switch
+    {
+        InfraState.Up => "infra-up",
+        InfraState.Degraded => "infra-degraded",
+        InfraState.Down => "infra-down",
+        _ => "infra-unknown"
+    };
+
+    /// <summary>Click or Enter: opens the list (it stays open without hover), or closes it if it was open.</summary>
+    private void Toggle(EndpointKind kind)
+    {
+        if (_Open == kind)
+        {
+            _Open = null;
+            _Dismissed = kind;
+        }
+        else
+        {
+            _Open = kind;
+            _Dismissed = null;
+        }
+    }
+
+    private void OnKey(KeyboardEventArgs e, EndpointKind kind)
+    {
+        if (e.Key != "Escape")
+            return;
+        _Open = null;
+        _Dismissed = kind;
+    }
+
+    /// <summary>The focus leaves an element of the pill: the list opened by a click closes again (it stays visible as long as one of its links has focus).</summary>
+    private void OnFocusOut(EndpointKind kind)
+    {
+        if (_Open == kind)
+            _Open = null;
+        if (_Dismissed == kind)
+            _Dismissed = null;
+    }
+
+    private void OnMouseLeave(EndpointKind kind)
+    {
+        if (_Dismissed == kind)
+            _Dismissed = null;
+    }
+
+    private void Close()
+    {
+        _Open = null;
+        _Dismissed = null;
+    }
+
+    /// <summary>Real time back after an outage: the state may have changed without a signal being received, the pills read themselves again.</summary>
+    private void OnReconnected() => _ = InvokeAsync(LoadAsync);
+
+    private void OnHubStateChanged()
+    {
+        var state = _Hub.State;
+        if (state == HubConnectionState.Connected)
+        {
+            _EverConnected = true;
+            _Lost = false;
+        }
+        else
+            _Lost = _EverConnected;
+
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void OnInfraStatusChanged() => _ = InvokeAsync(LoadAsync);
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Hub.StateChanged -= OnHubStateChanged;
+        _Hub.InfraStatusChanged -= OnInfraStatusChanged;
+        _Hub.Reconnected -= OnReconnected;
+        _ViewAs.Changed -= OnInfraStatusChanged;
+        _Timer?.Dispose();
+    }
+}

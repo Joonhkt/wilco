@@ -1,0 +1,138 @@
+@* Content of a widget according to its type (DashboardCatalog catalog). *@
+@switch (Widget.Type)
+{
+    case DashboardCatalog.DatacenterMap:
+        <DatacenterMapWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.Ongoing:
+        <OngoingWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.Gauges:
+        <GaugesWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.NodeLoad:
+        <NodeLoadWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.GuestsByState:
+        <GuestsByStateWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.GuestsSpread:
+        <GuestsSpreadWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.Health:
+        <HealthWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.Ceph:
+        <CephWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.Jobs:
+        <JobsWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.Capacity:
+        <CapacityWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.Pbs:
+        <PbsWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.LaboTeams:
+        <LaboTeamsWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.LaboRam:
+        <LaboRamWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.LaboTrend:
+        <LaboTrendWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.TopUsers:
+        <TopUsersWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.Costs:
+        <CostsWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.Purchase:
+        <PurchaseWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.Roi:
+        <RoiWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.KeyFigures:
+        <KeyFiguresWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.HalfGauges:
+        <HalfGaugesWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.DatacenterCards:
+        <DatacenterCardsWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.RamByDatacenter:
+        <RamByDatacenterWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.RamByNode:
+        <RamByNodeWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.TasksWeek:
+        <TasksWeekWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.PbsRings:
+        <PbsRingsWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.RamTrend:
+        <RamTrendWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.RamWaterfall:
+        <RamWaterfallWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.Thresholds:
+        <ThresholdsWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.CpuSizing:
+        <CpuSizingWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.NodeCpu:
+        <NodeCpuWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.CephGauge:
+        <CephGaugeWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.RamHeatmap:
+        <RamHeatmapWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.RamHolders:
+        <RamHoldersWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.NodeRings:
+        <NodeRingsWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.ClientsRing:
+        <ClientsRingWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.ClientRuns:
+        <ClientRunsWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.ClientAvailability:
+        <ClientAvailabilityWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.ClientCertificates:
+        <ClientCertificatesWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.ClientsToHandle:
+        <ClientsToHandleWidget Board="Board" Widget="Widget"/>
+        break;
+    case DashboardCatalog.ClientIncidents:
+        <ClientIncidentsWidget Board="Board" Widget="Widget"/>
+        break;
+    case var type when ModuleComponents.Find(Entities.Modules.ModuleSlots.Widget, type) is not null:
+        <ModuleSlotView Slot="@Entities.Modules.ModuleSlots.Widget" Id="@type" Values="@(new Dictionary<string, object?> { ["Board"] = Board, ["Widget"] = Widget })"/>
+        break;
+    default:
+        <div class="chart-empty">@T("Widget inconnu : {0}.", Widget.Type)</div>
+        break;
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

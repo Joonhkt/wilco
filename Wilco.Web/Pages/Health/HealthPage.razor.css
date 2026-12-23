@@ -1,0 +1,938 @@
+/* ==========================================================================
+   Health page: split header (last and next
+   check, rerun; navy panel of counters by severity), then the summary (one ring per block, "To handle first") or
+   the list (filters on the left, points grouped by severity, checks not done, history).
+   Colors: tokens only. The navy panel keeps the tokens of the login page (same values in both themes);
+   the severities take the theme colors in light, the accents of the wilco model in dark and on the navy panel.
+   ========================================================================== */
+
+.health-page {
+    --sev-critical: var(--health-critical);
+    --sev-warning: var(--health-warning);
+    --sev-info: var(--info);
+    --sev-ok: var(--health-healthy);
+    --ring-track: var(--bar-track);
+    --health-main-shape: var(--bg-secondary);
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+[data-theme="dark"] .health-page {
+    --sev-critical: var(--login-accent-clients);
+    --sev-warning: var(--login-accent-labo);
+    --sev-info: var(--login-accent-infra);
+    --sev-ok: var(--login-accent-infra);
+    --ring-track: var(--page-bg);
+    --health-main-shape: var(--bg-elevated);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .health-page {
+        --sev-critical: var(--login-accent-clients);
+        --sev-warning: var(--login-accent-labo);
+        --sev-info: var(--login-accent-infra);
+        --sev-ok: var(--login-accent-infra);
+        --ring-track: var(--page-bg);
+        --health-main-shape: var(--bg-elevated);
+    }
+}
+
+/* Severity of an item: its color in --sev, reused by its icons, its thin border or its title. */
+.sev-critical { --sev: var(--sev-critical); }
+.sev-warning { --sev: var(--sev-warning); }
+.sev-info { --sev: var(--sev-info); }
+.sev-ok { --sev: var(--sev-ok); }
+
+i.bi[class*="sev-"] { color: var(--sev); }
+
+/* ------------------------------------------------------------------ Header */
+
+.health-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-28);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.health-hero-main {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.75rem;
+    min-width: 0;
+    padding: 1.5rem 2.5rem;
+    overflow: hidden;
+}
+
+.health-hero-main > * { position: relative; }
+
+.health-hero-main > .health-hero-shape {
+    position: absolute;
+    bottom: -150px;
+    left: -120px;
+    width: 260px;
+    height: 260px;
+    border-radius: 50%;
+    background: var(--health-main-shape);
+    pointer-events: none;
+}
+
+.health-hero h1 {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    line-height: 1.1;
+}
+
+.health-dot { color: var(--primary); }
+.health-dot.sev-critical { color: var(--sev); }
+
+.health-facts {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    color: var(--text-secondary);
+    font-size: 0.93rem;
+}
+
+.health-fact {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.65rem;
+}
+
+.health-fact > .bi { color: var(--text-muted); font-size: 1.05rem; }
+.health-fact > .health-fact-done { color: var(--sev-ok); }
+.health-fact strong { color: var(--text-primary); }
+.health-fact-label { color: var(--text-muted); }
+
+.health-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-8);
+    background: var(--info-bg);
+    color: var(--info-text);
+    font-size: 0.85rem;
+}
+
+/* Spinner (or hourglass) and text side by side with a space: without it the spinner touched the "C" of "Checking". */
+.health-progress-text {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.health-progress-bar {
+    height: 6px;
+    overflow: hidden;
+    border-radius: var(--radius-pill);
+    background: var(--bar-track);
+}
+
+.health-progress-fill {
+    height: 100%;
+    border-radius: var(--radius-pill);
+    background: var(--primary);
+    transition: width var(--transition-normal);
+}
+
+.health-hero-refresh { align-self: flex-start; }
+
+/* Navy panel of counters: navy in both themes, round shapes. */
+.health-hero-panel {
+    --sev-critical: var(--login-accent-clients);
+    --sev-warning: var(--login-accent-labo);
+    --sev-info: var(--login-accent-infra);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.35rem;
+    min-width: 0;
+    padding: 1.25rem 3rem;
+    overflow: hidden;
+    background: var(--hero-bg);
+    color: var(--hero-text);
+}
+
+.health-shape {
+    position: absolute;
+    border-radius: 50%;
+    pointer-events: none;
+}
+
+.health-shape-top { top: -160px; right: -120px; width: 360px; height: 360px; background: var(--hero-shape); }
+.health-shape-bottom { bottom: -210px; left: 30px; width: 280px; height: 280px; background: var(--hero-shape); }
+.health-shape-deep { right: -60px; bottom: -70px; width: 170px; height: 170px; background: var(--hero-shape-deep); }
+.health-shape-blue { right: -24px; bottom: 24px; width: 76px; height: 76px; background: var(--login-shape-blue); }
+
+/* Counter: a click only shows this severity; pressed, light rounded background and bolder weight (never underlined). */
+.health-count {
+    position: relative;
+    display: flex;
+    align-self: flex-start;
+    align-items: center;
+    gap: 1.1rem;
+    margin-left: -0.6rem;
+    padding: 0.15rem 1rem 0.15rem 0.6rem;
+    border: 0;
+    border-radius: var(--radius-14);
+    background: transparent;
+    color: var(--hero-text);
+    font: inherit;
+    text-align: left;
+    transition: background-color 0.2s ease;
+}
+
+.health-count:hover { background: var(--hero-shape); }
+.health-count[aria-pressed="true"] { background: var(--hero-shape-deep); }
+.health-count:focus-visible { outline: 2px solid var(--hero-text); outline-offset: 2px; }
+
+.health-count > .bi {
+    color: var(--sev);
+    font-size: 1.875rem;
+    line-height: 1;
+}
+
+.health-count-text {
+    display: flex;
+    flex-direction: column;
+}
+
+.health-count-text strong {
+    color: var(--sev);
+    font-size: 2.1rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+
+.health-count-text span { font-size: 0.9rem; font-weight: 600; }
+.health-count[aria-pressed="true"] .health-count-text span { font-weight: 600; }
+
+.health-hero-empty {
+    position: relative;
+    margin: 0;
+    color: var(--hero-muted);
+}
+
+/* ------------------------------------------------------------------ Summary / List toggle, search */
+
+.health-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.health-search {
+    display: flex;
+    flex: 0 1 320px;
+    align-items: center;
+    gap: 0.5rem;
+    height: 2.9rem;
+    margin: 0 0 0 auto;
+    padding: 0 0.95rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-22);
+    background: var(--bg-card);
+    color: var(--text-muted);
+}
+
+.health-search:focus-within { border-color: var(--border-focus); box-shadow: 0 0 0 3px var(--input-focus-ring); }
+
+.health-search input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.87rem;
+}
+
+/* ------------------------------------------------------------------ Summary: one ring per block */
+
+.health-blocks {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 1rem;
+}
+/* Frame before the first reading: the spinner in the middle, not in the first cell of the grid. */
+.health-blocks-pending { display: block; }
+
+.health-block {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    min-width: 0;
+    padding: 1.1rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-22);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.health-block-failed { border-color: var(--sev-critical); }
+.health-block-pending { border-style: dashed; }
+
+.health-ring {
+    position: relative;
+    display: block;
+    flex: 0 0 84px;
+    width: 84px;
+    height: 84px;
+    border-radius: 50%;
+    color: var(--text-primary);
+    text-decoration: none;
+}
+
+a.health-ring:hover,
+a.health-ring:focus { color: var(--text-primary); text-decoration: none; }
+a.health-ring:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
+
+.health-ring svg {
+    display: block;
+    width: 84px;
+    height: 84px;
+    transition: transform 0.2s ease;
+}
+
+a.health-ring:hover svg { transform: scale(1.04); }
+
+.health-ring circle { fill: none; stroke-width: 10; }
+.health-ring-track { stroke: var(--ring-track); }
+.health-ring-clear { stroke: var(--sev-ok); stroke-opacity: 0.35; }
+.health-ring-pending { stroke: var(--ring-track); stroke-dasharray: 6 6; }
+.health-ring-arc { stroke: var(--sev); }
+
+.health-ring-center {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.45rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.health-ring-center .bi { font-size: 1.85rem; }
+.health-ring-center .bi.sev-info { color: var(--sev); }
+.health-block-pending .health-ring-center .bi { color: var(--text-muted); font-size: 1.5rem; }
+
+.health-block-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.4rem;
+    min-width: 0;
+}
+
+.health-block-name {
+    overflow: hidden;
+    font-size: 1rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.health-block-meta {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+/* "1 not done" on its own line: never a lone "·" at the start of a line when the card is narrow. */
+.health-block-skipped { display: inline-flex; flex-basis: 100%; align-items: center; gap: 0.3rem; }
+.health-block-error { color: var(--danger-text); font-size: 0.8rem; font-weight: 600; }
+
+.health-block-refresh.btn { align-self: flex-start; }
+
+/* ------------------------------------------------------------------ Summary: to handle first */
+
+.health-priorities {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.health-section-head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.health-section-head h2 {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 1.45rem;
+    font-weight: 600;
+}
+
+.health-all-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-left: auto;
+    font-size: 0.87rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.health-all-link:hover { text-decoration: none; }
+.health-all-link .bi { transition: transform 0.3s ease; }
+.health-all-link:hover .bi { transform: translateX(3px); }
+
+.health-priority {
+    display: grid;
+    grid-template-columns: auto minmax(12rem, 1fr) auto;
+    align-items: center;
+    gap: 1rem;
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.health-priority-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 3rem;
+    height: 3rem;
+    border-radius: 50%;
+    background: var(--primary-light);
+    color: var(--sev);
+    font-size: 1.562rem;
+}
+
+.health-priority-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+}
+
+.health-priority-text strong { font-size: 1.05rem; overflow-wrap: anywhere; }
+
+.health-category { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.4rem; color: var(--text-muted); font-size: 0.8rem; }
+
+/* Real term kept small (DR, N+1, noout, ACME, fingerprint): grey pill next to the family, the title is in plain words. */
+.health-term {
+    padding: 0 0.5rem;
+    border-radius: 999px;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+}
+
+.health-others-note { color: var(--text-muted); font-size: 0.8rem; overflow-wrap: anywhere; }
+
+
+.health-priority-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; }
+/* The name of a button stays on one line ("Add to a backup job" went to 2 lines). */
+.health-priority-actions .btn, .health-row-actions .btn { white-space: nowrap; }
+
+/* ------------------------------------------------------------------ List: filters */
+
+.health-list-layout {
+    display: grid;
+    grid-template-columns: 17rem minmax(0, 1fr); /* 17 rem: "wilco status" fits in full */
+    align-items: start;
+    gap: 1.25rem;
+}
+
+.health-filters {
+    display: flex;
+    flex-direction: column;
+    gap: 1.1rem;
+    padding: 1.1rem;
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    font-size: 0.87rem;
+}
+
+.health-filters fieldset {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.health-filters legend {
+    float: none;
+    width: auto;
+    margin: 0 0 0.4rem;
+    padding: 0;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.health-option {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-height: 2.25rem;
+    margin: 0;
+    padding: 0 0.5rem;
+    border-radius: var(--radius-8);
+    color: var(--text-primary);
+    cursor: pointer;
+}
+
+.health-option:hover { background: var(--bg-hover); }
+.health-option-compact { min-height: 2rem; }
+
+.health-option.selected {
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.health-option input {
+    flex-shrink: 0;
+    margin: 0;
+    accent-color: var(--primary-fill);
+}
+
+.health-option-label {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere; /* a longer name wraps, never cut */
+}
+
+.health-kind {
+    flex-shrink: 0;
+    color: var(--text-muted);
+}
+
+.health-option-count { color: var(--text-muted); }
+.health-option.selected .health-option-count { color: inherit; }
+
+/* ------------------------------------------------------------------ List: points grouped by severity */
+
+.health-list-main {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-width: 0;
+}
+
+.health-points {
+    /* A single grid for all lines (subgrid): the datacenter and the buttons stay aligned from one line to the next,
+       whether a line has one button more (VM selection, Update) or not. */
+    display: grid;
+    /* The title keeps at least 14 rem: without a floor, the button column (auto) took the whole width and the title was written letter by
+letter;
+       the buttons wrap (flex-wrap) rather than crushing the title. */
+    grid-template-columns: 110px minmax(min(14rem, 35%), 1fr) 96px 19rem;
+    column-gap: 0.75rem;
+    padding: 0.4rem 0 0.65rem;
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    font-size: 0.87rem;
+}
+
+.health-points > * { grid-column: 1 / -1; }
+
+/* Large screen: the button column keeps the labels of Explain and Ignore; narrower, row-fit.js turns them into icons then into "⋯". */
+@media (min-width: 1700px) {
+    .health-points { grid-template-columns: 110px minmax(min(14rem, 35%), 1fr) 96px 26rem; }
+}
+
+/* "Warnings · 6" and "Info" titles: the amber (2.2) and blue (4.1) of --sev are too pale for text on a white background; text tint (at
+least 4.5:1). */
+.health-group.sev-warning { color: var(--warning-text); }
+.health-group.sev-info { color: var(--info-text); }
+
+.health-group {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0.95rem 1.2rem 0.5rem;
+    color: var(--sev);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.health-row {
+    display: grid;
+    grid-template-columns: subgrid;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.65rem 1.2rem;
+    border-top: 1px solid var(--border-color);
+    background: color-mix(in srgb, var(--sev) 7%, transparent);
+}
+
+.health-row:hover { background: var(--table-row-hover); }
+
+/* Points of the same type gathered: group line, then each point indented. */
+.health-row-member .health-category { padding-left: 1rem; }
+
+.health-row-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    min-width: 0;
+}
+
+.health-row-title {
+    min-width: 0;
+    color: var(--text-primary);
+    font-weight: 600;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+a.health-row-title:hover { color: var(--primary-text); text-decoration: none; }
+
+/* Title of an event: a button that opens its detail, not a link to the page. */
+.health-row-toggle { padding: 0; border: 0; background: none; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.health-row-toggle:hover, .health-row-toggle[aria-expanded="true"] { color: var(--primary-text); }
+.health-row-toggle:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: var(--radius-4); }
+
+.health-detail { display: flex; flex-direction: column; gap: 0.5rem; margin: 0 0 0.5rem; padding: 0.875rem 1rem; border-radius: var(--radius-12);
+    background: var(--bg-secondary); }
+.health-detail-text { margin: 0; color: var(--text-primary); white-space: pre-line; overflow-wrap: anywhere; }
+.health-detail-where { color: var(--text-muted); font-size: 0.8rem; }
+.health-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+
+.health-row-dc { color: var(--text-muted); font-size: 0.8rem; overflow-wrap: anywhere; }
+
+/* Fixed action column: "Ignore" and the action button have the same width from one line to the next. A single row (row-fit.js):
+   the discreet buttons turn into icons first, the action keeps its label, then "⋯". */
+.health-row-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.4rem;
+    min-width: 4.9rem;
+}
+
+.health-row-actions .health-row-ignore { min-width: 5.5rem; justify-content: center; }
+.health-row-actions.rf-icons .health-row-ignore { min-width: 0; }
+.health-row-actions .btn-cmd { min-width: 10rem; justify-content: center; }
+
+/* "Command" collapsed under the title, then the command to copy. */
+.health-fold {
+    align-self: flex-start;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+.health-fold:hover, .health-fold[aria-expanded="true"] { color: var(--primary-text); }
+.health-fold:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: var(--radius-4); }
+
+.health-command {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 0.3rem 0.6rem;
+    border-radius: var(--radius-8);
+    background: var(--bg-secondary);
+}
+
+.health-command code { color: var(--text-primary); font-size: 0.8rem; overflow-wrap: anywhere; }
+
+.health-row-actions .btn { --btn-height: var(--btn-h-sm); --btn-icon-height: var(--btn-icon-h-sm); }
+
+/* "See" (the point's page, also behind its title): on hover or keyboard; always visible on a touch screen. */
+.health-row-see { opacity: 0; transition: opacity 0.15s ease; }
+.health-row:hover .health-row-see,
+.health-row:focus-within .health-row-see { opacity: 1; }
+
+@media (hover: none) {
+    .health-row-see { opacity: 1; }
+}
+
+.health-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    font-size: 0.75rem;
+}
+
+.health-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 1.5rem;
+    padding: 0 0.55rem;
+    border: 1px solid var(--btn-secondary-border);
+    border-radius: var(--radius-pill);
+    background: var(--btn-secondary-bg);
+    color: var(--text-primary);
+    font: inherit;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+/* Pill with detail (failed task): wraps in the column rather than exceeding it, text never cut */
+.health-chip-long {
+    height: auto;
+    min-height: 1.5rem;
+    max-width: 100%;
+    flex-wrap: wrap;
+    padding-block: 0.15rem;
+    border-radius: var(--radius-12);
+    white-space: normal;
+    column-gap: 0.45rem;
+}
+
+/* Short cause and date, after the name (failed task) */
+.health-chip-detail {
+    color: var(--text-secondary);
+}
+
+a.health-chip:hover {
+    border-color: var(--primary);
+    background: var(--primary-light);
+    color: var(--text-primary);
+    text-decoration: none;
+}
+
+.health-chip-more {
+    border-color: var(--selected-bg);
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.health-chip-more:hover { border-color: var(--primary); }
+.health-chip-more:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+/* ------------------------------------------------------------------ List: checks not done, history */
+
+.health-list-bottom {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 1rem;
+}
+
+.health-list-bottom-single { grid-template-columns: minmax(0, 1fr); }
+
+/* Two cards side by side only when the history table (520 px minimum) fits in full (otherwise cut at 1400 px). */
+@media (max-width: 1599.98px) {
+    .health-list-bottom { grid-template-columns: minmax(0, 1fr); }
+}
+
+.health-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    min-width: 0;
+    padding: 1rem 1.2rem;
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    font-size: 0.87rem;
+}
+
+.health-card-head {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.health-card-head strong { flex: 1; }
+.health-card-icon { color: var(--text-muted); }
+
+.health-skipped {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin: 0;
+    padding: 0;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+    list-style: none;
+}
+
+.health-history {
+    width: 100%;
+    min-width: 520px;
+    border-collapse: collapse;
+    color: var(--text-primary);
+    font-size: 0.8rem;
+}
+
+.health-history th {
+    padding: 0.4rem 0.3rem;
+    color: var(--text-muted);
+    font-weight: 600;
+    text-align: left;
+}
+
+.health-history td {
+    padding: 0.4rem 0.3rem;
+    border-top: 1px solid var(--border-color);
+}
+
+.health-history-strong { font-weight: 600; }
+
+/* ------------------------------------------------------------------ Ignored: collapsed section, one line per current decision */
+
+.health-ignored > summary {
+    cursor: pointer;
+    list-style: none;
+}
+
+.health-ignored > summary::-webkit-details-marker { display: none; }
+
+.health-ignored-chevron {
+    color: var(--text-muted);
+    transition: transform 0.15s ease;
+}
+
+.health-ignored[open] .health-ignored-chevron { transform: rotate(180deg); }
+
+.health-ignored-list {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.health-ignored-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding: 0.65rem 1.2rem;
+    border-top: 1px solid var(--border-color);
+    background: color-mix(in srgb, var(--sev) 7%, transparent);
+    font-size: 0.85rem;
+}
+
+.health-ignored-row .btn {
+    --btn-height: var(--btn-h-sm);
+    --btn-icon-height: var(--btn-icon-h-sm);
+    flex-shrink: 0;
+    margin-left: auto; /* under the text on a narrow screen, always on the right */
+    white-space: nowrap;
+}
+
+.health-ignored-main {
+    display: flex;
+    flex: 1 1 14rem;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 0;
+}
+
+.health-ignored-title { overflow-wrap: anywhere; }
+
+.health-ignored-meta,
+.health-ignored-comment {
+    color: var(--text-muted);
+    font-size: 0.78rem;
+}
+
+.health-ignored-comment { font-style: italic; overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------------ Narrow screens */
+
+@media (max-width: 991.98px) {
+    .health-hero,
+    .health-list-layout,
+    .health-list-bottom { grid-template-columns: minmax(0, 1fr); }
+
+    .health-hero-panel {
+        flex-flow: row wrap;
+        justify-content: flex-start;
+        gap: 1rem 2rem;
+    }
+}
+
+@media (max-width: 575.98px) {
+    .health-hero-main,
+    .health-hero-panel { padding: 1.5rem; }
+
+    /* Phone: the three counters side by side (stacked, the header took up the whole first screen). */
+    .health-hero-panel { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.25rem; padding: 1rem; }
+    .health-count { flex-direction: column; align-items: flex-start; gap: 0.4rem; margin-left: 0; padding: 0.4rem 0.25rem; }
+    .health-count > .bi { font-size: 1.5rem; }
+    .health-count-text strong { font-size: 1.9rem; }
+    .health-count-text span { font-size: 0.75rem; }
+
+    .health-search { flex-basis: 100%; margin-left: 0; }
+
+    .health-priority { grid-template-columns: auto minmax(0, 1fr); gap: 0.5rem 0.85rem; }
+    .health-priority-icon { width: 2.5rem; height: 2.5rem; font-size: 1.312rem; }
+    .health-priority > :nth-child(n + 3) { grid-column: 2; justify-self: start; }
+    .hp-why { text-align: left; }
+
+    /* Buttons below the title: beside it, they squeezed the title to two or three words per line. */
+    .health-points { display: block; }
+    .health-row { grid-template-columns: minmax(0, 1fr); gap: 0.35rem; }
+    .health-row > .health-category,
+    .health-row-main,
+    .health-row-dc,
+    .health-row-actions { grid-column: 1; }
+    .health-row-actions { justify-content: flex-start; flex-wrap: wrap; min-width: 0; }
+}
+
+/* Item opened from a datacenter page (?point=): light background, never a side stripe. */
+::deep .health-focus, .health-focus { background: var(--primary-light); border-radius: var(--radius-12); scroll-margin-top: 5rem; }
+
+/* "Not done" and last checks below the list, across the full width, half each. */
+.health-list-bottom { margin-top: 1.25rem; }
+
+/* "Clients" line of the header: their space color, and the link to Clients › Alerts. */
+.health-fact-clients { color: var(--pill-active-text, var(--primary)); }
+.health-fact-link { color: var(--pill-active-text, var(--primary)); font-weight: 500; text-decoration: none; }
+.health-fact-link .bi { margin-left: 0.2rem; font-size: 0.8em; }
+/* AI explanation: full width of the row (the card is a separate component, the grid's "> *" rule does not reach it). */
+.health-ai { grid-column: 1 / -1; min-width: 0; width: 100%; }
+
+/* Secondary buttons of a row (Explain, Ignore, Page): discreet, the action remains the only colored button. */
+.health-quiet { background: transparent; border-color: transparent; color: var(--text-muted); }
+.health-quiet:hover, .health-quiet:focus-visible { background: var(--bg-hover); color: var(--text-secondary); }
+.health-history-label { font-weight: 600; }
+
+/* Reason for a grayed-out action, in plain text next to the button (Rebalance RAM with nothing to move). */
+.hp-why {
+    /* Its own line, below the buttons (capped at 20 rem, it would slip between two buttons, over 3 lines). "width: 0" +
+       "min-width: 100 %": it counts for nothing in the width of the "auto" column of .health-priority (otherwise the long text
+       would crush the title to 0 px) and then takes the whole row; "order" places it after the link to the page. */
+    order: 1;
+    flex: 0 0 auto;
+    width: 0;
+    min-width: 100%;
+    text-align: right;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}

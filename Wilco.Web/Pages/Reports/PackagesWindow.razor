@@ -1,0 +1,67 @@
+@page "/updates-packages/{DatacenterId}/{Node}"
+@layout ConsoleLayout
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+
+@*
+    Pending packages of a host in a separate window, console style: the output of
+    "apt list --upgradable", one line per package, security fixes in red. Opened by the terminal icon of a card of the Updates
+    report; ?pbs=1: DatacenterId is the identifier of a PBS server.
+*@
+<PageTitle>@(T("Paquets · {0}", Node))</PageTitle>
+
+<div class="pw">
+    @if (_Error is not null)
+    {
+        <p class="pw-error">@_Error</p>
+    }
+    else if (_Packages is null)
+    {
+        <p class="pw-muted"><LoadingSpinner Inline="true" /> @T("Lecture des paquets")</p>
+    }
+    else
+    {
+        var width = _Packages.Select(p => p.Package.Length).DefaultIfEmpty(0).Max();
+        <p><span class="pw-prompt">root@@@Node:~#</span> @T("apt list --upgradable")</p>
+        @foreach (var package in _Packages)
+        {
+            <p class="@(package.Security ? "pw-security" : "")" title="@package.Title">@package.Package.PadRight(width)  <span class="pw-muted">@(package.OldVersion ?? "?")</span> → @(package.Version ?? "?")@(package.Security ? T("  [sécurité]") : "")</p>
+        }
+        <p class="pw-muted">@Words.N(_Packages.Count, T("paquet"), T("paquets"))@(_Packages.Count(p => p.Security) is > 0 and var s ? T(", dont {0} de sécurité", s) : "")</p>
+    }
+</div>
+
+@code {
+    private IReadOnlyList<PackageUpdateDto>? _Packages;
+    private string? _Error;
+
+    [Parameter]
+    public string DatacenterId { get; set; } = "";
+
+    [Parameter]
+    public string Node { get; set; } = "";
+
+    [SupplyParameterFromQuery(Name = "pbs")]
+    public int Pbs { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        IReadOnlyList<PackageUpdateDto>? packages;
+        if (Pbs == 1)
+        {
+            var response = await _Api.GetPbsUpdatesAsync(DatacenterId);
+            packages = response.Data?.Packages;
+            _Error = response.Error?.Message ?? (response.Data is { Error: { } error, Packages.Count: 0 } ? error : null);
+        }
+        else
+        {
+            var response = await _Api.GetUpdatesAsync(DatacenterId);
+            var node = response.Data?.FirstOrDefault(n => n.Node == Node);
+            packages = node?.Packages;
+            _Error = response.Error?.Message
+                     ?? (response.Success && node is null ? T("Nœud {0} introuvable.", Node) : null)
+                     ?? (node is { Packages.Count: 0 } && (!node.Online || node.Error is not null) ? node.Online ? node.Error : T("Hors ligne : paquets non lus.") : null);
+        }
+        _Packages = packages is null ? null : [.. packages.OrderByDescending(p => p.Security).ThenBy(p => p.Package, StringComparer.Ordinal)];
+    }
+}

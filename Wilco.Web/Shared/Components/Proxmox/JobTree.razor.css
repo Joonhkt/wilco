@@ -1,0 +1,210 @@
+﻿/* Tree of a job: one line per subtask (number, state, label, "X / Y", duration), the current subtask framed in blue; its
+   steps as thin lines below (state, label · message, target and log, duration). */
+
+.jt {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.jt-phase { border-radius: var(--radius-12); }
+
+/* Cluster maintenance: title of a server (name, state, actions done), its actions below. */
+.jt-group {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    padding: 0.75rem 0.75rem 0.25rem;
+    font-size: 1rem;
+}
+
+.jt-group:not(:first-child) { margin-top: 0.75rem; }
+.jt-group > .bi-hdd-rack { color: var(--text-muted); }
+.jt-group > .jt-count { margin-left: auto; }
+.jt-pending.jt-group,
+.jt-skipped.jt-group { color: var(--text-muted); }
+
+.jt-current {
+    padding-bottom: 0.5rem;
+    box-shadow: inset 0 0 0 2px var(--primary);
+}
+
+.jt-head {
+    display: grid;
+    grid-template-columns: 28px 20px minmax(0, max-content) minmax(3rem, 1fr) minmax(3.5rem, auto) auto 70px;
+    gap: 0.75rem;
+    align-items: center;
+    padding: 0.6rem 0.75rem;
+    border-radius: var(--radius-10);
+    font-size: 0.9375rem;
+    cursor: pointer;
+}
+
+.jt-head:hover,
+.jt-head:focus-visible { background: var(--table-row-hover); }
+
+.jt-number {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--badge-neutral-bg);
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.jt-ok .jt-number { background: var(--success-bg); color: var(--success-text); }
+.jt-warning .jt-number,
+.jt-waiting .jt-number { background: var(--warning-bg); color: var(--warning-text); }
+.jt-error .jt-number { background: var(--danger-bg); color: var(--danger-text); }
+.jt-running .jt-number,
+.jt-current .jt-number { background: var(--primary-fill); color: var(--on-primary); }
+
+/* Subtask upcoming or not started: subdued. */
+.jt-pending > .jt-head,
+.jt-skipped > .jt-head { color: var(--text-muted); }
+
+.jt-label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.5rem;
+    min-width: 0;
+}
+
+.jt-label > b { font-weight: 600; }
+
+.jt-chip {
+    padding: 0.05rem 0.55rem;
+    border-radius: var(--radius-pill);
+    background: var(--badge-neutral-bg);
+    color: var(--badge-neutral-text);
+    font-size: 0.75rem;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.jt-chip-wait {
+    background: var(--warning-bg);
+    color: var(--warning-text);
+    font-weight: 600;
+}
+
+.jt-count {
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    white-space: nowrap;
+}
+
+.jt-head > .jt-count { text-align: right; }
+
+.jt-current .jt-count {
+    color: var(--primary-text);
+    font-weight: 600;
+}
+
+.jt-duration {
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+}
+
+/* State icon (subtask, step). */
+.jt-state { font-size: 1rem; line-height: 1; }
+.jt-state-ok { color: var(--success); }
+.jt-state-running { color: var(--primary); }
+.jt-state-waiting,
+.jt-state-warning { color: var(--warning); }
+.jt-state-error { color: var(--danger); }
+.jt-state-pending,
+.jt-state-skipped { color: var(--text-disabled); }
+
+.jt-note {
+    margin: 0 0.75rem 0.5rem calc(48px + 1.5rem + 0.75rem);
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}
+
+.jt-note-error { color: var(--danger-text); }
+
+/* Steps: under the subtask, indented under its label. */
+.jt-steps { margin: 0 0.75rem 0 calc(28px + 0.75rem + 0.75rem); }
+.jt-steps-flat { margin: 0 0.9rem; }
+
+.jt-step-list {
+    margin: 0;
+    padding: 0;
+    font-size: 0.8125rem;
+    list-style: none;
+}
+
+.jt-step { border-top: 1px solid var(--border-subtle); }
+
+.jt-step-line {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) auto 70px;
+    gap: 0.6rem;
+    align-items: center;
+    padding: 0.45rem 0;
+}
+
+/* Waiting step (manual action, monitored wait): very light yellow background. */
+.jt-step-attention { background: color-mix(in srgb, var(--warning) 7%, transparent); }
+
+.jt-step-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.jt-step-label > b { font-weight: 600; }
+
+.jt-step-message { color: var(--text-muted); white-space: pre-line; }
+.jt-step-error .jt-step-message { color: var(--danger-text); }
+.jt-step-warning .jt-step-message { color: var(--warning-text); }
+.jt-step-pending > .jt-step-line,
+.jt-step-skipped > .jt-step-line { color: var(--text-muted); }
+
+.jt-step-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.25rem 0.75rem;
+}
+
+.jt-link {
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.jt-step-extra { padding: 0 0 0.6rem calc(20px + 0.6rem); }
+
+/* Job panel: tighter lines. */
+.jt-compact .jt-head { padding: 0.4rem 0.6rem; font-size: 0.875rem; }
+.jt-compact .jt-step-line { padding: 0.3rem 0; }
+
+@media (max-width: 575px) {
+    .jt-head { grid-template-columns: 28px 20px minmax(0, max-content) minmax(2rem, 1fr) auto auto; }
+    .jt-head > .jt-duration { display: none; }
+    .jt-steps { margin: 0 0.25rem 0 0.75rem; }
+    .jt-step-line { grid-template-columns: 20px minmax(0, 1fr) auto; }
+    .jt-step-line > .jt-duration { display: none; }
+    .jt-step-links { grid-column: 2 / -1; justify-content: flex-start; }
+    .jt-note { margin-left: 0.75rem; }
+}
+
+/* Progress bar of a running migration, under its line. */
+::deep .jt-progress { max-width: 28rem; }
+
+/* Step icon of a maintenance, that of the wizard's timeline. */
+.jt-step-icon { margin-right: 0.375rem; color: var(--text-secondary); font-size: 1rem; }
+.job-manual-default { margin: 0.375rem 0 0; font-size: 0.8125rem; color: var(--text-secondary); }

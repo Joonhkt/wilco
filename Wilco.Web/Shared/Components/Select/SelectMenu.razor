@@ -1,0 +1,110 @@
+@namespace Wilco.Shared.Components
+@typeparam TValue
+@inject IJSRuntime _Js
+@inject PublicSettingsState _Settings
+
+@* Base of the lists: a button, then, once open, a transparent layer (a click outside closes it) that carries the menu placed by select-menu.js. *@
+<div class="select @(Field ? "select-field" : "select-pill") @(_Open ? "open" : null) @CssClass">
+    <button type="button" @ref="_Button" id="@Id"
+            class="select-btn @(Highlight ? "active" : null) @(_Open ? "open" : null) @(Dim ? "dim" : null)"
+            role="combobox" aria-haspopup="listbox" aria-expanded="@(_Open ? "true" : "false")" aria-controls="@(_Open ? ListId : null)"
+            aria-label="@AriaLabel" title="@Tip" disabled="@Disabled"
+            @onclick="ToggleAsync" data-own-enter @onkeydown="ButtonKeyAsync">
+        @if (!string.IsNullOrEmpty(Icon))
+        {
+            <i class="bi @Icon select-icon" aria-hidden="true"></i>
+        }
+        <span class="select-btn-text">@Text</span>
+        @if (Count is > 0)
+        {
+            <span class="select-count">@Count</span>
+        }
+        <i class="bi bi-chevron-down select-chevron" aria-hidden="true"></i>
+    </button>
+
+    @if (_Open)
+    {
+        var shown = Shown;
+        var view = View(shown);
+        var showCounts = ShowCounts && shown.Any(o => o.Count.HasValue);
+        <div class="select-layer" popover="manual" @ref="_Layer" @onclick="() => CloseAsync(focusButton: true)">
+            <div class="select-menu" @ref="_Menu" @onclick:stopPropagation="true">
+                @if (_HasSearch)
+                {
+                    <div class="select-search">
+                        <i class="bi bi-search" aria-hidden="true"></i>
+                        <input type="search" @ref="_SearchBox" value="@_Query" @oninput="SearchChanged" data-own-enter @onkeydown="SearchKeyAsync"
+                               placeholder="@T("Rechercher")" aria-label="@T("Rechercher")" aria-controls="@ListId"
+                               aria-activedescendant="@ActiveId" autocomplete="off" spellcheck="false"/>
+                    </div>
+                }
+                @if (OnCheckAll.HasDelegate)
+                {
+                    <div class="select-actions">
+                        <button type="button" class="select-clear" tabindex="-1" @onmousedown:preventDefault="true" @onclick="() => OnCheckAll.InvokeAsync(view)">@T("Tout cocher")</button>
+                        <button type="button" class="select-clear" tabindex="-1" @onmousedown:preventDefault="true" @onclick="() => OnUncheckAll.InvokeAsync(view)">@T("Tout décocher")</button>
+                    </div>
+                }
+                <ul class="select-list" id="@ListId" role="listbox" tabindex="-1" @ref="_List" data-own-enter @onkeydown="ListKeyAsync"
+                    aria-multiselectable="@(Multiple ? "true" : null)" aria-label="@(AriaLabel ?? Text)" aria-activedescendant="@ActiveId">
+                    @if (HasAllRow)
+                    {
+                        var state = AllStateOf?.Invoke(view) ?? CheckState.Unchecked;
+                        <li id="@RowId(0)" role="option" aria-selected="@(state == CheckState.Checked ? "true" : "false")"
+                            class="select-item select-all @(_Active == 0 ? "active" : null)" @onclick="() => PickAsync(0)">
+                            <i class="bi @CheckIcon(state) select-box @(state != CheckState.Unchecked ? "on" : null)" aria-hidden="true"></i>
+                            <span class="select-item-label">@AllText!(view)</span>
+                        </li>
+                    }
+                    @for (var i = 0; i < shown.Count; i++)
+                    {
+                        var row = i + Offset;
+                        var option = shown[i];
+                        var on = IsChecked(option.Value);
+                        var lastApart = option.Apart && (i + 1 == shown.Count || !shown[i + 1].Apart);
+                        <li id="@RowId(row)" role="option" aria-selected="@(on ? "true" : "false")" aria-disabled="@(option.Disabled ? "true" : null)"
+                            title="@(option.IsEmpty ? T("Aucun élément, compte tenu des autres filtres") : option.Title)"
+                            class="select-item @(row == _Active ? "active" : null) @(on ? "selected" : null) @(option.Disabled ? "disabled" : null) @(option.IsEmpty ? "empty" : null) @(lastApart ? "apart" : null)"
+                            @onclick="() => PickAsync(row)">
+                            @if (Multiple)
+                            {
+                                <i class="bi @(on ? "bi-check-square-fill" : "bi-square") select-box @(on ? "on" : null)" aria-hidden="true"></i>
+                            }
+                            @if (!string.IsNullOrEmpty(option.Icon))
+                            {
+                                <i class="bi @option.Icon select-item-icon" aria-hidden="true"></i>
+                            }
+                            <span class="select-item-label">@SelectionRules.DisplayLabel(option)</span>
+                            @if (!string.IsNullOrEmpty(option.Hint))
+                            {
+                                <span class="select-item-hint">@option.Hint</span>
+                            }
+                            @if (showCounts && option.Count.HasValue)
+                            {
+                                <span class="select-item-count">@option.Count</span>
+                            }
+                            @if (!Multiple && on)
+                            {
+                                <i class="bi bi-check2 select-tick" aria-hidden="true"></i>
+                            }
+                        </li>
+                    }
+                </ul>
+                @if (shown.Count == 0)
+                {
+                    <p class="select-none">@(Options.Count == 0 ? T("Aucune valeur.") : T("Aucune valeur ne correspond."))</p>
+                }
+                @if (Foot is not null)
+                {
+                    <div class="select-foot">
+                        <span class="select-foot-text">@Foot</span>
+                        @if (OnClear.HasDelegate)
+                        {
+                            <button type="button" class="select-clear" tabindex="-1" disabled="@(!CanClear)" @onmousedown:preventDefault="true" @onclick="ClearAsync">@T("Effacer@@liste")</button>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    }
+</div>

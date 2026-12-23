@@ -1,0 +1,371 @@
+@page "/audit"
+@attribute [Authorize(Roles = UserRoles.ReadAudit)]
+@inject RouteResolver _Routes
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject IJSRuntime _Js
+@inject PublicSettingsState _Settings
+@using Entities.Settings
+
+@*
+    Audit log as a dense list: title and actions (Copy, CSV export, Refresh), filter card (search, user,
+    correlation, period; modules, actions, types, datacenters), then one line per entry (status, date, user, action with its
+    icon, type as an icon, entity, datacenter, correlation that filters the whole chain, duration). The eye of a line unfolds its detail
+    below it (IP address, exact duration, UPID, task outcome, details, copy, task log); a failed entry is tinted red.
+    The footer says how many entries are loaded out of how many pass the filters, and loads the rest.
+*@
+<PageTitle>@T("Journal d'audit - {app}")</PageTitle>
+
+<div class="audit-page">
+    <div class="page-header audit-head" data-row-fit="actions">
+        <h1>@T("Journal d'audit")<span class="title-dot" aria-hidden="true">.</span></h1>
+        <span class="audit-spacer"></span>
+        @if (_Entries.Count > 0)
+        {
+            <CopyButton GetText="CopyText" Title="@T("Copier les entrées affichées (pages chargées comprises), une par ligne (date, utilisateur, action, entité, datacenter, statut, corrélation), pour un ticket")"/>
+        }
+        <div class="audit-switch" role="group" data-rf-keep aria-label="@T("Affichage des lectures des Journaux")">
+            <button type="button" class="period-btn @(_GroupReads ? "active" : "")" aria-pressed="@(_GroupReads ? "true" : "false")"
+                    title="@T("Une ligne par lecture de la page Journaux, dépliable")" @onclick="() => SetGroupReadsAsync(true)">@T("Regroupées")</button>
+            <button type="button" class="period-btn @(!_GroupReads ? "active" : "")" aria-pressed="@(!_GroupReads ? "true" : "false")"
+                    title="@T("Une ligne par entrée, triée par heure")" @onclick="() => SetGroupReadsAsync(false)">@T("Par heure")</button>
+        </div>
+        <button type="button" class="btn btn-outline-secondary btn-sm btn-icon csv-export-btn csv-export-icon" @onclick="ExportCsvAsync" disabled="@(_Loading || _Exporting)"
+                title="@T("Exporter en CSV : mêmes filtres, avec la durée, l'adresse IP, les détails, l'UPID et la corrélation")" aria-label="@T("Exporter en CSV")">
+            <i class="bi bi-download" aria-hidden="true"></i>
+        </button>
+        <div data-rf-keep>
+            <RefreshButton OnClick="ReloadAsync" Loading="@(_Loading)" />
+        </div>
+    </div>
+
+    <section class="audit-filters" aria-label="@T("Filtres")">
+        @* A single bar, on one line: search and period first, then the filters; those that do not fit go
+           behind "Filters ▾" (row-fit.js), from the end to the beginning. *@
+        <div class="audit-filter-row" data-row-fit="filters">
+            <label class="audit-field audit-field-search" data-rf-keep>
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input type="search" placeholder="@T("N°, utilisateur, VM, UPID")" aria-label="@T("Rechercher un n° d'opération, un utilisateur, une VM, un datacenter, un UPID")" @bind-value="_Search"
+                       @bind-value:event="oninput" @bind-value:after="OnSearchChangedAsync" autocomplete="off" maxlength="@HistoryValidator.MaxTextLength"/>
+            </label>
+            @* User and correlation: set by the address or by the chip of a line, visible only when they filter. *@
+            @if (_User.Length > 0)
+            {
+                <label class="audit-field">
+                    <i class="bi bi-person" aria-hidden="true"></i>
+                    <input type="text" placeholder="@T("Utilisateur")" aria-label="@T("Utilisateur (e-mail ou identifiant)")" @bind-value="_User"
+                           @bind-value:event="oninput" @bind-value:after="OnSearchChangedAsync" autocomplete="off" maxlength="@HistoryValidator.MaxTextLength"/>
+                </label>
+            }
+            @* History of a single setting (exact key), set by the "History" link of the Settings page. *@
+            @if (_Target.Length > 0)
+            {
+                <label class="audit-field" title="@T("Historique d'un seul réglage")">
+                    <i class="bi bi-sliders" aria-hidden="true"></i>
+                    <input type="text" class="audit-mono" placeholder="@T("Cible")" aria-label="@T("Cible exacte (clé du réglage)")" @bind-value="_Target"
+                           @bind-value:event="oninput" @bind-value:after="OnSearchChangedAsync" autocomplete="off" maxlength="@HistoryValidator.MaxTextLength"/>
+                </label>
+            }
+            @if (_Correlation.Length > 0)
+            {
+                <label class="audit-field" title="@T("Toute la chaîne d'une action")">
+                    <i class="bi bi-link-45deg" aria-hidden="true"></i>
+                    <input type="text" class="audit-mono" placeholder="@T("Corrélation")" aria-label="@T("ID de corrélation")" @bind-value="_Correlation"
+                           @bind-value:event="oninput" @bind-value:after="OnSearchChangedAsync" autocomplete="off" maxlength="@HistoryValidator.MaxCorrelationLength"/>
+                </label>
+            }
+            @* Checkbox filters, applied by the API (several values: modules, actions, entityTypes, datacenterIds). The offered
+               actions are those of the checked modules; the datacenters, those of the log (read with audit read access alone). *@
+            <MultiSelect TValue="string" Label="Module" AllLabel="Module" Icon="bi-grid" Options="_ModuleOptions" @bind-Selected="_Modules"
+                         @bind-Selected:after="OnModulesChangedAsync"/>
+            <MultiSelect TValue="string" Label="Action" AllLabel="Action" Icon="bi-lightning" Options="ActionOptions" @bind-Selected="_Actions"
+                         @bind-Selected:after="ReloadAsync"/>
+            <MultiSelect TValue="string" Label="Type" AllLabel="Type" Icon="bi-tag" Options="_TypeOptions" @bind-Selected="_EntityTypes"
+                         @bind-Selected:after="ReloadAsync"/>
+            <MultiSelect TValue="string" Label="Datacenter" AllLabel="Datacenter" Icon="bi-buildings" Options="DatacenterOptions"
+                         @bind-Selected="_DatacenterIds" @bind-Selected:after="ReloadAsync"/>
+            @* Roles given or removed: quicker than a search in the detail, even on a large log. *@
+            <MultiSelect TValue="string" Label="Rôle" AllLabel="Rôle" Icon="bi-person-lock" Options="_RoleOptions" @bind-Selected="_Roles"
+                         @bind-Selected:after="ReloadAsync"/>
+            @* Only failed or refused entries; the CSV follows the same filter. *@
+            <button type="button" class="facet-toggle @(_FailuresOnly ? "on" : "")" aria-pressed="@(_FailuresOnly ? "true" : "false")"
+                    title="@T("Ne garder que les entrées en échec ou refusées")" @onclick="ToggleFailuresOnlyAsync">
+                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Échecs seulement")
+            </button>
+            @* Origin of the action (screen, API token, MCP, system) and hidden sign-ins. *@
+            <MultiSelect TValue="string" Label="Origine" AllLabel="Origine" Icon="bi-signpost-2" Options="_OriginOptions" @bind-Selected="_Origins"
+                         @bind-Selected:after="ReloadAsync"/>
+            <button type="button" class="facet-toggle @(_HideLogins ? "on" : "")" aria-pressed="@(_HideLogins ? "true" : "false")"
+                    title="@T("Ne pas montrer les connexions locales")" @onclick="ToggleHideLoginsAsync">
+                <i class="bi bi-eye-slash" aria-hidden="true"></i> @T("Masquer les connexions")
+            </button>
+            @* The period last among the filters: on a narrow bar, it goes first behind "Filters ▾" (the lists stay visible). *@
+            <div class="audit-field audit-field-date">
+                <label>@T("Du") <input type="date" aria-label="@T("Date de début")" @bind="_From" @bind:format="yyyy-MM-dd" @bind:after="DatesChangedAsync"/></label>
+                <label>@T("au") <input type="date" aria-label="@T("Date de fin")" @bind="_To" @bind:format="yyyy-MM-dd" @bind:after="DatesChangedAsync"/></label>
+                @* Period shortcuts. *@
+                <button type="button" class="btn btn-link btn-sm" @onclick="() => LastDaysAsync(1)">24 h</button>
+                <button type="button" class="btn btn-link btn-sm" @onclick="() => LastDaysAsync(7)">@T("{0} j", 7)</button>
+            </div>
+            <span class="audit-spacer"></span>
+            <button data-tone="none" class="btn btn-secondary btn-sm" data-rf-keep @onclick="ResetAsync" disabled="@(!HasFilters)"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Réinitialiser")</button>
+        </div>
+    </section>
+
+    <FormError Message="@_Invalid"/>
+    <ApiErrorAlert Error="_Error" OnRetry="ReloadAsync"/>
+
+    @if (_Loading && _Entries.Count == 0)
+    {
+        <LoadingSpinner/>
+    }
+    else if (_Entries.Count == 0 && _Error is null && _Invalid is null)
+    {
+        <div class="empty-state"><i class="bi bi-clipboard-x"></i><p>@T("Aucune entrée d'audit trouvée")</p></div>
+    }
+    else if (_Entries.Count > 0)
+    {
+        <section class="audit-list" aria-label="@T("Entrées@@lignes")">
+            <div class="audit-table-wrap">
+                <table class="table audit-table">
+                    <thead>
+                    <tr>
+                        <th class="col-icon"><span class="visually-hidden">@T("Statut")</span></th>
+                        <th class="col-no" title="@T("N° de l'opération : relie l'entrée à sa tâche")">@T("N°")</th>
+                        <th>Date</th>
+                        <th class="col-user">@T("Utilisateur")</th>
+                        <th class="col-icon col-opt" title="@T("Origine de l'action")"><span class="visually-hidden">@T("Origine")</span></th>
+                        <th>Action</th>
+                        <th class="col-icon col-opt"><span class="visually-hidden">Type</span></th>
+                        <th>@T("Entité")</th>
+                        <th class="col-opt">Datacenter</th>
+                        <th class="col-opt col-corr" title="@T("Un clic affiche toute la chaîne de l'action")">@T("Corrélation")</th>
+                        <th class="col-num col-opt">@T("Durée")</th>
+                        <th class="col-actions"><span class="visually-hidden">Actions</span></th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @* A job (launch, sub-tasks, end) under the same correlation: one line, all its entries in the detail. *@
+                    @foreach (var row in Rows)
+                    {
+                        @if (row.LogsRead is { } read)
+                        {
+                            var openGroup = _OpenGroups.Contains(row.Entry.CorrelationId!);
+                            var groupFailed = read.Failures > 0;
+                            <tr @key="@($"read-{row.Entry.CorrelationId}")" class="audit-row audit-read-row @(groupFailed ? "is-error" : "") @(openGroup ? "is-open" : "")" @onclick="() => ToggleGroup(row.Entry.CorrelationId!)">
+                                <td class="col-icon">
+                                    <i class="bi @(groupFailed ? "bi-exclamation-triangle-fill" : "bi-check-circle-fill") audit-status status-@(groupFailed ? "error" : "ok")" role="img"
+                                       aria-label="@(groupFailed ? T("Échec") : T("Réussi"))"></i>
+                                </td>
+                                <td class="col-no"></td>
+                                <td class="col-date">@DisplayFormat.DateTime(row.Entry.Timestamp)</td>
+                                <td class="col-user" title="@($"{row.Entry.UserEmail} · {row.Entry.UserId}")">@PersonNames.Display(row.Entry.UserEmail)</td>
+                                <td class="col-icon col-opt"></td>
+                                <td colspan="4">
+                                    <span class="audit-action tone-info" title="@T("Les entrées d'audit écrites par une même lecture de la page Journaux")">
+                                        <i class="bi bi-journal-text" aria-hidden="true"></i>@AuditLogsRead.Label(read)
+                                        <span class="audit-muted"> · @T("{0} entrées", row.Grouped.Count)</span>
+                                        @if (groupFailed)
+                                        {
+                                            <span class="audit-muted"> · @T("{0} en échec", read.Failures)</span>
+                                        }
+                                    </span>
+                                </td>
+                                <td class="col-opt col-corr"></td>
+                                <td class="col-num col-opt"></td>
+                                <td class="col-actions">
+                                    <i class="bi @(openGroup ? "bi-chevron-up" : "bi-chevron-down")" aria-hidden="true"></i>
+                                </td>
+                            </tr>
+                            @if (openGroup)
+                            {
+                                @foreach (var child in row.Grouped)
+                                {
+                                    @EntryRow(new AuditRow(child, [child]))
+                                }
+                            }
+                        }
+                        else
+                        {
+                            @EntryRow(row)
+                        }
+                    }
+                    </tbody>
+                </table>
+            </div>
+            <div class="audit-foot">
+                <span title="@T("Lignes affichées / lignes qui passent les filtres (les entrées d'une même opération comptent pour une ligne)")">@AuditDisplay.Counter(_Entries.Count, Rows.Count, _Total, _TotalCapped)</span>
+                @if (_NextCursor is not null)
+                {
+                    <button class="btn btn-secondary btn-sm" @onclick="LoadMoreAsync" disabled="@_Loading">
+                        @if (_Loading)
+                        {
+                            <LoadingSpinner Inline/>
+                        }
+                        else
+                        {
+                            <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+                        }
+                        @T("Charger plus")
+                    </button>
+                }
+            </div>
+        </section>
+    }
+</div>
+
+<TaskLogDialog @ref="_LogDialog"/>
+
+@code {
+    // Line of an entry and its unfolded detail (also for the entries of an unfolded read of the Logs).
+    private RenderFragment EntryRow(AuditRow row) => @<text>
+        @{
+            var entry = row.Entry;
+            var status = AuditDisplay.Status(entry);
+            var open = _Expanded == entry.Id;
+            var failed = status == AuditEntryStatus.Error;
+            var typeLabel = AuditDisplay.EntityLabel(entry.EntityType);
+        }
+        @* The whole line opens the detail (everything is there, even the columns hidden on a small screen). *@
+        <tr @key="entry.Id" class="audit-row @(failed ? "is-error" : "") @(open ? "is-open" : "")" @onclick="() => Toggle(entry)">
+            <td class="col-icon">
+                @if (status == AuditEntryStatus.Running)
+                {
+                    <span class="audit-status status-running" title="@AuditDisplay.StatusTitle(entry, status)"><RunningIcon Label="@AuditDisplay.StatusLabel(status)" /></span>
+                }
+                else
+                {
+                    <i class="bi @AuditDisplay.StatusIcon(status) audit-status status-@status.ToString().ToLowerInvariant()" role="img" aria-label="@AuditDisplay.StatusLabel(status)"
+                       title="@AuditDisplay.StatusTitle(entry, status)"></i>
+                }
+            </td>
+            <td class="col-no"><OperationNo Number="@entry.OperationNumber"/></td>
+            <td class="col-date">@DisplayFormat.DateTime(entry.Timestamp)</td>
+            <td class="col-user" title="@($"{entry.UserEmail} · {entry.UserId}")">@PersonNames.Display(entry.UserEmail)</td>
+            <td class="col-icon col-opt">
+                @{ var origin = entry.Origin ?? AuditOrigins.Ui; }
+                <i class="bi @AuditDisplay.OriginIcon(origin) audit-type" role="img" aria-label="@AuditDisplay.OriginLabel(origin)" title="@AuditDisplay.OriginLabel(origin)"></i>
+            </td>
+            <td>
+                <span class="audit-action tone-@AuditDisplay.ActionTone(entry.Action).ToString().ToLowerInvariant()" title="@ModuleOf(entry.Action) · @entry.Action">
+                    <i class="bi @AuditDisplay.ActionIcon(entry.Action)" aria-hidden="true"></i>@(row.Grouped.Count > 1 ? AuditDisplay.ActionLabel(entry.Action) : AuditDisplay.EntryLabel(entry))
+                    @if (row.Grouped.Count > 1)
+                    {
+                        <span class="audit-muted"> × @row.Grouped.Count</span>
+                    }
+                </span>
+            </td>
+            <td class="col-icon col-opt">
+                <i class="bi @AuditDisplay.EntityIcon(entry.EntityType) audit-type" role="img" aria-label="@typeLabel" title="@typeLabel"></i>
+            </td>
+            <td class="col-entity">
+                @if (entry.EntityType == AuditEntityTypes.Job)
+                {
+                    <a href="@JobRules.PagePath(entry.EntityId)" @onclick:stopPropagation="true" title="@T("Page de l'opération (sous-tâches, étapes, journal des tâches)")">@EntityName(entry)</a>
+                }
+                else
+                {
+                    <span class="audit-id audit-id-wide" title="@entry.EntityId">@EntityName(entry)</span>
+                }
+                @if (AuditDisplay.EntityIdShown(entry) is { } shownId)
+                {
+                    <span class="audit-muted audit-id audit-entity-id" title="@entry.EntityId"> (@shownId)</span>
+                }
+            </td>
+            <td class="col-opt col-dc">@entry.DatacenterName</td>
+            <td class="col-opt col-corr">
+                @if (entry.CorrelationId is { } correlation)
+                {
+                    <button type="button" class="correlation-chip @(correlation == _Correlation.Trim() ? "active" : "")"
+                            @onclick="() => FilterCorrelationAsync(correlation)" @onclick:stopPropagation="true" title="@T("Toute la chaîne ({0})", correlation)">
+                        @AuditDisplay.ShortCorrelation(correlation)
+                    </button>
+                }
+            </td>
+            <td class="col-num col-opt">@AuditDisplay.Duration(entry.DurationMs, status == AuditEntryStatus.Running)</td>
+            <td class="col-actions" @onclick:stopPropagation="true">
+                <button type="button" class="audit-row-btn @(open ? "active" : "")" @onclick="() => Toggle(entry)" aria-expanded="@(open ? "true" : "false")"
+                        title="@(open ? T("Replier le détail") : T("Voir le détail"))" aria-label="@(open ? T("Replier le détail") : T("Voir le détail"))">
+                    <i class="bi bi-eye" aria-hidden="true"></i>
+                </button>
+                <CopyButton Compact GetText="() => ClipboardText.AuditEntries([entry])" Label="@T("Copier l'entrée")"
+                            Title="@T("Copier l'entrée (une ligne : date, utilisateur, action, entité, datacenter, statut, corrélation, UPID)")" CssClass="audit-row-copy"/>
+            </td>
+        </tr>
+        @if (open)
+        {
+            <tr @key="@($"detail-{entry.Id}")" class="audit-detail-row @(failed ? "is-error" : "")">
+                <td colspan="12">
+                    <div class="audit-detail">
+                        <dl class="audit-facts">
+                            @if (entry.OperationNumber is { } number)
+                            {
+                                <dt>@T("N°")</dt>
+                                <dd class="audit-mono">@number</dd>
+                            }
+                            <dt>Date</dt>
+                            <dd>@DisplayFormat.DateTime(entry.Timestamp)</dd>
+                            <dt>Datacenter</dt>
+                            <dd>@(entry.DatacenterName ?? "—")</dd>
+                            <dt>@T("Utilisateur")</dt>
+                            <dd>@entry.UserEmail <span class="audit-muted" title="@entry.UserId">(@entry.UserId)</span></dd>
+                            <dt>@T("Entité")</dt>
+                            <dd>@typeLabel @entry.EntityId @AuditDisplay.EntityName(entry)</dd>
+                            <dt>@T("Adresse IP")</dt>
+                            <dd>@(entry.IpAddress ?? "—")</dd>
+                            <dt>@T("Durée")</dt>
+                            <dd>@AuditDisplay.ExactDuration(entry.DurationMs)</dd>
+                            <dt>@T("Corrélation")</dt>
+                            <dd>
+                                @if (entry.CorrelationId is { } chain)
+                                {
+                                    <button type="button" class="audit-link audit-mono" @onclick="() => FilterCorrelationAsync(chain)" title="@T("Toute la chaîne de cette action")">@chain</button>
+                                }
+                                else
+                                {
+                                    <span>—</span>
+                                }
+                            </dd>
+                            @if (entry.Upid is not null)
+                            {
+                                <dt>@T("Tâche UPID")</dt>
+                                <dd class="audit-mono audit-upid">@entry.Upid</dd>
+                                @if (entry.TaskStatus is { } issue && AuditDisplay.TaskError(entry) is null)
+                                {
+                                    <dt>@T("Issue de la tâche")</dt>
+                                    <dd>@(issue == "Running" ? T("En cours") : issue)</dd>
+                                }
+                            }
+                        </dl>
+                        <div class="audit-detail-side">
+                            @if (failed)
+                            {
+                                <div class="audit-detail-error"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>@(AuditDisplay.TaskError(entry) is { } cause ? T("Issue de la tâche : {0}", cause) : T("Échec"))</div>
+                            }
+                            @if (row.Grouped.Count > 1)
+                            {
+                                <pre class="audit-detail-text">@GroupedDetails(row)</pre>
+                            }
+                            else if (!string.IsNullOrWhiteSpace(entry.Details))
+                            {
+                                <pre class="audit-detail-text">@entry.Details</pre>
+                            }
+                            <div class="audit-detail-actions">
+                                <CopyButton Compact GetText="() => DetailText(entry)" Title="@T("Copier le détail de l'entrée, pour un ticket")"/>
+                                @if (AuditDisplay.TaskOf(entry) is { } task)
+                                {
+                                    <AuthorizeView Roles="@UserRoles.FollowTasks">
+                                        <button type="button" class="btn btn-outline-secondary" @onclick="() => _LogDialog!.ShowAsync(task)"
+                                                title="@T("Journal de la tâche Proxmox (lisible pour une VM de votre périmètre ou une tâche que vous avez lancée)")">
+                                            <i class="bi bi-journal-text" aria-hidden="true"></i> @T("Journal de la tâche")
+                                        </button>
+                                    </AuthorizeView>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                </td>
+            </tr>
+        }
+    </text>;
+}

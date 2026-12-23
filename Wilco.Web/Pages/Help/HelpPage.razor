@@ -1,0 +1,463 @@
+@page "/help"
+@page "/help/{Slug}"
+@implements IDisposable
+@inject DocsService _Docs
+@inject AccessState _Access
+@inject UiState _Ui
+@inject NavigationManager _Navigation
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+@using System.Security.Claims
+@using Entities.Settings
+
+<PageTitle>@TitleText - @AppIdentity.Name</PageTitle>
+
+@*
+    Three helps, one per space (sections of docs/README.md), plus the common pages. A user only sees the help of their own spaces;
+    a page from another space is politely refused. The home of a help is a table of contents in tiles: the "Where to start" steps
+    of its first page, then its pages grouped by subheading, then the pages for everyone. A page is shown with the contents as a menu.
+*@
+@if (_Ready && !IsSummary && _Target.IsMissing(_Page is not null))
+{
+    @* Unknown help address: the common "Page not found" screen, without the requested name. *@
+    <NotFoundScreen/>
+}
+else if (_Ready)
+{
+    <div class="help-page">
+        <section class="help-top">
+            <h1 class="help-title">@T("Aide")<span class="help-title-dot" aria-hidden="true">.</span></h1>
+            @if (_View.Spaces.Count > 1)
+            {
+                <nav class="help-space-tabs" aria-label="@T("Aide de chaque espace")" data-tab-fit>
+                    @foreach (var space in _View.Spaces)
+                    {
+                        var current = space == _Target.Space;
+                        <a class="help-space-tab @(current ? "active" : "")" href="@DocsSections.HelpUrl(space)" aria-current="@(current ? "page" : null)" title="@T(space)" aria-label="@T(space)" data-fit-item>
+                            <i class="bi @HelpIcons.SpaceIcon(space)" aria-hidden="true"></i>
+                            <span class="tab-fit-label">@T(space)</span>
+                        </a>
+                    }
+                    @* Never on two lines: "⋯" then icons alone. *@
+                    <TabFitMore Items="@([.. _View.Spaces.Select(space => new SheetTab(space, space, HelpIcons.SpaceIcon(space), Href: DocsSections.HelpUrl(space)))])" Current="@_Target.Space"/>
+                </nav>
+            }
+            <label class="help-search">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input type="search" placeholder="@T("Rechercher une page")" aria-label="@T("Rechercher une page d'aide")" maxlength="@TextRules.MaxSearchLength" @bind="_Query" @bind:event="oninput"/>
+            </label>
+        </section>
+
+        @if (!string.IsNullOrWhiteSpace(_Query))
+        {
+            var found = AllTiles().Where(t => DocsSections.Matches(_Query, t.Label, t.Title, t.Description)).OrderBy(t => DocsSections.Rank(_Query, t.Label, t.Title)).ToList();
+            var hits = TextHits();
+            <section class="help-group tone-primary" aria-labelledby="help-results-title">
+                <h2 id="help-results-title" class="help-group-title">
+                    <span class="help-group-dot" aria-hidden="true"></span>@T("Résultats")<span class="help-group-count">@(found.Count + hits.Count)</span>
+                </h2>
+                @if (found.Count == 0 && hits.Count == 0)
+                {
+                    <p class="help-none">@T("Aucune page ne correspond à « {0} ».", _Query.Trim())</p>
+                }
+                else
+                {
+                    @if (found.Count > 0)
+                    {
+                        <div class="help-tiles tile-grid-s">
+                            @foreach (var tile in found)
+                            {
+                                <HelpTileLink Tile="tile"/>
+                            }
+                        </div>
+                    }
+                    @if (hits.Count > 0)
+                    {
+                        <div class="help-hits">
+                            @foreach (var hit in hits)
+                            {
+                                <a class="help-hit" href="@hit.Href">
+                                    <div class="help-hit-where">@hit.Page <span class="text-muted">/ @hit.Section</span></div>
+                                    <div class="help-hit-excerpt">@hit.Excerpt</div>
+                                </a>
+                            }
+                        </div>
+                    }
+                }
+            </section>
+        }
+        else if (IsSummary)
+        {
+            var home = HomeTile();
+            @if (_Steps.Count > 0 || home is not null)
+            {
+                <section class="help-start" aria-labelledby="help-start-title">
+                    <div class="help-start-head">
+                        <h2 id="help-start-title" class="help-start-title">@T("Par où commencer")<span class="help-title-dot" aria-hidden="true">.</span></h2>
+                        @if (home is not null)
+                        {
+                            <a class="help-start-home" href="@home.Href" title="@home.Tooltip">@home.Title <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+                        }
+                    </div>
+                    @if (_Steps.Count > 0)
+                    {
+                        <div class="help-steps">
+                            @foreach (var step in _Steps)
+                            {
+                                <a class="help-step" href="@StepHref(step)" title="@step.Hint">
+                                    <span class="help-step-number" aria-hidden="true">@step.Number</span>
+                                    <span class="help-step-body">
+                                        <span class="help-step-icon" aria-hidden="true"><i class="bi @HelpIcons.Of(step.Slug, step.Anchor)"></i></span>
+                                        <strong>@step.Label</strong>
+                                    </span>
+                                </a>
+                            }
+                        </div>
+                    }
+                </section>
+            }
+
+            <div class="help-groups">
+                @* The pages of the "Where to start" steps are not repeated in the groups. *@
+                @foreach (var (group, index) in Groups().Select(g => (Group: g, Tiles: g.Tiles.Where(t => _Steps.All(s => s.Slug != t.Slug)).ToList()))
+                              .Where(g => g.Tiles.Count > 0).Select((g, i) => (g, i)))
+                {
+                    <section class="help-group tone-@group.Group.Tone @(group.Tiles.Count > 4 ? "wide" : "")" aria-labelledby="help-group-@index">
+                        <h2 id="help-group-@index" class="help-group-title">
+                            <span class="help-group-dot" aria-hidden="true"></span>@group.Group.Title<span class="help-group-count">@group.Tiles.Count</span>
+                        </h2>
+                        <div class="help-tiles tile-grid-s">
+                            @foreach (var tile in group.Tiles)
+                            {
+                                <HelpTileLink Tile="tile"/>
+                            }
+                        </div>
+                    </section>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="help-layout">
+                <nav class="help-menu" aria-label="@T("Sommaire de l'aide")">
+                    <div class="help-menu-title"><i class="bi bi-question-circle" aria-hidden="true"></i> @HelpName</div>
+                    @if (_Target.Space is { } helpSpace)
+                    {
+                        <a class="help-menu-item" href="@DocsSections.HelpUrl(helpSpace)"><i class="bi bi-grid" aria-hidden="true"></i> @T("Sommaire")</a>
+                    }
+                    @foreach (var group in Groups(withHome: true))
+                    {
+                        @if (group.Title.Length > 0)
+                        {
+                            <div class="help-menu-group">@group.Title</div>
+                        }
+                        @foreach (var tile in group.Tiles)
+                        {
+                            var current = _Target.Slug == tile.Slug;
+                            <a class="help-menu-item @(current ? "active" : "")" href="@tile.Href" aria-current="@(current ? "page" : null)">@tile.Title</a>
+                        }
+                    }
+                    @if (_Outline.Count > 0 && _Target.Slug is { } outlineSlug)
+                    {
+                        <div class="help-outline-title">@T("Sur cette page")</div>
+                        <div class="help-outline">
+                            @foreach (var heading in _Outline)
+                            {
+                                <a href="@(Href(outlineSlug) + "#" + heading.Anchor)" data-target="@heading.Anchor">@heading.Text</a>
+                            }
+                        </div>
+                    }
+                </nav>
+                <article class="help-content">
+                    @if (_Target.Denied is { } denied)
+                    {
+                        <div class="empty-state">
+                            <i class="bi bi-shield-lock"></i>
+                            @if (string.IsNullOrEmpty(Slug) || Slug.Equals("README", StringComparison.OrdinalIgnoreCase))
+                            {
+                                <p>@T("L'aide de l'espace") <strong>@T(denied)</strong> @T("est réservée aux personnes qui ont accès à cet espace.")</p>
+                            }
+                            else
+                            {
+                                <p>@T("Cette page fait partie de l'aide de l'espace") <strong>@T(denied)</strong>@T(", réservée aux personnes qui ont accès à cet espace.")</p>
+                            }
+                            <p class="small text-muted">@T("Si vous en avez besoin, demandez l'accès à un administrateur.")</p>
+                            @if (_Target.Space is { } own)
+                            {
+                                <a class="btn btn-primary btn-sm" href="@DocsSections.HelpUrl(own)">@PaletteCatalog.HelpTitle(own) <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+                            }
+                        </div>
+                    }
+                    else if (_Target.Reserved)
+                    {
+                        <div class="empty-state">
+                            <i class="bi bi-shield-lock"></i>
+                            <p>@T("Cette page est réservée aux personnes qui ont les droits qu'elle décrit.")</p>
+                            <p class="small text-muted">@T("Si vous en avez besoin, demandez l'accès à un administrateur.")</p>
+                        </div>
+                    }
+                    else if (_Page is not null)
+                    {
+                        @((MarkupString)DocsLinks.WithSiteAddress(_Page.Html, _Navigation.BaseUri))
+                    }
+                    else if (_Target.Space is null && _Target.Slug is null)
+                    {
+                        <div class="empty-state">
+                            <i class="bi bi-shield-lock"></i>
+                            <p>@T("Aucun espace ne vous est encore ouvert : demandez à un administrateur de vous affecter un profil.")</p>
+                            <p class="small text-muted">@T("Les pages « Pour tous » restent consultables.")</p>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="empty-state">
+                            <i class="bi bi-question-circle"></i>
+                            <p>@T("Page d'aide introuvable.")</p>
+                            <a href="@(_Target.Space is { } space ? DocsSections.HelpUrl(space) : DocsLinks.BasePath)">@T("Retour au sommaire de l'aide")</a>
+                        </div>
+                    }
+                </article>
+            </div>
+        }
+    </div>
+}
+else
+{
+    @* Help opens right away: the title first, the contents load below it with their spinner. *@
+    <div class="help-page">
+        <section class="help-top">
+            <h1 class="help-title">@T("Aide")<span class="help-title-dot" aria-hidden="true">.</span></h1>
+        </section>
+        <LoadingSpinner/>
+    </div>
+}
+
+@code {
+    private static string CommonTitle => T("Pour tous");
+
+    private IReadOnlyList<DocsSection> _Sections = [];
+    private UiAccess _View = UiAccess.Of(_ => false, null, false);
+    private HelpTarget _Target = new(null, null);
+    private DocPage? _Page;
+    private IReadOnlyList<DocsStep> _Steps = [];
+    private IReadOnlyList<DocsHeading> _Outline = [];
+    private DotNetObjectReference<HelpPage>? _Self;
+    private string _Query = "";
+    private long _MaxTextHits = SettingRules.DefaultInteger(InterfaceSettings.HelpMaxTextHits);
+    private string? _LastAddress;
+    private bool _Ready;
+
+    [Parameter]
+    public string? Slug { get; set; }
+
+    /// <summary>Help requested by the sidebar, the palette or the tabs: /help?espace=labo.</summary>
+    [SupplyParameterFromQuery(Name = DocsSections.SpaceParameter)]
+    public string? Espace { get; set; }
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    private string HelpName => _Target.Space is { } space ? PaletteCatalog.HelpTitle(space) : T("Aide");
+
+    private string TitleText => _Page is null || _Target.Denied is not null || IsSummary ? HelpName : $"{_Page.Title} · {HelpName}";
+
+    /// <summary>Home of an allowed help (no page requested): the contents in tiles.</summary>
+    private bool IsSummary =>
+        _Target.Denied is null && (string.IsNullOrEmpty(Slug) || Slug.Equals("README", StringComparison.OrdinalIgnoreCase))
+                               && DocsSections.HelpOf(_Sections, _Target.Space) is not null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Access.Changed += OnAccessChanged;
+        await _Access.EnsureLoadedAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await ResolveAsync();
+    }
+
+    /// <summary>Help and page to show; the open help becomes the current space (sidebar, next opening of the help).</summary>
+    private async Task ResolveAsync()
+    {
+        var user = _AuthenticationState is null ? new ClaimsPrincipal() : (await _AuthenticationState).User;
+        _View = _Access.Ui(user);
+        _Sections = _Docs.Sections();
+        _Target = DocsSections.Resolve(_Sections, _View.Spaces, Slug, Espace, _Ui.Space, ExtraPages, _View.InAny);
+        _Page = _Target.Slug is { } slug ? _Docs.Get(slug) : null;
+        _MaxTextHits = await _Settings.GetIntegerAsync(InterfaceSettings.HelpMaxTextHits);
+        _Outline = _Page is not null && _Target.Denied is null
+            ? DocsSections.Outline(_Page.Headings, (int)Math.Min(int.MaxValue, await _Settings.GetIntegerAsync(InterfaceSettings.HelpOutlineSections)))
+            : [];
+        _Steps = IsSummary && DocsSections.HelpOf(_Sections, _Target.Space)?.Home is { } home ? _Docs.Steps(home) : [];
+        // Another page or another help: the search starts from scratch.
+        var address = $"{Slug}|{Espace}";
+        if (address != _LastAddress)
+            _Query = "";
+        _LastAddress = address;
+        _Ready = true;
+        if (_Target.Space is not null)
+            _Ui.SetSpace(_Target.Space);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _Self = DotNetObjectReference.Create(this);
+            try
+            {
+                await _Js.TryVoidAsync("docsHelper.attach", _Self);
+            }
+            catch (JSDisconnectedException)
+            {
+                // Circuit closed: no more browser to serve.
+            }
+        }
+        else if (_Outline.Count > 0)
+            try
+            {
+                await _Js.TryVoidAsync("docsHelper.spy");
+            }
+            catch (JSDisconnectedException)
+            {
+                // Circuit closed: no more browser to serve.
+            }
+    }
+
+    /// <summary>The link to a section has just been copied (or not) by the button of a heading (dialog-helper.js).</summary>
+    [JSInvokable]
+    public void LinkCopied(bool copied)
+    {
+        if (copied)
+            _Toasts.ShowSuccess(T("Lien de la section copié"));
+        else
+            _Toasts.ShowError(T("Copie impossible : sélectionnez l'adresse dans la barre du navigateur"));
+    }
+
+    /// <summary>
+    ///     Search in the text of the open help's pages: one row per section containing all the words (page, section, excerpt),
+    ///     at most "interface.aide.recherche-resultats" (30 by default).
+    /// </summary>
+    private List<TextHit> TextHits()
+    {
+        var max = (int)Math.Min(int.MaxValue, _MaxTextHits);
+        // Section titles first, then the body (OrderBy is stable: the contents order remains within each rank); the cut comes after the sort.
+        return AllTiles()
+            .SelectMany(tile => _Docs.Passages(tile.Slug).Where(p => DocsSections.Matches(_Query, p.Heading, p.Text)).Select(p => (tile, p)))
+            .OrderBy(x => DocsSections.PassageRank(_Query, x.p.Heading))
+            .Take(max)
+            .Select(x => new TextHit(x.tile.Title, x.p.Heading, DocsSections.Excerpt(x.p.Text, _Query), x.tile.Href + (x.p.Anchor is null ? "" : "#" + x.p.Anchor)))
+            .ToList();
+    }
+
+    private sealed record TextHit(string Page, string Section, string Excerpt, string Href);
+
+    /// <summary>Management: the steering page and the dashboard, even without the Infrastructure space they belong to.</summary>
+    private IReadOnlyList<string> ExtraPages => _View.InAny(UserRoles.ReadPilotage) ? DocsSections.PilotagePages : [];
+
+    /// <summary>
+    ///     Groups of the contents, in the order of docs/README.md: the help's pages by subheading (Guides for those before the
+    ///     first subheading), management's steering page, then the pages for everyone. The help home is only there for a page's menu
+    ///     and the search (<paramref name="withHome" />, untitled group): the tiled contents put it next to "Where to
+    ///     start".
+    /// </summary>
+    private List<HelpGroup> Groups(bool withHome = false)
+    {
+        var groups = new List<HelpGroup>();
+
+        void Add(string title, HelpTile? tile)
+        {
+            if (tile is null || !Reserved(tile.Slug))
+                return;
+            if (groups.Find(g => g.Title == title) is { } group)
+                group.Tiles.Add(tile);
+            else
+                groups.Add(new HelpGroup(title, [tile]));
+        }
+
+        var help = DocsSections.HelpOf(_Sections, _Target.Space);
+        if (help is not null)
+        {
+            if (withHome && help.Entries.Count > 0)
+                Add("", Tile(help.Entries[0]));
+            // Translated once: the title also serves as the grouping key.
+            var guides = T("Guides");
+            foreach (var entry in help.Entries.Skip(1))
+                Add(entry.Group ?? guides, Tile(entry));
+        }
+
+        foreach (var slug in ExtraPages.Where(p => help?.Entries.Any(e => e.Slug == p) != true))
+            Add(T("Pilotage"), Tile(DocsSections.SectionOf(_Sections, slug)?.Entries.First(e => e.Slug == slug) ?? new DocsEntry(slug, null)));
+
+        if (DocsSections.CommonOf(_Sections) is { } common)
+            foreach (var entry in common.Entries)
+                Add(CommonTitle, Tile(entry));
+
+        // Hues of the badges and icons: blue, turquoise then red in the order of the groups; yellow for the pages for everyone.
+        string[] tones = ["primary", "teal", "red"];
+        var rank = 0;
+        foreach (var group in groups.Where(g => g.Title.Length > 0))
+            group.Tone = group.Title == CommonTitle ? "yellow" : tones[rank++ % tones.Length];
+        return groups;
+    }
+
+    /// <summary>
+    ///     Restricted help pages: administration of the Lab and of Clients, development, operation numbers. The contents, the
+    ///     search and the menu only show them to those who have the rights they describe (the text remains readable by its address).
+    /// </summary>
+    private bool Reserved(string slug) => DocsSections.ReservedFor(slug) is not { } roles || _View.InAny(roles);
+
+    /// <summary>Home of the help (its first page): link next to "Where to start".</summary>
+    private HelpTile? HomeTile() => DocsSections.HelpOf(_Sections, _Target.Space)?.Entries.FirstOrDefault() is { } home ? Tile(home) : null;
+
+    /// <summary>All the pages of the open help, home included: what the search goes through.</summary>
+    private IEnumerable<HelpTile> AllTiles() => Groups(withHome: true).SelectMany(g => g.Tiles);
+
+    /// <summary>Tile of an existing page (contents label, title, description, icon, address), or null.</summary>
+    private HelpTile? Tile(DocsEntry entry) =>
+        _Docs.Get(entry.Slug) is { } page
+            ? new HelpTile(entry.Slug, entry.Label is { Length: > 0 } label ? label : page.Title, page.Title, entry.Description, HelpIcons.Of(entry.Slug),
+                Href(entry.Slug))
+            : null;
+
+    /// <summary>Address of a page: a common page, or one open to management outside its spaces, stays in the open help.</summary>
+    private string Href(string slug)
+    {
+        var owner = DocsSections.SectionOf(_Sections, slug)?.Space;
+        var stays = owner is null || (owner != _Target.Space && ExtraPages.Contains(slug));
+        return stays ? DocsSections.PageUrl(slug, _Target.Space) : DocsSections.PageUrl(slug);
+    }
+
+    private string StepHref(DocsStep step) => Href(step.Slug) + (step.Anchor is null ? "" : "#" + step.Anchor);
+
+    /// <summary>"View as" started or left: other spaces, therefore other helps.</summary>
+    private void OnAccessChanged() => _ = InvokeAsync(async () =>
+    {
+        await ResolveAsync();
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        _Access.Changed -= OnAccessChanged;
+        if (_Self is not null)
+        {
+            // The circuit may already be closed: nothing to remove on the browser side in that case.
+            _ = _Js.TryVoidAsync("docsHelper.detach").ContinueWith(_ => { }, TaskScheduler.Default);
+            _Self.Dispose();
+        }
+    }
+
+    /// <summary>A group of the contents: title (empty for the home, in the menu), hue of its badge and icons, tiles.</summary>
+    private sealed class HelpGroup(string title, List<HelpTile> tiles)
+    {
+        public string Title { get; } = title;
+        public List<HelpTile> Tiles { get; } = tiles;
+        public string Tone { get; set; } = "primary";
+    }
+}

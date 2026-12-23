@@ -1,0 +1,51 @@
+/* Clean up the Ceph alerts: a sentence, the crashes as lines (round badge, daemon, node and date), then the remaining alerts, the target
+   and the arming. */
+
+.cad-intro {
+    margin: 0 0 0.75rem;
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+}
+
+.cad-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    margin: 0 0 1rem;
+    padding: 0;
+    list-style: none;
+}
+
+.cad-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+}
+
+.cad-icon {
+    display: flex;
+    flex: 0 0 32px;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--bg-card);
+    color: var(--text-muted);
+}
+
+.cad-row-keep .cad-icon { color: var(--warning); }
+
+.cad-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.cad-text small {
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+}

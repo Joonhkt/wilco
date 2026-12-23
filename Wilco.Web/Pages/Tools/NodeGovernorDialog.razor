@@ -1,0 +1,53 @@
+@*
+    CPU profile of a node (Tools › Host CPU profile), in the scheduling mode of the action planner: the same profiles and the same
+    text as the page confirmation; without target or arming (asked when the schedule is created). "Confirm the action"
+    adds the action to the sequence with the chosen profile.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Profil CPU des hôtes")" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="vmx-chips" role="radiogroup" aria-label="@T("Profil CPU des hôtes")">
+            @foreach (var governor in PlannableActions.Governors)
+            {
+                var g = governor;
+                <button type="button" class="vmx-chip @(_Governor == g ? "on" : "")" role="radio" aria-checked="@(_Governor == g ? "true" : "false")"
+                        title="@NodeTuningRules.GovernorHint(g)" @onclick="() => _Governor = g">
+                    <i class="bi @(_Governor == g ? "bi-check-square-fill" : "bi-square")" aria-hidden="true"></i>
+                    <strong>@g</strong>
+                    <span>@NodeTuningRules.GovernorHint(g)</span>
+                </button>
+            }
+        </div>
+        <p class="text-muted small mb-0">@T("Réglé sur tous les cœurs du nœud et gardé au redémarrage (service systemd posé par le script de maintenance). Ce choix est retenu pour le nœud : la page Santé attendra ce governor.")</p>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary btn-cmd" disabled="@(_Governor is null)" @onclick="ScheduleAsync">
+            <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Valider l'action")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private string? _Governor;
+
+    /// <summary>The action and its setting, returned by "Confirm the action".</summary>
+    [Parameter]
+    public EventCallback<ActionStepEdit> OnScheduled { get; set; }
+
+    public async Task ShowAsync()
+    {
+        _Governor = null;
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private async Task ScheduleAsync()
+    {
+        if (_Governor is null)
+            return;
+        await OnScheduled.InvokeAsync(new ActionStepEdit { Kind = ActionStepKind.NodeGovernor, Governor = _Governor });
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+}

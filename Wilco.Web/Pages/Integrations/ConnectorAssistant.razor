@@ -1,0 +1,363 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Wizard for a connector of the Clients space (Integrations page): address (does the service answer?), account or token (what it
+    sees), project for Semaphore, then what the application expects from the service, as pills. Each step is verified by a test on
+    the entered values; nothing is saved before "Save and enable".
+*@
+<SetupWizard Steps="Steps" Current="_Step" Busy="_Busy" CanNext="CanNext" FinishLabel="@T("Enregistrer et activer")"
+             OnPrevious="Previous" OnNext="NextAsync" OnFinish="SaveAsync">
+    @if (_Step == 0)
+    {
+        <p class="setup-lead">@AddressLead</p>
+        <label class="form-label">@T("Adresse")
+            <input class="form-control" @bind="_Url" @bind:after="AddressChanged" placeholder="@AddressPlaceholder" autocomplete="off"/>
+        </label>
+        <label class="form-check">
+            <input type="checkbox" class="form-check-input" @bind="_SkipTls" @bind:after="AddressChanged"/> @T("Certificat interne : ne pas le vérifier")
+        </label>
+        @Result(_Address, _Address?.Message ?? "")
+    }
+    else if (_Step == 1)
+    {
+        @switch (Integration.Type)
+        {
+            case IntegrationType.Semaphore:
+                <p class="setup-lead">@T("Un compte avec le rôle") <strong>@T("Manager")</strong> @T("dans le projet des clients, puis son jeton d'API.")</p>
+                <label class="form-label">@T("Jeton d'API")
+                    <input class="form-control" type="password" @bind="_Secret" @bind:after="AccessChanged" autocomplete="new-password"
+                           placeholder="@(Integration.HasSecret ? T("Jeton enregistré (vide : le garder)") : "")"/>
+                </label>
+                @Result(_Access, $"{Words.N(_Access?.Readiness?.Projects.Count ?? 0, T("projet visible"), T("projets visibles"))}.")
+                break;
+            case IntegrationType.Guacamole:
+                <p class="setup-lead">@T("Un compte de la base Guacamole, en lecture sur les connexions des clients.")</p>
+                <label class="form-label">@T("Compte de service")
+                    <input class="form-control" @bind="_Username" @bind:after="AccessChanged" placeholder="@T("svc-wilco")" autocomplete="off"/>
+                </label>
+                <label class="form-label">@T("Mot de passe")
+                    <input class="form-control" type="password" @bind="_Secret" @bind:after="AccessChanged" autocomplete="new-password"
+                           placeholder="@(Integration.HasSecret ? T("Mot de passe enregistré (vide : le garder)") : "")"/>
+                </label>
+                @Result(_Access, T("Connecté · source « {0} ».", _Access?.Readiness?.DataSource))
+                break;
+            default:
+                <p class="setup-lead">@T("Une page de statut publiée : un groupe par client, étiquettes et expiration des certificats affichées.")</p>
+                <label class="form-label">@T("Page de statut") <span class="text-muted">@T("(« clients » pour /status/clients)")</span>
+                    <input class="form-control" @bind="_StatusPages" @bind:after="AccessChanged" placeholder="@T("clients")" autocomplete="off"/>
+                </label>
+                @Result(_Access, T("Page trouvée · {0}.", Words.N(_Access?.Readiness?.Monitors ?? 0, T("sonde"), T("sondes"))))
+                break;
+        }
+    }
+    else if (_Step == 2 && Integration.Type == IntegrationType.Semaphore)
+    {
+        <p class="setup-lead">@T("Le projet des clients.")</p>
+        <PickSquares Label="@T("Projet Semaphore")">
+            @foreach (var project in _Access?.Readiness?.Projects ?? [])
+            {
+                <PickSquare Icon="bi-folder-fill" Name="@project.Name" Hint="@T("n° {0}", project.Id)" Selected="@(project.Id == _ProjectId)"
+                            Disabled="@_Busy" OnClick="() => PickAsync(project.Id)"/>
+            }
+        </PickSquares>
+        @Result(_Project, T("{0} · {1}.", Words.N(_Project?.Readiness?.Templates ?? 0, T("template"), T("templates")), Words.N(_Project?.Readiness?.Environments ?? 0, T("environnement"), T("environnements"))))
+    }
+    else if (Final?.Readiness is { } read)
+    {
+        @switch (Integration.Type)
+        {
+            case IntegrationType.Semaphore:
+                <p class="setup-lead">@T("Ce que {app} attend du projet.")</p>
+                @Checks("Templates", read.Checks.Where(c => c.Kind is ReadinessKind.Template or ReadinessKind.UpdatePrefix))
+                @Checks(T("Environnements"), read.Checks.Where(c => c.Kind == ReadinessKind.Environment))
+                @Checks(T("Règles de déploiement"), read.Checks.Where(c => c.Kind == ReadinessKind.Variable))
+                <AuthorizeView Roles="@UserRoles.ManageSettings">
+                    <a class="setup-link" href="/settings?q=Semaphore">@T("Noms attendus : Paramètres")</a>
+                </AuthorizeView>
+                break;
+            case IntegrationType.Guacamole:
+                <p class="setup-lead">@T("Ce que voit le compte de service.")</p>
+                <div class="setup-checks">
+                    <SetupCheck State="@(read.Connections > 0 ? ReadinessState.Ok : ReadinessState.ToFix)" Text="@(T("{0} · {1}", Words.N(read.Connections, T("connexion@@assistant"), T("connexions")), Words.N(read.Groups, T("groupe"), T("groupes"))))"/>
+                    @Clients(read)
+                </div>
+                <p class="setup-note">@T("Le RDP du labo demande plus de droits, non testés ici.")
+                    <AuthorizeView Roles="@UserRoles.ManageLabo"><a class="setup-link" href="/lab/settings">@T("Réglages du labo")</a></AuthorizeView>
+                </p>
+                break;
+            default:
+                <p class="setup-lead">@T("Ce que publie la page de statut.")</p>
+                <div class="setup-checks">
+                    <SetupCheck State="@(read.Monitors > 0 ? ReadinessState.Ok : ReadinessState.ToFix)" Text="@(Words.N(read.Monitors, T("sonde"), T("sondes")))"/>
+                    @foreach (var check in read.Checks)
+                    {
+                        <SetupCheck State="check.State" Text="@CheckText(check)"/>
+                    }
+                    @Clients(read)
+                </div>
+                break;
+        }
+    }
+    <FormError Message="@_Error"/>
+</SetupWizard>
+
+@code {
+    [Parameter, EditorRequired]
+    public IntegrationDto Integration { get; set; } = null!;
+
+    /// <summary>Service name ("Semaphore"), for the confirmation message.</summary>
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    /// <summary>Settings saved and enabled: the page updates the tile and closes the window.</summary>
+    [Parameter]
+    public EventCallback<IntegrationDto> OnSaved { get; set; }
+
+    private static readonly IReadOnlyList<string> _SemaphoreSteps = ["Adresse", "Jeton", "Projet", "Vérifier"];
+    private static readonly IReadOnlyList<string> _GuacamoleSteps = ["Adresse", "Compte", "Vérifier"];
+    private static readonly IReadOnlyList<string> _KumaSteps = ["Adresse", "Page de statut", "Vérifier"];
+
+    private IntegrationDto? _LoadedFrom;
+    private int _Step;
+    private bool _Busy;
+    private string? _Error;
+    private string _Url = "";
+    private bool _SkipTls;
+    private string _Username = "";
+    private string _Secret = "";
+    private string _StatusPages = "";
+    private int? _ProjectId;
+
+    // Result of the check of each step (null: to be redone, a value has changed).
+    private IntegrationTestResult? _Address;
+    private IntegrationTestResult? _Access;
+    private IntegrationTestResult? _Project;
+
+    private IReadOnlyList<string> Steps => Integration.Type switch
+    {
+        IntegrationType.Semaphore => _SemaphoreSteps,
+        IntegrationType.Guacamole => _GuacamoleSteps,
+        _ => _KumaSteps
+    };
+
+    /// <summary>Test whose last step shows the pills: the project one for Semaphore, the account one otherwise.</summary>
+    private IntegrationTestResult? Final => Integration.Type == IntegrationType.Semaphore ? _Project : _Access;
+
+    // The project is checked when its box is clicked: Next waits for a project to have been read.
+    private bool CanNext => _Step != 2 || Integration.Type != IntegrationType.Semaphore || _Project is { Success: true };
+
+    private string AddressLead => Integration.Type switch
+    {
+        IntegrationType.Semaphore => T("L'adresse de Semaphore."),
+        IntegrationType.Guacamole => T("L'adresse de Guacamole, avec son chemin."),
+        _ => T("L'adresse d'Uptime Kuma.")
+    };
+
+    private string AddressPlaceholder => Integration.Type switch
+    {
+        IntegrationType.Semaphore => "https://semaphore.example.com",
+        IntegrationType.Guacamole => "https://outils.example.com/guacamole",
+        _ => "https://status.example.com"
+    };
+
+    protected override void OnParametersSet()
+    {
+        // Settings of the same connector read again (saved by the wizard itself): the wizard stays on its step.
+        if (_LoadedFrom?.Type == Integration.Type)
+            return;
+        // Opened on existing settings: everything is prefilled, the wizard starts again from the first step.
+        _LoadedFrom = Integration;
+        _Step = 0;
+        _Error = null;
+        _Url = Integration.Url;
+        _SkipTls = Integration.Options.SkipTlsVerification;
+        _Username = Integration.Username;
+        _Secret = "";
+        _StatusPages = ObjectList.Values(Integration.Options.StatusPages);
+        _ProjectId = Integration.Options.ProjectId;
+        _Address = _Access = _Project = null;
+    }
+
+    private void AddressChanged()
+    {
+        _Address = null;
+        AccessChanged();
+    }
+
+    private void AccessChanged()
+    {
+        _Access = _Project = null;
+        _Error = null;
+    }
+
+    private void Previous()
+    {
+        _Error = null;
+        _Step = Math.Max(0, _Step - 1);
+    }
+
+    /// <summary>Checks the step (unless already checked for these values), then moves forward if it is good.</summary>
+    private async Task NextAsync()
+    {
+        _Error = null;
+        switch (_Step)
+        {
+            case 0:
+                if (_Address is not { Success: true })
+                    _Address = await CheckAsync(addressOnly: true, projectId: null);
+                if (_Address is { Success: true })
+                    _Step = 1;
+                break;
+            case 1:
+                if (_Access is not { Success: true })
+                    _Access = await CheckAsync(addressOnly: false, projectId: null);
+                if (_Access is not { Success: true })
+                    break;
+                _Step = 2;
+                await PreselectProjectAsync();
+                break;
+            default:
+                _Step++;
+                break;
+        }
+    }
+
+    /// <summary>Semaphore: the saved project if it is visible, otherwise the only visible project, is read automatically.</summary>
+    private async Task PreselectProjectAsync()
+    {
+        if (Integration.Type != IntegrationType.Semaphore || _Project is not null || _Access?.Readiness is not { } read)
+            return;
+        var projects = read.Projects;
+        if (projects.FirstOrDefault(p => p.Id == _ProjectId) is { } saved)
+            await PickAsync(saved.Id);
+        else if (projects is [var single])
+            await PickAsync(single.Id);
+        else
+            _ProjectId = null;
+    }
+
+    private async Task PickAsync(int projectId)
+    {
+        _Error = null;
+        _ProjectId = projectId;
+        _Project = null;
+        _Project = await CheckAsync(addressOnly: false, projectId);
+    }
+
+    /// <summary>Test of the entered values (address only, or everything); an invalid entry is reported without any call.</summary>
+    private async Task<IntegrationTestResult?> CheckAsync(bool addressOnly, int? projectId)
+    {
+        var request = Request(projectId);
+        _Error = addressOnly
+            ? IntegrationValidator.Address(Integration.Type, request, Integration.HasSecret)
+            : IntegrationValidator.Settings(Integration.Type, request, Integration.HasSecret, requireComplete: true);
+        if (_Error is not null)
+            return null;
+
+        _Busy = true;
+        var response = await _Api.TestIntegrationAsync(Integration.Type, new IntegrationTestRequest { Settings = request, AddressOnly = addressOnly });
+        _Busy = false;
+        _Error = response.Error?.Message;
+        return response.Data;
+    }
+
+    private async Task SaveAsync()
+    {
+        var request = Request(_ProjectId);
+        _Error = IntegrationValidator.Settings(Integration.Type, request, Integration.HasSecret, requireComplete: true);
+        if (_Error is not null)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SaveIntegrationAsync(Integration.Type, request);
+        _Busy = false;
+        if (response.Data is { } saved)
+        {
+            _Toasts.ShowSuccess(T("{0} : réglages enregistrés et activés", Title));
+            await OnSaved.InvokeAsync(saved);
+        }
+        else
+            _Error = response.Error?.Message;
+    }
+
+    /// <summary>Saved settings, with what the wizard has the user enter; the rest (browser address, enforced source…) is kept.</summary>
+    private IntegrationUpsertRequest Request(int? projectId) => IntegrationOverview.ToRequest(Integration, enabled: true) with
+    {
+        Url = _Url.Trim(),
+        Username = Integration.Type == IntegrationType.Guacamole ? _Username.Trim() : Integration.Username,
+        Secret = string.IsNullOrWhiteSpace(_Secret) ? null : Integration.Type == IntegrationType.Guacamole ? _Secret : _Secret.Trim(),
+        Options = Integration.Options with
+        {
+            SkipTlsVerification = _SkipTls,
+            ProjectId = Integration.Type == IntegrationType.Semaphore ? projectId : Integration.Options.ProjectId,
+            StatusPages = Integration.Type == IntegrationType.UptimeKuma
+                ? IntegrationValidator.StatusPageList(_StatusPages.Split([',', ';', '\n', ' '], StringSplitOptions.RemoveEmptyEntries))
+                : Integration.Options.StatusPages
+        }
+    };
+
+    /// <summary>Outcome of a step's check: its short text if good, the service's message otherwise.</summary>
+    private static RenderFragment Result(IntegrationTestResult? result, string success) => __builder =>
+    {
+        if (result is null)
+            return;
+        <div class="setup-checks">
+            @if (result.Success)
+            {
+                <SetupCheck State="ReadinessState.Ok" Text="@success" Title="@result.Message" IsTestResult="true"/>
+            }
+            else
+            {
+                <SetupCheck State="ReadinessState.ToFix" Text="@result.Message" Title="@result.TechnicalDetails" IsTestResult="true"/>
+            }
+        </div>
+    };
+
+    private static RenderFragment Checks(string title, IEnumerable<ReadinessCheckDto> checks) => __builder =>
+    {
+        var list = checks.ToList();
+        if (list.Count == 0)
+            return;
+        <div class="setup-group">
+            <span class="setup-group-title">@title</span>
+            <div class="setup-checks">
+                @foreach (var check in list)
+                {
+                    <SetupCheck State="check.State" Text="@CheckText(check)" Title="@CheckHint(check)"/>
+                }
+            </div>
+        </div>
+    };
+
+    private static RenderFragment Clients(ConnectorReadinessDto read) => __builder =>
+    {
+        if (read.Clients == 0)
+        {
+            <SetupCheck State="ReadinessState.Info" Text="@T("Aucun client au registre")"/>
+        }
+        else
+        {
+            <SetupCheck State="@ConnectorReadiness.Matched(read.ClientsMatched, read.Clients)" Text="@T("{0} clients sur {1} reconnus", read.ClientsMatched, read.Clients)"/>
+        }
+    };
+
+    private static string CheckText(ReadinessCheckDto check) => (check.Kind, check.State) switch
+    {
+        (ReadinessKind.UpdatePrefix, _) => T("Préfixe « {0} »", check.Name),
+        (ReadinessKind.Tags, ReadinessState.ToFix) => check.Name.Length > 0 ? T("Étiquette « {0} » absente", check.Name) : T("Étiquettes non affichées"),
+        (ReadinessKind.Tags, _) => check.Name.Length > 0 ? T("Étiquette « {0} »", check.Name) : T("Étiquettes"),
+        (ReadinessKind.Certificates, ReadinessState.ToFix) => T("Expiration des certificats non affichée"),
+        (ReadinessKind.Certificates, _) => T("Expiration des certificats"),
+        _ => check.Name
+    };
+
+    private static string? CheckHint(ReadinessCheckDto check) => (check.Kind, check.State) switch
+    {
+        _ when check.Hint is { } hint => hint,
+        (ReadinessKind.UpdatePrefix, _) => T("Début du nom des templates de mise à jour"),
+        (_, ReadinessState.ToFix) => T("Introuvable dans le projet"),
+        (ReadinessKind.Variable, ReadinessState.Info) => T("Facultative"),
+        _ => null
+    };
+}

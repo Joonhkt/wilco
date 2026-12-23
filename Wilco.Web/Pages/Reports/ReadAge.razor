@@ -1,0 +1,16 @@
+@implements IDisposable
+@* "read X ago" in the Reports header: the age advances while the page stays open (read again every 30 s,
+   display only, to the minute). *@
+@T("lu {0}", OperationCatalog.Ago(ReadAt, DateTimeOffset.UtcNow, TimeZoneInfo.Local))
+
+@code {
+    private static readonly TimeSpan _Tick = TimeSpan.FromSeconds(30);
+    private Timer? _Timer;
+
+    [Parameter, EditorRequired]
+    public DateTimeOffset ReadAt { get; set; }
+
+    protected override void OnInitialized() => _Timer = new Timer(_ => _ = InvokeAsync(StateHasChanged), null, _Tick, _Tick);
+
+    public void Dispose() => _Timer?.Dispose();
+}

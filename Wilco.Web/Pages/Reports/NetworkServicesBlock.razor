@@ -1,0 +1,50 @@
+@*
+    Services of the VMs of a site, in the Network report: VM, address, services as pills (color of the family,
+    orange outline if to check) and where they can be reached from (exposed on the Internet, whole network, local network); the VMs to handle first,
+    a few of them, the rest in Reports › Services.
+*@
+@{
+    var read = GuestServiceRules.NetworkListed(Services)
+        .OrderBy(g => g.Services.Any(s => s.Exposed) ? 0 : g.Services.Any(s => s.Review) ? 1 : 2).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase).ToList();
+}
+@if (read.Count > 0)
+{
+    <h3 class="ns-h3">@T("Services des VM") <span class="ns-muted">@T("· {0} VM", read.Count)</span></h3>
+    <div class="table-responsive nsv">
+        <table class="table table-sm net-table">
+            <thead><tr><th>@T("VM")</th><th>@T("IP")</th><th>@T("Services")</th><th>@T("Joignable")</th></tr></thead>
+            <tbody>
+            @foreach (var guest in read.Take(Shown))
+            {
+                var exposed = guest.Services.Any(s => s.Exposed);
+                var everywhere = guest.Services.Any(s => s.Review);
+                <tr>
+                    <td><a class="fw-semibold" href="@AppLinks.Guest(Services.DatacenterId, guest.VmId)">@guest.Name</a></td>
+                    <td class="font-mono">@guest.Address</td>
+                    <td>
+                        <span class="nsv-chips">
+                            @foreach (var service in guest.Services)
+                            {
+                                <span class="nsv-chip @GuestServiceDisplay.Css(service.Family) @(service.Review ? "nsv-chip-warn" : "")"
+                                      title="@($"{T(service.Name)} · {GuestServiceRules.Sub(service)}")">@T(service.Name) @service.Port</span>
+                            }
+                        </span>
+                    </td>
+                    <td class="@(exposed ? "nsv-bad" : everywhere ? "nsv-warn" : "ns-muted")">@(exposed ? T("exposé sur Internet") : everywhere ? T("tout le réseau") : T("réseau local"))</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+    @if (read.Count > Shown)
+    {
+        <a class="ns-muted nsv-more" href="/reports/services">@(read.Count - Shown == 1 ? T("+ 1 autre VM dans Rapports › Services") : T("+ {0} autres VM dans Rapports › Services", read.Count - Shown))</a>
+    }
+}
+
+@code {
+    private const int Shown = 8;
+
+    [Parameter, EditorRequired]
+    public DatacenterServicesDto Services { get; set; } = null!;
+}

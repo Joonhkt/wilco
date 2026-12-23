@@ -1,0 +1,69 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Paste the creation token": the secret goes to the vault of the stack's connector after the groups are read with this
+    token (Proxmox validates it first); it is neither read back, nor shown, nor logged. A single window, target and arming at the bottom.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="idt" Title="@T("Coller le jeton de création")" OnClose="OnClosed">
+    <ChildContent>
+        <label class="idt-field">
+            <span>@T("Jeton de création des comptes")</span>
+            <input type="password" class="form-control" autocomplete="off" spellcheck="false" @bind="_Secret" @bind:event="oninput" placeholder="@T("Le secret affiché à la fin de la préparation")"/>
+        </label>
+        <FormError Message="@(_Error?.Message)"/>
+        <OperationTargetCard @ref="_TargetCard" Target="@(Pbs ? new OperationTarget(Datacenter, T("Identités PBS"), EndpointKind.Pbs, Passkey: PasskeyPlan.ForAudits([AuditActions.ProxmoxIdentityToken], count: 1, kind: EndpointKind.Pbs)) : new OperationTarget(Datacenter, T("Identités Proxmox"), Passkey: PasskeyPlan.ForAudits([AuditActions.ProxmoxIdentityToken], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Tone="ActionTone.Green" Blocked="@(string.IsNullOrWhiteSpace(_Secret))" OnClick="SaveAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Activer les identités")</ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private string _Secret = "";
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>PBS server: routes and texts of the "PBS identities" block.</summary>
+    [Parameter]
+    public bool Pbs { get; set; }
+
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_Secret, _Ready, _Busy, _Error) = ("", false, false, null);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var request = new IdentityTokenRequest { Secret = _Secret };
+        var saved = await _Runner.RunClientInFormAsync(() => Pbs ? _Api.SetPbsIdentitiesTokenAsync(Datacenter.Id, request) : _Api.SetIdentitiesTokenAsync(Datacenter.Id, request),
+            Pbs ? T("Identités PBS") : T("Identités Proxmox"),
+            T("Identités activées : premier passage en cours"), error => _Error = error);
+        _Busy = false;
+        if (saved is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+
+    // The secret does not stay in the page's memory once the window is closed.
+    private void OnClosed() => _Secret = "";
+}

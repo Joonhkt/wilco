@@ -1,0 +1,35 @@
+@* Recent jobs (tools and Lab), from newest to oldest; each leads to the job history. *@
+<WidgetLoad Response="Board.Data.Jobs" Context="page">
+    @{
+        var count = WidgetContext.Integer(Widget, DashboardCatalog.CountKey, 8);
+        var jobs = page.Items.Take(count).ToList();
+    }
+    @if (jobs.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucune opération pour l'instant.")</div>
+    }
+    else
+    {
+        <ul class="dash-list dash-list-rows">
+            @foreach (var job in jobs)
+            {
+                <li>
+                    <JobStateBadge State="job.State" Failed="job.FailedCount"/>
+                    <a class="text-reset dash-grow" href="@($"/tasks?tab=jobs&job={Uri.EscapeDataString(job.Id)}")" title="@job.Title">@job.Title</a>
+                    <small class="text-muted" title="@T("{0} · lancé par {1}", job.DatacenterName, job.RequestedBy)">
+                        @DisplayFormat.ShortDateTime(job.StartedAt)
+                    </small>
+                </li>
+            }
+        </ul>
+    }
+    <div class="dash-foot"><a href="/tasks?tab=jobs">@T("Historique des opérations")</a></div>
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

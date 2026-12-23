@@ -1,0 +1,202 @@
+@page "/datacenters/{Id}/nodes/{Node}/stats"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+@inject RouteResolver _Routes
+@inject UiState _Ui
+@implements IDisposable
+@using static Wilco.Pages.Stats.StatsCards
+
+<PageTitle>@T("{0} - {app}", T("{0} · Statistiques", Node))</PageTitle>
+
+@*
+    Stats page of a host: all the history Proxmox keeps of the node (rrddata, same reading as the Load block),
+    grouped by type. The three pressures (PSI, Proxmox VE 9) only have a card if the node provides them. The disk wait in ms (iostat over SSH,
+    direct only) is not plotted: no reading of the application keeps it over time.
+*@
+<StatsBoard Name="@Node" BackHref="@AppLinks.Node(Id, Node)" Cards="_Cards" Times="_Timeline.Times" Xs="_Timeline.Xs" Ticks="_Timeline.Ticks"
+            Timeframe="@_Timeframe" OnTimeframe="Select" View="@View" Card="@BigCard" Solo="@StatsRules.IsSolo(Solo)" Highlight="@StatsRules.Metric(Metric, [.. _Cards.Select(c => c.Slot)])" SectionNote="Note"
+            ReadAt="_ReadAt" Step="_Timeline.Step" Error="_Error" OnRetry="LoadAsync" Loading="_Loading" Message="@_Message">
+    <Chips>
+        @if (_Detail is { } d)
+        {
+            <span class="sheet-chip @(d.Node.Summary.Online ? "sheet-chip-on" : "sheet-chip-off")">@(d.Node.Summary.Online ? T("En ligne") : T("Hors ligne"))</span>
+            <span class="sheet-chip">@d.Datacenter.Name</span>
+        }
+    </Chips>
+</StatsBoard>
+
+@code {
+    private NodeDetailDto? _Detail;
+    private IReadOnlyList<StatsCard> _Cards = [];
+    private StatsTimeline _Timeline = StatsTimeline.Empty;
+    private string _Timeframe = StatsRules.DefaultTimeframe;
+    private string? _LoadedKey;
+    private string? _Subject;
+    private readonly CtsSlot _Reads = new();
+    private DateTimeOffset? _ReadAt;
+    private ErrorDetail? _Error;
+    private bool _Loading = true;
+    private string? _Message;
+
+    [Parameter]
+    public string Id { get; set; } = "";
+
+    /// <summary>Address by name ("/datacenters/labo/…") like the page: the datacenter is found before any loading; the identifier always works.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        Id = await _Routes.DatacenterIdAsync(Id);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    [Parameter]
+    public string Node { get; set; } = "";
+
+    /// <summary>Metric opened from the page ("?m=cpu").</summary>
+    [SupplyParameterFromQuery(Name = "m")]
+    public string? Metric { get; set; }
+
+    /// <summary>Layout of the large view ("?v=full", "split", "panel").</summary>
+    [SupplyParameterFromQuery(Name = "v")]
+    public string? View { get; set; }
+
+    /// <summary>Card opened large ("?c=cpu"): in the address, so that Back closes the large view.</summary>
+    [SupplyParameterFromQuery(Name = "c")]
+    public string? BigCard { get; set; }
+
+    /// <summary>Dedicated page of a single metric ("?m=cpu&amp;seule=1"), opened from the large format.</summary>
+    [SupplyParameterFromQuery(Name = StatsRules.SoloParameter)]
+    public string? Solo { get; set; }
+
+    /// <summary>Period of the page's block ("?t=week").</summary>
+    [SupplyParameterFromQuery(Name = "t")]
+    public string? Range { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _Timeframe = StatsRules.Timeframe(Range);
+        var key = $"{Id}/{Node}/{_Timeframe}";
+        if (key == _LoadedKey || !RendererInfo.IsInteractive)
+            return;
+        _LoadedKey = key;
+        // Another host in the same page: its page is re-read, never the state or threads of the previous one.
+        if (_Subject != (_Subject = $"{Id}/{Node}"))
+            (_Detail, _Cards) = (null, []);
+        await LoadAsync();
+    }
+
+    public void Dispose() => _Reads.Dispose();
+
+    // The chosen period goes into the address: a copied link reopens the same view.
+    private void Select(string timeframe) => _Navigation.NavigateTo(
+        _Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["t"] = timeframe == StatsRules.DefaultTimeframe ? null : timeframe }), replace: true);
+
+    private async Task LoadAsync()
+    {
+        // The last requested reading is displayed (period changed, "Retry"): the previous one is abandoned, its error too.
+        var ct = _Reads.Renew();
+        var timeframe = _Timeframe;
+        _Loading = true;
+        _Error = null;
+        try
+        {
+            // Page re-read as long as it is absent or says "offline": the node may have come back since, its message must not stay.
+            var detailTask = StatsRules.MustReadDetail(_Detail is not null, _Detail is { Node.Summary.Online: true }) ? _Api.GetNodeAsync(Id, Node, ct: ct) : null;
+            var rrdTask = _Api.GetNodeRrdAsync(Id, Node, timeframe, ct);
+            if (detailTask is not null)
+            {
+                var detail = await detailTask;
+                if (ct.IsCancellationRequested)
+                    return;
+                _Detail = detail.Data;
+                _Error = detail.Success ? null : detail.Error;
+                // Breadcrumb: the datacenter name, also when the address is opened directly (F5).
+                if (detail.Data is { } read)
+                    _Ui.SetDatacenterName(read.Datacenter.Id, read.Datacenter.Name);
+            }
+
+            var rrd = await rrdTask;
+            if (ct.IsCancellationRequested)
+                return;
+            _Loading = false;
+            if (_Detail is { Node.Summary.Online: false })
+            {
+                _Message = T("Nœud hors ligne : ses statistiques ne sont pas lisibles.");
+                return;
+            }
+
+            _Message = null;
+            if (!rrd.Success || rrd.Data is not { } data)
+            {
+                _Error ??= rrd.Error;
+                return;
+            }
+
+            var points = StatsTimeline.Keep(data, p => p.Time, timeframe);
+            _Timeline = StatsTimeline.Of([.. points.Select(p => p.Time)], timeframe);
+            _ReadAt = DateTimeOffset.Now;
+            _Cards = Build(points, _Detail?.Status?.Threads ?? 0);
+        }
+        catch (OperationCanceledException)
+        {
+            // Reading replaced by the next one, or page left.
+        }
+    }
+
+    internal static IReadOnlyList<StatsCard> Build(IReadOnlyList<NodeRrdPointDto> points, int threads)
+    {
+        List<double?> Of(Func<NodeRrdPointDto, double?> read) => [.. points.Select(read)];
+        var cpu = Of(p => p.Cpu);
+        var io = Of(p => p.IoWait);
+        var load = Of(p => p.LoadAverage);
+        var cpuPressure = Of(p => p.PressureCpu);
+        var ram = Of(p => Ratio(p.MemUsed, p.MemTotal));
+        var swap = Of(p => Ratio(p.SwapUsed, p.SwapTotal));
+        var memPressure = Of(p => p.PressureMemory);
+        var root = Of(p => Ratio(p.RootUsed, p.RootTotal));
+        var ioPressure = Of(p => p.PressureIo);
+        var netIn = Of(p => p.NetIn);
+        var netOut = Of(p => p.NetOut);
+        var last = points.Count == 0 ? null : points[^1];
+
+        var loadMax = load.OfType<double>().DefaultIfEmpty(0).Max();
+        var loadTop = threads > 0 && loadMax <= threads ? threads : StatsRules.NiceTop(loadMax);
+
+        var cards = new List<StatsCard>();
+        foreach (var slot in StatsRules.HostCards(StatsRules.HasValues(cpuPressure), StatsRules.HasValues(memPressure), StatsRules.HasValues(ioPressure)))
+        {
+            cards.Add(slot.Metric switch
+            {
+                "cpu" => Percent(slot, T("CPU et attente E/S"), threads > 0 ? T("{0} threads", threads) : "", "bi-cpu", Last(cpu),
+                    [new StatsSeries("CPU", cpu), new StatsSeries(T("attente E/S"), io, 1)]),
+                "load" => new StatsCard(slot, T("Charge système"), threads > 0 ? T("moyenne sur 1 minute, {0} threads", threads) : T("moyenne sur 1 minute"),
+                    "bi-graph-up", Last(load) is { } l ? Load(l) : "—", [new StatsSeries(T("charge"), load)], loadTop, Load, Load),
+                "cpu-pressure" => Percent(slot, T("Pression CPU"), T("attente d'un cœur"), "bi-speedometer2", Last(cpuPressure), [new StatsSeries(T("pression"), cpuPressure)]),
+                "ram" => Percent(slot, "RAM", Of2(last?.MemUsed, last?.MemTotal), "bi-memory", Last(ram), [new StatsSeries("RAM", ram)]),
+                "swap" => Percent(slot, T("Swap"), last is { SwapTotal: > 0 } ? Of2(last.SwapUsed, last.SwapTotal) : T("pas de swap"), "bi-arrow-left-right", Last(swap),
+                    [new StatsSeries(T("Swap"), swap)]),
+                "memory-pressure" => Percent(slot, T("Pression mémoire"), T("attente de RAM"), "bi-speedometer2", Last(memPressure), [new StatsSeries(T("pression"), memPressure)]),
+                "root" => Percent(slot, T("Disque système"), T("racine /, {0}", Of2(last?.RootUsed, last?.RootTotal)), "bi-device-hdd", Last(root),
+                    [new StatsSeries(T("disque"), root)]),
+                "io-pressure" => Percent(slot, T("Pression E/S"), T("attente du disque"), "bi-speedometer2", Last(ioPressure), [new StatsSeries(T("pression"), ioPressure)]),
+                _ => Rates(slot, T("Réseau"), T("trafic de l'hôte"), "bi-diagram-3", netIn, T("entrant"), netOut, T("sortant"))
+            });
+        }
+
+        return cards;
+    }
+
+    private static string Load(double value) => value.ToString("0.##", CultureInfo.CurrentCulture);
+
+    private static string Of2(double? used, double? total) =>
+        used is { } u && total is { } t ? T("{0} sur {1}", DisplayFormat.Bytes((long)u), DisplayFormat.Bytes((long)t)) : "";
+
+    private static string Note(StatsSection section) => section switch
+    {
+        StatsSection.Cpu => T("processeur, attente disque, charge"),
+        StatsSection.Memory => T("RAM, swap, attente de RAM"),
+        StatsSection.Disk => T("système et attente du disque"),
+        _ => T("trafic entrant et sortant")
+    };
+}

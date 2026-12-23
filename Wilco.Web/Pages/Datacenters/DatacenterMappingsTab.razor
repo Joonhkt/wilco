@@ -1,0 +1,75 @@
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    Datacenter › Mappings: PCI and USB mappings of the datacenter (name, type, hardware, nodes), read; "New mapping"
+    greyed out as long as the token lacks Mapping.Modify, with what to add on the Proxmox side.
+*@
+<section class="dcd-tabs-card" aria-label="@T("Mappings")">
+    @if (_Error is not null)
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    }
+    else if (_Mappings is not { } m)
+    {
+        <LoadingSpinner/>
+    }
+    else
+    {
+        @if (!m.CanModify)
+        {
+            <p class="dmt-right">
+                @(m.RightsUnknown ? T("Droits du jeton illisibles : la création est grisée par prudence.") : T("Le jeton de l'application n'a pas le droit Mapping.Modify : la lecture marche, la création est grisée. Il faut l'ajouter au jeton côté Proxmox."))
+            </p>
+        }
+        <div class="section-header">
+            <h6>@(m.Mappings.Count == 1 ? T("1 mapping") : T("{0} mappings", m.Mappings.Count))</h6>
+            <DisabledReason Reason="@(CanCreate ? null : T("Droit Mapping.Modify du jeton, ou vos droits, manquants."))">
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@(!CanCreate)" @onclick="@(() => _Dialog!.ShowAsync("pci"))">
+                    <i class="bi bi-gpu-card" aria-hidden="true"></i> @T("Nouveau mapping")
+                </button>
+            </DisabledReason>
+        </div>
+        <SortableTable TItem="HardwareMappingDto" ExportFileName="mappings" Items="m.Mappings" ColumnCount="4" ContainerCssClass="px-table-auto">
+            <HeaderTemplate Context="sort">
+                @sort.Header("Nom", x => x.Name)
+                @sort.Header("Type", x => x.Type)
+                @sort.Header("Matériel", null, null, x => Hardware(x))
+                @sort.Header("Nœuds", null, null, x => ObjectList.Values(x.Entries.Select(e => e.Node)))
+            </HeaderTemplate>
+            <RowTemplate Context="mapping">
+                <td class="fw-semibold">@mapping.Name</td>
+                <td>@mapping.Type.ToUpperInvariant()</td>
+                <td>@Hardware(mapping)</td>
+                <td>@ObjectList.Values(mapping.Entries.Select(e => e.Node))</td>
+            </RowTemplate>
+            <EmptyTemplate>@T("Aucun mapping : un périphérique PCI ou USB se passe à une VM par un mapping.")</EmptyTemplate>
+        </SortableTable>
+    }
+</section>
+
+<HardwareMappingDialog @ref="_Dialog" Datacenter="@(new DatacenterRef(Overview.Datacenter.Id, Overview.Datacenter.Name, Overview.Datacenter.Protection))"
+                       Nodes="@([.. Overview.Nodes.Where(n => n.Online).Select(n => n.Name).Order(StringComparer.Ordinal)])" OnCreated="LoadAsync"/>
+
+@code {
+    private HardwareMappingsDto? _Mappings;
+    private ErrorDetail? _Error;
+    private HardwareMappingDialog? _Dialog;
+
+    [Parameter, EditorRequired]
+    public DatacenterOverviewDto Overview { get; set; } = null!;
+
+    private bool CanCreate => _Mappings is { CanModify: true } && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Overview.Datacenter.Id) && !_Access.IsViewingAs;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private static string Hardware(HardwareMappingDto mapping) =>
+        mapping.Description ?? ObjectList.Values(mapping.Entries.Select(e => e.VendorDevice).Distinct());
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetHardwareMappingsAsync(Overview.Datacenter.Id);
+        (_Mappings, _Error) = response.Success ? (response.Data, (ErrorDetail?)null) : (_Mappings, response.Error);
+        StateHasChanged();
+    }
+}

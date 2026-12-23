@@ -1,0 +1,862 @@
+@page "/reports"
+@page "/reports/{Report}"
+@page "/reports/{Report}/{Sub}"
+@using Entities.Settings
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject RouteResolver _Routes
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+@inject ReportsHomeState _Home
+
+<PageTitle>@T("Rapports - {app}")</PageTitle>
+
+@if (IsUnknownReport)
+{
+    @* /reports/zzz: "Page not found", not the first report. *@
+    <NotFoundScreen/>
+}
+else if (Report is null)
+{
+    @* Home: 4 tiles, 2 per row, title, usage sentence and a visual; all datacenters, without a filter.
+       Everything comes from the last background readings: nothing is read on opening. *@
+    <div class="rpt-head">
+        <h1 class="reports-title">@T("Rapports")<span class="reports-dot" aria-hidden="true">.</span></h1>
+        <span class="reports-spacer"></span>
+        @ReadAt()
+        <RefreshButton OnClick="LoadSummaryAsync" Loading="@(_Loading)" />
+    </div>
+    @* An unreachable datacenter or PBS: the reports (including Capacity) show the last reading, marked "Data as of …". *@
+    <StaleDataBanner At="ReadAtTime" Unreachable="_Down"/>
+    @* Page right away: the tiles from the start, each with its indicator until its reading, then its error and "Retry". *@
+    <section class="rpt-grid tile-grid" aria-label="@T("Rapports")">
+        @foreach (var info in VisibleReports)
+        {
+            @* Report usage on hover: the tile only keeps its title and its visual. A background link opens the report; the links of the visual
+               (hosts of the Capacity on failure) go above. *@
+            <div class="rpt-tile rpt-tile-@info.Tab" title="@Usage(info.Tab)">
+                <a class="rpt-tile-cover" href="@TileHref(info.Tab)" aria-label="@info.Title"></a>
+                <span class="rpt-tile-head">
+                    <span class="rpt-ico" aria-hidden="true"><i class="bi @info.Icon"></i></span>
+                    <strong class="rpt-tile-title">@info.Title</strong>
+                </span>
+                @TileBody(info.Tab)
+            </div>
+        }
+        @* Module tiles (Entities/Modules, ReportTiles): same tile, body provided by the module. *@
+        @foreach (var tile in Entities.Modules.ModuleCatalog.ReportTiles)
+        {
+            <div class="rpt-tile rpt-tile-@tile.Id" title="@T(tile.Usage)">
+                <a class="rpt-tile-cover" href="@tile.Href" aria-label="@T(tile.Title)"></a>
+                <span class="rpt-tile-head">
+                    <span class="rpt-ico" aria-hidden="true"><i class="bi @tile.Icon"></i></span>
+                    <strong class="rpt-tile-title">@T(tile.Title)</strong>
+                </span>
+                <ModuleSlotView Slot="@Entities.Modules.ModuleSlots.ReportTile" Id="@tile.Id"/>
+            </div>
+        }
+        @* "Audit log" card: same link as the Administration banner, for those who read the log. *@
+        @if (_CanAudit)
+        {
+            <div class="rpt-tile rpt-tile-audit" title="@T("Qui a fait quoi, et quand : toutes les actions, avec leur numéro")">
+                <a class="rpt-tile-cover" href="/audit" aria-label="@T("Journal d'audit")"></a>
+                <span class="rpt-tile-head">
+                    <span class="rpt-ico" aria-hidden="true"><i class="bi bi-journal-text"></i></span>
+                    <strong class="rpt-tile-title">@T("Journal d'audit")</strong>
+                </span>
+                @if (_AuditBanner is null)
+                {
+                    @TilePending(HomeSource.Audit)
+                }
+                else if (_AuditBanner is { } audit)
+                {
+                    <span class="rpt-svc-head">
+                        <strong class="rpt-big">@audit.Count</strong>
+                        <span class="rpt-sub">@audit.Label</span>
+                    </span>
+                    @if (audit.Denied is { } denied)
+                    {
+                        <span class="rpt-fill rpt-vuln-badges"><span class="risk-badge risk-critical">@denied</span></span>
+                    }
+                }
+            </div>
+        }
+        @* Wall screens: last tile; the list of walls and their configurator. *@
+        <div class="rpt-tile rpt-tile-walls" title="@T("Les écrans de la salle : plusieurs murs, chacun avec son adresse")">
+            <a class="rpt-tile-cover" href="/reports/walls" aria-label="@T("Écrans muraux")"></a>
+            <span class="rpt-tile-head">
+                <span class="rpt-ico" aria-hidden="true"><i class="bi bi-tv"></i></span>
+                <strong class="rpt-tile-title">@T("Écrans muraux")</strong>
+            </span>
+            @if (_WallCount is null)
+            {
+                @TilePending(HomeSource.Walls)
+            }
+            else if (_WallCount is { } walls)
+            {
+                <span class="rpt-svc-head">
+                    <strong class="rpt-big">@walls</strong>
+                    <span class="rpt-sub">@Words.Of(walls, T("mur, avec son adresse"), T("murs, chacun avec son adresse"))</span>
+                </span>
+            }
+        </div>
+    </section>
+}
+else
+{
+    var info = ToolCatalog.Reports.First(r => r.Tab == CurrentTab);
+    var detail = CurrentTab == "network" && Sub == "detail";
+    @* Each report on its own page: round back button (sheet-back, like the pages), title, reading time and new reading;
+       then "Only items to handle", "Collapse all" (and "Full detail" for Network). *@
+    <div class="reports-head">
+        <a class="sheet-back" href="@(detail ? "/reports/network" : "/reports")" title="@(detail ? T("Retour au Réseau") : T("Retour aux rapports"))"
+           aria-label="@(detail ? T("Retour au rapport Réseau") : T("Retour aux rapports"))">
+            <i class="bi bi-arrow-left" aria-hidden="true"></i>
+        </a>
+        <h1 class="reports-title">@(detail ? T("Réseau · tout le détail") : info.Title)<span class="reports-dot" aria-hidden="true">.</span></h1>
+        <i class="bi bi-info-circle reports-about" tabindex="0" role="img" aria-label="@(T("{0} Scripts : {1}.", info.Description, info.Script))"
+           title="@(T("{0} Scripts : {1}.", info.Description, info.Script))"></i>
+        @* Choice of a report's datacenter (Vulnerabilities, Services): the Inventory datacenter bar, next to the title. *@
+        <SectionOutlet SectionName="@TitleActions"/>
+        <span class="reports-spacer"></span>
+        @ReadAt()
+        @* Buttons of a report placed next to Read again (Vulnerabilities: "Scan all VMs and LXCs"), in the same group. *@
+        <span class="rpt-head-actions" data-row-fit="actions">
+            <SectionOutlet SectionName="@HeadActions"/>
+            @* History (reports in the database): kept runs of the report, a click shows a run. *@
+            @if (HistoryKind(CurrentTab) is { } historyKind)
+            {
+                <button type="button" class="btn btn-icon" data-rf-keep @onclick="() => _History.ShowAsync(historyKind, info.Title)"
+                        title="@T("Historique")" aria-label="@T("Historique")">
+                    <i class="bi bi-clock-history" aria-hidden="true"></i>
+                </button>
+            }
+            @* Load: the only Refresh of the page, with its label; grayed out during the reading, says why. *@
+            @if (CurrentTab == "load")
+            {
+                <button type="button" class="btn refresh-btn btn-cmd rpt-refresh-label" data-rf-keep @onclick="Refresh" disabled="@(_Loading || _Reading)" aria-busy="@(_Reading ? "true" : "false")"
+                        title="@RefreshTitle()">
+                    @if (_Loading || _Reading) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> } <span class="rf-label">@T("Rafraîchir")</span>
+                </button>
+            }
+            else
+            {
+                <RefreshButton OnClick="Refresh" Loading="@((_Loading || _Reading))" data-rf-keep />
+            }
+        </span>
+    </div>
+    @* An unreachable datacenter or PBS: the reports (including Capacity) show the last reading, marked "Data as of …". *@
+    <StaleDataBanner At="ReadAtTime" Unreachable="_Down"/>
+    <ReportHistoryDialog @ref="_History"/>
+    @* New reading in progress ("Read now"): a single request, bar without a percentage; it disappears at the end, a failure shows in the report. *@
+    @if (_Reading && CurrentTab != "load")
+    {
+        <div class="rpt-progress" role="status">
+            <span>@ReadingText()</span>
+            <span class="task-progress-track indeterminate" aria-hidden="true"><span class="task-progress-fill"></span></span>
+        </div>
+    }
+
+    @if (detail)
+    {
+        <div class="rpt-toolbar" data-row-fit="actions"><SectionOutlet SectionName="@Toolbar"/></div>
+        <div class="reports-body">
+            <ReseauReport RefreshKey="_RefreshKey" Reading="OnReading" Dc="@Dc" DcChanged="id => Navigate(id)"/>
+        </div>
+    }
+    else
+    {
+        <div class="rpt-toolbar" data-row-fit="actions">
+            @if (CurrentTab is not ("services" or "backups" or "vulnerabilities" or "installed" or "availability" or "load"))
+            {
+                @* A filter is a button, not a checkbox (same button as "Failures only" of the audit log). *@
+                <button type="button" class="facet-toggle @(_OnlyToTreat ? "on" : "")" aria-pressed="@(_OnlyToTreat ? "true" : "false")" data-rf-keep
+                        @onclick="() => _OnlyToTreat = !_OnlyToTreat">
+                    <i class="bi bi-funnel" aria-hidden="true"></i> @T("Seulement à traiter")
+                </button>
+            }
+            <span class="reports-spacer"></span>
+            @if (CurrentTab is not ("services" or "backups" or "vulnerabilities" or "installed" or "availability" or "load"))
+            {
+                <button type="button" class="btn btn-outline-secondary rpt-pill-btn" @onclick="ToggleCollapse"><i class="bi @(_Collapsed ? "bi-arrows-expand" : "bi-arrows-collapse")" aria-hidden="true"></i> @(_Collapsed ? T("Tout déplier") : T("Tout replier"))</button>
+            }
+            @if (CurrentTab == "network")
+            {
+                <a class="btn btn-primary rpt-pill-btn" href="/reports/network/detail"><i class="bi bi-eye" aria-hidden="true"></i> @T("Tout le détail")</a>
+            }
+        </div>
+
+        <div class="reports-body">
+            @if (CurrentTab == "network")
+            {
+                <NetworkSummary RefreshKey="_RefreshKey" Reading="OnReading" OnlyToTreat="_OnlyToTreat" Collapsed="_Collapsed" Generation="_Generation"/>
+            }
+            else if (CurrentTab == "services")
+            {
+                <ServicesReport RefreshKey="_RefreshKey" Reading="OnReading"/>
+            }
+            else if (CurrentTab == "backups")
+            {
+                <BackupsReport RefreshKey="_RefreshKey" Reading="OnReading"/>
+            }
+            else if (CurrentTab == "vulnerabilities")
+            {
+                <VulnerabilitiesReport RefreshKey="_RefreshKey" Reading="OnReading"/>
+            }
+            else if (CurrentTab == "installed")
+            {
+                <InstalledReport RefreshKey="_RefreshKey" Reading="OnReading"/>
+            }
+            else if (CurrentTab == "availability")
+            {
+                <AvailabilityReport RefreshKey="_RefreshKey" Reading="OnReading"/>
+            }
+            else if (CurrentTab == "load")
+            {
+                <LoadReport Datacenters="_LoadDatacenters" RefreshKey="_RefreshKey" Reading="OnReading"/>
+            }
+            else if (_Datacenters is null && _DatacentersError is { } dcError)
+            {
+                <ApiErrorAlert Error="dcError" OnRetry="LoadDatacentersAsync"/>
+            }
+            else if (_Datacenters is null)
+            {
+                <LoadingSpinner/>
+            }
+            else if (_Datacenters.Count == 0 && (CurrentTab != "updates" || _PbsServers.Count == 0))
+            {
+                <div class="empty-state"><i class="bi bi-buildings"></i><p>@T("Aucun datacenter à afficher : aucun n'est configuré, ou vous n'en voyez qu'un pool, des VM ou des nœuds (page Droits).")</p></div>
+            }
+            else if (CurrentTab == "pra")
+            {
+                <PraReport Datacenters="_Datacenters" RefreshKey="_RefreshKey" Reading="OnReading" OnlyToTreat="_OnlyToTreat" Collapsed="_Collapsed" Generation="_Generation"/>
+            }
+            else if (CurrentTab == "updates")
+            {
+                <UpdatesReport Datacenters="_Datacenters" PbsServers="_PbsServers" RefreshKey="_RefreshKey" Reading="OnReading" OnlyToTreat="_OnlyToTreat" Collapsed="_Collapsed" Generation="_Generation"/>
+            }
+        </div>
+    }
+}
+
+@code {
+    /// <summary>Slot, in the header of "Network · full detail", for the datacenter filter and "Add a device".</summary>
+    public const string Toolbar = "reports-toolbar";
+
+    /// <summary>Choice of a report's datacenter, next to the title in the header (datacenter bar).</summary>
+    public const string TitleActions = "reports-title-actions";
+
+    /// <summary>Buttons of a report next to Read again, in the header (Vulnerabilities: scan all VMs and LXCs).</summary>
+    public const string HeadActions = "reports-head-actions";
+
+    private IReadOnlyList<DatacenterDto>? _Datacenters;
+
+    /// <summary>Load and optimization: also the datacenters of which they only read a pool or VMs (their VMs only).</summary>
+    private IReadOnlyList<DatacenterDto>? _LoadDatacenters;
+
+    /// <summary>
+    ///     Infrastructure reports (reports only on its resources): no tile and no page for an account limited
+    ///     to pools or VMs, which reads no datacenter in full; the other reports are about its VMs.
+    /// </summary>
+    private static readonly HashSet<string> _InfrastructureReports = new(StringComparer.Ordinal) { "pra", "updates", "ceph", "network", "availability" };
+
+    /// <summary>Do they read at least one datacenter in full? Unreadable rights or no "See the infrastructure": yes (previous behavior, the API decides).</summary>
+    private bool ShowsInfrastructure => _Access.Current is not { } access || AccessScope.Of(access.Grants, Capabilities.Infrastructure) is var read
+        && (read.IsEmpty || read.CoversSomeDatacenter());
+
+    /// <summary>Home tiles: without the infrastructure reports for a limited account.</summary>
+    private IEnumerable<ReportInfo> VisibleReports => ShowsInfrastructure ? ToolCatalog.Reports : ToolCatalog.Reports.Where(r => !_InfrastructureReports.Contains(r.Tab));
+    private ErrorDetail? _DatacentersError;
+
+    /// <summary>PBS servers (updates, after the datacenters): with their reading only.</summary>
+    private IReadOnlyList<DatacenterDto> _PbsServers = [];
+
+    private int _RefreshKey;
+    /// <summary>A home reading is still running: Read again grayed out, its icon spins.</summary>
+    private bool _Loading => _Running.Count > 0;
+
+    /// <summary>New reading of the open report in progress ("Read now"): button grayed out, bar; a second click does not start anything again.</summary>
+    private bool _Reading;
+
+    /// <summary>Time of the last reading announced by the open report; null: that of the home page.</summary>
+    private DateTimeOffset? _ReportReadAt;
+    private TimeSpan? _MinRhythm;
+    private string? _ReadReport;
+    // Checked by default; the Services page, however, shows everything (its tiles filter).
+    private bool _OnlyToTreat = true;
+    private bool _Collapsed;
+
+    /// <summary>Changes at each "Collapse all / expand all": the sections are recreated with the new state.</summary>
+    private int _Generation;
+
+    private ReportsSummaryDto? _Summary;
+
+    /// <summary>VM services (Services tile of the home page), null while they are not read.</summary>
+    private IReadOnlyList<DatacenterServicesDto>? _Services;
+
+    /// <summary>Backups report (Backups tile of the home page), null while it is not read.</summary>
+    private BackupsReportDto? _Backups;
+
+    /// <summary>Vulnerabilities report (Vulnerabilities and Installed tiles of the home page), null while it is not read.</summary>
+    private VulnerabilityReportDto? _Vulnerabilities;
+
+    /// <summary>Availability (Availability tile of the home page), null while it is not read.</summary>
+    private AvailabilityReportDto? _Availability;
+    private long _RefreshSeconds = 300;
+
+    /// <summary>The user reads the audit log: the "Audit log" card is offered.</summary>
+    private bool _CanAudit;
+
+    private AuditBannerText? _AuditBanner;
+
+    private int? _WallCount;
+
+    /// <summary>Tile readings in progress (indicator, Read again button grayed out) and their errors, each on its tile.</summary>
+    private readonly HashSet<HomeSource> _Running = [];
+
+    private readonly Dictionary<HomeSource, ErrorDetail> _TileErrors = [];
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    /// <summary>Green and orange rates of the backups ring (settings "Backups: green / orange rate").</summary>
+    private long _ShareOk = 90;
+
+    private long _ShareWarning = 70;
+
+    [SupplyParameterFromQuery(Name = "dc")]
+    public string? Dc { get; set; }
+
+    /// <summary>"?dc=" by name ("?dc=labo") or id: the datacenter is found before any loading.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        Dc = await _Routes.DatacenterQueryAsync(Dc);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    /// <summary>Old address ("/reports?tab=ceph"): redirected to the report page.</summary>
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
+    /// <summary>Open report (its own address: /reports/pra, updates, network, ceph); null: the tiled home page.</summary>
+    [Parameter]
+    public string? Report { get; set; }
+
+    /// <summary>"detail": /reports/network/detail, the full diagram of the Network report.</summary>
+    [Parameter]
+    public string? Sub { get; set; }
+
+    /// <summary>Link of a tile: its report page; Ceph and PGs opens the Ceph page ("/ceph": that of the only datacenter, otherwise the list).</summary>
+    private static string TileHref(string tab) => tab == "ceph" ? "/ceph" : $"/reports/{tab}";
+
+    private string CurrentTab => ToolCatalog.Reports.Any(r => r.Tab == Report) ? Report! : "pra";
+
+    /// <summary>Address of a report that does not exist (nor an old "capacity" or "ceph" address): "Page not found".</summary>
+    private bool IsUnknownReport => Report is not null && ((Report is not ("capacity" or "ceph") && ToolCatalog.Reports.All(r => r.Tab != Report))
+                                                          || (!ShowsInfrastructure && (_InfrastructureReports.Contains(Report) || Report == "capacity")));
+
+    protected override void OnParametersSet()
+    {
+        if (IsUnknownReport)
+            return;
+
+        // Ceph and PGs: the Ceph page has everything (PGs included); the old report page redirects to it.
+        if ((Report ?? Tab) == "ceph")
+        {
+            _Navigation.NavigateTo(string.IsNullOrEmpty(Dc) ? TileHref("ceph") : AppLinks.Ceph(Dc), replace: true);
+            return;
+        }
+
+        // Old addresses: "/reports?tab=…" and "/reports/capacity" (Capacity and N+1, now Capacity on failure).
+        var legacy = Report ?? Tab;
+        if ((Report is null && Tab is not null) || Report == "capacity")
+        {
+            var target = legacy == "capacity" || ToolCatalog.Reports.All(r => r.Tab != legacy) ? "pra" : legacy!;
+            _Navigation.NavigateTo($"/reports/{target}{(string.IsNullOrEmpty(Dc) ? "" : $"?dc={AppLinks.Dc(Dc)}")}", replace: true);
+            return;
+        }
+
+        _Collapsed = false;
+        // Nothing awaited before the first render: each reading places its part when it returns.
+        _ = LoadSummaryAsync();
+        // Another report opened: its reading time is no longer that of the previous one.
+        if (_ReadReport != Report)
+            (_ReadReport, _ReportReadAt, _MinRhythm, _Reading) = (Report, null, null, false);
+        // Datacenters and PBS: sections of Capacity and Updates, number read by the new reading bar of the other reports.
+        if (Report is not null && _Datacenters is null)
+            _ = LoadDatacentersAsync();
+    }
+
+    /// <summary>
+    ///     Readings of the page: started together, never awaited before the first render; each tile is filled as soon
+    ///     as its reading arrives, with its indicator then, on failure, its error and "Retry". Coming back to the page: the last
+    ///     reading of the circuit is displayed right away, the new one replaces it in the background. On a report, only the summary (reading time) is read.
+    /// </summary>
+    private Task LoadSummaryAsync()
+    {
+        _Summary ??= _Home.Summary;
+        _Services ??= _Home.Services;
+        _Backups ??= _Home.Backups;
+        _Vulnerabilities ??= _Home.Vulnerabilities;
+        // Settings read on the home page as on a report: the "read in the background every …" tooltip states the configured rate.
+        var reads = new List<Task> { ReadTileAsync(HomeSource.Summary, () => _Api.GetReportsSummaryAsync(), data => _Home.Summary = _Summary = data), ReadDownAsync(), ReadSettingsAsync() };
+        if (Report is null)
+        {
+            reads.Add(ReadTileAsync(HomeSource.Services, () => _Api.GetServicesAsync(), data => _Home.Services = _Services = data));
+            reads.Add(ReadTileAsync(HomeSource.Backups, () => _Api.GetBackupsReportAsync(), data => _Home.Backups = _Backups = data));
+            reads.Add(ReadTileAsync(HomeSource.Vulnerabilities, () => _Api.GetVulnerabilitiesAsync(), data => _Home.Vulnerabilities = _Vulnerabilities = data));
+            reads.Add(ReadTileAsync(HomeSource.Availability, () => _Api.GetAvailabilityAsync(), data => _Availability = data));
+            reads.Add(ReadTileAsync(HomeSource.Walls, () => _Api.GetWallsAsync(), data => _WallCount = data.Count));
+            reads.Add(ReadAuditAsync());
+        }
+        return Task.WhenAll(reads);
+    }
+
+    /// <summary>Backup rates and new reading rate (public settings, kept by the circuit): without waiting for the tiles.</summary>
+    private async Task ReadSettingsAsync()
+    {
+        _RefreshSeconds = await _Settings.GetIntegerAsync(RapportsSettings.RefreshSeconds);
+        _ShareOk = await _Settings.GetIntegerAsync(RapportsSettings.BackupsShareOkPercent);
+        _ShareWarning = await _Settings.GetIntegerAsync(RapportsSettings.BackupsShareWarningPercent);
+        StateHasChanged();
+    }
+
+    private async Task ReadAuditAsync()
+    {
+        if (await CanReadAuditAsync())
+            await ReadTileAsync(HomeSource.Audit, () => _Api.GetAuditSummaryAsync(), data => _AuditBanner = AdministrationOverview.AuditBanner(data));
+    }
+
+    /// <summary>
+    ///     A tile reading, on its own: its indicator while it runs (another reading of the same place does not start), its data placed
+    ///     as soon as it returns, its error kept apart (the last successful reading stays displayed).
+    /// </summary>
+    private async Task ReadTileAsync<TData>(HomeSource source, Func<Task<ApiResponse<TData>>> read, Action<TData> apply)
+    {
+        if (!_Running.Add(source))
+            return;
+        _TileErrors.Remove(source);
+        StateHasChanged();
+        try
+        {
+            var response = await read();
+            if (response.Success && response.Data is { } data)
+                apply(data);
+            else
+                _TileErrors[source] = response.Error ?? new ErrorDetail { Code = "read", Message = T("Lecture impossible") };
+        }
+        catch (HttpRequestException ex)
+        {
+            _TileErrors[source] = new ErrorDetail { Code = "read", Message = ex.Message };
+        }
+        finally
+        {
+            _Running.Remove(source);
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>Reading a home tile comes from (its indicator, its error and its "Retry").</summary>
+    private enum HomeSource
+    {
+        Summary,
+        Services,
+        Backups,
+        Vulnerabilities,
+        Availability,
+        Audit,
+        Walls
+    }
+
+    private static HomeSource SourceOf(string tab) => tab switch
+    {
+        "services" => HomeSource.Services,
+        "backups" => HomeSource.Backups,
+        "vulnerabilities" or "installed" => HomeSource.Vulnerabilities,
+        "availability" => HomeSource.Availability,
+        _ => HomeSource.Summary
+    };
+
+    /// <summary>"Retry" of a tile: its reading only.</summary>
+    private Task RetryAsync(HomeSource source) => source switch
+    {
+        HomeSource.Services => ReadTileAsync(source, () => _Api.GetServicesAsync(), data => _Home.Services = _Services = data),
+        HomeSource.Backups => ReadTileAsync(source, () => _Api.GetBackupsReportAsync(), data => _Home.Backups = _Backups = data),
+        HomeSource.Vulnerabilities => ReadTileAsync(source, () => _Api.GetVulnerabilitiesAsync(), data => _Home.Vulnerabilities = _Vulnerabilities = data),
+        HomeSource.Availability => ReadTileAsync(source, () => _Api.GetAvailabilityAsync(), data => _Availability = data),
+        HomeSource.Audit => ReadAuditAsync(),
+        HomeSource.Walls => ReadTileAsync(source, () => _Api.GetWallsAsync(), data => _WallCount = data.Count),
+        _ => ReadTileAsync(source, () => _Api.GetReportsSummaryAsync(), data => _Home.Summary = _Summary = data)
+    };
+
+    /// <summary>Tile not read yet: its indicator, or its error with "Retry" (placed above the tile link).</summary>
+    private RenderFragment TilePending(HomeSource source) => __builder =>
+    {
+        if (_TileErrors.GetValueOrDefault(source) is { } error && !_Running.Contains(source))
+        {
+            <span class="rpt-tile-error" title="@error.Message">
+                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Lecture impossible")
+                <button type="button" class="btn btn-sm @ActionTones.Css(ActionTone.Neutral)" @onclick="() => RetryAsync(source)"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")</button>
+            </span>
+        }
+        else
+        {
+            <span class="rpt-sub rpt-pending" role="status"><LoadingSpinner Inline="true"/> @T("lecture en cours")</span>
+        }
+    };
+
+    private async Task<bool> CanReadAuditAsync()
+    {
+        return _CanAudit = await _Access.CanReadAuditAsync(_AuthenticationState);
+    }
+
+    /// <summary>Datacenters read in full (not the one where only a pool or VMs are visible); PBS servers for updates.</summary>
+    private async Task LoadDatacentersAsync()
+    {
+        _DatacentersError = null;
+        await _Access.EnsureLoadedAsync();
+        var response = await _Api.GetDatacentersAsync();
+        if (!response.Success)
+        {
+            _DatacentersError = response.Error;
+            StateHasChanged();
+            return;
+        }
+        _Datacenters = [.. (response.Data ?? []).Where(d => _Access.ReadsWholeDatacenter(d.Id))];
+        _LoadDatacenters = [.. (response.Data ?? []).Where(d => _Access.ReadsWholeDatacenter(d.Id) || _Access.HoldsInDatacenter(Capabilities.Infrastructure, d.Id))];
+        StateHasChanged();
+        if (_PbsServers.Count == 0 && _Access.Allows(Capabilities.Pbs, ScopeType.All, null))
+            _PbsServers = (await _Api.GetPbsServersAsync()).Data ?? [];
+        StateHasChanged();
+    }
+
+    /// <summary>Tooltip of Read again: on Load, what is read again, or "please wait" during the reading (rate limit).</summary>
+    private string RefreshTitle() => CurrentTab != "load"
+        ? T("Relire maintenant")
+        : _Loading || _Reading ? T("Lecture en cours, patientez") : T("Relit aussi le matériel des nœuds");
+
+    private void Refresh()
+    {
+        // Double click: the new reading in progress is enough (the report announces its end through OnReading).
+        if (_Reading)
+            return;
+        // No report displayed (list of datacenters unreadable or empty): nothing to read again, the button does not stay grayed out;
+        // a list in error is read again.
+        if (ReportsPageRules.NothingToRead(CurrentTab, _Datacenters?.Count, _PbsServers.Count))
+        {
+            if (_Datacenters is null && _DatacentersError is not null)
+                _ = LoadDatacentersAsync();
+            _ = LoadSummaryAsync();
+            return;
+        }
+
+        _Reading = true;
+        _RefreshKey++;
+        _ = LoadSummaryAsync();
+    }
+
+    /// <summary>The open report announces its new reading: in progress, then finished with the time of the reading.</summary>
+    private void OnReading(ReportReading reading)
+    {
+        _Reading = reading.Running;
+        _ReportReadAt = reading.ReadAt ?? _ReportReadAt;
+        if (!reading.Running)
+            _MinRhythm = reading.MinRhythm;
+    }
+
+    /// <summary>Background reading rate of the open report: the "Reports re-read" interval, at least the one the report announces.</summary>
+    private TimeSpan Rhythm
+    {
+        get
+        {
+            var interval = TimeSpan.FromSeconds(Math.Max(60, _RefreshSeconds));
+            return Report is not null && _MinRhythm > interval ? _MinRhythm.Value : interval;
+        }
+    }
+
+    /// <summary>Text of the bar: what is read again (datacenters and PBS the user sees).</summary>
+    private string ReadingText()
+    {
+        var datacenters = Words.N(_Datacenters?.Count ?? 0, T("datacenter"), T("datacenters"));
+        var pbs = CurrentTab is "network" or "updates" or "backups" ? _PbsServers.Count : 0;
+        return CurrentTab switch
+        {
+            "services" or "vulnerabilities" or "installed" or "availability" or "load" => T("Relecture du rapport"),
+            _ when pbs > 0 => T("Relecture de {0} et {1} PBS", datacenters, pbs),
+            _ => T("Relecture de {0}", datacenters)
+        };
+    }
+
+    private void ToggleCollapse()
+    {
+        _Collapsed = !_Collapsed;
+        _Generation++;
+    }
+
+    private void Navigate(string? dc) =>
+        _Navigation.NavigateTo($"/reports/network/detail{(string.IsNullOrEmpty(dc) ? "" : $"?dc={AppLinks.Dc(dc)}")}", replace: true);
+
+    private ReportHistoryDialog _History = null!;
+
+    /// <summary>Report kept in the database for a tab (History), null: no history.</summary>
+    private static ReportHistoryKind? HistoryKind(string tab) => tab switch
+    {
+        "vulnerabilities" => ReportHistoryKind.Vulnerabilities,
+        "backups" => ReportHistoryKind.Backups,
+        "updates" => ReportHistoryKind.Updates,
+        "pra" => ReportHistoryKind.Capacity,
+        _ => null
+    };
+
+    /// <summary>Time of the data shown: that of the open report, otherwise that of the summary.</summary>
+    private DateTimeOffset? ReadAtTime => (Report is null ? null : _ReportReadAt) ?? _Summary?.ReadAt;
+
+    /// <summary>Unreachable datacenters and PBS (connection badges), for the "Data as of …" banner.</summary>
+    private IReadOnlyList<string> _Down = [];
+
+    private async Task ReadDownAsync()
+    {
+        try
+        {
+            var response = await _Api.GetConnectivityAsync();
+            if (response.Success)
+                _Down = StaleDataRules.UnreachableNames(response.Data);
+        }
+        catch (HttpRequestException)
+        {
+            // Optional banner: without reading the badges, the page stays as it is.
+        }
+
+        StateHasChanged();
+    }
+
+    private RenderFragment ReadAt() => __builder =>
+    {
+        if (ReadAtTime is { } readAt)
+        {
+            @* "read X ago": the snapshot served right away, its age at a glance; the exact time on hover. *@
+            @* Tooltip: the actual rate of the view (Load: at least the step of its history, 30 min for the week and the month). *@
+            <span class="rpt-read" title="@(T("Lu à {0}, en fond toutes les {1}", DisplayFormat.Time(readAt), Durations.Format(Rhythm)))">
+                <i class="bi bi-clock-fill" aria-hidden="true"></i> <ReadAge ReadAt="readAt"/>
+            </span>
+        }
+    };
+
+    private static string Usage(string tab) => tab switch
+    {
+        "pra" => T("Vérifier que les VM d'un nœud en panne peuvent repartir sur les autres."),
+        "updates" => T("Nœuds avec des paquets en attente et redémarrages à prévoir."),
+        "ceph" => T("Santé du stockage Ceph et répartition des données à ajuster par pool."),
+        "services" => T("Ce qui écoute dans chaque VM : à vérifier, exposé, nouveau."),
+        "backups" => T("VM protégées, passages de la semaine et VM sans sauvegarde récente."),
+        "vulnerabilities" => T("Logiciels en fin de support ou avec une faille connue, et que faire."),
+        "installed" => T("Un paquet cherché sur toutes les VM, rangé par version."),
+        "availability" => T("Disponibilité des nœuds, des clusters et des PBS, et leurs coupures."),
+        "load" => T("Pics de vCPU, RAM, hôtes et Ceph tirés de l'historique de mesures de Proxmox, sans recommandation."),
+        _ => T("Liaisons entre les sites et état des tunnels VPN.")
+    };
+
+    /// <summary>Visual of a tile, otherwise "reading" (not read yet since startup).</summary>
+    private RenderFragment TileBody(string tab) => __builder =>
+    {
+        switch (tab)
+        {
+            case "pra" when _Summary?.Capacity is { Clusters.Count: > 0 } c:
+                <PraTileBars Tile="c"/>
+                break;
+            case "updates" when _Summary?.Updates is { } u:
+                <span class="rpt-fill rpt-fill-center"><UpdateCounters Counts="new(u.UpToDate, u.ToUpdate, u.Many, u.Reboots, u.Unread)"/></span>
+                break;
+            case "pra" or "updates" or "ceph" or "network" when ReportTiles.NoDatacenter(_Summary) && !_Access.ReadsAllInfrastructure:
+                @* Account limited to a pool or to object groups: no datacenter read in full, nothing to add. *@
+                <strong class="rpt-big rpt-tone-muted">@T("Périmètre restreint")</strong>
+                <span class="rpt-sub">@T("aucun datacenter lu en entier")</span>
+                break;
+            case "ceph" when _Summary?.Ceph is { } c:
+                <span class="rpt-ceph-state">
+                    <span class="rpt-check-disc rpt-disc-@(c.Alerts == 0 ? "ok" : "warn")" aria-hidden="true"><i class="bi @(c.Alerts == 0 ? "bi-check-lg" : "bi-exclamation-lg")"></i></span>
+                    <span class="rpt-ceph-text">
+                        <strong class="rpt-ceph-big rpt-tone-@(c.Alerts == 0 ? "ok" : "warn")">@(c.Alerts == 0 ? "OK" : c.Alerts == 1 ? T("1 alerte") : T("{0} alertes", c.Alerts))</strong>
+                        <span class="rpt-ceph-sub">@(c.PoolsToAdjust switch { 0 => T("Aucun pool à ajuster"), 1 => T("1 pool à ajuster"), _ => Words.N(c.PoolsToAdjust, T("pool à ajuster"), T("pools à ajuster")) })</span>
+                    </span>
+                </span>
+                <span class="rpt-fill rpt-gauges">
+                    @foreach (var gauge in c.Gauges.Take(3))
+                    {
+                        <span class="rpt-gauge" title="@(T("{0} : {1} % utilisé", gauge.Name, Math.Round(gauge.Used * 100)))"><HalfGauge Name="@gauge.Name" Used="gauge.Used" Warning="c.Warning" Critical="c.Critical"/></span>
+                    }
+                    @if (c.Gauges.Count > 3)
+                    {
+                        <span class="rpt-more" title="@ObjectList.Lines(c.Gauges.Skip(3).Select(g => T("{0} : {1} % utilisé", g.Name, Math.Round(g.Used * 100))))">+@(c.Gauges.Count - 3)</span>
+                    }
+                </span>
+                break;
+            case "ceph" when _Summary is { Ceph: null, ReadAt: not null, CephUnread: false }:
+                <strong class="rpt-big rpt-tone-muted">@T("Pas de Ceph")</strong>
+                <span class="rpt-sub">@T("aucun datacenter lu n'utilise Ceph")</span>
+                break;
+            case "network" when _Summary?.Network is { } n:
+                @if (n.SingleSite)
+                {
+                    <span class="rpt-fill rpt-fill-center"><strong class="rpt-big">@Words.N(n.Sites.Count, T("site"), T("sites"))</strong></span>
+                    <span class="rpt-net-note">@T("Un seul site et aucun tunnel déclaré : rien à relier.")</span>
+                }
+                else
+                {
+                    <span class="rpt-fill rpt-net-fill"><SiteSchema Sites="n.Sites" Links="n.Links" Compact/></span>
+                }
+                @if (n.SingleSite) { }
+                else if (n.Tunnels == 0)
+                {
+                    <span class="rpt-net-note">@(n.Links.Count == 0 ? T("Aucun tunnel déclaré, chemins réseau pas encore relevés : liens inconnus.") : T("Aucun tunnel : les sites sont reliés par leurs pings."))</span>
+                }
+                else
+                {
+                    var cut = n.Links.Count(l => l.State == SiteLinkState.Down);
+                    <span class="rpt-legend">
+                        @if (cut > 0)
+                        {
+                            <strong class="rpt-tone-bad rpt-legend-big">@(cut == 1 ? T("1 lien coupé") : T("{0} liens coupés", cut))</strong>
+                        }
+                        <span><i class="rpt-key rpt-key-vpn"></i>@T("VPN")</span>
+                        <span><i class="rpt-key rpt-key-direct"></i>@T("direct")</span>
+                        <span><i class="rpt-key rpt-key-nego"></i>@T("négo.")</span>
+                        <span><i class="rpt-key rpt-key-down"></i>@T("coupé")</span>
+                    </span>
+                }
+                break;
+            case "services" when _Services is { } services && GuestServiceRules.Summarize(services) is var s:
+                var families = GuestServiceRules.CountByFamily(services.Where(d => d.Enabled).SelectMany(d => d.Guests));
+                <span class="rpt-svc-head">
+                    <strong class="rpt-big">@s.Services</strong>
+                    <span class="rpt-sub">@ReportCountTexts.ServicesOn(s.Services, s.Read, s.Running)</span>
+                    <span class="reports-spacer"></span>
+                    @if (s.Review > 0)
+                    {
+                        <span class="rpt-svc-badge rpt-svc-warn">@T("{0} à vérifier", s.Review)</span>
+                    }
+                    @if (s.Exposed > 0)
+                    {
+                        <span class="rpt-svc-badge rpt-svc-bad">@Words.N(s.Exposed, T("exposé"), T("exposés"))</span>
+                    }
+                    @if (s.New > 0)
+                    {
+                        <span class="rpt-svc-badge rpt-svc-new">@Words.N(s.New, T("nouveau"), T("nouveaux"))</span>
+                    }
+                </span>
+                @if (s.Services > 0)
+                {
+                    <span class="rpt-svc-bar" role="img" aria-label="@T("Répartition par famille")">
+                        @foreach (var (family, count) in families.Where(f => f.Value > 0))
+                        {
+                            <span style="flex: @count; background: @GuestServiceDisplay.Strong(family)"></span>
+                        }
+                    </span>
+                    <span class="rpt-svc-legend">
+                        @foreach (var (family, count) in families.Where(f => f.Value > 0))
+                        {
+                            <span><i class="rpt-svc-key" style="background: @GuestServiceDisplay.Strong(family)" aria-hidden="true"></i>@GuestServiceDisplay.Short(family) @count</span>
+                        }
+                    </span>
+                }
+                break;
+            case "backups" when _Backups is { ReadAt: not null } b:
+                var share = BackupsReportRules.ProtectedShare(b) ?? 0;
+                var length = 2 * Math.PI * 27;
+                <span class="rpt-fill rpt-bk">
+                    <svg width="72" height="72" viewBox="0 0 64 64" aria-hidden="true">
+                        <circle cx="32" cy="32" r="27" class="rpt-bk-track"/>
+                        @* No VM: no arc (the rounded end of an empty arc would make a red dot). *@
+                        @if (b.Guests > 0)
+                        {
+                            <circle cx="32" cy="32" r="27" class="rpt-bk-arc rpt-bk-@BackupsReportRules.ShareLevel(share, _ShareOk, _ShareWarning)" stroke-linecap="round"
+                                    stroke-dasharray="@string.Create(CultureInfo.InvariantCulture, $"{share * length:0.##} {length:0.##}")" transform="rotate(-90 32 32)"/>
+                        }
+                        <text x="32" y="37" text-anchor="middle" class="rpt-bk-text">@(b.Guests == 0 ? "—" : DisplayFormat.WholePercent(share))</text>
+                    </svg>
+                    <span class="rpt-ceph-text">
+                        <strong class="rpt-bk-big">@BackupProtectionRules.Text(BackupProtectionRules.Of(b))</strong>
+                        <span class="rpt-ceph-sub">@BackupProtectionRules.Subtitle(b)</span>
+                    </span>
+                </span>
+                break;
+            case "vulnerabilities" when _Vulnerabilities is { } v:
+                var (atRisk, critical, high, medium, eol) = ReportTiles.Vulnerabilities(v.Software);
+                <span class="rpt-svc-head">
+                    <strong class="rpt-big">@atRisk</strong>
+                    <span class="rpt-sub">@ReportCountTexts.AtRiskOn(atRisk, v.Read)</span>
+                </span>
+                <span class="rpt-fill rpt-vuln-badges">
+                    <span class="@VulnerabilityDisplay.Css(SoftwareRisk.Critical)" title="@T("Logiciels dont la faille la plus grave est critique : chaque logiciel et version compte une fois, quel que soit le nombre de ses VM ou de ses CVE")">@Words.N(critical, T("critique"), T("critiques"))</span>
+                    <span class="@VulnerabilityDisplay.Css(SoftwareRisk.High)" title="@T("Logiciels dont la faille la plus grave est haute : chaque logiciel et version compte une fois, quel que soit le nombre de ses VM ou de ses CVE")">@Words.N(high, T("haute"), T("hautes"))</span>
+                    @if (medium > 0)
+                    {
+                        <span class="@VulnerabilityDisplay.Css(SoftwareRisk.Medium)">@Words.N(medium, T("moyenne"), T("moyennes"))</span>
+                    }
+                    <span class="@VulnerabilityDisplay.Css(SoftwareRisk.EndOfLife)">@Words.N(eol, T("fin de support"), T("fins de support"))</span>
+                </span>
+                break;
+            case "installed" when _Vulnerabilities is { } v:
+                <span class="rpt-svc-head">
+                    <strong class="rpt-big">@v.PackagesRead</strong>
+                    <span class="rpt-sub">@T("machines (VM et nœuds) dont les paquets sont lus")</span>
+                </span>
+                <span class="rpt-fill rpt-installed"><i class="bi bi-search" aria-hidden="true"></i> @T("openssl, sudo, nginx")</span>
+                break;
+            case "availability" when _Availability is { } a:
+                var levels = a.Rows.Select(r => AvailabilityRules.Level(r.Days30.Percent, a.Objective, a.Critical)).ToList();
+                var below = levels.Count(l => l is "warn" or "bad");
+                <span class="rpt-svc-head">
+                    <strong class="rpt-big">@levels.Count(l => l == "ok")<span class="rpt-sub"> / @a.Rows.Count</span></strong>
+                    <span class="rpt-sub">@T("à l'objectif sur 30 jours ({0})", AvailabilityRules.Format(a.Objective))</span>
+                </span>
+                <span class="rpt-fill rpt-vuln-badges">
+                    @if (below > 0)
+                    {
+                        <span class="rpt-svc-badge @(levels.Contains("bad") ? "rpt-svc-bad" : "rpt-svc-warn")">@T("{0} sous l'objectif", below)</span>
+                    }
+                    else if (a.Rows.Count > 0)
+                    {
+                        <span class="rpt-svc-badge rpt-svc-new">@T("tout à l'objectif")</span>
+                    }
+                    else
+                    {
+                        <span class="rpt-sub">@T("pas encore mesurée")</span>
+                    }
+                </span>
+                break;
+            case "pra" or "updates" when ReportTiles.NoDatacenter(_Summary):
+                <strong class="rpt-big rpt-tone-muted">@T("Aucun datacenter")</strong>
+                <span class="rpt-sub">@T("à ajouter dans Administration")</span>
+                break;
+            case "load" when _Home.Load is { } load && LoadReportDisplay.Tile(load) is { } peak:
+                var (saturated, aboveRam) = LoadReportDisplay.Counts(load);
+                <span class="rpt-svc-head">
+                    <strong class="rpt-big">@peak.Value<span class="rpt-sub"> @peak.Label</span></strong>
+                    <span class="rpt-sub">@T("pic simultané, {0}, {1}", peak.Datacenter, LoadReportDisplay.At(peak.At))</span>
+                </span>
+                <span class="rpt-fill rpt-vuln-badges">
+                    <span class="rpt-svc-badge @(saturated > 0 ? "rpt-svc-warn" : "rpt-svc-new")">@Words.N(saturated, T("VM saturée@@compte"), T("VM saturées@@compte"))</span>
+                    @if (aboveRam > 0)
+                    {
+                        <span class="rpt-svc-badge rpt-svc-warn">@T("{0} RAM > allouée", aboveRam)</span>
+                    }
+                </span>
+                break;
+            case "load" when _Summary?.Updates is { } hosts && hosts.HostsTotal + hosts.Unread > 0:
+                <span class="rpt-svc-head">
+                    <strong class="rpt-big">@(hosts.HostsTotal + hosts.Unread)</strong>
+                    <span class="rpt-sub">@T("nœuds : la charge se lit à l'ouverture du rapport")</span>
+                </span>
+                break;
+            case "load":
+                <span class="rpt-sub">@T("Ouvrir le rapport pour lire l'historique de mesures de Proxmox.")</span>
+                break;
+            default:
+                @TilePending(SourceOf(tab))
+                break;
+        }
+    };
+}

@@ -1,0 +1,25 @@
+.nad-table td {
+    vertical-align: middle;
+}
+
+.nad-excluded {
+    color: var(--text-muted);
+}
+
+.nad-name {
+    display: inline-block;
+    width: 9rem;
+}
+
+.nad-section {
+    margin-top: 1.5rem;
+    font-size: 1rem;
+}
+
+/* Destination storage of the local disks: one line per target node. */
+.nad-arrival { display: flex; flex-direction: column; gap: 0.5rem; margin: 0.75rem 0; }
+.nad-arrival-lead { margin: 0; font-size: 0.875rem; color: var(--text-muted); }
+.nad-arrival-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; min-width: 0; }
+.nad-arrival-node { font-weight: 600; min-width: 9rem; }
+.nad-arrival-node small { font-weight: 400; color: var(--text-muted); }
+.nad-arrival-reason { margin: 0.5rem 0; font-size: 0.875rem; color: var(--text-muted); }

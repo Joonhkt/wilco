@@ -1,0 +1,165 @@
+/* Configure Ceph: datacenter squares, node table (roles and disks to check), then the launch. Colors: theme tokens
+   only (light and dark). ceph-setup- prefix: the global .cs-* classes (client page) do not get mixed in. On phone, each
+   node becomes a small card (column title in front of each value). */
+
+.ceph-setup {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+/* Consistency: nothing shown when everything agrees (no empty card); the discrepancy box takes the place of a card. */
+.ceph-setup-ccb {
+    display: contents;
+}
+
+.ceph-setup-ccb ::deep .ccb {
+    margin: 0;
+}
+
+.ceph-setup-table {
+    margin-bottom: 0;
+}
+
+.ceph-setup-table th,
+.ceph-setup-table td {
+    vertical-align: middle;
+    text-align: left;
+}
+
+/* "Read the nodes again" above the table, on the right: never cut off by the card edge, even on phone. */
+.ceph-setup-head {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 0.25rem;
+}
+
+.ceph-setup-running {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.ceph-setup-node {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.ceph-setup-row-off td {
+    color: var(--text-muted);
+}
+
+.ceph-setup-in-place {
+    color: var(--success);
+}
+
+.ceph-setup-disks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem 0.75rem;
+}
+
+.ceph-setup-disk {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ceph-setup-field {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    margin: 0.75rem 0 0;
+}
+
+.ceph-setup-field input[type="text"] {
+    max-width: 14rem;
+}
+
+.ceph-setup-check {
+    cursor: pointer;
+}
+
+.ceph-setup-launch {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.ceph-setup-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    margin: 0;
+}
+
+.ceph-setup-summary b {
+    font-weight: 600;
+}
+
+.ceph-setup-refusal {
+    margin: 0;
+    color: var(--danger-text);
+    font-size: 0.875rem;
+}
+
+.ceph-setup-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem 1rem;
+}
+
+.ceph-setup-erased {
+    color: var(--danger-text);
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+@media (max-width: 640px) {
+    .ceph-setup-table,
+    .ceph-setup-table thead,
+    .ceph-setup-table tbody {
+        display: block;
+        width: 100%;
+    }
+
+    .ceph-setup-table thead {
+        display: none;
+    }
+
+    .ceph-setup-table tbody tr {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 0.25rem 0.75rem;
+        padding: 0.625rem 0;
+        border-bottom: 1px solid var(--border-color);
+    }
+
+    .ceph-setup-table tbody td {
+        display: contents;
+        border: none;
+    }
+
+    .ceph-setup-table tbody td.ceph-setup-node {
+        display: block;
+        grid-column: 1 / -1;
+        padding: 0;
+    }
+
+    .ceph-setup-table tbody td[data-label]::before {
+        content: attr(data-label);
+        color: var(--text-muted);
+        font-size: 0.8125rem;
+    }
+
+    .ceph-setup-table tbody td[data-label] > * {
+        justify-self: start;
+        min-width: 0;
+    }
+}

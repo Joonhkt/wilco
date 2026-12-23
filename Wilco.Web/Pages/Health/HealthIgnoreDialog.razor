@@ -1,0 +1,177 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+
+@*
+    "Ignore…" window of an alert of the Health page: mandatory reason (squares, including "Fixed": until the next check, without
+    duration or scope), comment (mandatory for an accepted risk),
+    duration (squares: the three durations from Settings, or "until further notice", which asks for a confirmation) and, for an
+    administrator,
+    scope (this alert on this object, or this kind of check everywhere). Same rules as the API (HealthDecisionValidator), which validates
+    again.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Ignorer une alerte")" CssClass="vm-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        @if (_Finding is { } finding)
+        {
+            <div class="hi-alert">
+                <span class="hi-alert-category">@finding.Category</span>
+                <strong>@finding.Title</strong>
+                @if (finding.DatacenterName is { } dc)
+                {
+                    <span class="hi-alert-dc">@dc</span>
+                }
+            </div>
+            <p class="hi-intro">
+                @(Resolved
+                    ? T("L'alerte sort des compteurs jusqu'à la vérification suivante, lancée aussitôt : si le problème est encore là, elle revient.")
+                    : _Scope == HealthIgnoreScope.Alert
+                    ? T("L'alerte n'est pas supprimée : elle sort des compteurs et passe dans « Ignorées ». Elle revient d'elle-même à l'échéance, ou avant si elle s'aggrave (gravité plus haute, nouvel élément concerné).")
+                    : T("L'alerte n'est pas supprimée : elle sort des compteurs et passe dans « Ignorées ». Elle revient d'elle-même à l'échéance, ou avant si elle s'aggrave (gravité plus haute)."))
+            </p>
+
+            <div class="hi-step">
+                <span class="hi-step-title" id="hi-reason">@T("1. Pourquoi")</span>
+                <PickSquares LabelledBy="hi-reason">
+                    @foreach (var (reason, icon, hint) in _Reasons)
+                    {
+                        <PickSquare Icon="@icon" Name="@HealthAlertRules.ReasonLabel(reason)" Hint="@hint" Selected="@(_Reason == reason)"
+                                    OnClick="() => _Reason = reason"/>
+                    }
+                </PickSquares>
+                <label class="form-label hi-comment-label" for="hi-comment">
+                    @T("Commentaire") <span class="hi-step-sub">@(_Reason is { } r && HealthDecisionValidator.CommentRequired(r) ? T("(obligatoire : pourquoi ce risque est accepté)") : T("(facultatif : ticket, date de maintenance)"))</span>
+                </label>
+                <textarea id="hi-comment" class="form-control" rows="1" maxlength="@HealthDecisionValidator.MaxCommentLength" @bind="_Comment" @bind:event="oninput"></textarea>
+            </div>
+
+            @if (!Resolved)
+            {
+                <div class="hi-step">
+                    <span class="hi-step-title" id="hi-duration">@T("2. Pour combien de temps")</span>
+                    <PickSquares LabelledBy="hi-duration">
+                        @foreach (var days in _Durations)
+                        {
+                            <PickSquare Icon="bi-calendar-event" Name="@Words.N(days, T("jour"), T("jours"))" Hint="@T("jusqu'au {0}", DisplayFormat.DateAt(DateTimeOffset.Now.AddDays(days)))"
+                                        Selected="@(!_Forever && _Days == days)" OnClick="() => (_Days, _Forever) = (days, false)"/>
+                        }
+                        <PickSquare Icon="bi-infinity" Name="@T("Jusqu'à nouvel ordre")" Hint="@T("ne revient que si elle s'aggrave")" Selected="_Forever"
+                                    OnClick="() => (_Days, _Forever) = (null, true)"/>
+                    </PickSquares>
+                </div>
+            }
+
+            @if (CanIgnoreEverywhere && !Resolved)
+            {
+                <div class="hi-step">
+                    <span class="hi-step-title" id="hi-scope">@T("3. Portée")</span>
+                    <PickSquares LabelledBy="hi-scope">
+                        <PickSquare Icon="bi-bullseye" Name="@T("Cette alerte")" Hint="@(T("sur cet objet") + (finding.DatacenterName is { } name ? $" ({name})" : ""))"
+                                    Selected="@(_Scope == HealthIgnoreScope.Alert)" OnClick="() => _Scope = HealthIgnoreScope.Alert"/>
+                        <PickSquare Icon="bi-globe2" Name="@T("Ce type de vérification partout")" Hint="@T("toutes les alertes de ce type, sur tous les blocs (administrateur)")"
+                                    Selected="@(_Scope == HealthIgnoreScope.Check)" OnClick="() => _Scope = HealthIgnoreScope.Check"/>
+                    </PickSquares>
+                </div>
+            }
+
+            @if (_Touched && Problem is { } problem)
+            {
+                <div class="form-text text-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @problem</div>
+            }
+            <ApiErrorAlert Error="_Error"/>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || _Finding is null)" @onclick="SubmitAsync"><i class="bi @(Resolved ? "bi-check2-circle" : "bi-bell-slash")" aria-hidden="true"></i> @(Resolved ? T("Marquer comme réglée") : _Forever ? T("Ignorer jusqu'à nouvel ordre") : T("Ignorer l'alerte"))</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private static (HealthIgnoreReason Reason, string Icon, string Hint)[] _Reasons =>
+    [
+        (HealthIgnoreReason.FalsePositive, "bi-bug", T("la vérification se trompe ici")),
+        (HealthIgnoreReason.AcceptedRisk, "bi-shield-check", T("connu et assumé (dites pourquoi)")),
+        (HealthIgnoreReason.Planned, "bi-calendar-check", T("maintenance planifiée ou ticket ouvert")),
+        (HealthIgnoreReason.NotApplicable, "bi-slash-circle", T("la vérification n'a pas de sens ici")),
+        (HealthIgnoreReason.Resolved, "bi-check2-circle", T("corrigé : revient s'il est encore là à la vérification suivante"))
+    ];
+
+    /// <summary>"Fixed": this alert only, without duration (the next check closes it), comment optional.</summary>
+    private bool Resolved => _Reason == HealthIgnoreReason.Resolved;
+
+    private DetailDialog? _Dialog;
+    private HealthFindingDto? _Finding;
+    private HealthIgnoreReason? _Reason;
+    private string _Comment = "";
+    private IReadOnlyList<int> _Durations = [7, 30, 90];
+    private int? _Days;
+    private bool _Forever;
+    private HealthIgnoreScope _Scope = HealthIgnoreScope.Alert;
+    private ErrorDetail? _Error;
+    private bool _Busy;
+    private bool _Touched;
+
+    /// <summary>"this kind of check everywhere" scope offered (administrator, outside "view as"): the API checks it again.</summary>
+    [Parameter]
+    public bool CanIgnoreEverywhere { get; set; }
+
+    /// <summary>Decision saved: the page reads the result again (the alert leaves the counters).</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Opens the window on this alert (first reason and shortest duration preselected).</summary>
+    public async Task ShowAsync(HealthFindingDto finding)
+    {
+        _Busy = false;
+        var values = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var setting in new[] { HealthSettings.IgnoreShortDays, HealthSettings.IgnoreMediumDays, HealthSettings.IgnoreLongDays })
+            values[setting.Key] = await _Settings.GetIntegerAsync(setting);
+        _Durations = HealthSettings.IgnoreDurations(d => values[d.Key]);
+        (_Finding, _Reason, _Comment, _Days, _Forever, _Scope, _Error, _Busy, _Touched) =
+            (finding, _Reasons[0].Reason, "", _Durations.Count > 0 ? _Durations[0] : null, false, HealthIgnoreScope.Alert, null, false, false);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private HealthIgnoreRequest Request => new()
+    {
+        Key = _Finding?.Key ?? "", Scope = CanIgnoreEverywhere && !Resolved ? _Scope : HealthIgnoreScope.Alert, Reason = _Reason ?? default,
+        Comment = TextRules.NullIfBlank(_Comment), Days = _Forever || Resolved ? null : _Days
+    };
+
+    /// <summary>What is missing before ignoring (reason, duration, comment of an accepted risk), null if everything is there.</summary>
+    private string? Problem =>
+        _Reason is null ? T("Choisissez la raison.")
+        : !_Forever && !Resolved && _Days is null ? T("Choisissez la durée.")
+        : HealthDecisionValidator.Validate(Request, _Durations);
+
+    private async Task SubmitAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Touched = true;
+        if (Problem is not null || _Finding is null)
+            return;
+        _Busy = true;
+        _Error = null;
+        var response = await _Api.IgnoreHealthAlertAsync(Request);
+        _Busy = false;
+        if (!response.Success || response.Data is not { } decision)
+        {
+            _Error = response.Error;
+            StateHasChanged();
+            return;
+        }
+
+        if (decision.Reason == HealthIgnoreReason.Resolved)
+            _Toasts.ShowSuccess(T("« {0} » marquée réglée : revérification lancée.", _Finding.Title), T("Alerte réglée"));
+        else
+            _Toasts.ShowSuccess(T("« {0} » ignorée {1}.", _Finding.Title, HealthAlertRules.DecisionUntil(decision)), T("Alerte ignorée"));
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

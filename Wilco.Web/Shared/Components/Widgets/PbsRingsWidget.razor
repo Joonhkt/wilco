@@ -1,0 +1,34 @@
+@* PBS backups as rings: usage of each readable datastore, then the failed jobs. *@
+<WidgetLoad Response="Board.Data.Pbs" Context="servers">
+    @{
+        var stores = servers.Where(s => s.Reachable).SelectMany(s => s.Datastores.Where(d => d is { UsageReadable: true, Total: > 0 }).Select(d => (Server: s, Store: d))).ToList();
+        var failed = servers.Sum(s => s.Jobs.Count(j => j.Failed));
+        var unreachable = servers.Count(s => !s.Reachable);
+    }
+    @if (servers.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucun serveur PBS.")</div>
+    }
+    else
+    {
+        <div class="dw-rings">
+            @foreach (var (server, store) in stores)
+            {
+                var used = DisplayFormat.Ratio(store.Used, store.Total);
+                <UsageRing Fraction="used" Peak="store.UsedPeak" Label="@(servers.Count > 1 ? $"{server.Server.Name} · {store.Name}" : store.Name)"
+                           Href="@AppLinks.Pbs(server.Server.Id, store.Name)" Title="@T("{0} : {1} sur {2}", store.Name, DisplayFormat.Bytes(store.Used), DisplayFormat.Bytes(store.Total))"/>
+            }
+        </div>
+        <span class="dw-verdict @(failed > 0 || unreachable > 0 ? "text-danger" : "text-success")">
+            @(failed > 0 ? T("{0} en échec", Words.N(failed, "job", "jobs")) : T("jobs sans échec"))@(unreachable > 0 ? $" · {Words.N(unreachable, T("serveur injoignable"), T("serveurs injoignables"))}" : "")
+        </span>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

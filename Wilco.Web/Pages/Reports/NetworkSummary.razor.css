@@ -1,0 +1,87 @@
+/* Network and tunnels: diagram and links as cards, sections per site (ReportSection). */
+.nsum-card { display: flex; flex-direction: column; gap: 0.75rem; margin-bottom: 1rem; padding: 1.1rem 1.25rem; border-radius: var(--radius-18); background: var(--bg-card); box-shadow: var(--shadow-card); }
+.nsum-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+.nsum-h2 { margin: 0; font-size: 1.05rem; font-weight: 600; }
+.rs-dot { color: var(--primary); }
+.nsum-spacer { flex: 1; }
+.nsum-muted { color: var(--text-muted); font-size: 0.75rem; }
+.nsum-schema { overflow-x: auto; }
+.nsum-schema > ::deep .ss { min-width: 520px; }
+
+/* Mobile: the diagram shrinks to the screen width (viewBox) rather than scrolling sideways, cut off. */
+@media (max-width: 639px) {
+    .nsum-schema > ::deep .ss { min-width: 0; }
+}
+.nsum-center { display: flex; justify-content: center; margin-top: 0.75rem; }
+
+.nsum-legend { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; margin-top: 0.5rem; color: var(--text-muted); font-size: 0.75rem; }
+.nsum-legend > span { display: inline-flex; align-items: center; gap: 0.35rem; }
+.nsum-key { display: inline-block; width: 18px; height: 3px; border-radius: 2px; }
+.nsum-key-vpn { background: var(--success); }
+.nsum-key-direct { background: var(--primary-text); }
+.nsum-key-down { background: var(--danger); }
+.nsum-key-nego { background: repeating-linear-gradient(90deg, var(--ops-orange) 0 4px, transparent 4px 7px); }
+.nsum-key-ping { background: repeating-linear-gradient(90deg, var(--text-muted) 0 4px, transparent 4px 7px); }
+.nsum-key-pingdown { background: repeating-linear-gradient(90deg, var(--danger) 0 4px, transparent 4px 7px); }
+
+.rs-pill { padding: 0.15rem 0.7rem; border-radius: var(--radius-pill); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.rs-tone-ok { background: var(--success-bg); color: var(--success-text); }
+.rs-tone-info { background: var(--selected-bg); color: var(--primary-text); }
+.rs-tone-warn { background: var(--warning-bg); color: var(--warning-text); }
+.rs-tone-bad { background: var(--danger-bg); color: var(--danger-text); }
+.rs-tone-muted { background: var(--badge-neutral-bg); color: var(--badge-neutral-text); }
+
+.nsum-link {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-areas: "ends state detail" "kind state detail";
+    align-items: center;
+    gap: 0.15rem 1rem;
+    padding: 0.7rem 0;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.nsum-link-ends { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; grid-area: ends; font-size: 0.8125rem; }
+.nsum-link-kind { grid-area: kind; }
+.nsum-link-state { grid-area: state; justify-self: start; }
+.nsum-link-detail { grid-area: detail; }
+
+.nsum-line {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 90px;
+    height: 14px;
+    background: linear-gradient(var(--ns-line) 0 0) center / 100% 3px no-repeat;
+    color: var(--ns-line);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.nsum-line:not(:empty) { background: linear-gradient(var(--ns-line) 0 0) left center / 30% 3px no-repeat, linear-gradient(var(--ns-line) 0 0) right center / 30% 3px no-repeat; }
+.nsum-line-dashed { background: repeating-linear-gradient(90deg, var(--ns-line) 0 7px, transparent 7px 11px) center / 100% 3px no-repeat; }
+.nsum-line-ok { --ns-line: var(--success); }
+.nsum-line-info { --ns-line: var(--primary-text); }
+.nsum-line-warn { --ns-line: var(--ops-orange); }
+.nsum-line-bad { --ns-line: var(--danger); }
+.nsum-line-muted { --ns-line: var(--text-muted); }
+
+.nsum-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; margin-bottom: 0.6rem; font-size: 0.8125rem; }
+.nsum-attention { flex-wrap: nowrap; align-items: flex-start; padding: 0.5rem 0.75rem; border-radius: var(--radius-10); }
+.nsum-attention-warn { background: var(--warning-bg); color: var(--warning-text); }
+.nsum-attention-bad { background: var(--danger-bg); color: var(--danger-text); }
+.nsum-label { min-width: 5.5rem; color: var(--text-muted); font-size: 0.75rem; }
+.nsum-chip { padding: 0.2rem 0.7rem; border-radius: var(--radius-pill); background: var(--badge-neutral-bg); color: var(--text-secondary); font-size: 0.75rem; font-weight: 600; }
+.nsum-chip-bad { background: var(--danger-bg); color: var(--danger-text); }
+.nsum-h3 { margin: 0.9rem 0 0.5rem; font-size: 0.8125rem; font-weight: 600; }
+.nsum-hosts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 0.5rem; }
+.nsum-host { display: flex; min-width: 0; flex-direction: column; gap: 0.15rem; padding: 0.6rem 0.75rem; border: 1px solid var(--border-color); border-radius: var(--radius-12); font-size: 0.8125rem; }
+.nsum-ip { font-weight: 600; font-size: 0.75rem; }
+.nsum-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 639px) {
+    .nsum-card { padding: 0.9rem; }
+    .nsum-link { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "ends state" "kind kind" "detail detail"; }
+    .nsum-label { min-width: 0; width: 100%; }
+}
+.nsum-nowrap { white-space: nowrap; }

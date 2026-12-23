@@ -1,0 +1,469 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject PublicSettingsState _Settings
+
+@*
+    "Cloud-init" window of the VM page: account and password, SSH keys (the team's in one click, or
+    pasted), address of each network device (DHCP, fixed), DNS, domain, package update; "See the generated configuration". At the bottom, the
+    target and the arming, "Regenerate the image right away" and "Reboot the VM afterwards" (a single window per action). Windows VM
+    (cloudbase-init): account and password, no SSH key, no package update.
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Cloud-init · {0}", Guest.Summary.Name))" CssClass="vm-dialog vm-dialog-wide" CloseLabel="@T("Annuler")" OnClose="ForgetSecrets">
+    <ChildContent>
+        @if (_CloudInit is null)
+        {
+            <ApiErrorAlert Error="_Error"/>
+            @if (_Error is null)
+            {
+                <LoadingSpinner/>
+            }
+        }
+        else
+        {
+            var ci = _CloudInit;
+            <p class="ci-sub">@T("Appliqué au prochain démarrage · lecteur {0}{1}", ci.Drive, (ci.Storage is { } storage ? T(" sur {0}", storage) : ""))</p>
+
+            <fieldset class="ci-group ci-pair">
+                <legend>@T("Compte")</legend>
+                <label class="ci-field">@T("Utilisateur")
+                    <input class="form-control" @bind="_User" @bind:event="oninput" maxlength="32" autocomplete="off" spellcheck="false"/>
+                </label>
+                <div class="ci-field">@T("Mot de passe")
+                    @if (_Password is null)
+                    {
+                        <span class="ci-static">@(ci.PasswordSet ? T("défini") : ci.Windows ? T("aucun") : T("aucun : clés SSH seulement"))
+                            <button type="button" class="btn btn-link btn-sm" @onclick="@(() => _Password = "")">@(ci.PasswordSet ? T("Changer") : T("Définir"))</button>
+                        </span>
+                    }
+                    else
+                    {
+                        <input class="form-control" type="password" @bind="_Password" @bind:event="oninput" autocomplete="new-password"
+                               placeholder="@(ci.PasswordSet ? T("vide : retiré") : "")"/>
+                    }
+                </div>
+            </fieldset>
+
+            @if (!ci.Windows)
+            {
+                <fieldset class="ci-group">
+                    <legend>@T("Clés SSH")</legend>
+                    <div class="ci-keys">
+                        @foreach (var key in _Keys)
+                        {
+                            var added = ci.Keys.All(k => k.Fingerprint != key.Fingerprint);
+                            <span class="ci-key @(added ? "ci-key-new" : "")" title="@key.Fingerprint">
+                                @key.Name <span class="ci-key-type">@(added ? T("ajoutée") : key.Type)</span>
+                                <button type="button" class="ci-key-remove" aria-label="@(T("Retirer {0}", key.Name))" @onclick="() => _Keys.Remove(key)">✕</button>
+                            </span>
+                        }
+                        @if (TeamKeysLeft.Count > 0)
+                        {
+                            <span class="ci-menu-wrap">
+                                <button type="button" class="ci-add" aria-haspopup="menu" aria-expanded="@(_TeamMenu ? "true" : "false")" @onclick="() => _TeamMenu = !_TeamMenu">@T("Clés de l'équipe ▾")</button>
+                                @if (_TeamMenu)
+                                {
+                                    <span class="vm-more-backdrop" @onclick="() => _TeamMenu = false"></span>
+                                    <span class="vm-more-menu ci-menu" role="menu">
+                                        @foreach (var team in TeamKeysLeft)
+                                        {
+                                            <button type="button" class="vm-more-item" role="menuitem" @onclick="() => AddTeamKey(team)"><i class="bi bi-key" aria-hidden="true"></i> @team.Name <span class="text-muted small">@team.Type</span></button>
+                                        }
+                                    </span>
+                                }
+                            </span>
+                        }
+                        <button type="button" class="ci-add" @onclick="() => _Pasting = !_Pasting">@T("Coller une clé")</button>
+                    </div>
+                    @if (_Pasting)
+                    {
+                        <SshKeyPaste @bind-Value="_Pasted" OnAdd="AddPasted"/>
+                    }
+                </fieldset>
+            }
+
+            @if (_Nics.Count > 0)
+            {
+                <fieldset class="ci-group">
+                    <legend>@T("Réseau")</legend>
+                    @foreach (var nic in _Nics)
+                    {
+                        <div class="ci-nic">
+                            <div class="ci-nic-head">
+                                <strong>@nic.Key</strong>
+                                <span class="text-muted small">@nic.Bridge</span>
+                                <span class="ci-spacer"></span>
+                                <div class="ci-modes" role="radiogroup" aria-label="@(T("Adresse de {0}", nic.Key))">
+                                    @foreach (var mode in _Modes)
+                                    {
+                                        <button type="button" role="radio" class="ci-mode @(nic.Mode == mode ? "active" : "")" aria-checked="@(nic.Mode == mode ? "true" : "false")"
+                                                @onclick="() => nic.Mode = mode">@ModeLabel(mode)</button>
+                                    }
+                                </div>
+                            </div>
+                            @if (nic.Mode == CloudInitAddressMode.Static)
+                            {
+                                <div class="ci-pair">
+                                    <label class="ci-field">@T("Adresse")
+                                        <input class="form-control" @bind="nic.Address" @bind:event="oninput" placeholder="172.21.120.40/24"/>
+                                    </label>
+                                    <label class="ci-field">@T("Passerelle")
+                                        <input class="form-control" @bind="nic.Gateway" @bind:event="oninput" placeholder="172.21.120.1"/>
+                                    </label>
+                                </div>
+                                @* Like "New VM" and "Clone": the first free IP of the network device's VNet, with its gateway, never filled in by default. *@
+                                if (nic.Vnet)
+                                {
+                                    <button type="button" class="dcb-new" @onclick="() => TakeFreeAsync(nic)">@T("Prendre une IP libre")</button>
+                                }
+                            }
+                        </div>
+                    }
+                </fieldset>
+            }
+
+            <fieldset class="ci-group ci-pair">
+                <legend>@T("DNS et premier démarrage")</legend>
+                <label class="ci-field">@T("Serveurs DNS")
+                    <input class="form-control" @bind="_Dns" @bind:event="oninput" placeholder="172.21.3.10, 172.21.3.11"/>
+                </label>
+                <label class="ci-field">@T("Domaine de recherche")
+                    <input class="form-control" @bind="_Domain" @bind:event="oninput" placeholder="@T("example.com")"/>
+                </label>
+                @if (!ci.Windows)
+                {
+                    <label class="vmx-check ci-wide"><input type="checkbox" class="form-check-input" @bind="_Upgrade"/> @T("Mettre à jour les paquets au premier démarrage")</label>
+                }
+            </fieldset>
+
+            @* Free-form user-data: Linux VM; the content is never read back, only replaced or removed. It is code run as root in the guest:
+               "VM command" on top of "Configuration". *@
+            @if (!ci.Windows && _UserDataInfo is { } ud && Guest.Allows(Capabilities.VmCommand))
+            {
+                <fieldset class="ci-group">
+                    <legend>@T("User-data libre")</legend>
+                    @if (_UserData is null)
+                    {
+                        <span class="ci-static">
+                            @if (_UserDataRemoved)
+                            {
+                                @T("retiré à l'enregistrement")
+                                <button type="button" class="btn btn-link btn-sm" @onclick="() => _UserDataRemoved = false">@T("Garder")</button>
+                            }
+                            else if (ud.Storage is { } placed)
+                            {
+                                @T("en place sur {0}", placed)
+                                <button type="button" class="btn btn-link btn-sm" @onclick="EditUserData">@T("Remplacer")</button>
+                                <button type="button" class="btn btn-link btn-sm" @onclick="() => _UserDataRemoved = true">@T("Retirer")</button>
+                            }
+                            else if (ud.Storages.Count == 0)
+                            {
+                                @T("Aucun stockage de {0} ne prend les snippets : cochez « Snippets » dans son contenu (Proxmox, Datacenter › Stockage).", ud.Node)
+                            }
+                            else
+                            {
+                                @(ud.Foreign is { } foreign ? T("posé à la main : {0}", foreign) : T("aucun"))
+                                <button type="button" class="btn btn-link btn-sm" @onclick="EditUserData">@T("Coller un #cloud-config")</button>
+                            }
+                        </span>
+                    }
+                    else
+                    {
+                        <textarea class="form-control font-mono ci-userdata" rows="8" @bind="_UserData" @bind:event="oninput" spellcheck="false" autocomplete="off"
+                                  aria-label="@T("User-data libre")" placeholder="@_UserDataPlaceholder"></textarea>
+                        <div class="ci-pair">
+                            @if (ud.Storages.Count > 1)
+                            {
+                                <SingleSelect TValue="string" Options="UserDataStorageOptions" Value="@(_UserDataStorage ?? "")" ValueChanged="@(v => _UserDataStorage = v)"
+                                              AriaLabel="@T("Stockage du user-data")"/>
+                            }
+                            <span class="text-muted small">@T("Remplace compte, mot de passe et clés de Proxmox : mettez-les dans ce fichier.")</span>
+                        </div>
+                        <button type="button" class="btn btn-link btn-sm" @onclick="() => _UserData = null">@T("Annuler le user-data")</button>
+                    }
+                </fieldset>
+            }
+
+            @* Generated configuration: user-data with the password hash (clear text for cloudbase-init), reserved to VmConfig. *@
+            @if (Guest.Allows(Capabilities.VmConfig))
+            {
+                <button type="button" class="btn btn-link btn-sm ci-dump-link" @onclick="ToggleDumpAsync">@(_Dump is null ? T("Voir la configuration générée") : T("Masquer la configuration générée"))</button>
+                @if (_Dump is { } dump)
+                {
+                    <div class="ci-dump">
+                        <div class="ci-modes" role="tablist" aria-label="@T("Fichier")">
+                            @foreach (var (tab, _) in DumpFiles(dump))
+                            {
+                                <button type="button" role="tab" class="ci-mode @(_DumpTab == tab ? "active" : "")" aria-selected="@(_DumpTab == tab ? "true" : "false")"
+                                        @onclick="() => _DumpTab = tab">@tab</button>
+                            }
+                        </div>
+                        <pre class="ci-pre">@DumpFiles(dump).First(f => f.Name == _DumpTab).Text</pre>
+                    </div>
+                }
+            }
+
+            @if (Invalid is { } invalid)
+            {
+                <span class="text-danger small">@invalid</span>
+            }
+        }
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.PasskeyAny(Guest.Summary, AuditActions.CloudInit, AuditActions.CloudInitKey))" ReadyChanged="@(ready => _Ready = ready)"/>
+        @if (_CloudInit is not null)
+        {
+            <div class="ci-options">
+                <label class="vmx-check"><input type="checkbox" class="form-check-input" @bind="_Regenerate"/> @T("Régénérer l'image aussitôt")</label>
+                @if (Guest.Summary.IsRunning)
+                {
+                    <label class="vmx-check"><input type="checkbox" class="form-check-input" @bind="_Reboot"/> @T("Redémarrer la VM ensuite")</label>
+                }
+            </div>
+        }
+    </ChildContent>
+    <Footer>
+        <span class="ci-summary">@Summary</span>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_CloudInit is null || Invalid is not null)" CssClass="vm-dialog-primary" OnClick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private static readonly CloudInitAddressMode[] _Modes = [CloudInitAddressMode.Dhcp, CloudInitAddressMode.Static, CloudInitAddressMode.None];
+
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private bool _Busy;
+    private CloudInitDto? _CloudInit;
+    private ErrorDetail? _Error;
+    private IReadOnlyList<CloudInitTeamKeyDto> _Team = [];
+    private string _User = "";
+    private string? _Password;
+    private List<CloudInitKeyDto> _Keys = [];
+    private List<Nic> _Nics = [];
+    private string _Dns = "";
+    private string _Domain = "";
+    private bool _Upgrade = true;
+    private bool _Regenerate = true;
+    private bool _Reboot;
+    private bool _TeamMenu;
+    private bool _Pasting;
+    private string _Pasted = "";
+    private CloudInitDumpDto? _Dump;
+
+    /// <summary>Window closed: typed password, user-data and generated configuration (Windows password in clear text) forgotten.</summary>
+    private void ForgetSecrets() => (_Dump, _Password, _UserData, _Pasted) = (null, null, null, "");
+    private const string _UserDataPlaceholder = "#cloud-config\npackages:\n  - htop";
+    private CloudInitUserDataDto? _UserDataInfo;
+    /// <summary>Pasted user-data: null, unchanged (not being entered).</summary>
+    private string? _UserData;
+    private string? _UserDataStorage;
+    private bool _UserDataRemoved;
+    private string _DumpTab = "user-data";
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Saved: the page reads its tile again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Network device being entered.</summary>
+    /// <summary>"Take a free IP": the first free IP of the device's VNet and its gateway; an API refusal is shown in the window.</summary>
+    private async Task TakeFreeAsync(Nic nic)
+    {
+        _ActionError = null;
+        var response = await _Api.GetCloudInitNetworkAsync(Datacenter.Id, Guest.Summary.VmId, nic.Bridge);
+        if (response.Data is not { } vnet)
+        {
+            _ActionError = response.Error;
+            return;
+        }
+
+        if (CloudInitIpRules.FreeOctet(vnet, nic.Address) is not { } octet)
+        {
+            _ActionError = new ErrorDetail { Code = "VALIDATION_ERROR", Message = T("Aucune IP libre sur {0}.", nic.Bridge) };
+            return;
+        }
+
+        (nic.Address, nic.Gateway) = NewVmRules.StaticAddress(vnet, octet);
+    }
+
+    private sealed class Nic
+    {
+        public required string Key { get; init; }
+        public string Bridge { get; init; } = "";
+        public bool Vnet { get; init; }
+        public CloudInitAddressMode Mode { get; set; }
+        public string? Address { get; set; }
+        public string? Gateway { get; set; }
+    }
+
+    private List<CloudInitTeamKeyDto> TeamKeysLeft => [.. _Team.Where(t => _Keys.All(k => k.Fingerprint != t.Fingerprint))];
+
+    private CloudInitUpdateRequest Request() => new()
+    {
+        User = _User.Trim(), Password = _Password, Keys = CloudInitRules.WithPasted([.. _Keys.Select(k => k.Line)], _Pasting ? _Pasted : null), Dns = _Dns, SearchDomain = _Domain.Trim(), Upgrade = _Upgrade,
+        Nics = [.. _Nics.Select(n => new CloudInitNicRequest { Key = n.Key, Mode = n.Mode, Address = n.Address?.Trim(), Gateway = n.Gateway?.Trim() })],
+        Regenerate = _Regenerate, Reboot = _Reboot && Guest.Summary.IsRunning,
+        UserData = _UserDataRemoved ? "" : _UserData, UserDataStorage = _UserData is null ? null : _UserDataStorage
+    };
+
+    private IReadOnlyList<SelectOption<string>> UserDataStorageOptions =>
+        [.. (_UserDataInfo?.Storages ?? []).Select(s => new SelectOption<string>(s, s) { Icon = "bi-hdd" })];
+
+    private void EditUserData()
+    {
+        _UserData = "";
+        _UserDataStorage = _UserDataInfo?.Storage ?? _UserDataInfo?.Storages.FirstOrDefault();
+    }
+
+    // A key pasted without "Add" is set anyway (readable) or holds the action back (unreadable): never lost without saying so.
+    private string? Invalid => _CloudInit is null ? null
+        : (_CloudInit.Windows || !_Pasting ? null : CloudInitRules.PastedRefusal(_Pasted)) ?? ProxmoxValidator.CloudInit(Request(), _CloudInit.Windows)
+          ?? (_UserData is null || _UserDataInfo is null ? null : CloudInitUserDataRules.Refusal(_UserData, _UserDataInfo.MaxBytes));
+
+    /// <summary>What changes compared with the configuration read ("2 changes: key equipe-support, address of net0").</summary>
+    private string Summary
+    {
+        get
+        {
+            if (_CloudInit is not { } ci)
+                return "";
+            var changes = Changes(ci);
+            // Values proposed by default (Settings) and nothing touched (and not "1 change: user" on opening): said as such.
+            if (changes.Count > 0 && _Proposed is { } proposed && Changes(proposed).Count == 0)
+                return T("Proposé : {0}", ObjectList.Values(changes));
+            return changes.Count switch
+            {
+                0 => T("Aucun changement"),
+                1 => T("1 changement : {0}", changes[0]),
+                _ => T("{0} changements : {1}", changes.Count, ObjectList.Values(changes))
+            };
+        }
+    }
+
+    /// <summary>The configuration as the window proposed it on opening (values from Settings included).</summary>
+    private CloudInitDto? _Proposed;
+
+    /// <summary>What differs from <paramref name="ci" /> in the window.</summary>
+    private List<string> Changes(CloudInitDto ci)
+    {
+        var changes = new List<string>();
+        if (_User.Trim() != ci.User)
+            changes.Add(T("utilisateur"));
+        if (_Password is not null)
+            changes.Add(T("mot de passe"));
+        changes.AddRange(_Keys.Where(k => ci.Keys.All(c => c.Fingerprint != k.Fingerprint)).Select(k => T("clé {0}", k.Name)));
+        if (_Pasting && CloudInitRules.ParseKey(_Pasted) is { } pasted && _Keys.All(k => k.Fingerprint != pasted.Fingerprint)
+            && ci.Keys.All(c => c.Fingerprint != pasted.Fingerprint))
+            changes.Add(T("clé {0}", pasted.Name));
+        changes.AddRange(ci.Keys.Where(c => _Keys.All(k => k.Fingerprint != c.Fingerprint)).Select(k => T("clé {0} retirée", k.Name)));
+        changes.AddRange(_Nics.Where(n => ci.Nics.FirstOrDefault(c => c.Key == n.Key) is not { } c || c.Mode != n.Mode || c.Address != n.Address || c.Gateway != n.Gateway)
+            .Select(n => T("adresse de {0}", n.Key)));
+        if (CloudInitRules.Nameservers(_Dns) != CloudInitRules.Nameservers(ci.Dns) || _Domain.Trim() != ci.SearchDomain)
+            changes.Add(T("DNS"));
+        if (!ci.Windows && _Upgrade != ci.Upgrade)
+            changes.Add(T("mise à jour des paquets"));
+        if (_UserData is not null)
+            changes.Add(T("user-data"));
+        else if (_UserDataRemoved)
+            changes.Add(T("user-data retiré"));
+        return changes;
+    }
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_CloudInit, _Error, _Dump, _Password, _TeamMenu, _Pasting, _Pasted, _Reboot, _Regenerate) = (null, null, null, null, false, false, "", false, true);
+        (_UserDataInfo, _UserData, _UserDataStorage, _UserDataRemoved) = (null, null, null, false);
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        var read = await _Api.GetCloudInitAsync(Datacenter.Id, Guest.Summary.VmId);
+        _Team = (await _Api.GetCloudInitKeysAsync()).Data ?? [];
+        if (read.Data is not { } ci)
+        {
+            _Error = read.Error;
+            return;
+        }
+
+        _CloudInit = ci;
+        if (!ci.Windows && Guest.Allows(Capabilities.VmConfig))
+            _UserDataInfo = (await _Api.GetCloudInitUserDataAsync(Datacenter.Id, Guest.Summary.VmId)).Data;
+        // Values proposed (Settings) when the VM has none yet; team keys ticked by default, added to a VM without a key.
+        _User = ci.User.Length > 0 ? ci.User : ci.Windows ? T("Administrator") : await _Settings.GetTextAsync(NouvelleVmSettings.CloudInitUser);
+        _Dns = ci.Dns.Length > 0 ? ci.Dns : await _Settings.GetTextAsync(NouvelleVmSettings.CloudInitDns);
+        _Domain = ci.SearchDomain.Length > 0 ? ci.SearchDomain : await _Settings.GetTextAsync(NouvelleVmSettings.CloudInitDomain);
+        _Upgrade = ci.User.Length > 0 ? ci.Upgrade : await _Settings.GetTextAsync(NouvelleVmSettings.CloudInitUpgrade) != "false";
+        _Keys = ci.Keys.Count > 0 || ci.Windows ? [.. ci.Keys] : [.. _Team.Where(t => t.Default).Select(t => CloudInitRules.ParseKey(t.Line)).OfType<CloudInitKeyDto>()];
+        _Nics = [.. ci.Nics.Select(n => new Nic { Key = n.Key, Bridge = n.Bridge, Vnet = n.Vnet, Mode = n.Mode, Address = n.Address, Gateway = n.Gateway })];
+        _Proposed = ci with { User = _User.Trim(), Dns = _Dns, SearchDomain = _Domain.Trim(), Upgrade = _Upgrade, Keys = [.. _Keys] };
+    }
+
+    private static string ModeLabel(CloudInitAddressMode mode) => mode switch
+    {
+        CloudInitAddressMode.Dhcp => "DHCP",
+        CloudInitAddressMode.Static => T("Fixe"),
+        _ => T("Aucune")
+    };
+
+    private void AddTeamKey(CloudInitTeamKeyDto team)
+    {
+        _TeamMenu = false;
+        if (CloudInitRules.ParseKey(team.Line) is { } key)
+            _Keys.Add(key);
+    }
+
+    private void AddPasted()
+    {
+        if (CloudInitRules.ParseKey(_Pasted) is not { } key)
+            return;
+        if (_Keys.All(k => k.Fingerprint != key.Fingerprint))
+            _Keys.Add(key);
+        (_Pasted, _Pasting) = ("", false);
+    }
+
+    private async Task ToggleDumpAsync()
+    {
+        if (_Dump is not null)
+        {
+            _Dump = null;
+            return;
+        }
+
+        var response = await _Api.DumpCloudInitAsync(Datacenter.Id, Guest.Summary.VmId);
+        _ActionError = response.Success ? null : response.Error;
+        _Dump = response.Data;
+        _DumpTab = "user-data";
+    }
+
+    private static IReadOnlyList<(string Name, string Text)> DumpFiles(CloudInitDumpDto dump) =>
+        [("user-data", dump.UserData), ("network-config", dump.NetworkConfig), ("meta-data", dump.MetaData)];
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_CloudInit is null || Invalid is not null)
+            return;
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.SetCloudInitAsync(Datacenter.Id, Guest.Summary.VmId, Request()), T("Cloud-init — {0}", Guest.Summary.Name),
+            onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

@@ -1,0 +1,96 @@
+@*
+    "Where" of an API/MCP key: "Everywhere I have rights" (by default) or "Only here" with its object groups to check
+    (the list of the rights selector), then the resulting scope in words. Only the groups the person has are offered; a key never has
+    more than they do. An administrator narrows another person's key: "Everywhere" is greyed out if the key is already narrowed (the
+    list then only offers groups that do not widen it).
+*@
+<fieldset class="tkp" disabled="@Disabled">
+    <legend class="form-label">@T("Où")</legend>
+    <div class="tkp-choices">
+        <label class="tkp-choice @(!OnlyHere ? "on" : "")">
+            <input type="radio" name="@_Group" checked="@(!OnlyHere)" disabled="@(!WholeAllowed)" @onchange="() => SetModeAsync(false)"/>
+            <span class="tkp-choice-label">@(Owner is null ? T("Partout où j'ai des droits") : T("Partout où {0} a des droits", Owner))</span>
+            <span class="tkp-choice-hint">@(WholeAllowed ? Words.N(Choices.Count, T("groupe d'objets"), T("groupes d'objets")) : T("La clé est déjà resserrée : on ne l'élargit pas ici"))</span>
+        </label>
+        <label class="tkp-choice @(OnlyHere ? "on" : "")">
+            <input type="radio" name="@_Group" checked="@OnlyHere" disabled="@(Choices.Count == 0)" @onchange="() => SetModeAsync(true)"/>
+            <span class="tkp-choice-label">@T("Seulement ici")</span>
+            <span class="tkp-choice-hint">@(Choices.Count == 0 ? T("Aucun groupe d'objets à cocher") : T("La clé ne voit rien d'autre"))</span>
+        </label>
+    </div>
+    @if (OnlyHere)
+    {
+        <div class="tkp-pick">
+            <MultiSelect TValue="string" Choice="true" CssClass="w-auto" Label="Groupes d'objets" AllLabel="Aucun groupe" AriaLabel="Groupes d'objets de la clé" Icon="bi-folder2-open"
+                         Options="_Options" Selected="Ticked" SelectedChanged="OnTickedAsync" Disabled="Disabled"/>
+        </div>
+        <p class="tkp-sentence" role="status">@Sentence</p>
+        <p class="tkr-choice-hint tkp-closed">@T("Fermé à cette clé : tout le reste, PBS, les clients, le journal d'audit, les réglages et les droits.")</p>
+    }
+    @if (Lost.Count > 0)
+    {
+        <p class="tkp-lost" role="status"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Groupe perdu : {0}. La clé ne le voit plus.", ObjectList.Values(Lost))</p>
+    }
+    <p class="tkr-choice-hint tkp-note">@T("Une clé n'a jamais plus que vous : si vous perdez un groupe, elle le perd aussi.")</p>
+</fieldset>
+
+@code {
+    private readonly string _Group = "tkp-" + Guid.NewGuid().ToString("N")[..8];
+    private IReadOnlyList<SelectOption<string>> _Options = [];
+
+    /// <summary>Groups the person can check.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<ApiTokenPerimeterChoiceDto> Choices { get; set; } = [];
+
+    /// <summary>"Only here": the key is narrowed to object groups.</summary>
+    [Parameter]
+    public bool OnlyHere { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> OnlyHereChanged { get; set; }
+
+    /// <summary>Checked groups (ids).</summary>
+    [Parameter]
+    public IReadOnlySet<string> Ticked { get; set; } = new HashSet<string>();
+
+    [Parameter]
+    public EventCallback<IReadOnlySet<string>> TickedChanged { get; set; }
+
+    /// <summary>"Everywhere" remains selectable (false for an administrator facing an already narrowed key).</summary>
+    [Parameter]
+    public bool WholeAllowed { get; set; } = true;
+
+    /// <summary>Name of the person of a key seen by an administrator; null: it is mine.</summary>
+    [Parameter]
+    public string? Owner { get; set; }
+
+    /// <summary>Names of the key's groups that the person no longer has.</summary>
+    [Parameter]
+    public IReadOnlyList<string> Lost { get; set; } = [];
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    private string Sentence => Ticked.Count == 0
+        ? T("Cochez au moins un groupe d'objets.")
+        : T("La clé n'agit que sur : {0}.", ApiTokenPerimeterRules.Reached(Choices.Where(c => Ticked.Contains(c.Id)), count => Words.N(count, T("objet"), T("objets"))));
+
+    protected override void OnParametersSet() =>
+        _Options = [.. Choices.Select(g => new SelectOption<string>(g.Id, g.Name)
+        {
+            Icon = g.BuiltIn ? "bi-buildings" : "bi-folder2-open",
+            Hint = g.BuiltIn ? T("tout le datacenter") : Words.N(g.Objects, T("objet"), T("objets"))
+        })];
+
+    private async Task SetModeAsync(bool onlyHere)
+    {
+        OnlyHere = onlyHere;
+        await OnlyHereChanged.InvokeAsync(onlyHere);
+    }
+
+    private async Task OnTickedAsync(IReadOnlySet<string> ticked)
+    {
+        Ticked = ticked;
+        await TickedChanged.InvokeAsync(ticked);
+    }
+}

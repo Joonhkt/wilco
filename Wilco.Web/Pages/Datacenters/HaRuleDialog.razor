@@ -1,0 +1,293 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    HA group (PVE 8) or node affinity rule (PVE 9), new or edited from the HA tab of a datacenter page, in a single
+    window: name, checked nodes and their priority, "only on these nodes", "fail back to the preferred node", concerned VMs (PVE 9), then
+    the target and arming at the bottom (OperationTargetCard). Rules: ProxmoxValidator.HaRule (the API validates again).
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="hrd" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Open)
+        {
+            @if (_State.UsesRules)
+            {
+                <span class="hrd-label">@T("Type de règle")</span>
+                @if (_Editing is null)
+                {
+                    <div class="hrd-kinds" role="group" aria-label="@T("Type de règle")">
+                        @foreach (var (kind, affinity, label, icon) in Kinds)
+                        {
+                            var on = _Kind == kind && (affinity is null || _Affinity == affinity);
+                            <button type="button" class="hrd-kind @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="() => ChooseKind(kind, affinity)">
+                                <i class="bi @icon" aria-hidden="true"></i> @label
+                            </button>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <span class="np-chip">@KindText</span>
+                }
+                <small class="hrd-help">@KindHelp</small>
+            }
+
+            <label class="hrd-label" for="hrd-name">@T("Nom")</label>
+            <input id="hrd-name" class="form-control" value="@_Name" @oninput="e => _Name = e.Value?.ToString() ?? string.Empty" disabled="@(_Editing is not null)"
+                   maxlength="40" placeholder="@T("ex. prod")"/>
+
+            @if (!IsResource)
+            {
+            <span class="hrd-label">@T("Nœuds") <small>@T("priorité : plus grand = préféré")</small></span>
+            <div class="hrd-nodes">
+                @foreach (var node in ShownNodes)
+                {
+                    var on = _Priorities.ContainsKey(node);
+                    <div class="hrd-node @(on ? "on" : "")">
+                        <label><input type="checkbox" checked="@on" @onchange="e => Toggle(node, e.Value is true)"/> @node</label>
+                        @if (on)
+                        {
+                            <input type="number" class="form-control hrd-prio" min="0" max="@ProxmoxValidator.MaxHaPriority" value="@PriorityText(node)"
+                                   @oninput="e => SetPriority(node, e.Value)" aria-label="@(T("Priorité de {0}", node))"/>
+                        }
+                    </div>
+                }
+            </div>
+
+            <label class="hrd-check"><input type="checkbox" checked="@_Strict" @onchange="e => _Strict = e.Value is true"/> @T("Seulement sur ces nœuds")</label>
+            <label class="hrd-check"><input type="checkbox" checked="@_Failback" @onchange="e => _Failback = e.Value is true"/> @T("Revenir sur le nœud préféré")</label>
+            }
+
+            @if (_State.UsesRules)
+            {
+                <span class="hrd-label">@(IsResource ? T("VM sous HA") : T("VM"))@(" ")@if (!_VmsTouched){<small>@(IsResource ? T("au moins deux") : T("au moins une"))</small>}</span>
+                @if (ShownResources.Count == 0)
+                {
+                    <EmptyState Icon="bi-inbox" Title="@T("Aucune VM sous HA.")" AdditionalClass="empty-state-compact"/>
+                }
+                <div class="hrd-vms">
+                    @foreach (var sid in ShownResources)
+                    {
+                        var on = _Resources.Contains(sid);
+                        <button type="button" class="hrd-vm @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="() => ToggleVm(sid)">@SidLabel(sid)</button>
+                    }
+                </div>
+                @if (IsResource)
+                {
+                    <small class="hrd-help">@T("Seules les VM déjà sous HA sont proposées.")</small>
+                }
+
+                <button type="button" class="hrd-advanced" aria-expanded="@(_Advanced ? "true" : "false")" @onclick="() => _Advanced = !_Advanced">
+                    <i class="bi @(_Advanced ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Réglages avancés")
+                </button>
+                @if (_Advanced)
+                {
+                    <div class="hrd-box">
+                        <label class="hrd-label" for="hrd-comment">@T("Commentaire (facultatif)")</label>
+                        <input id="hrd-comment" class="form-control" value="@_Comment" @oninput="e => _Comment = e.Value?.ToString() ?? string.Empty"
+                               maxlength="@ProxmoxValidator.MaxPveCommentLength"/>
+                        <label class="hrd-check"><input type="checkbox" checked="@_Enabled" @onchange="e => _Enabled = e.Value is true"/> @T("Règle active")</label>
+                        <small class="hrd-help">@T("Désactivée, elle est gardée mais n'agit plus.")</small>
+                    </div>
+                }
+            }
+            <FormError Message="@Shown"/>
+            <ApiErrorAlert Error="_Error"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, "HA", Passkey: PasskeyPlan.ForAudits([AuditActions.HaRule], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Invalid is not null || Problem is not null)" OnClick="SaveAsync">
+            <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+        </ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private HaRulesDto _State = new();
+    private string? _Editing;
+    private string _Name = "";
+    private readonly Dictionary<string, int> _Priorities = new(StringComparer.Ordinal);
+
+    // Unreadable typed priority (letters, empty): kept as is and refused, no longer changed to 0 (a valid priority) without a word.
+    private readonly Dictionary<string, string> _TypedPriorities = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _Resources = new(StringComparer.Ordinal);
+    private bool _Strict;
+    private bool _Failback = true;
+    private string _Kind = HaRuleKinds.Node;
+    private string? _Affinity;
+    private string _Comment = "";
+    private bool _Enabled = true;
+    private bool _Advanced;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Cluster nodes.</summary>
+    [Parameter]
+    public IReadOnlyList<string> Nodes { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyDictionary<int, string> GuestNames { get; set; } = new Dictionary<int, string>();
+
+    /// <summary>Online nodes: a "keep apart" rule cannot link more VMs.</summary>
+    [Parameter]
+    public int OnlineNodes { get; set; }
+
+    private bool IsResource => _Kind == HaRuleKinds.Resource;
+
+    /// <summary>The three types of rule (PVE 9): preferred nodes, keep together, keep apart.</summary>
+    private static IReadOnlyList<(string Kind, string? Affinity, string Label, string Icon)> Kinds =>
+    [
+        (HaRuleKinds.Node, null, T("Nœuds préférés"), "bi-hdd-rack"), (HaRuleKinds.Resource, HaRuleKinds.Together, T("Garder ensemble"), "bi-link-45deg"),
+        (HaRuleKinds.Resource, HaRuleKinds.Apart, T("Séparer"), "bi-arrows-angle-expand")
+    ];
+
+    private string KindText => !IsResource ? T("Nœuds préférés") : _Affinity == HaRuleKinds.Apart ? T("Séparer") : T("Garder ensemble");
+
+    private string KindHelp => !IsResource ? T("Les VM tournent de préférence sur ces nœuds.")
+        : _Affinity == HaRuleKinds.Apart ? T("Les VM tournent sur des nœuds différents.") : T("Les VM tournent toujours sur le même nœud et migrent ensemble.");
+
+    /// <summary>Refusal said before saving: too many VMs to keep apart, rule that contradicts another one.</summary>
+    private string? Problem => HaResourceAffinityRules.Problem(Request, _State.Placements, OnlineNodes, SidLabel);
+
+    private void ChooseKind(string kind, string? affinity)
+    {
+        (_Kind, _Affinity) = (kind, affinity);
+        if (string.IsNullOrEmpty(_Name) && _Editing is null)
+            _Name = kind == HaRuleKinds.Node ? "" : affinity == HaRuleKinds.Apart ? "separes-1" : "ensemble-1";
+    }
+
+    /// <summary>Saved: the state read again by the API.</summary>
+    [Parameter]
+    public EventCallback<HaRulesDto> OnSaved { get; set; }
+
+    private string Kind => _State.UsesRules ? T("Règle HA") : T("Groupe HA");
+
+    private string Title => _Editing is null ? _State.UsesRules ? T("Nouvelle règle HA") : T("Nouveau groupe HA") : IsResource ? T("Modifier {0}", _Editing) : $"{Kind} · {_Editing}";
+
+    private HaRuleRequest Request => new()
+    {
+        Name = (_Editing ?? _Name).Trim(),
+        Nodes = [.. _Priorities.Select(p => new HaNodePriorityDto(p.Key, p.Value))],
+        Strict = _Strict,
+        Failback = _Failback,
+        Resources = _State.UsesRules ? [.. _Resources.Order(StringComparer.Ordinal)] : [],
+        Kind = _Kind,
+        Affinity = IsResource ? _Affinity : null,
+        Comment = _State.UsesRules && !string.IsNullOrWhiteSpace(_Comment) ? _Comment.Trim() : null,
+        Enabled = _Enabled
+    };
+
+    private string? Invalid => TypedPriorityError ?? ProxmoxValidator.HaRule(Request, _State.UsesRules, Nodes);
+
+    // Hidden priorities ("Keep together", "Keep apart"): never a refusal under a window that no longer shows them.
+    private string? TypedPriorityError => IsResource ? null : _TypedPriorities.Values.Select(ProxmoxValidator.HaPriorityText).FirstOrDefault(e => e is not null);
+
+    // A choice not made yet (nodes, VMs) is only shown in error once the area has been touched; the button stays greyed out meanwhile.
+    private bool _NodesTouched;
+    private bool _VmsTouched;
+
+    // Priority out of bounds: said while typing, even without a name yet.
+    private string? Shown => Problem ?? ShownInvalid;
+
+    private string? ShownInvalid => TypedPriorityError is not null || (!IsResource && _Priorities.Values.Any(p => p is < 0 or > ProxmoxValidator.MaxHaPriority)) ? Messages.Validation_HaRulePriority
+        : string.IsNullOrWhiteSpace(_Name)
+        || (ProxmoxValidator.IsHaChoicePending(Invalid, vms: true) && !_VmsTouched)
+        || (ProxmoxValidator.IsHaChoicePending(Invalid, vms: false) && !_NodesTouched)
+            ? null
+            : Invalid;
+
+    /// <summary>Cluster nodes, then those of the rule that are no longer part of it (refused: to uncheck, otherwise the window stays
+    /// blocked).</summary>
+    private IReadOnlyList<string> ShownNodes => [.. Nodes, .. _Priorities.Keys.Where(n => !Nodes.Contains(n, StringComparer.Ordinal)).Order(StringComparer.Ordinal)];
+
+    /// <summary>HA resources, then those of the rule that are no longer under HA (refused: to remove).</summary>
+    private IReadOnlyList<string> ShownResources =>
+        [.. _State.Resources, .. _Resources.Where(r => !_State.Resources.Contains(r, StringComparer.Ordinal)).Order(StringComparer.Ordinal)];
+
+    /// <summary>Opens the window: a new group or a new rule (<paramref name="editing" /> null), or this one.</summary>
+    public async Task ShowAsync(HaRulesDto state, HaPlacementDto? editing)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        (_State, _Editing, _Name, _Strict, _Failback) = (state, editing?.Name, editing?.Name ?? "", editing?.Restricted ?? false, !(editing?.NoFailback ?? false));
+        _Priorities.Clear();
+        _TypedPriorities.Clear();
+        foreach (var node in editing?.Nodes ?? [])
+            _Priorities[node.Node] = node.Priority;
+        _Resources.Clear();
+        _Resources.UnionWith(editing?.Resources ?? []);
+        (_Kind, _Affinity) = (editing is { Kind: HaRuleKinds.Resource } ? HaRuleKinds.Resource : HaRuleKinds.Node, editing?.Affinity);
+        (_Comment, _Enabled) = (editing?.Comment ?? "", !(editing?.Disabled ?? false));
+        _Advanced = editing is not null && (editing.Disabled || !string.IsNullOrEmpty(editing.Comment));
+        (_Open, _Ready, _Busy, _Error, _NodesTouched, _VmsTouched) = (true, false, false, null, false, false);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void Toggle(string node, bool on)
+    {
+        _NodesTouched = true;
+        _TypedPriorities.Remove(node);
+        if (on)
+            _Priorities[node] = 1;
+        else
+            _Priorities.Remove(node);
+    }
+
+    private void SetPriority(string node, object? value)
+    {
+        var text = value?.ToString() ?? "";
+        if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var priority))
+        {
+            _Priorities[node] = priority;
+            _TypedPriorities.Remove(node);
+        }
+        else
+        {
+            _TypedPriorities[node] = text;
+        }
+    }
+
+    private string PriorityText(string node) =>
+        _TypedPriorities.TryGetValue(node, out var typed) ? typed : _Priorities[node].ToString(CultureInfo.InvariantCulture);
+
+    private void ToggleVm(string sid)
+    {
+        _VmsTouched = true;
+        if (!_Resources.Remove(sid))
+            _Resources.Add(sid);
+    }
+
+    private string SidLabel(string sid) =>
+        sid.Split(':') is [_, var id] && int.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var vmId) && GuestNames.TryGetValue(vmId, out var name)
+            ? $"{name} ({vmId})"
+            : sid;
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = Request;
+        (_Busy, _Error) = (true, null);
+        var saved = await _Runner.RunClientInFormAsync(() => _Api.SaveHaRuleAsync(Datacenter.Id, _Editing, request), Kind,
+            _State.UsesRules ? T("Règle HA {0} enregistrée", request.Name) : T("Groupe HA {0} enregistré", request.Name), error => _Error = error);
+        _Busy = false;
+        if (saved is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        _Open = false;
+        await OnSaved.InvokeAsync(saved);
+    }
+}

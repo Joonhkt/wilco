@@ -1,0 +1,18 @@
+/* CD drive in the Disks column of the Resources card: same line as a disk, full ISO name (wrapped, never cut), Insert / Eject button. */
+.config-disk {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.25rem 0.5rem;
+    align-items: center;
+    font-size: 0.8125rem;
+    color: var(--text-primary);
+}
+
+.config-muted { color: var(--text-muted); }
+/* The ISO name has the full width under the drive line: it wraps at the hyphens, and only breaks mid-word if it is longer than a line. */
+.config-cd-name { grid-column: 1 / -1; grid-row: 2; overflow-wrap: anywhere; white-space: normal; font-weight: 600; text-align: left; }
+.config-disk .sheet-chip { grid-column: 1 / -1; justify-self: start; }
+.config-eject-btn { white-space: nowrap; }
+/* Row of buttons: a single line (row-fit.js), never wrapped. */
+.config-btn-row { min-width: 0; gap: 0.5rem; }
+.config-btn-row, .config-disk { align-self: stretch; }

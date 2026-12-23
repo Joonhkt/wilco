@@ -1,0 +1,354 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+@inject IJSRuntime _Js
+@inject NavigationManager _Nav
+
+@*
+    Network and tunnels: diagram of the sites (a click on a site opens its detail), links between sites (VPN,
+    direct or ping, in parallel), then one section per site, those to handle first: gateway, ports, hops, hosts per network and VLAN
+    block (pills in their color, search, VM panel). Without a declared tunnel, the sites are linked by their pings (hops). The full
+    diagram stays on "Full detail" (/reports/network/detail). VM services: points of attention
+    (exposed, database open to the whole network), open ports cross-checked with what is listening ("nobody listens"), and the services of each VM.
+*@
+<ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync(false)"/>
+@if (_Report is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    var report = _Report;
+    var attention = Attention(report);
+    var sites = NetworkSiteLinks.Sites(report);
+    var links = NetworkSiteLinks.Build(report);
+    var noTunnel = report.Tunnels.Count == 0;
+    <section class="nsum-card" aria-label="@T("Schéma")">
+        <div class="nsum-card-head">
+            <h2 class="nsum-h2">@T("Schéma")<span class="rs-dot">.</span></h2>
+            <span class="nsum-spacer"></span>
+            <span class="nsum-muted">@(noTunnel ? T("Aucun tunnel déclaré") : T("un clic sur un site l'ouvre"))</span>
+        </div>
+        <div class="nsum-schema">
+            <SiteSchema Sites="sites" Links="links" Subtitles="Subtitles(report, sites)" VlanCounts="VlanCounts(report)" VlanThreshold="_VlanThreshold"
+                        OnSite="OpenSiteAsync" OnVlans="OpenVlansAsync"/>
+        </div>
+        <div class="nsum-legend">
+            @if (noTunnel)
+            {
+                <span><i class="nsum-key nsum-key-ping"></i>@T("ping, lien sans VPN")</span>
+                <span><i class="nsum-key nsum-key-pingdown"></i>@T("ping sans réponse")</span>
+            }
+            else
+            {
+                <span><i class="nsum-key nsum-key-vpn"></i>@T("VPN établi")</span>
+                <span><i class="nsum-key nsum-key-nego"></i>@T("en négociation")</span>
+                <span><i class="nsum-key nsum-key-down"></i>@T("coupé")</span>
+                <span><i class="nsum-key nsum-key-direct"></i>@T("lien direct")</span>
+            }
+        </div>
+        @if (links.Count == 0)
+        {
+            <p class="nsum-muted">
+                @T("Pas de ping entre sites : ils passent par la")@(" ")
+                @if (_CanIntegrations)
+                {
+                    <a href="/integrations" title="@T("Intégrations › Nœuds Proxmox")">@T("clé SSH de maintenance")</a>
+                }
+                else
+                {
+                    <text>@T("clé SSH de maintenance")</text>
+                }@T(", à installer sur chaque hôte.")
+                @(noTunnel && _CanEdit ? T("Les tunnels IPsec se déclarent ci-dessous.") : "")
+            </p>
+        }
+        @if (noTunnel && _CanEdit)
+        {
+            <div class="nsum-center"><button type="button" class="btn btn-primary" @onclick="() => _TunnelDialog.ShowAsync(null)"><i class="bi bi-shield-lock" aria-hidden="true"></i> @T("Déclarer un tunnel")</button></div>
+        }
+    </section>
+
+    @if (links.Count > 0)
+    {
+        var cut = links.Count(l => l.State == SiteLinkState.Down);
+        <section class="nsum-card" aria-label="@T("Liens entre sites")">
+            <div class="nsum-card-head">
+                <h2 class="nsum-h2">@T("Liens entre sites")<span class="rs-dot">.</span></h2>
+                <span class="nsum-spacer"></span>
+                @if (cut > 0)
+                {
+                    <span class="rs-pill rs-tone-bad">@(cut == 1 ? T("1 coupé") : T("{0} coupés", cut))</span>
+                }
+            </div>
+            @foreach (var link in links.Where(l => !OnlyToTreat || l.State != SiteLinkState.Up))
+            {
+                var tone = link.State switch { SiteLinkState.Down => "bad", SiteLinkState.Negotiating => "warn", SiteLinkState.Unknown => "muted", _ => link.Kind == SiteLinkKind.Vpn ? "ok" : "info" };
+                <div class="nsum-link">
+                    <span class="nsum-link-ends">
+                        <strong>@SiteName(sites, link.FromId)</strong>
+                        <span class="nsum-line nsum-line-@tone @(link.Kind == SiteLinkKind.Ping || link.State == SiteLinkState.Negotiating ? "nsum-line-dashed" : "")">@(link.Ms is { } ms && link.State == SiteLinkState.Up ? $"{Math.Round(ms)} ms" : "")</span>
+                        <strong>@SiteName(sites, link.ToId)</strong>
+                    </span>
+                    <span class="nsum-link-kind nsum-muted">@(link.Kind switch { SiteLinkKind.Vpn => $"{T("VPN IPsec")}{(link.Name is null ? "" : $" · {link.Name}")}", SiteLinkKind.Direct => link.Detail is null ? T("Lien direct") : T("Lien direct · passerelle {0}", link.Detail), _ => link.Detail is null ? "Ping" : T("Ping · passerelle {0}", link.Detail) })</span>
+                    <span class="nsum-link-state rs-pill rs-tone-@tone">@StateLabel(link)</span>
+                    <span class="nsum-link-detail nsum-muted">@(link.Kind == SiteLinkKind.Vpn ? link.Detail : null)</span>
+                </div>
+            }
+        </section>
+    }
+
+    @foreach (var site in sites.OrderBy(s => SiteProblems(report, attention, links, s) is null ? 1 : 0).ThenBy(s => s.FirewallOnly).ThenBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase))
+    {
+        var problem = SiteProblems(report, attention, links, site);
+        // Section targeted by the address fragment ("N VLAN →" of the diagram): never hidden by "Only items to handle".
+        if (OnlyToTreat && problem is null && !ReportsPageRules.FragmentTargets(Fragment, Anchor(site.Id)))
+            continue;
+        var hosts = report.Hosts.Where(h => h.DatacenterId == site.Id).ToList();
+        var vlans = report.Vlans.Where(v => v.DatacenterId == site.Id).ToList();
+        var pbs = hosts.Count(h => h.Kind == NetworkHostKind.Pbs);
+        var sub = site.FirewallOnly ? T("pare-feu seul")
+            : $"{Words.N(hosts.Count - pbs, T("hôte"), T("hôtes"))}{(pbs > 0 ? $" · {pbs} PBS" : "")}{(vlans.Count > 0 ? $" · {vlans.Count(v => v.Tag is not null)} VLAN" : "")}";
+        <ReportSection @key="(site.Id, Generation)" Title="@site.Name" Sub="@sub" Pill="@(problem?.Text ?? "OK")" PillTone="@(problem?.Tone ?? "ok")" Open="!Collapsed"
+                       Anchor="@Anchor(site.Id)">
+            @if (site.FirewallOnly)
+            {
+                @foreach (var (tunnel, endpoint) in report.Tunnels.Select(t => (Tunnel: t, Endpoint: NetworkSiteLinks.ExternalEnd(t, site.Id))).Where(t => t.Endpoint is not null))
+                {
+                    <div class="nsum-row">
+                        <span class="rs-pill rs-tone-@(tunnel.Status == NetworkTunnelStatus.Up ? "ok" : tunnel.Status == NetworkTunnelStatus.Connecting ? "warn" : tunnel.Status == NetworkTunnelStatus.Unread ? "muted" : "bad")">@T("VPN {0}", TunnelLabel(tunnel.Status))</span>
+                        <span>@(tunnel.StatusDetail is null ? tunnel.Record.Name : T("{0} : {1}", tunnel.Record.Name, tunnel.StatusDetail))</span>
+                    </div>
+                    <div class="nsum-row"><span class="nsum-label">@T("Passerelle")</span><span class="nsum-chip">@T("{0} · pare-feu", endpoint)</span></div>
+                }
+            }
+            else
+            {
+                @foreach (var item in attention.Where(a => a.DatacenterId == site.Id && a.Level != NetworkAttentionLevel.Info))
+                {
+                    <div class="nsum-row nsum-attention nsum-attention-@(item.Level == NetworkAttentionLevel.Danger ? "bad" : "warn")"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i><span>@item.Text</span></div>
+                }
+                var siteDto = report.Sites.FirstOrDefault(s => s.Id == site.Id);
+                @if (siteDto?.MainGateway is { } gateway)
+                {
+                    var known = report.Gateways.FirstOrDefault(g => g.Ip == gateway);
+                    <div class="nsum-row"><span class="nsum-label">@T("Passerelle")</span><span class="nsum-chip">@(known?.Name is { } name ? $"{name} · " : "")@gateway@(known?.Role is { } role ? $" · {RoleLabel(role)}" : "")</span></div>
+                }
+                var ports = report.Flows.Where(f => f.ToDatacenterId == site.Id)
+                    .Select(f => $"{f.Port} → {f.To}{(f.ToVmId is { } vm && GuestServiceRules.Listening(ServicesOf(site.Id, vm), f.Port) == false ? " · " + T("personne n'écoute") : "")}")
+                    .Distinct().ToList();
+                @if (ports.Count > 0)
+                {
+                    <div class="nsum-row"><span class="nsum-label">@T("Ports")</span>
+                        @foreach (var port in ports.Take(6))
+                        {
+                            <span class="nsum-chip">@port</span>
+                        }
+                        @if (ports.Count > 6)
+                        {
+                            <MoreChip Items="ports.Skip(6).ToList()" Label="@T("Autres ports")"/>
+                        }
+                    </div>
+                }
+                var routes = report.Routes.Where(r => r.FromId == site.Id).ToList();
+                @if (routes.Count > 0)
+                {
+                    <div class="nsum-row"><span class="nsum-label">@T("Chemin réseau")</span>
+                        @foreach (var route in routes)
+                        {
+                            <span class="nsum-chip @(route.ReachedBy == 0 ? "nsum-chip-bad" : "")" title="@($"{route.Target.Name} ({route.Target.Ip}) : {(route.ReachedBy == 0 ? T("aucun nœud ne l'atteint") : $"{Words.N(route.HopCount ?? 0, T("saut"), T("sauts"))}{(route.Ms is { } ms ? $", {Math.Round(ms)} ms" : "")}")}")">
+                                @route.Target.Name @(route.ReachedBy == 0 ? T("injoignable") : Words.N(route.HopCount ?? 0, T("saut"), T("sauts")))
+                            </span>
+                        }
+                    </div>
+                }
+                @foreach (var network in hosts.GroupBy(h => (h.Interface, h.Network)).OrderBy(g => g.Key.Network, StringComparer.Ordinal))
+                {
+                    <h3 class="nsum-h3">@(network.Key.Interface ?? "?") · @(network.Key.Network ?? T("réseau inconnu"))</h3>
+                    <div class="nsum-hosts">
+                        @foreach (var host in network)
+                        {
+                            <div class="nsum-host">
+                                <strong><i class="bi @(host.Kind == NetworkHostKind.Pbs ? "bi-archive" : "bi-display")" aria-hidden="true"></i> @host.Name</strong>
+                                <span class="nsum-ip">@(host.Ip ?? T("IP inconnue"))</span>
+                                <span class="nsum-muted">@(host.Kind == NetworkHostKind.Pbs ? "PBS" : "PVE") @host.Version · @T("{0} cœurs", host.Cores) · <span class="nsum-nowrap">@DisplayFormat.Bytes(host.MemTotal)</span></span>
+                                @if (host.UnifiPort is not null)
+                                {
+                                    <span class="nsum-muted nsum-ellipsis">@host.UnifiPort</span>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+                @if (_Services?.FirstOrDefault(d => d.DatacenterId == site.Id) is { Guests.Count: > 0 } services)
+                {
+                    <NetworkServicesBlock Services="services"/>
+                }
+                @if (vlans.Count > 0)
+                {
+                    <VlanBlock @key="site.Id" Vlans="vlans" Anchor="@($"{Anchor(site.Id)}-vlan")"/>
+                }
+            }
+        </ReportSection>
+    }
+}
+
+<ReseauTunnelDialog @ref="_TunnelDialog" OnSaved="() => LoadAsync(true)"/>
+
+@code {
+    private NetworkReportDto? _Report;
+    private ErrorDetail? _Error;
+
+    /// <summary>VM services (last background reading), null while they are not read.</summary>
+    private IReadOnlyList<DatacenterServicesDto>? _Services;
+    private int _LoadedKey = -1;
+    private int _VlanThreshold = 40;
+    private bool _CanEdit;
+    private bool _CanIntegrations;
+    private ReseauTunnelDialog _TunnelDialog = null!;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? AuthState { get; set; }
+
+    [Parameter]
+    public int RefreshKey { get; set; }
+
+    /// <summary>New reading announced in the header ("Read now"): in progress, then finished with the time of the reading.</summary>
+    [Parameter]
+    public EventCallback<ReportReading> Reading { get; set; }
+
+    [Parameter]
+    public bool OnlyToTreat { get; set; }
+
+    [Parameter]
+    public bool Collapsed { get; set; }
+
+    [Parameter]
+    public int Generation { get; set; }
+
+    private sealed record Problem(string Text, string Tone);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        var user = AuthState is null ? null : (await AuthState).User;
+        _CanEdit = user is not null && !_Access.IsViewingAs && UserRoles.AnyOf(user, UserRoles.ManageNetwork);
+        _CanIntegrations = user is not null && UserRoles.AnyOf(user, UserRoles.ManageIntegrations);
+        _VlanThreshold = (int)await _Settings.GetIntegerAsync(RapportsSettings.VlanSummary);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (RefreshKey == _LoadedKey)
+            return;
+        // First display: the last background reading; "Read now" reads everything again right away.
+        var refresh = _LoadedKey != -1;
+        _LoadedKey = RefreshKey;
+        try
+        {
+            await LoadAsync(refresh);
+        }
+        finally
+        {
+            // Time of the reading served: once read again, it is up to date; on failure, the old one stays, with the error above.
+            await Reading.InvokeAsync(new ReportReading(false, _Report?.ReadAt));
+        }
+    }
+
+    private async Task LoadAsync(bool refresh)
+    {
+        var response = await _Api.GetNetworkReportAsync(refresh);
+        (_Report, _Error) = (response.Data ?? _Report, response.Error);
+        _Services = (await _Api.GetServicesAsync()).Data ?? _Services;
+        // Opened with a fragment ("#site-paris-vlan"): scrolling waits for the sections to be drawn, only once.
+        if (_Report is not null && !_Scrolled)
+            (_Scrolled, _ScrollPending) = (true, Fragment.Length > 0);
+        StateHasChanged();
+    }
+
+    private bool _Scrolled;
+    private bool _ScrollPending;
+
+    /// <summary>Fragment of the address without the hash (empty: none).</summary>
+    private string Fragment => _Nav.ToAbsoluteUri(_Nav.Uri).Fragment.TrimStart('#');
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_ScrollPending || _Report is null)
+            return;
+        _ScrollPending = false;
+        await _Js.TryVoidAsync("scrollHelper.scrollToElement", Fragment);
+    }
+
+    /// <summary>Points of attention of the report, then those drawn from the VM services (exposed, database open to the whole network).</summary>
+    private IReadOnlyList<NetworkAttentionDto> Attention(NetworkReportDto report) =>
+        [.. report.Attention, .. GuestServiceRules.Attention(_Services ?? [])];
+
+    private GuestServicesDto? ServicesOf(string datacenterId, int vmId) =>
+        _Services?.FirstOrDefault(d => d.DatacenterId == datacenterId)?.Guests.FirstOrDefault(g => g.VmId == vmId);
+
+    private static string Anchor(string siteId) => "site-" + string.Concat(siteId.Select(c => char.IsLetterOrDigit(c) ? c : '-'));
+
+    private async Task OpenSiteAsync(string siteId) => await _Js.TryVoidAsync("scrollHelper.scrollToElement", Anchor(siteId));
+
+    private async Task OpenVlansAsync(string siteId) => await _Js.TryVoidAsync("scrollHelper.scrollToElement", $"{Anchor(siteId)}-vlan");
+
+    private static string SiteName(IReadOnlyList<SiteDto> sites, string id) => sites.FirstOrDefault(s => s.Id == id)?.Name ?? id;
+
+    private static Dictionary<string, string> Subtitles(NetworkReportDto report, IReadOnlyList<SiteDto> sites) => sites.ToDictionary(s => s.Id, s =>
+    {
+        if (s.FirewallOnly)
+            return T("pare-feu seul");
+        var hosts = report.Hosts.Count(h => h.DatacenterId == s.Id && h.Kind == NetworkHostKind.Node);
+        var vlans = report.Vlans.Count(v => v.DatacenterId == s.Id && v.Tag is not null);
+        return $"{Words.N(hosts, T("hôte"), T("hôtes"))}{(vlans is > 0 and <= 99 ? $" · {vlans} VLAN" : "")}";
+    }, StringComparer.Ordinal);
+
+    private static Dictionary<string, int> VlanCounts(NetworkReportDto report) =>
+        report.Vlans.Where(v => v.Tag is not null).GroupBy(v => v.DatacenterId).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+
+    /// <summary>What makes a site "to handle": link down or negotiating, point of attention, problem VLAN; null: OK.</summary>
+    private static Problem? SiteProblems(NetworkReportDto report, IReadOnlyList<NetworkAttentionDto> attention, IReadOnlyList<SiteLinkDto> links, SiteDto site)
+    {
+        var mine = NetworkSiteLinks.Of(links, site.Id).ToList();
+        if (mine.Any(l => l is { State: SiteLinkState.Down, Kind: SiteLinkKind.Vpn }))
+            return new Problem(T("VPN coupé"), "bad");
+        if (mine.Any(l => l.State == SiteLinkState.Down))
+            return new Problem(T("injoignable"), "bad");
+        var dangers = attention.Count(a => a.DatacenterId == site.Id && a.Level == NetworkAttentionLevel.Danger);
+        if (dangers > 0)
+            return new Problem(dangers == 1 ? T("1 alerte") : T("{0} alertes", dangers), "bad");
+        var warnings = attention.Where(a => a.DatacenterId == site.Id && a.Level == NetworkAttentionLevel.Warning).ToList();
+        if (warnings.Count > 0)
+            return new Problem(warnings.Count == 1 ? warnings[0].Title : T("{0} points", warnings.Count), "warn");
+        return mine.Any(l => l.State == SiteLinkState.Negotiating) ? new Problem(T("VPN en négociation"), "warn") : null;
+    }
+
+    private static string StateLabel(SiteLinkDto link) => link.State switch
+    {
+        SiteLinkState.Down => link.Kind == SiteLinkKind.Ping ? T("sans réponse") : T("coupé"),
+        SiteLinkState.Negotiating => T("en négociation"),
+        SiteLinkState.Unknown => T("non lu"),
+        _ => link.Kind == SiteLinkKind.Vpn ? T("établi") : link.Kind == SiteLinkKind.Ping ? T("répond") : T("actif")
+    };
+
+    private static string TunnelLabel(NetworkTunnelStatus status) => status switch
+    {
+        NetworkTunnelStatus.Up => T("établi"),
+        NetworkTunnelStatus.Connecting => T("en négociation"),
+        NetworkTunnelStatus.Unread => T("non lu"),
+        NetworkTunnelStatus.Absent => T("absent"),
+        _ => T("coupé")
+    };
+
+    private static string RoleLabel(NetworkDeviceRole role) => role switch
+    {
+        NetworkDeviceRole.Firewall => T("pare-feu"),
+        NetworkDeviceRole.Router => T("routeur"),
+        NetworkDeviceRole.Switch => T("commutateur"),
+        _ => T("passerelle")
+    };
+}

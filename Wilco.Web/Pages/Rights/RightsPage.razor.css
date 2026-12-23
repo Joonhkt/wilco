@@ -1,0 +1,357 @@
+/* Permissions page, dense list: title, tabs and buttons on one line; list of people and groups on the left;
+   page (actions menu, assignments table, add banner) and "What they see" on the right. Theme tokens only. */
+
+.rt-head {
+    display: flex;
+    align-items: center;
+    gap: 1rem 1.125rem;
+    margin-bottom: 1.25rem;
+}
+
+.rt-head h1 {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    line-height: 1.1;
+}
+
+.rt-dot { color: var(--brand-accent); }
+
+.rt-head-spacer { flex: 1 1 0; }
+
+/* Tabs aligned with the title and buttons (without the bottom margin of page tabs). */
+.rt-head .rt-tabs { margin-bottom: 0; }
+
+/* Placed on the grey page background: the secondary button is white, as in the header of the other pages. */
+.rt-head > .btn-secondary { background: var(--btn-secondary-on-page); }
+
+/* Medium frame (1400 px): the two secondary buttons become icons only to leave their labels to the People, Linked groups,
+   Roles, Tokens tabs; "New local account" keeps its label. */
+@media (max-width: 1499px) {
+    .rt-head > .rt-fold { gap: 0; padding-left: 0.5rem; padding-right: 0.5rem; }
+    .rt-head > .rt-fold .rt-fold-label { display: none; }
+}
+
+.rt-readonly { margin: 0 0 1rem; color: var(--text-muted); font-size: 0.875rem; }
+
+.rt-layout { display: flex; flex-wrap: wrap; gap: 1.25rem; align-items: flex-start; }
+
+/* ------------------------------------------------------------------ Liste */
+
+.rt-list {
+    display: flex;
+    flex: 0 1 290px;
+    flex-direction: column;
+    gap: 0.125rem;
+    min-width: 250px;
+    padding: 0.875rem;
+    border-radius: var(--radius-14);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.rt-search {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 38px;
+    margin: 0 0 0.5rem;
+    padding: 0 0.75rem;
+    border-radius: var(--radius-8);
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+}
+
+.rt-search:focus-within { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+
+.rt-search input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.85rem;
+}
+
+.rt-list-title {
+    padding: 0.375rem 0.5rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.rt-list-title-next { padding-top: 0.875rem; }
+
+.rt-row { gap: 0.625rem; padding: 0.5rem; }
+.rt-row.active { border-radius: var(--radius-8); background: var(--selected-bg); }
+
+.rt-row-text { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
+.rt-row-text > strong { font-size: 0.85rem; font-weight: 600; }
+.rt-row-sub { color: var(--text-muted); font-size: 0.75rem; overflow-wrap: anywhere; }
+
+.rt-flag { display: flex; flex: 0 0 auto; color: var(--text-muted); }
+.rt-flag.warning { color: var(--warning); }
+.rt-flag.danger { color: var(--danger); }
+
+.rt-avatar {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+/* Oneself: solid navy badge. */
+.rt-avatar.self { background: var(--admin-disc-bg); color: var(--text-inverse); }
+
+/* Chosen row (light orange background): the badge switches to the card color to stay visible. */
+.rt-row.active .rt-avatar:not(.self):not(.group) { background: var(--bg-card); }
+
+.rt-avatar.group { border-radius: var(--radius-9); background: var(--badge-neutral-bg); color: var(--text-primary); font-size: 0.9rem; }
+.rt-avatar.large { width: 56px; height: 56px; font-size: 1.125rem; }
+.rt-avatar.large.group { border-radius: var(--radius-14); font-size: 1.5rem; }
+
+.rt-empty { margin: 0; padding: 0.25rem 0.5rem; color: var(--text-muted); font-size: 0.8rem; }
+
+/* ------------------------------------------------------------------ Fiche */
+
+.rt-detail { display: flex; flex: 1 1 560px; flex-direction: column; gap: 1rem; min-width: 0; }
+
+.rt-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    padding: 1.375rem 1.5rem;
+    border-radius: var(--radius-14);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.rt-card-title { margin: 0; font-size: 1.2rem; font-weight: 600; }
+
+.rt-choose { flex-direction: row; align-items: center; gap: 0.625rem; color: var(--text-muted); }
+.rt-choose .bi { color: var(--primary); font-size: 1.25rem; }
+
+.rt-who { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
+.rt-who-text { display: flex; flex: 1 1 260px; flex-direction: column; min-width: 0; }
+
+.rt-who-text h2 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem;
+    margin: 0;
+    font-size: 1.3rem;
+    font-weight: 600;
+}
+
+.rt-who-sub { color: var(--text-muted); font-size: 0.8rem; overflow-wrap: anywhere; }
+
+.rt-who-actions { position: relative; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+.rt-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.2rem 0.65rem;
+    border-radius: var(--radius-pill);
+    background: var(--badge-neutral-bg);
+    color: var(--badge-neutral-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.rt-row > .rt-badge { flex: none; }
+
+.rt-badge.warning { background: var(--warning-bg); color: var(--warning-text); }
+.rt-badge.danger { background: var(--danger-bg); color: var(--danger-text); }
+
+.rt-groups { display: flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--text-muted); font-size: 0.8rem; }
+
+/* "More actions" menu */
+.rt-more { position: relative; }
+
+.rt-menu {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    right: 0;
+    z-index: 21;
+    display: flex;
+    flex-direction: column;
+    width: 262px;
+    padding: 0.375rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-dialog);
+}
+
+.rt-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    height: 40px;
+    padding: 0 0.75rem;
+    border: 0;
+    border-radius: var(--radius-8);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 0.85rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.rt-menu-item .bi { color: var(--primary); }
+.rt-menu-item:hover:not(:disabled) { background: var(--bg-secondary); }
+.rt-menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+/* Delete: text and icon in the color of the action (act-red of proxmox.css), background only on hover, like the other menus. */
+.rt-menu-item.act-red,
+.rt-menu-item.act-red .bi { color: var(--danger-text); }
+.rt-menu-item.act-red:hover:not(:disabled) { background: var(--danger-bg); }
+
+.rt-menu-separator { height: 1px; margin: 0.25rem 0.375rem; background: var(--border-light); }
+
+/* Affectations : tableau dense */
+.rt-table-wrap { position: relative; overflow-x: auto; }
+
+.rt-table { width: 100%; min-width: 560px; border-collapse: collapse; font-size: 0.85rem; }
+
+.rt-table th {
+    padding: 0.5rem 0.625rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-align: left;
+}
+
+.rt-table td { padding: 0.625rem; border-top: 1px solid var(--border-light); vertical-align: middle; }
+.rt-table .rt-col-actions { width: 44px; padding: 0.375rem 0.25rem; text-align: right; }
+
+.rt-role { font-weight: 600; }
+.rt-inherited td { color: var(--text-muted); }
+.rt-inherited .rt-role { font-weight: 500; }
+
+.rt-scope {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.2rem 0.65rem;
+    border-radius: var(--radius-pill);
+    background: var(--badge-neutral-bg);
+    color: var(--badge-neutral-text);
+    font-size: 0.8rem;
+    font-weight: 500;
+}
+
+.rt-scope .bi { color: var(--primary); }
+
+.rt-scopes { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.rt-scope-name { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.rt-scope-name:hover, .rt-scope-name:focus-visible { color: var(--primary); }
+.rt-scope-x { padding: 0 0 0 0.25rem; border: 0; background: transparent; color: var(--text-muted); font: inherit; line-height: 1; cursor: pointer; }
+.rt-scope-x:hover, .rt-scope-x:focus-visible { color: var(--danger); }
+
+.rt-by { color: var(--text-muted); font-size: 0.8rem; white-space: nowrap; }
+.rt-own { color: var(--text-muted); }
+.rt-remove { color: var(--text-muted); }
+.rt-remove:hover:not(:disabled) { color: var(--danger); }
+
+/* "Grant a role" banner */
+.rt-grant {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.75rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+}
+
+.rt-grant-input { max-width: 200px; }
+.rt-grant-input.small { max-width: 120px; }
+.rt-grant-add { margin-left: auto; }
+/* Role, object groups, Assistant and Give: one height, that of the small buttons. */
+.rt-grant ::deep .select-btn { height: var(--btn-h-sm); min-height: var(--btn-h-sm); }
+
+.rt-subtitle {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.rt-note { margin: 0; color: var(--text-muted); font-size: 0.78rem; }
+
+/* ------------------------------------------------------------------ What they see */
+
+.rt-sees { gap: 0.75rem; padding: 1.25rem 1.5rem; }
+
+.rt-sees-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+
+.rt-sees-head h2 { display: flex; align-items: center; gap: 0.5rem; margin: 0; font-size: 1.1rem; font-weight: 600; }
+.rt-sees-head h2 .bi { color: var(--primary); }
+
+.rt-sees-note { display: inline-flex; align-items: center; gap: 0.375rem; color: var(--warning-text); font-size: 0.8rem; }
+
+.rt-spaces { display: flex; gap: 0.375rem; margin-left: auto; }
+
+.rt-space {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-8);
+    background: var(--bg-secondary);
+    color: var(--text-disabled);
+}
+
+.rt-space.on { background: var(--admin-disc-bg); color: var(--admin-accent-settings); }
+
+.rt-sees-grid {
+    display: grid;
+    grid-template-columns: minmax(180px, 1fr) minmax(200px, 2fr);
+    font-size: 0.85rem;
+}
+
+.rt-fn,
+.rt-fn-scopes { padding: 0.55rem 0; border-top: 1px solid var(--border-light); }
+
+.rt-fn { display: flex; align-items: center; gap: 0.375rem; padding-right: 1rem; font-weight: 600; }
+.rt-writes { color: var(--admin-accent-audit); font-size: 0.75rem; }
+
+@media (max-width: 767px) {
+    .rt-list { flex: 1 1 100%; }
+    .rt-card { padding: 1rem; }
+    .rt-sees-grid { grid-template-columns: 1fr; }
+    .rt-fn-scopes { padding-top: 0; border-top: none; }
+    .rt-spaces { margin-left: 0; }
+}
+
+/* Removals of an admin role waiting for another admin */
+.rt-revocations { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1rem; }
+
+.rt-revocation {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius-12);
+    background: var(--warning-bg);
+    color: var(--warning-text);
+}
+
+.rt-revocation.active { box-shadow: var(--shadow-card); }
+.rt-revocation-icon { font-size: 1.1rem; }
+.rt-revocation .rt-row-sub { color: inherit; opacity: 0.85; }
+.rt-revocation-note { display: flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--text-muted); font-size: 0.85rem; }

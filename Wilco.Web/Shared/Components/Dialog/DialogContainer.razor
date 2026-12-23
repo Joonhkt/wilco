@@ -1,0 +1,104 @@
+@implements IDisposable
+@inject IDialogService _DialogService
+@inject ILogger<DialogContainer> _Logger
+@inject NavigationManager _Navigation
+
+@if (_Confirm is not null)
+{
+    <ConfirmDialog @key="_Confirm" @ref="_ConfirmRef" Request="_Confirm" OnResult="OnConfirmResultAsync"/>
+}
+
+@if (_Detail is not null)
+{
+    <DetailDialog @ref="_DetailRef" Title="@_Detail.Title" Content="@_Detail.Content" OnClose="OnDetailClosedAsync"/>
+}
+
+@code {
+    private ConfirmDialogRequest? _Confirm;
+    private ConfirmDialog? _ConfirmRef;
+    private DetailDialogRequest? _Detail;
+    private DetailDialog? _DetailRef;
+    private string _Location = "";
+
+    protected override void OnInitialized()
+    {
+        _DialogService.OnConfirmRequested += OnConfirmRequested;
+        _DialogService.OnDetailRequested += OnDetailRequested;
+        _Location = _Navigation.Uri;
+        _Navigation.LocationChanged += OnLocationChanged;
+    }
+
+    // Page left with a window open (browser Back: the window is in the layout, it survived the page): the confirmation
+    // counts as cancelled, never an action confirmed from another page; a tab or a filter in the address closes nothing.
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => _ = InvokeAsync(() =>
+    {
+        var left = DialogService.LeavesPage(_Location, e.Location);
+        _Location = e.Location;
+        if (!left || (_Confirm is null && _Detail is null))
+            return;
+        _DialogService.SetConfirmResult(false);
+        _DialogService.NotifyDetailClosed();
+        _Confirm = null;
+        _Detail = null;
+        StateHasChanged();
+    });
+
+    private void OnConfirmRequested(ConfirmDialogRequest request) => _ = InvokeAsync(async () =>
+    {
+        try
+        {
+            _Confirm = request;
+            StateHasChanged();
+            await Task.Yield();
+            if (_ConfirmRef is not null)
+                await _ConfirmRef.ShowAsync();
+        }
+        catch (Exception ex)
+        {
+            _Logger.LogError(ex, T("Affichage de la confirmation impossible"));
+            _DialogService.SetConfirmResult(false);
+        }
+    });
+
+    private void OnDetailRequested(DetailDialogRequest request) => _ = InvokeAsync(async () =>
+    {
+        try
+        {
+            _Detail = request;
+            StateHasChanged();
+            await Task.Yield();
+            if (_DetailRef is not null)
+                await _DetailRef.ShowAsync();
+        }
+        catch (Exception ex)
+        {
+            _Logger.LogError(ex, T("Affichage du détail impossible"));
+            _DialogService.NotifyDetailClosed();
+        }
+    });
+
+    private Task OnConfirmResultAsync(bool result)
+    {
+        _DialogService.SetConfirmResult(result, _ConfirmRef?.Typed, _ConfirmRef?.Chosen);
+        _Confirm = null;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private Task OnDetailClosedAsync()
+    {
+        _DialogService.NotifyDetailClosed();
+        _Detail = null;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    public void Dispose()
+    {
+        _DialogService.OnConfirmRequested -= OnConfirmRequested;
+        _DialogService.OnDetailRequested -= OnDetailRequested;
+        _Navigation.LocationChanged -= OnLocationChanged;
+        // Layout left: an open confirmation counts as cancelled (the caller never waits for an impossible click).
+        _DialogService.SetConfirmResult(false);
+    }
+}

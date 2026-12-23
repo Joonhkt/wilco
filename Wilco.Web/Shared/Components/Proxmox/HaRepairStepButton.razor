@@ -1,0 +1,72 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@using Entities.Services
+@* Step failed because of an HA service in error: the reason and "Repair the HA service", 2 clicks (button, armed confirmation). *@
+@if (HaRepairRules.VmIdInStepFailure(Message) is { } vmId && !_Done)
+{
+    <span class="ha-step-repair">
+        <span class="ha-step-reason">@HaRepairRules.Reason@(StartsVm(vmId, Running) ? " " + Messages.Ha_Repair_StartsVm : "")</span>
+        <button type="button" class="btn btn-sm btn-warning" disabled="@_Busy" title="@Messages.Ha_Repair_Hint" @onclick="() => RepairAsync(vmId)">
+            <i class="bi bi-shield-check" aria-hidden="true"></i> @Messages.Ha_Repair_Gesture
+        </button>
+    </span>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    [Parameter]
+    public string DatacenterName { get; set; } = "";
+
+    /// <summary>Protection of the datacenter (badge and arming of the confirmation); null: read again on click, never assumed "Production".</summary>
+    [Parameter]
+    public DatacenterProtection? Protection { get; set; }
+
+    /// <summary>Job running under its arming, started by the person who is looking: the repair goes under that arming.</summary>
+    [Parameter]
+    public string? ArmedJobId { get; set; }
+
+    /// <summary>Message of the failed step.</summary>
+    [Parameter]
+    public string? Message { get; set; }
+
+    /// <summary>VM running, if the step already knows it; null: read again on click (one reading, before the confirmation).</summary>
+    [Parameter]
+    public bool? Running { get; set; }
+
+    /// <summary>State that the reset gives the service back (started, stopped…), if known; null: started, like HA.</summary>
+    [Parameter]
+    public string? HaState { get; set; }
+
+    private bool _Busy;
+
+    /// <summary>"The VM will start": stopped while the restored state is started (HaRepairRules.StartsVm).</summary>
+    private bool StartsVm(int vmId, bool? running) =>
+        running == false && HaRepairRules.StartsVm(new HaResourceOptions { Sid = $"vm:{vmId}", State = HaState }, running: false);
+    private bool _Done;
+
+    private async Task RepairAsync(int vmId)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        try
+        {
+            var title = $"{Messages.Ha_Repair_Gesture} — {vmId}";
+            var running = Running ?? (await _Api.GetGuestAsync(DatacenterId, vmId)).Data?.Summary.IsRunning;
+            var hint = StartsVm(vmId, running) ? $"{Messages.Ha_Repair_Hint} {Messages.Ha_Repair_StartsVm}" : Messages.Ha_Repair_Hint;
+            var protection = Protection ?? (await _Api.GetDatacenterAsync(DatacenterId)).Data?.Protection ?? DatacenterProtection.Production;
+            var done = await _Runner.RunAsync(new ConfirmDialogRequest(title, hint, Messages.Ha_Repair_Gesture,
+                    Target: new OperationTarget(new DatacenterRef(DatacenterId, DatacenterName, protection), $"VM {vmId}",
+                        ArmingRequired: ArmedJobId is null, Passkey: PasskeyPlan.ForAudit(AuditActions.HaUpdate)), Icon: "bi-shield-check"),
+                () => _Api.RepairHaAsync(DatacenterId, vmId, ArmedJobId), title);
+            _Done = done is not null;
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+}

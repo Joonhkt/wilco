@@ -1,0 +1,222 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "New Docker stack" of the creation window: name, connected Docker host of the datacenter, compose.yaml pasted, read from
+    an address (git repository, "raw" link) or taken from a template, .env masked. "Create the stack" launches a job: folder, files validated by
+    docker compose config, then "up -d", output followed. The target and arming are those of the window.
+*@
+<div class="nv-col">
+    <div class="nsf-pair">
+        <label class="nv-field">
+            <span class="vmx-label nv-label">@T("Nom")</span>
+            <input type="text" class="form-control form-control-sm" @bind="_Name" @bind:event="oninput" @bind:after="NotifyAsync" autocomplete="off"
+                   spellcheck="false" maxlength="63" placeholder="@T("grafana")"/>
+            @if (NameError is { } nameError)
+            {
+                <span class="nv-refusal">@nameError</span>
+            }
+        </label>
+        <div class="nv-field">
+            <span class="vmx-label nv-label">@T("Hôte Docker")</span>
+            @if (_HostsError is not null)
+            {
+                <ApiErrorAlert Error="_HostsError" OnRetry="LoadHostsAsync"/>
+            }
+            else if (_Hosts is null)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else if (_Hosts.Count == 0)
+            {
+                <span class="nv-empty">@T("Aucun hôte Docker connecté sur ce datacenter.")</span>
+            }
+            else
+            {
+                <SingleSelect TValue="int?" AriaLabel="@T("Hôte Docker")" Options="HostOptions" Value="_HostVmId" ValueChanged="SelectHostAsync"/>
+            }
+        </div>
+    </div>
+
+    <div class="nv-field">
+        <div class="nsf-head">
+            <span class="vmx-label nv-label">@T("compose.yaml")</span>
+            <span class="nv-kinds nsf-sources" role="tablist" aria-label="@T("Source du compose.yaml")">
+                @foreach (var (source, label) in _Sources)
+                {
+                    <button type="button" role="tab" class="nv-kind @(source == _Source ? "on" : "")" aria-selected="@(source == _Source ? "true" : "false")"
+                            @onclick="() => (_Source, _UrlError) = (source, null)">@label</button>
+                }
+            </span>
+        </div>
+        @if (_Source == ComposeSource.Url)
+        {
+            <div class="nsf-url">
+                <input type="url" class="form-control form-control-sm" @bind="_Url" @bind:event="oninput" placeholder="@T("https://forgejo.example.com/equipe/piles/raw/branch/main/compose.yaml")"/>
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Busy || string.IsNullOrWhiteSpace(_Url) || _HostVmId is null)" @onclick="ReadUrlAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Lire")</button>
+            </div>
+        }
+        else if (_Source == ComposeSource.Template)
+        {
+            <SingleSelect TValue="string" AriaLabel="@T("Modèle de pile")" Options="TemplateOptions" Value="@(_Template ?? "")" ValueChanged="UseTemplateAsync"/>
+        }
+        <textarea class="form-control font-mono nsf-compose" rows="12" @bind="_Compose" @bind:event="oninput" @bind:after="NotifyAsync" spellcheck="false"
+                  aria-label="@T("Contenu du compose.yaml")" placeholder="@T("services:")"></textarea>
+        @if (_UrlError is { } urlError)
+        {
+            <span class="nv-refusal">@urlError</span>
+        }
+    </div>
+
+    <label class="nv-field">
+        <span class="vmx-label nv-label">@T(".env") <small class="nv-unit">@T("facultatif, masqué")</small></span>
+        <textarea class="form-control font-mono nsf-env @(_ShowEnv ? "" : "nsf-masked")" rows="3" @bind="_Env" @bind:event="oninput" spellcheck="false"
+                  aria-label="@T("Contenu du .env")" placeholder="@T("CLE=valeur")"></textarea>
+        <button type="button" class="btn btn-link btn-sm nsf-show" @onclick="() => _ShowEnv = !_ShowEnv">@(_ShowEnv ? T("Masquer") : T("Afficher"))</button>
+    </label>
+    <ApiErrorAlert Error="_Error"/>
+    <span class="nv-note">@T("L'opération crée le dossier, vérifie les fichiers (docker compose config), tire les images et lance la pile ; sa sortie se suit dans le bandeau.")</span>
+</div>
+
+@code {
+    private enum ComposeSource
+    {
+        Paste,
+        Url,
+        Template
+    }
+
+    private static (ComposeSource Source, string Label)[] _Sources => [(ComposeSource.Paste, T("Coller")), (ComposeSource.Url, "URL"), (ComposeSource.Template, T("Modèle"))];
+
+    private IReadOnlyList<DockerHostDto>? _Hosts;
+    private ErrorDetail? _HostsError;
+    private int? _HostVmId;
+    private string _Name = "";
+    private string _Compose = "";
+    private string _Env = "";
+    private string _Url = "";
+    private string? _Template;
+    private string? _UrlError;
+    private bool _ShowEnv;
+    private bool _Busy;
+    private ComposeSource _Source = ComposeSource.Paste;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Input changed: the window re-evaluates its "Create the stack" button.</summary>
+    [Parameter]
+    public EventCallback OnReadyChanged { get; set; }
+
+    /// <summary>Reading of a host already done by the Docker page (its stacks): the taken name is refused while typing; without it, the API refuses on sending.</summary>
+    [Parameter]
+    public Func<DockerHostDto, DockerHostReadDto?> ReadOf { get; set; } = _ => null;
+
+    private string? NameError => string.IsNullOrEmpty(_Name) ? null : DockerValidator.Name(DockerTargetKind.Stack, _Name.Trim()) ?? TakenError;
+
+    private string? TakenError => _Hosts?.FirstOrDefault(h => h.VmId == _HostVmId) is { } host && (ReadOf(host)?.Stacks ?? []).Any(st => st.Name == _Name.Trim())
+        ? T("La pile {0} existe déjà sur {1}.", _Name.Trim(), host.VmName)
+        : null;
+
+    /// <summary>What will be created, for the target card: "Stack grafana on docker-demo1".</summary>
+    public string Summary
+    {
+        get
+        {
+            var host = _Hosts?.FirstOrDefault(h => h.VmId == _HostVmId)?.VmName;
+            var name = _Name.Trim();
+            return name.Length == 0 ? host is null ? T("Nouvelle pile Docker") : T("Nouvelle pile sur {0}", host)
+                : host is null ? T("Pile {0}", name) : T("Pile {0} sur {1}", name, host);
+        }
+    }
+
+    /// <summary>Everything is there to launch: valid name, host, non-empty compose; never in "view as".</summary>
+    public bool CanCreate => !_Busy && !_Access.IsViewingAs && _Name.Trim().Length > 0 && NameError is null && _HostVmId is not null && _Compose.Trim().Length > 0;
+
+    /// <summary>Why "Create the stack" is greyed out (written next to the button); null when everything is there or while sending.</summary>
+    public string? Blocker => _Busy ? null
+        : _Name.Trim().Length == 0 ? T("Donnez un nom à la pile.")
+        : NameError ?? (_HostVmId is null ? T("Choisissez un hôte Docker.") : _Compose.Trim().Length == 0 ? T("Collez ou chargez un compose.yaml.") : null);
+
+    protected override Task OnInitializedAsync() => LoadHostsAsync();
+
+    /// <summary>Connected Docker hosts of the datacenter; reading failed: its error and "Retry", never "no host".</summary>
+    private async Task LoadHostsAsync()
+    {
+        (_Hosts, _HostsError) = (null, null);
+        var response = await _Api.GetDockerAsync();
+        if (response.Data is not { } overview)
+        {
+            _HostsError = response.Error;
+            await NotifyAsync();
+            return;
+        }
+
+        _Hosts = [.. overview.Hosts.Where(h => h.DatacenterId == Datacenter.Id && h.State == DockerHostState.Connected).OrderBy(h => h.VmName, StringComparer.Ordinal)];
+        _HostVmId = _Hosts.FirstOrDefault()?.VmId;
+        await NotifyAsync();
+    }
+
+    private IReadOnlyList<SelectOption<int?>> HostOptions => [.. (_Hosts ?? []).Select(h => new SelectOption<int?>(h.VmId, h.VmName))];
+
+    private IReadOnlyList<SelectOption<string>> TemplateOptions =>
+        [new("", T("Choisir un modèle")), .. DockerStackTemplates.All.Select(t => new SelectOption<string>(t.Id, T(t.Name)))];
+
+    private async Task SelectHostAsync(int? vmId)
+    {
+        _HostVmId = vmId;
+        await NotifyAsync();
+    }
+
+    /// <summary>Chosen template: compose, .env and name taken up, then the window re-evaluates "Create the stack" (it stayed greyed out).</summary>
+    private async Task UseTemplateAsync(string? id)
+    {
+        _Template = id;
+        if (DockerStackTemplates.Find(id) is not { } template)
+            return;
+        (_Compose, _Env) = (template.Compose, template.Env);
+        if (_Name.Length == 0)
+            _Name = template.Id;
+        await NotifyAsync();
+    }
+
+    private async Task ReadUrlAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_HostVmId is not { } vmId)
+            return;
+        (_Busy, _UrlError) = (true, null);
+        var response = await _Api.FetchComposeAsync(Datacenter.Id, vmId, _Url.Trim());
+        _Busy = false;
+        if (response is { Success: true, Data: { } read })
+        {
+            _Compose = read.Compose;
+            _Source = ComposeSource.Paste;
+        }
+        else
+        {
+            _UrlError = response.Error?.Message ?? T("Fichier illisible.");
+        }
+
+        await NotifyAsync();
+    }
+
+    private Task NotifyAsync() => OnReadyChanged.InvokeAsync();
+
+    /// <summary>Launches the creation job; true if it started (the window closes), otherwise the refusal is shown under the fields.</summary>
+    public async Task<bool> CreateAsync()
+    {
+        if (!CanCreate || _HostVmId is not { } vmId)
+            return false;
+        var name = _Name.Trim();
+        var request = new NewStackRequest { Name = name, Compose = _Compose, Env = _Env.Length == 0 ? null : _Env };
+        (_Busy, _Error) = (true, null);
+        var job = await _Runner.RunClientInFormAsync(() => _Api.CreateDockerStackAsync(Datacenter.Id, vmId, request), T("Créer — {0}", name), null, error => _Error = error);
+        _Busy = false;
+        return job is not null;
+    }
+}

@@ -1,0 +1,17 @@
+/* Real space seen by the agent: title with the total, four volumes at most, from fullest to least full, spread over the whole height of the card; the rest in the "See all" panel. Theme tokens. */
+.gfs { display: flex; flex-direction: column; justify-content: space-between; gap: 0.375rem; height: 100%; margin: 0.75rem 0; padding: 0.875rem 1rem; border-radius: var(--radius-14); background: var(--bg-card); box-shadow: var(--shadow-card); box-sizing: border-box; }
+.gfs-title { margin: 0 0 0.25rem; font-size: 0.875rem; font-weight: 600; }
+.gfs-title small { margin-left: 0.4rem; font-weight: 400; color: var(--text-muted); }
+.gfs-row { display: grid; grid-template-columns: minmax(4rem, 10rem) 1fr auto; align-items: center; gap: 0.75rem; font-size: 0.8125rem; }
+.gfs-mount { overflow-wrap: anywhere; font-weight: 600; }
+.gfs-track { height: 8px; border-radius: var(--radius-pill); background: var(--bg-secondary); overflow: hidden; }
+.gfs-fill { display: block; height: 100%; border-radius: var(--radius-pill); background: var(--success); }
+.gfs-fill.gfs-warning { background: var(--warning); }
+.gfs-fill.gfs-critical { background: var(--danger); }
+.gfs-value { color: var(--text-secondary); white-space: nowrap; text-align: right; }
+.gfs-value.gfs-warning-text { color: var(--warning-text); font-weight: 600; }
+.gfs-value.gfs-critical-text { color: var(--danger-text); font-weight: 600; }
+.gfs-more { display: flex; align-items: baseline; gap: 0.25rem; font-size: 0.75rem; color: var(--text-muted); }
+.gfs-all { padding: 0; font-weight: 600; }
+/* In the panel: a plain list, without a card. */
+.gfs-panel { flex: none; justify-content: flex-start; height: auto; margin: 0; padding: 0; background: none; box-shadow: none; gap: 0.75rem; }

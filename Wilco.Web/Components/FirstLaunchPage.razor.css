@@ -1,0 +1,96 @@
+/* First launch: the login slide, plus the steps, the help texts under the fields and the preview. */
+.fl-form { gap: 1rem; }
+.fl-sub { font-size: 0.85rem; color: var(--text-muted); margin-top: -0.25rem; }
+
+.fl-steps { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0; padding: 0; list-style: none; font-size: 0.8rem; color: var(--text-muted); }
+.fl-step { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.25rem 0.65rem; border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.fl-step.on { background: color-mix(in srgb, var(--login-panel-focus) 16%, var(--login-panel-bg)); color: var(--primary-text); font-weight: 600; }
+.fl-step.done { background: color-mix(in srgb, var(--login-accent-infra) 22%, var(--login-panel-bg)); color: var(--login-panel-secondary); }
+.fl-step-n { display: inline-grid; place-items: center; width: 1rem; height: 1rem; border-radius: 50%; background: var(--login-panel-bg); font-size: 0.75rem; font-weight: 600; }
+
+.fl-label { font-size: 0.85rem; font-weight: 600; }
+.fl-opt { margin-left: 0.3rem; font-weight: 400; color: var(--text-muted); }
+.fl-hint { font-size: 0.8rem; color: var(--text-muted); }
+.fl-error { font-size: 0.8rem; font-weight: 600; color: var(--danger-text); }
+.login-input.fl-bad { border-color: var(--danger); background: var(--danger-bg); }
+.login-input.fl-bad input { background: transparent; }
+.login-input input::placeholder { color: var(--text-muted); font-weight: 400; }
+
+.fl-logo { display: flex; align-items: center; gap: 0.75rem; }
+.fl-logo-img { width: 40px; height: 40px; flex-shrink: 0; border-radius: var(--radius-8); object-fit: contain; }
+.fl-logo-none { display: grid; place-items: center; background: var(--bg-secondary); color: var(--text-muted); font-size: 1.1rem; }
+.fl-logo-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.1rem; font-size: 0.85rem; font-weight: 500; overflow-wrap: anywhere; }
+.fl-pick { cursor: pointer; white-space: nowrap; }
+.fl-pick:focus-within { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+
+/* Main button first in the form (Enter = Next / Finish), Back displayed on the left. */
+.fl-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-top: 0.25rem; }
+.fl-foot .fl-main { order: 2; }
+.fl-foot .fl-back { order: 1; }
+.fl-foot .btn[disabled] { opacity: 0.55; cursor: not-allowed; }
+
+/* Preview on the navy: tab, miniature application, card, note. */
+.fl-hero { gap: 1rem; }
+.fl-pv { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 0.75rem; width: min(400px, 100%); }
+.fl-pv-k { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.3em; text-transform: uppercase; color: var(--login-hero-muted); }
+.fl-pv-note { font-size: 0.85rem; color: var(--login-hero-muted); }
+.fl-pv-tab { align-self: flex-start; display: inline-flex; align-items: center; gap: 0.5rem; max-width: 100%; padding: 0.5rem 0.9rem; border-radius: var(--radius-10) var(--radius-10) 0 0;
+    background: var(--login-panel-bg); color: var(--login-panel-text); font-size: 0.8rem; font-weight: 500; white-space: nowrap; overflow: hidden; }
+.fl-pv-tab img { width: 14px; height: 14px; }
+.fl-pv-app { display: flex; height: 170px; margin-top: -0.75rem; border-radius: 0 var(--radius-12) var(--radius-12) var(--radius-12); overflow: hidden; background: var(--login-panel-soft); }
+.fl-pv-side { width: 160px; flex: none; display: flex; flex-direction: column; gap: 0.45rem; padding: 0.75rem; background: var(--login-hero-bg); }
+.fl-pv-side > i { display: block; height: 7px; border-radius: var(--radius-4); background: var(--fl-pv-side-bg); }
+.fl-pv-side > i.on { background: var(--fl-pv-side-on-bg); }
+.fl-pv-brand { display: flex; align-items: center; gap: 0.45rem; margin-bottom: 0.4rem; color: var(--login-hero-text); font-size: 0.75rem; font-weight: 600; overflow: hidden; }
+.fl-pv-brand img { width: 20px; height: 20px; flex-shrink: 0; }
+.fl-pv-brand > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-pv-brand small { display: block; color: var(--login-hero-muted); font-size: 0.75rem; font-weight: 500; }
+.fl-pv-brand.dark { color: var(--login-panel-text); font-size: 0.85rem; }
+.fl-pv-main { flex: 1; display: flex; flex-direction: column; gap: 0.5rem; padding: 0.75rem; }
+.fl-pv-main > i, .fl-pv-login > i { display: block; height: 9px; border-radius: var(--radius-5); background: var(--login-panel-border); }
+.fl-pv-btn { display: block; align-self: flex-start; width: 64px; height: 18px; border-radius: var(--radius-6); background: var(--login-button-bg); }
+.fl-pv-btn.wide { width: 100%; height: 22px; }
+.fl-pv-card { display: flex; flex-direction: column; gap: 0.45rem; padding: 0.9rem 1rem; border-radius: var(--radius-12); background: var(--login-panel-bg); color: var(--login-panel-text); font-size: 0.85rem; }
+.fl-pv-card strong { font-size: 0.95rem; }
+.fl-pv-muted, .fl-pv-help { color: var(--login-panel-muted); font-size: 0.8rem; }
+.fl-pv-login > i { height: 22px; border-radius: var(--radius-6); background: var(--login-panel-soft); border: 1px solid var(--login-panel-border); }
+.fl-pv-cmd { padding: 0.5rem 0.65rem; border-radius: var(--radius-8); background: var(--login-panel-soft); color: var(--login-panel-text); font-size: 0.8rem; overflow-wrap: anywhere; }
+
+/* Cards to choose from (radio buttons): a single tick, the ticked card takes the accent; in a grid, of the same width. */
+.fl-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.5rem; }
+.fl-choices-s { grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); }
+.fl-choice { display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.75rem; border: 1px solid var(--login-panel-border); border-radius: var(--radius-8); background: var(--login-panel-soft); color: var(--login-panel-text); cursor: pointer; }
+.fl-choice > input { position: absolute; opacity: 0; pointer-events: none; }
+.fl-choice > i { font-size: 1.25rem; color: var(--login-panel-muted); flex-shrink: 0; }
+.fl-choice > span { display: flex; flex-direction: column; min-width: 0; }
+.fl-choice strong { font-size: 0.9rem; font-weight: 600; }
+.fl-choice small { font-size: 0.78rem; color: var(--login-panel-muted); }
+.fl-choice:has(input:checked) { border-color: var(--login-panel-focus); background: color-mix(in srgb, var(--login-panel-focus) 12%, var(--login-panel-soft)); }
+.fl-choice:has(input:checked) > i { color: var(--login-panel-focus); }
+.fl-choice:has(input:focus-visible) { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+
+/* Fields specific to a choice: hidden as long as the choice is not ticked (the data-when words are the card values). */
+.fl-when { display: none; flex-direction: column; gap: 0.75rem; }
+.fl-form:has(input[name="signIn"][value="Entra"]:checked) .fl-when[data-when~="Entra"],
+.fl-form:has(input[name="signIn"][value="OpenId"]:checked) .fl-when[data-when~="OpenId"],
+.fl-form:has(input[name="signIn"][value="Directory"]:checked) .fl-when[data-when~="Directory"],
+.fl-form:has(input[name="httpsMode"][value="auto"]:checked) .fl-when[data-when~="auto"],
+.fl-form:has(input[name="httpsMode"][value="file"]:checked) .fl-when[data-when~="file"],
+.fl-form:has(input[name="httpsMode"][value="off"]:checked) .fl-when[data-when~="off"],
+.fl-form:has(input[name="remote"][value="true"]:checked) .fl-when[data-when~="true"] { display: flex; }
+
+.fl-sub-row { padding: 0.5rem 0.75rem; border: 1px dashed var(--login-panel-border); border-radius: var(--radius-8); }
+.fl-files { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+/* Connection test: green or red, with the lines read. */
+.fl-test { display: flex; flex-direction: column; gap: 0.2rem; padding: 0.6rem 0.75rem; border-radius: var(--radius-8); }
+.fl-test.ok { background: var(--success-bg); color: var(--success-text); }
+.fl-test.bad { background: var(--danger-bg); color: var(--danger-text); }
+.fl-test .fl-hint { color: inherit; }
+
+/* Summary: one line per setting, icon, value, detail. */
+.fl-recap { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.fl-recap li { display: flex; align-items: center; gap: 0.7rem; padding: 0.6rem 0.75rem; border: 1px solid var(--login-panel-border); border-radius: var(--radius-8); background: var(--login-panel-soft); }
+.fl-recap li > i { font-size: 1.25rem; color: var(--login-panel-focus); flex-shrink: 0; }
+.fl-recap li > span { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.fl-recap small { font-size: 0.78rem; color: var(--login-panel-muted); }

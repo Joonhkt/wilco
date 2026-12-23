@@ -1,0 +1,259 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    Backup planner: a single window per action (switch, grouped bar, dragging a block). What changes, the
+    targeted backups, the storage chosen per datacenter, then the target and arming of each datacenter at the bottom (OperationTargetCard);
+    the button acts directly, datacenter by datacenter (POST cluster-config/backup-jobs/changes), and stops at the first refusal.
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="pcd" CloseLabel="Annuler">
+    <ChildContent>
+        @if (_Open && _Schedule)
+        {
+            @* Scheduling (action planner): the job, then enable or cut off; without target or arming. *@
+            <div class="pcd-field">
+                <span>@T("Job de sauvegarde")</span>
+                <SingleSelect AriaLabel="@T("Job de sauvegarde")" TValue="string" Options="JobOptions" Icon="bi-calendar-check" Value="@(_ScheduleJob ?? "")" ValueChanged="v => _ScheduleJob = v"/>
+            </div>
+            <div class="pcd-field" role="radiogroup" aria-label="@T("Activer ou couper")">
+                <label class="vmx-check"><input type="radio" class="form-check-input" name="pcd-enabled" checked="@_ScheduleEnabled" @onchange="() => _ScheduleEnabled = true"/> @T("Activer le job")</label>
+                <label class="vmx-check"><input type="radio" class="form-check-input" name="pcd-enabled" checked="@(!_ScheduleEnabled)" @onchange="() => _ScheduleEnabled = false"/> @T("Couper le job")</label>
+            </div>
+        }
+        else if (_Open && _Move is { } move)
+        {
+            @* Action planner: a block dragged in the calendar, the old → the new time, then the target and arming
+               (the schedule is checked again and signed as in its form). *@
+            <p class="pcd-detail">@_Detail</p>
+            <OperationTargetCard @ref="_MoveCard" Target="move.Target" Also="move.Also" ReadyChanged="@(ready => _MoveReady = ready)"/>
+            <ApiErrorAlert Error="_Error"/>
+        }
+        else if (_Open)
+        {
+            @if (_Detail is { Length: > 0 })
+            {
+                <p class="pcd-detail">@_Detail</p>
+            }
+            @foreach (var group in _Items.GroupBy(i => i.Datacenter.Id))
+            {
+                var dc = group.First().Datacenter;
+                <section class="pcd-dc">
+                    @if (_Change == BackupJobsChange.Storage)
+                    {
+                        <div class="pcd-field">
+                            <span>@T("Stockage")@(_Items.Select(i => i.Datacenter.Id).Distinct().Count() > 1 ? T(" sur {0}", dc.Name) : "")</span>
+                            <SingleSelect TValue="string" Options="StorageOptions(dc.Storages)" Icon="bi-device-hdd" Value="@StorageOf(dc.Id)" ValueChanged="v => _Storages[dc.Id] = v"/>
+                        </div>
+                    }
+                    <OperationTargetCard Target="@(new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("Sauvegardes"), Detail: Names(group), Passkey: PasskeyPlan.ForAudits([AuditActions.BackupJob], count: 1)))"
+                                         ReadyChanged="@(ready => _Ready[dc.Id] = ready)"/>
+                </section>
+            }
+            <ApiErrorAlert Error="_Error"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Schedule)
+        {
+            <button type="button" class="btn btn-primary" disabled="@string.IsNullOrEmpty(_ScheduleJob)" @onclick="ScheduleAsync">
+                <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Valider l'action")
+            </button>
+        }
+        else
+        {
+        <button type="button" class="btn btn-primary" disabled="@(_Busy || !CanRun || _Access.IsViewingAs)" @onclick="@(_Move is null ? RunAsync : MoveAsync)"><i class="bi @VerbIcon" aria-hidden="true"></i> @Verb</button>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    /// <summary>Targeted backup: its datacenter, its readable name.</summary>
+    public sealed record Item(BackupPlannerDatacenterDto Datacenter, BackupPlannerJobDto Job, string Name);
+
+    private DetailDialog? _Dialog;
+    private BackupJobsChange _Change;
+    private IReadOnlyList<Item> _Items = [];
+    private string? _Value;
+    private string? _Detail;
+    private readonly Dictionary<string, string> _Storages = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _Ready = new(StringComparer.Ordinal);
+    private bool _Open;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+
+    /// <summary>Scheduling: jobs of the datacenter offered.</summary>
+    [Parameter]
+    public IReadOnlyList<string> ScheduleJobs { get; set; } = [];
+
+    /// <summary>Scheduling: the action and its settings, returned by "Confirm the action".</summary>
+    [Parameter]
+    public EventCallback<ActionStepEdit> OnScheduled { get; set; }
+
+    /// <summary>Action schedule dragged in the calendar: its id, the request with the new time, its target (and the targeted PBS).</summary>
+    public sealed record ActionMove(int Id, ActionScheduleRequest Request, OperationTarget Target, OperationTarget? Also);
+
+    private ActionMove? _Move;
+    private OperationTargetCard? _MoveCard;
+    private bool _MoveReady;
+
+    /// <summary>Opens the "Shift" window of an action schedule: the line that says it ("22:00 → 23:30") then the target and arming.</summary>
+    public async Task ShowMoveAsync(ActionMove move, string detail)
+    {
+        ArgumentNullException.ThrowIfNull(move);
+        (_Move, _Change, _Items, _Detail, _Error, _Busy, _Open, _Schedule, _MoveReady) = (move, BackupJobsChange.Schedule, [], detail, null, false, true, false, false);
+        _Ready.Clear();
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    /// <summary>Saves the new time through the same route as the form (rights, arming, passkey, audit "changed").</summary>
+    private async Task MoveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Move is not { } move || _Busy)
+            return;
+        (_Busy, _Error) = (true, null);
+        var request = move.Request with { Passkey = _MoveCard?.SignedJob };
+        var done = await _Runner.RunClientInFormAsync(() => _Api.UpdateActionScheduleAsync(move.Id, request), Title,
+            T("{0} : programmation décalée.", move.Request.Name), error => _Error = error);
+        _Busy = false;
+        if (done is null)
+            return;
+        (_Open, _Move) = (false, null);
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+
+    private bool _Schedule;
+    private string? _ScheduleJob;
+    private bool _ScheduleEnabled = true;
+
+    /// <summary>Scheduling: opens the "Enable or disable a job" window of the action planner (scheduling mode, without arming).</summary>
+    public async Task ShowScheduleAsync()
+    {
+        (_Schedule, _ScheduleJob, _ScheduleEnabled, _Open, _Move) = (true, null, true, true, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private async Task ScheduleAsync()
+    {
+        if (string.IsNullOrEmpty(_ScheduleJob))
+            return;
+        await OnScheduled.InvokeAsync(new ActionStepEdit { Kind = ActionStepKind.BackupJobSwitch, BackupJob = _ScheduleJob, JobEnabled = _ScheduleEnabled });
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+
+    /// <summary>Done: re-read the planner.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    /// <summary>Opens the window: the change, the targeted backups, the value (time) and the line that says it ("21:20 → 22:00").</summary>
+    public async Task ShowAsync(BackupJobsChange change, IReadOnlyList<Item> items, string? value = null, string? detail = null)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        (_Change, _Items, _Value, _Detail, _Error, _Busy, _Open, _Schedule, _Move) = (change, items, value, detail, null, false, true, false, null);
+        _Storages.Clear();
+        _Ready.Clear();
+        foreach (var dc in items.Select(i => i.Datacenter.Id).Distinct(StringComparer.Ordinal))
+            _Ready[dc] = false;
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private string Title => _Schedule ? T("Activer ou couper un job") : _Change switch
+    {
+        BackupJobsChange.Enable => Count(T("Activer")),
+        BackupJobsChange.Disable => Count(T("Désactiver")),
+        BackupJobsChange.Storage => Count(T("Changer de stockage :")),
+        _ => Count(T("Décaler"))
+    };
+
+    private string VerbIcon => _Change switch
+    {
+        BackupJobsChange.Enable => "bi-toggle-on",
+        BackupJobsChange.Disable => "bi-toggle-off",
+        BackupJobsChange.Storage => "bi-database",
+        _ => "bi-clock"
+    };
+
+    private string Verb => _Change switch
+    {
+        BackupJobsChange.Enable => T("Activer"),
+        BackupJobsChange.Disable => T("Désactiver"),
+        BackupJobsChange.Storage => T("Changer"),
+        _ => T("Décaler")
+    };
+
+    private string Count(string verb) => _Move is { } move ? T("{0} « {1} »", verb, move.Request.Name) : _Items.Count == 1 ? T("{0} « {1} »", verb, _Items[0].Name) : T("{0} {1} sauvegardes", verb, _Items.Count);
+
+    private static string Names(IEnumerable<Item> items)
+    {
+        var names = items.Select(i => i.Name).ToList();
+        return names.Count <= 3 ? ObjectList.Values(names) : T("{0} et {1} de plus", ObjectList.Values(names.Take(3)), names.Count - 3);
+    }
+
+    private IReadOnlyList<SelectOption<string>> JobOptions => [new("", T("Choisir le job")), .. ScheduleJobs.Select(j => new SelectOption<string>(j, j))];
+
+    private IReadOnlyList<SelectOption<string>> StorageOptions(IEnumerable<string> storages) => [new("", T("Choisir")), .. storages.Select(s => new SelectOption<string>(s, s))];
+
+    private string StorageOf(string datacenterId) => _Storages.TryGetValue(datacenterId, out var storage) ? storage : "";
+
+    private bool CanRun => _Move is not null ? _MoveReady : _Ready.Count > 0 && _Ready.Values.All(r => r)
+                           && (_Change != BackupJobsChange.Storage || _Ready.Keys.All(dc => StorageOf(dc).Length > 0));
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _Error) = (true, null);
+        var anyDone = false;
+        foreach (var group in _Items.GroupBy(i => i.Datacenter.Id, StringComparer.Ordinal).ToList())
+        {
+            var request = new BackupJobsChangeRequest
+            {
+                Change = _Change, JobIds = [.. group.Select(i => i.Job.Job.Id)], Value = _Change == BackupJobsChange.Storage ? StorageOf(group.Key) : _Value
+            };
+            var done = await _Runner.RunClientInFormAsync(() => _Api.ChangeBackupJobsAsync(group.Key, request), Title, Done(group.Count()), error => _Error = error);
+            if (done is null)
+            {
+                // Refusal on this datacenter: those already done leave the window ("Retry" does not send them again), the page is re-read.
+                _Busy = false;
+                if (anyDone)
+                    await OnDone.InvokeAsync();
+                return;
+            }
+
+            _Items = [.. _Items.Where(i => i.Datacenter.Id != group.Key)];
+            _Ready.Remove(group.Key);
+            anyDone = true;
+        }
+
+        _Busy = false;
+        _Open = false;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+
+    private string Done(int count)
+    {
+        var one = count == 1;
+        return _Change switch
+        {
+            BackupJobsChange.Enable => one ? T("Sauvegarde activée") : T("{0} sauvegardes activées", count),
+            BackupJobsChange.Disable => one ? T("Sauvegarde désactivée") : T("{0} sauvegardes désactivées", count),
+            BackupJobsChange.Storage => one ? T("Sauvegarde : stockage changé") : T("{0} sauvegardes : stockage changé", count),
+            _ => one ? T("Sauvegarde décalée") : T("{0} sauvegardes décalées", count)
+        };
+    }
+}

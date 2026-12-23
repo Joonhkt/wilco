@@ -1,0 +1,27 @@
+@typeparam T
+
+@* Response of a data source of a widget: loading, error (with details), or the content. *@
+@if (Response is null)
+{
+    <LoadingSpinner/>
+}
+else if (!Response.Success || Response.Data is null)
+{
+    <ApiErrorAlert Error="Response.Error" OnRetry="OnRetry"/>
+}
+else
+{
+    @ChildContent(Response.Data)
+}
+
+@code {
+    [Parameter]
+    public ApiResponse<T>? Response { get; set; }
+
+    /// <summary>"Retry" of the error, when the widget can reread its source.</summary>
+    [Parameter]
+    public EventCallback OnRetry { get; set; }
+
+    [Parameter, EditorRequired]
+    public RenderFragment<T> ChildContent { get; set; } = default!;
+}

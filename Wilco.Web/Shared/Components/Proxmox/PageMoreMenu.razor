@@ -1,0 +1,49 @@
+@*
+    "⋯" menu of a page: its own items (ChildContent, class vm-more-item), then "CLI equivalent" when the page has one.
+*@
+<DropdownMenu CssClass="@($"page-more {CssClass}")">
+    <Trigger Context="menu">
+        <button type="button" class="btn btn-icon page-more-btn @(menu.IsOpen ? "active" : "")" @onclick="menu.Toggle" title="@T("Autres actions")"
+                aria-label="@T("Autres actions")" aria-haspopup="menu" aria-expanded="@menu.Expanded">
+            <i class="bi bi-three-dots" aria-hidden="true"></i>
+        </button>
+    </Trigger>
+    <ChildContent>
+        @ChildContent
+        @if (Commands.Count > 0)
+        {
+            @if (ChildContent is not null)
+            {
+                <span class="vm-more-separator" role="separator"></span>
+            }
+            <button type="button" class="vm-more-item" role="menuitem" @onclick="OpenCliAsync" title="@(CliTitle ?? T("Commandes Proxmox équivalentes"))">
+                <i class="bi bi-terminal" aria-hidden="true"></i> @T("Équivalent CLI")
+            </button>
+        }
+    </ChildContent>
+</DropdownMenu>
+<CliHelp @ref="_Cli" Commands="Commands" Intro="@CliIntro" HideButton/>
+
+@code {
+    private CliHelp? _Cli;
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>Commands of the "CLI equivalent" (none: no item).</summary>
+    [Parameter]
+    public IReadOnlyList<(string Command, string Explanation)> Commands { get; set; } = [];
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    /// <summary>Where to type the commands of the "CLI equivalent", if not a node of the cluster (already translated).</summary>
+    [Parameter]
+    public string? CliIntro { get; set; }
+
+    /// <summary>Tooltip of the "CLI equivalent" if these are not Proxmox commands (Docker: "Equivalent Docker commands"); already translated.</summary>
+    [Parameter]
+    public string? CliTitle { get; set; }
+
+    private Task OpenCliAsync() => _Cli?.OpenAsync() ?? Task.CompletedTask;
+}

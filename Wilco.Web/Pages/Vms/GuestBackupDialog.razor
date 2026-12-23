@@ -1,0 +1,217 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "New backup" window: storage as squares (the datacenter default preselected), mode as
+    pills, compression (file storage only), notes, protected; "Back up" launches vzdump (confirmation, without arming except in stop mode:
+    ArmingExemptions allow list of the API).
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Nouvelle sauvegarde")" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="vmx-section">
+            <span class="vmx-label" id="bk-storage">@T("Stockage")</span>
+            <PickSquares LabelledBy="bk-storage" CssClass="vmx-squares">
+                @foreach (var s in Data.Storages)
+                {
+                    <PickSquare Icon="bi-archive" Name="@s.Storage" Hint="@Hint(s)" Warning="@(s.Shared ? null : T("sur {0}", Guest.Summary.Node))"
+                                Selected="@(s.Storage == _Storage)" Title="@(T("{0} · {1} libres", s.Type, DisplayFormat.Bytes(s.Available)))" OnClick="() => _Storage = s.Storage"/>
+                }
+                @* A storage inactive on this node stays there, greyed out, with its reason, instead of disappearing without a word. *@
+                @foreach (var s in Data.InactiveStorages)
+                {
+                    <PickSquare Icon="bi-archive" Name="@s.Storage" Hint="@T("inactif")" Disabled="true" ShowReason="true"
+                                DisabledReason="@T("Serveur injoignable ou partage non monté sur {0}", Guest.Summary.Node)"/>
+                }
+            </PickSquares>
+            @if (Data.Storages.Count == 0)
+            {
+                <span class="text-muted small">@NoStorage</span>
+            }
+            else if (Data.Storages.FirstOrDefault(s => s.Storage == _Storage)?.OwnerWarning is { } owner)
+            {
+                <span class="text-danger small"><i class="bi bi-exclamation-octagon"></i> @owner</span>
+            }
+            else if (Data.ConfiguredStorage is { } configured && configured != Data.DefaultStorage && Data.DefaultSource != BackupDefaultSource.ScheduledJob)
+            {
+                <span class="text-warning small" title="@T("Réglage du datacenter (Infrastructure › Datacenters › Modifier)")">
+                    <i class="bi bi-exclamation-triangle"></i> @T("Défaut du datacenter « {0} » absent du nœud {1}", configured, Guest.Summary.Node)
+                </span>
+            }
+        </div>
+
+        <div class="vmx-section">
+            <span class="vmx-label">@T("Mode")</span>
+            <div class="vmx-seg" role="radiogroup" aria-label="@T("Mode")">
+                @foreach (var (mode, label, hint) in _Modes)
+                {
+                    <button type="button" role="radio" aria-checked="@(_Mode == mode ? "true" : "false")" class="@(_Mode == mode ? "active" : "")" title="@hint"
+                            @onclick="() => _Mode = mode">@label</button>
+                }
+            </div>
+        </div>
+
+        @if (!IsPbs && !ScheduleMode)
+        {
+            <div class="vmx-section">
+                <label class="vmx-label" for="bk-compress">@T("Compression")</label>
+                <SingleSelect TValue="BackupCompression" Id="bk-compress" CssClass="w-auto" Options="_CompressionOptions" @bind-Value="_Compression"/>
+            </div>
+        }
+
+        @if (!ScheduleMode)
+        {
+            <div class="vmx-section">
+                <label class="vmx-label" for="bk-notes">@T("Notes")</label>
+                <input id="bk-notes" class="form-control" @bind="_Notes" placeholder="@T("avant mise à jour")"/>
+            </div>
+            <label class="vmx-check" title="@T("Ni purgée par la rétention, ni supprimée")"><input type="checkbox" class="form-check-input" @bind="_Protected"/> @T("Protégée")</label>
+            <ApiErrorAlert Error="_ActionError"/>
+            <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), ArmingRequired: _Mode == BackupMode.Stop, Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Backup))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (ScheduleMode)
+        {
+            <button type="button" class="btn btn-primary btn-cmd vm-dialog-primary" disabled="@string.IsNullOrEmpty(_Storage)" @onclick="ScheduleAsync">
+                <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Valider l'action")
+            </button>
+        }
+        else if (_BusyMessage is not null || Locked)
+        {
+            @* Busy VM: "Queue" here, without a window on top; only one pending action per VM. *@
+            <span class="vm-dialog-busy" role="status">@(_BusyMessage ?? GuestLockRules.Tooltip)</span>
+            <button type="button" class="btn btn-secondary vm-dialog-primary" disabled="@(string.IsNullOrEmpty(_Storage) || _Access.IsViewingAs || _Busy || !_Ready)"
+                    @onclick="QueueAsync">
+                <i class="bi bi-archive" aria-hidden="true"></i> @T("Ajouter à la suite")
+            </button>
+        }
+        else
+        {
+            <DisabledReason Reason="@BackupBlocker" Above="true">
+                <button type="button" class="btn btn-cmd @(_Mode == BackupMode.Stop ? "btn-danger" : "btn-primary") vm-dialog-primary"
+                        disabled="@(BackupBlocker is not null || _Busy)" @onclick="BackupAsync">
+                    <i class="bi bi-archive" aria-hidden="true"></i> @T("Sauvegarder")
+                </button>
+            </DisabledReason>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private static (BackupMode Mode, string Label, string Hint)[] _Modes =>
+    [
+        (BackupMode.Snapshot, T("Snapshot"), T("La VM reste en service")), (BackupMode.Suspend, T("Suspension"), T("VM mise en pause pendant la copie")),
+        (BackupMode.Stop, T("Arrêt"), T("VM arrêtée pendant la copie"))
+    ];
+
+    private static IReadOnlyList<SelectOption<BackupCompression>> _CompressionOptions =>
+    [
+        new(BackupCompression.Zstd, "zstd"), new(BackupCompression.Gzip, "gzip"), new(BackupCompression.Lzo, "lzo"), new(BackupCompression.None, T("aucune"))
+    ];
+
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private string _Storage = "";
+    private BackupMode _Mode = BackupMode.Snapshot;
+    private BackupCompression _Compression = BackupCompression.Zstd;
+    private string _Notes = "";
+    private bool _Protected;
+    private bool _Busy;
+    private string? _BusyMessage;
+
+    /// <summary>
+    ///     No storage proposed: the real reason; an account whose function is limited to its object groups only sees
+    ///     the storages of its groups (the API filters them), not "on this node".
+    /// </summary>
+    private string NoStorage => _Access.LimitedToGroups(Capabilities.VmBackups, Datacenter.Id)
+        ? T("Aucun stockage de sauvegarde dans vos groupes d'objets : ajoutez-en un à un groupe.")
+        : T("Aucun stockage de sauvegarde sur ce nœud");
+
+    /// <summary>What blocks "Back up", shown on hover; null when everything is ready.</summary>
+    private string? BackupBlocker =>
+        string.IsNullOrEmpty(_Storage) ? NoStorage
+        : _Access.IsViewingAs ? T("Lecture seule (voir comme)")
+        : !_Ready ? T("Armez le datacenter en bas de la fenêtre")
+        : null;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Backup storages of the node and default settings of the datacenter (read by the tab).</summary>
+    [Parameter, EditorRequired]
+    public GuestBackupsDto Data { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    /// <summary>Scheduling mode (scheduler): same fields, no arming; "Confirm the action" returns storage and mode instead of backing up.</summary>
+    [Parameter]
+    public bool ScheduleMode { get; set; }
+
+    /// <summary>Scheduling: the action and its settings, returned by "Confirm the action".</summary>
+    [Parameter]
+    public EventCallback<ActionStepEdit> OnScheduled { get; set; }
+
+    private async Task ScheduleAsync()
+    {
+        await OnScheduled.InvokeAsync(new ActionStepEdit { Kind = ScheduledKind, Storage = _Storage, BackupMode = _Mode });
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+
+    /// <summary>Catalog action to return (Backup, or BackupUncovered for "those without a backup").</summary>
+    [Parameter]
+    public ActionStepKind ScheduledKind { get; set; } = ActionStepKind.Backup;
+
+    private bool IsPbs => Data.Storages.FirstOrDefault(s => s.Storage == _Storage)?.Type == "pbs";
+
+    /// <summary>Opens the window: storage of the scheduled task, otherwise datacenter default, if they are on this node, otherwise the only PBS, otherwise the first one (API rule).</summary>
+    public async Task ShowAsync()
+    {
+        _Storage = Data.DefaultStorage ?? Data.Storages.FirstOrDefault()?.Storage ?? "";
+        (_Mode, _Compression, _Notes, _Protected, _Busy, _BusyMessage) = (Data.DefaultMode, Data.DefaultCompression, "", false, false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    /// <summary>"PBS · datacenter default", "1.2 TB free".</summary>
+    private string Hint(BackupStorageDto s) =>
+        (s.Type == "pbs" ? "PBS" : T("{0} libres", DisplayFormat.Bytes(s.Available)))
+        + (s.Storage == Data.DefaultStorage ? $" · {BackupStorageChooser.SourceLabel(Data.DefaultSource)}" : "");
+
+    private Func<Task<ApiResponse<OperationResult>>> Call => () => _Api.BackupAsync(Datacenter.Id, Guest.Summary.VmId,
+        new BackupRequest { Storage = _Storage, Mode = _Mode, Compression = _Compression, Notes = _Notes, Protected = _Protected });
+
+    private async Task BackupAsync()
+    {
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(Call, T("Sauvegarde — {0}", Guest.Summary.Name), message => _BusyMessage = message, error => _ActionError = error);
+        _Busy = false;
+        if (result is not null && _Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+
+    /// <summary>"Queue": the backup waits for the end of the current task, in a job (banner, in yellow).</summary>
+    private async Task QueueAsync()
+    {
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunQueuedInFormAsync(Call, T("Sauvegarde — {0}", Guest.Summary.Name), error => _ActionError = error);
+        _Busy = false;
+        if (result is not null && _Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+}

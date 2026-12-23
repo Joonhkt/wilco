@@ -1,0 +1,33 @@
+@* RAM of each node before / after a rebalancing: full bar = after, line = before. *@
+<div class="ram-projection">
+    @foreach (var node in Projection)
+    {
+        var delta = node.RamAfter - node.RamBefore;
+        <div class="ram-projection-row" title="@T("{0} : {1}", node.Node, $"{DisplayFormat.Percent(node.RamBefore)} → {DisplayFormat.Percent(node.RamAfter)}")">
+            <span class="ram-projection-name">@node.Node</span>
+            <span class="node-bar node-bar-ram">
+                <span class="node-bar-fill @RebalanceProjection.BarLevel(node.RamAfter, RamThresholds)" style="width:@CssLength.Percent(node.RamAfter)"></span>
+                @if (Math.Abs(delta) > 0.001)
+                {
+                    <span class="node-bar-threshold ram-projection-before" style="left:@CssLength.Percent(node.RamBefore)"></span>
+                }
+            </span>
+            <span class="ram-projection-values">
+                @DisplayFormat.Percent(node.RamBefore)
+                @if (Math.Abs(delta) > 0.001)
+                {
+                    <span> → <strong class="@(delta < 0 ? "text-success" : "")">@DisplayFormat.Percent(node.RamAfter)</strong></span>
+                }
+            </span>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<NodeProjectionDto> Projection { get; set; } = [];
+
+    /// <summary>Health thresholds of a node's RAM on this datacenter (warning, critical), in %.</summary>
+    [Parameter]
+    public (int Warning, int Critical) RamThresholds { get; set; } = (80, 95);
+}

@@ -1,0 +1,33 @@
+@inject MyPreferencesState _Prefs
+@inject IJSRuntime _Js
+
+@*
+    Display size of the person: on opening, the one remembered by the API (their choice in My account, otherwise medium); if the page
+    shows another one (other device, missing cookie), it is applied without reloading the page.
+*@
+
+@code {
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        var wanted = (await _Prefs.GetAsync())?.DisplayScale.Effective;
+        if (wanted is null)
+            return;
+        try
+        {
+            var shown = await _Js.InvokeAsync<string?>("wilcoScale.code");
+            if (shown == wanted)
+            {
+                await _Js.InvokeVoidAsync("wilcoScale.remember", wanted);
+                return;
+            }
+
+            await _Js.InvokeVoidAsync("wilcoScale.apply", wanted, Entities.Services.DisplayScales.Css(wanted));
+        }
+        catch (Exception ex) when (SafeJs.Ignorable(ex))
+        {
+            // Page left: the size will be read again on the next one.
+        }
+    }
+}

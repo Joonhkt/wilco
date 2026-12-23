@@ -1,0 +1,36 @@
+@*
+    "Advanced" checkboxes of a new disk (New VM and Add a disk): write back, discard, IO thread,
+    two per line, each with its explanation; IO thread greyed out with its reason when the bus does not accept it. SSD emulation has no
+    checkbox: always set (DiskAddRules.Options).
+*@
+<div class="dof">
+    <label class="dof-box">
+        <input type="checkbox" checked="@Options.WriteBack" @onchange="e => SetAsync(Options with { WriteBack = IsOn(e) })"/>
+        <span class="dof-text">@T("Cache write back")<span class="dof-hint">@T("plus rapide ; si le nœud tombe, dernières écritures perdues")</span></span>
+    </label>
+    <label class="dof-box">
+        <input type="checkbox" checked="@Options.Discard" @onchange="e => SetAsync(Options with { Discard = IsOn(e) })"/>
+        <span class="dof-text">@T("Discard")<span class="dof-hint">@T("libère réellement l'espace effacé")</span></span>
+    </label>
+    <label class="dof-box @(IoThreadAccepted ? "" : "off")">
+        <input type="checkbox" checked="@(Options.IoThread && IoThreadAccepted)" disabled="@(!IoThreadAccepted)"
+               @onchange="e => SetAsync(Options with { IoThread = IsOn(e) })"/>
+        <span class="dof-text">@T("IO thread")<span class="dof-hint">@(IoThreadAccepted ? T("fil dédié au disque : VM plus fluide") : T("grisée : pas sur ce bus"))</span></span>
+    </label>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public DiskOptions Options { get; set; } = DiskOptions.Default(true);
+
+    [Parameter]
+    public EventCallback<DiskOptions> OptionsChanged { get; set; }
+
+    /// <summary>The disk bus accepts an IO thread (DiskAddRules.AcceptsIoThread); otherwise the box is greyed out.</summary>
+    [Parameter]
+    public bool IoThreadAccepted { get; set; } = true;
+
+    private static bool IsOn(ChangeEventArgs e) => e.Value is true;
+
+    private Task SetAsync(DiskOptions options) => OptionsChanged.InvokeAsync(options);
+}

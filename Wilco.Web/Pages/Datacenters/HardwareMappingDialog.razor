@@ -1,0 +1,182 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "New PCI / USB mapping": name, type, one piece of hardware per node (the same model offered by default on the other
+    nodes), target and arming. Opened from Datacenter › Mappings or from a free line of a node's Hardware tab. Greyed out elsewhere
+    as long as the token lacks Mapping.Modify; the API checks everything again (NodeDeviceRules.MappingRefusals).
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Type == "pci" ? T("Nouveau mapping PCI") : T("Nouveau mapping USB"))" CssClass="nif-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="hmd-grid">
+            <label class="form-label" for="hmd-name">@T("Nom")</label>
+            <input id="hmd-name" class="form-control font-mono" @bind="_Name" @bind:event="oninput"/>
+            <span class="form-label">@T("Type")</span>
+            <div class="hmd-kinds">
+                <button type="button" class="btn btn-sm @(_Type == "pci" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetType("pci"))"><i class="bi bi-gpu-card" aria-hidden="true"></i> PCI</button>
+                <button type="button" class="btn btn-sm @(_Type == "usb" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetType("usb"))"><i class="bi bi-usb-plug" aria-hidden="true"></i> USB</button>
+            </div>
+        </div>
+        <p class="form-label mt-3 mb-1">@T("Un matériel par nœud")</p>
+        @if (_Loading)
+        {
+            <LoadingSpinner/>
+        }
+        else
+        {
+            <div class="hmd-grid">
+                @foreach (var node in Nodes)
+                {
+                    <label class="form-label" for="@($"hmd-{node}")">@node</label>
+                    <SingleSelect TValue="string" Icon="bi-hdd-rack" Id="@($"hmd-{node}")" Options="Choices(node)" Value="@_Chosen.GetValueOrDefault(node)"
+                                  ValueChanged="@(v => _Chosen[node] = v)" AriaLabel="@node" Placeholder="@(_Unreadable.Contains(node) ? T("lecture impossible") : T("aucun"))"/>
+                }
+            </div>
+        }
+        @if (_Type == "pci")
+        {
+            <p class="text-muted small mt-2">@T("Une seule VM à la fois par carte physique.")</p>
+        }
+        <ApiErrorAlert Error="_Error"/>
+        <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("datacenter · mapping {0}", _Name), Passkey: PasskeyPlan.ForAudit(AuditActions.HardwareMapping)))"
+                             ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <DisabledReason Reason="@Refusal" Above="true" CssClass="vm-dialog-primary">
+            <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(Refusal is not null || _Busy || !_Ready)" @onclick="CreateAsync">
+                <i class="bi bi-gpu-card" aria-hidden="true"></i> @T("Créer le mapping")
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private ErrorDetail? _Error;
+
+    /// <summary>Nodes whose hardware list could not be read: their list is not "empty", it is unreadable.</summary>
+    private readonly HashSet<string> _Unreadable = new(StringComparer.Ordinal);
+    private string _Name = "";
+    private string _Type = "pci";
+    private Dictionary<string, NodeHardwareListDto> _Devices = new(StringComparer.Ordinal);
+    private Dictionary<string, string?> _Chosen = new(StringComparer.Ordinal);
+    private IReadOnlyList<HardwareMappingDto> _Existing = [];
+    private bool _Loading;
+    private bool _Busy;
+    private bool _Ready;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<string> Nodes { get; set; } = [];
+
+    [Parameter]
+    public EventCallback OnCreated { get; set; }
+
+    private HardwareMappingCreateRequest Request() => new()
+    {
+        Name = _Name.Trim(), Type = _Type,
+        Entries = [.. _Chosen.Where(c => c.Value is not null).Select(c => Entry(c.Key, c.Value!)).OfType<HardwareMappingEntryDto>()]
+    };
+
+    private string? Refusal => _Loading ? T("Lecture du matériel") : NodeDeviceRules.MappingRefusals(Request(), _Existing).FirstOrDefault();
+
+    /// <summary>Opens the window; from a line of a node, this hardware is chosen and the same model offered on the other nodes.</summary>
+    public async Task ShowAsync(string type, string? node = null, string? key = null, string? vendorDevice = null, string? name = null)
+    {
+        var ct = _Reads.Renew();
+        (_Type, _Name, _Error, _Busy, _Loading) = (type, Slug(name), null, false, true);
+        _Chosen = new Dictionary<string, string?>(StringComparer.Ordinal);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        var existing = await _Api.GetHardwareMappingsAsync(Datacenter.Id);
+        if (ct.IsCancellationRequested)
+            return;
+        // The nodes read together (no longer one after the other); a window reopened in the meantime receives nothing from this reading.
+        var reads = await Task.WhenAll(Nodes.Select(async n => (Node: n, Read: await _Api.GetNodeDevicesAsync(Datacenter.Id, n))));
+        if (ct.IsCancellationRequested)
+            return;
+        _Existing = existing.Data?.Mappings ?? [];
+        // Existing mappings unreadable: said, not a silent "no mapping".
+        if (existing.Data is null)
+            _Error = existing.Error;
+        var devices = new Dictionary<string, NodeHardwareListDto>(StringComparer.Ordinal);
+        _Unreadable.Clear();
+        foreach (var (n, read) in reads)
+        {
+            if (read.Data is { } list)
+                devices[n] = list;
+            else
+                _Unreadable.Add(n);
+        }
+
+        _Devices = devices;
+
+        foreach (var n in Nodes)
+        {
+            _Chosen[n] = n == node ? key : vendorDevice is null ? null : Keys(n).FirstOrDefault(k => k.VendorDevice == vendorDevice).Key;
+        }
+
+        _Loading = false;
+        StateHasChanged();
+    }
+
+    private void SetType(string type) => (_Type, _Chosen) = (type, new Dictionary<string, string?>(StringComparer.Ordinal));
+
+    /// <summary>Free hardware of the node for the chosen type: (key, vendor:model, label).</summary>
+    private IEnumerable<(string Key, string? VendorDevice, string Label)> Keys(string node)
+    {
+        if (!_Devices.TryGetValue(node, out var devices))
+            return [];
+        return _Type == "pci"
+            ? devices.Pci.Where(p => p.State == NodeDeviceState.Free).Select(p => (p.Path, p.VendorDevice, $"{p.Name} · {p.Path}"))
+            : devices.Usb.Where(u => u.State == NodeDeviceState.Free).Select(u => (u.Port, u.VendorDevice, $"{u.Name} · {u.Port}"));
+    }
+
+    private List<SelectOption<string>> Choices(string node) => [.. Keys(node).Select(k => new SelectOption<string>(k.Key, k.Label) { Icon = _Type == "pci" ? "bi-gpu-card" : "bi-usb-plug" })];
+
+    private HardwareMappingEntryDto? Entry(string node, string key)
+    {
+        if (!_Devices.TryGetValue(node, out var devices))
+            return null;
+        if (_Type == "pci")
+            return devices.Pci.FirstOrDefault(p => p.Path == key) is { } pci
+                ? new HardwareMappingEntryDto { Node = node, Path = pci.Path, VendorDevice = pci.VendorDevice, IommuGroup = pci.IommuGroup }
+                : null;
+        return devices.Usb.FirstOrDefault(u => u.Port == key) is { } usb ? new HardwareMappingEntryDto { Node = node, Path = usb.Port, VendorDevice = usb.VendorDevice } : null;
+    }
+
+    private static string Slug(string? name)
+    {
+        var slug = new string((name ?? "").ToLowerInvariant().Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-').ToArray()).Trim('-');
+        while (slug.Contains("--", StringComparison.Ordinal))
+            slug = slug.Replace("--", "-", StringComparison.Ordinal);
+        return slug.Length > 0 && char.IsAsciiLetter(slug[0]) ? slug[..Math.Min(slug.Length, 32)].TrimEnd('-') : "";
+    }
+
+    private async Task CreateAsync()
+    {
+        if (Refusal is not null || _Busy)
+            return;
+        _Busy = true;
+        var request = Request();
+        var done = await _Runner.RunClientInFormAsync(() => _Api.CreateHardwareMappingAsync(Datacenter.Id, request), T("Mapping {0}", request.Name),
+            T("Mapping {0} créé", request.Name), error => _Error = error);
+        _Busy = false;
+        if (done is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnCreated.InvokeAsync();
+    }
+}

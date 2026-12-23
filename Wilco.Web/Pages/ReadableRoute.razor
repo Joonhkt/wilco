@@ -1,0 +1,141 @@
+@page "/{Dc}/vm/{Name}"
+@page "/{Dc}/host/{Name}"
+@page "/{Dc}/vm/{Name}/stats"
+@page "/{Dc}/host/{Name}/stats"
+@page "/{Dc}/inventory"
+@attribute [Authorize]
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+
+<PageTitle>@AppIdentity.Name</PageTitle>
+
+@*
+    Readable addresses: "/paris/vm/compta2", "/paris/host/pve2", "/paris/inventory", with "?shutdown" ("?reboot", "?start",
+    "?stop") to open the confirmation of the action. The datacenter and the object are found, then the real page opens in its place.
+*@
+@* Page opened right away: the requested name as the title, the page opens in its place as soon as it is found. *@
+<div class="page-header" data-row-fit="actions">
+    <h1 data-rf-keep>@(Name ?? Dc)<span class="title-accent" aria-hidden="true">.</span></h1>
+</div>
+@if (_Error is { Code: "NOT_FOUND" })
+{
+    <NotFoundScreen/>
+}
+else if (_Error is not null)
+{
+    @* Same names: reading again would change nothing, no "Retry". *@
+    <ApiErrorAlert Error="_Error" OnRetry="@(_Error.Code == ApiErrorCodes.ValidationError ? default : EventCallback.Factory.Create(this, ResolveAsync))"/>
+}
+else
+{
+    <LoadingSpinner/>
+}
+
+@code {
+    private ErrorDetail? _Error;
+
+    [Parameter]
+    public string Dc { get; set; } = "";
+
+    [Parameter]
+    public string? Name { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _Error = null;
+        if (!RendererInfo.IsInteractive)
+            return;
+        await ResolveAsync();
+    }
+
+    /// <summary>
+    ///     Datacenter then object found, then the real page opened. Reading failed: its error ("Retry"), never "not found";
+    ///     several VMs with the same name: which ones, to pick one by its number.
+    /// </summary>
+    private async Task ResolveAsync()
+    {
+        _Error = null;
+        var url = ReadableUrlRules.Parse(_Navigation.ToBaseRelativePath(_Navigation.Uri).Insert(0, "/"));
+        if (url is null)
+        {
+            Fail(T("Adresse inconnue."));
+            return;
+        }
+
+        var read = await _Api.GetDatacentersAsync();
+        if (read.Data is not { } datacenters)
+        {
+            _Error = ReadError(read.Error);
+            return;
+        }
+
+        if (ReadableUrlRules.FindDatacenter(datacenters.Select(d => (d.Id, d.Name, d.Number)), url.Datacenter) is not { } dcId)
+        {
+            Fail(T("Datacenter « {0} » introuvable.", url.Datacenter));
+            return;
+        }
+
+        switch (url.Kind)
+        {
+            case ReadableKind.Inventory:
+                Go(AppLinks.Inventory(dcId));
+                break;
+            case ReadableKind.Host:
+                var hostBoard = await _Api.GetDashboardAsync(dcId);
+                if (hostBoard.Data is not { } hostData)
+                {
+                    _Error = ReadError(hostBoard.Error);
+                    return;
+                }
+
+                var nodes = hostData.Nodes;
+                if (ReadableUrlRules.FindNode([.. nodes.Where(n => n.DatacenterId == dcId).Select(n => n.Name)], url.Name ?? "") is not { } node)
+                {
+                    Fail(T("Nœud « {0} » introuvable sur ce datacenter.", url.Name));
+                    return;
+                }
+
+                Go(url.Stats ? AppLinks.NodeStats(dcId, node) + StatsQuery : AppLinks.Node(dcId, node, url.Tab));
+                break;
+            default:
+                var guestBoard = await _Api.GetDashboardAsync(dcId);
+                if (guestBoard.Data is not { } guestData)
+                {
+                    _Error = ReadError(guestBoard.Error);
+                    return;
+                }
+
+                var guests = guestData.Guests.Where(g => g.DatacenterId == dcId).Select(g => (g.VmId, g.Name)).ToList();
+                if (ReadableUrlRules.FindGuest(guests, url.Name ?? "") is not { } vmId)
+                {
+                    var twins = ReadableUrlRules.Twins(guests, url.Name ?? "");
+                    // Same names: the message names them (the "not found" screen says nothing about the targeted object).
+                    if (twins.Count > 1)
+                        _Error = new ErrorDetail { Code = ApiErrorCodes.ValidationError, Message = T("Plusieurs VM « {0} » : n° {1}. Donnez son numéro.", url.Name, ObjectList.Values(twins)) };
+                    else
+                        Fail(int.TryParse(url.Name, NumberStyles.None, CultureInfo.InvariantCulture, out _) ? T("VM n° {0} introuvable sur ce datacenter.", url.Name)
+                            : T("VM « {0} » introuvable sur ce datacenter.", url.Name));
+                    return;
+                }
+
+                if (url.Stats)
+                {
+                    Go(AppLinks.GuestStats(dcId, vmId) + StatsQuery);
+                    break;
+                }
+
+                var tab = url.Action ?? url.Tab;
+                Go(AppLinks.Guest(dcId, vmId) + (tab is null ? "" : $"?tab={Uri.EscapeDataString(tab)}"));
+                break;
+        }
+    }
+
+    /// <summary>"?m=cpu&amp;t=week" of the readable address, passed as is to the stats page.</summary>
+    private string StatsQuery => new Uri(_Navigation.Uri).Query;
+
+    private void Go(string url) => _Navigation.NavigateTo(url, replace: true);
+
+    private void Fail(string message) => _Error = new ErrorDetail { Code = "NOT_FOUND", Message = message };
+
+    private static ErrorDetail ReadError(ErrorDetail? error) => error ?? new ErrorDetail { Code = ApiErrorCodes.InternalError, Message = Messages.Error_Internal };
+}

@@ -1,0 +1,394 @@
+@page "/infrastructure"
+@attribute [Authorize(Roles = UserRoles.ManageDatacenters)]
+@implements IDisposable
+@inject NavigationManager _Navigation
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject HubService _Hub
+@inject IJSRuntime _Js
+
+<PageTitle>@T("Infrastructure - {app}")</PageTitle>
+
+@*
+    Administration › Datacenters and PBS: two views to choose from, remembered per browser. "Cards": Datacenters, PBS
+    Servers and API Tokens tabs, one connection card per datacenter or PBS. "Diagram": the application linked to each datacenter
+    and PBS by its entry URLs, and the details of the selected one. The state comes from the API's connection check (the one of the header
+    badges); Test runs the full test (each URL, token rights), recorded in the audit.
+*@
+<div class="infra-page">
+    <div class="infra-head">
+        <h1 class="infra-title">@(ShowSchema ? T("Accès aux infrastructures") : T("Datacenters et PBS"))<span class="infra-title-dot" aria-hidden="true">.</span></h1>
+        <div class="infra-views" role="group" aria-label="@T("Vue")">
+            <button type="button" class="infra-view @(ShowSchema ? "" : "active")" aria-pressed="@(ShowSchema ? "false" : "true")"
+                    @onclick="() => SetViewAsync(CardsView)" title="@T("Une carte de connexion par datacenter ou PBS")">@T("Cartes")</button>
+            <button type="button" class="infra-view @(ShowSchema ? "active" : "")" aria-pressed="@(ShowSchema ? "true" : "false")"
+                    @onclick="() => SetViewAsync(SchemaView)" title="@T("Schéma des accès : URL d'entrée, TLS et état de chaque connexion")">@T("Schéma")</button>
+        </div>
+    </div>
+
+    @if (ShowSchema)
+    {
+        <div class="infra-bar infra-bar-end">
+            <DropdownMenu MenuClass="infra-more-menu">
+                <Trigger Context="menu">
+                    <button type="button" class="btn btn-icon page-more-btn @(menu.IsOpen ? "active" : "")" @onclick="menu.Toggle"
+                            title="@T("Plus : nouveau serveur PBS, exporter en CSV, rafraîchir, jetons d'API")" aria-label="@T("Plus d'actions")" aria-haspopup="menu"
+                            aria-expanded="@menu.Expanded">
+                        <i class="bi bi-three-dots" aria-hidden="true"></i>
+                    </button>
+                </Trigger>
+                <ChildContent>
+                    <button type="button" class="vm-more-item" role="menuitem" @onclick="() => _PbsForm!.OpenAsync(null)"><i class="bi bi-archive" aria-hidden="true"></i> @T("Nouveau serveur PBS")</button>
+                    <button type="button" class="vm-more-item act-blue" role="menuitem" @onclick="() => ExportAsync(null)"><i class="bi bi-download" aria-hidden="true"></i> @T("Exporter en CSV")</button>
+                    <button type="button" class="vm-more-item" role="menuitem" @onclick="LoadAsync" disabled="@_Loading"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Rafraîchir")</button>
+                    <a class="vm-more-item" role="menuitem" href="/infrastructure?tab=token"><i class="bi bi-key" aria-hidden="true"></i> @T("Jetons d'API")</a>
+                </ChildContent>
+            </DropdownMenu>
+            <button type="button" class="btn btn-primary infra-new" @onclick="() => _PveForm!.OpenAsync(null)"><i class="bi bi-building-add" aria-hidden="true"></i> @T("Nouveau datacenter")</button>
+        </div>
+    }
+    else
+    {
+        <div class="infra-bar">
+            @* Never on two lines: "⋯" then icons only (TabFitMore, tab-fit.js). *@
+            <div class="infra-tabs" role="tablist" aria-label="@T("Type d'infrastructure")" data-tab-fit>
+                <button type="button" role="tab" class="infra-tab @(Section == Sections.Datacenters ? "active" : "")" title="@T("Datacenters")" aria-label="@T("Datacenters")"
+                        aria-selected="@(Section == Sections.Datacenters ? "true" : "false")" @onclick="() => Select(null)" data-fit-item>
+                    <i class="bi bi-buildings" aria-hidden="true"></i><span class="tab-fit-label">@T("Datacenters")</span><span class="infra-tab-count">@_Datacenters.Count</span>
+                </button>
+                <button type="button" role="tab" class="infra-tab @(Section == Sections.Pbs ? "active" : "")" title="@T("Serveurs PBS")" aria-label="@T("Serveurs PBS")"
+                        aria-selected="@(Section == Sections.Pbs ? "true" : "false")" @onclick="@(() => Select("pbs"))" data-fit-item>
+                    <i class="bi bi-archive" aria-hidden="true"></i><span class="tab-fit-label">@T("Serveurs PBS")</span><span class="infra-tab-count">@_PbsServers.Count</span>
+                </button>
+                <button type="button" role="tab" class="infra-tab @(Section == Sections.Tokens ? "active" : "")" title="@T("Jetons d'API")" aria-label="@T("Jetons d'API")"
+                        aria-selected="@(Section == Sections.Tokens ? "true" : "false")" @onclick="@(() => Select("token"))" data-fit-item>
+                    <i class="bi bi-key" aria-hidden="true"></i><span class="tab-fit-label">@T("Jetons d'API")</span>
+                </button>
+                <TabFitMore Items="@([new("dc", "Datacenters", "bi-buildings", _Datacenters.Count.ToString(CultureInfo.InvariantCulture)),
+                                      new("pbs", "Serveurs PBS", "bi-archive", _PbsServers.Count.ToString(CultureInfo.InvariantCulture)),
+                                      new("token", "Jetons d'API", "bi-key")])"
+                            Current="@(Section == Sections.Pbs ? "pbs" : Section == Sections.Tokens ? "token" : "dc")" OnSelect="@((string k) => Select(k == "dc" ? null : k))"/>
+            </div>
+            @if (Section != Sections.Tokens)
+            {
+                <div class="infra-actions">
+                    <RefreshButton OnClick="LoadAsync" Loading="@(_Loading)" />
+                    <button type="button" class="btn btn-outline-secondary btn-sm btn-icon csv-export-btn csv-export-icon" @onclick="() => ExportAsync(SectionKind)" title="@T("Exporter en CSV")"
+                            aria-label="@T("Exporter en CSV")">
+                        <i class="bi bi-download" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" class="btn btn-primary infra-new" @onclick="() => FormOf(SectionKind).OpenAsync(null)">
+                        <i class="bi @(Section == Sections.Pbs ? "bi-database-add" : "bi-building-add")" aria-hidden="true"></i> @(Section == Sections.Pbs ? T("Nouveau serveur PBS") : T("Nouveau datacenter"))
+                    </button>
+                </div>
+            }
+        </div>
+    }
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (!ShowSchema && Section == Sections.Tokens)
+    {
+        <div class="infra-tokens">
+            <TokenGuide PveTokenId="@PveToken" PbsTokenId="@PbsToken"/>
+        </div>
+    }
+    else if (!_Loaded)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else if (ShowSchema)
+    {
+        @if (_Datacenters.Count + _PbsServers.Count == 0)
+        {
+            <EmptyState Icon="bi-diagram-3" Title="@T("Aucun datacenter ni serveur PBS configuré")"
+                        Reason="@T("{app} n'a rien à montrer tant qu'il n'est relié à aucun serveur.")">
+                <button type="button" class="btn btn-outline-primary" @onclick="() => _PveForm!.OpenAsync(null)"><i class="bi bi-building-add" aria-hidden="true"></i> @T("Nouveau datacenter")</button>
+            </EmptyState>
+        }
+        else
+        {
+            <AccessMap Endpoints="@([.. _Datacenters, .. _PbsServers])" Statuses="_Statuses" Tests="_Tests" @bind-SelectedKey="_SelectedKey"
+                       OnTest="TestAsync" OnEdit="EditAsync" OnDelete="DeleteAsync"/>
+        }
+    }
+    else
+    {
+        var shown = Section == Sections.Pbs ? _PbsServers : _Datacenters;
+        @if (shown.Count == 0)
+        {
+            <EmptyState Icon="@(Section == Sections.Pbs ? "bi-archive" : "bi-hdd-network")"
+                        Title="@(Section == Sections.Pbs ? T("Aucun serveur PBS configuré") : T("Aucun datacenter configuré"))"
+                        Reason="@(Section == Sections.Pbs ? T("Sans serveur PBS, les sauvegardes ne se lisent pas ici.") : T("{app} n'a rien à montrer tant qu'il n'est relié à aucun serveur."))">
+                <button type="button" class="btn btn-outline-primary" @onclick="() => FormOf(Section == Sections.Pbs ? EndpointKind.Pbs : EndpointKind.Pve).OpenAsync(null)"><i class="bi @(Section == Sections.Pbs ? "bi-archive" : "bi-building-add")" aria-hidden="true"></i> @(Section == Sections.Pbs ? T("Ajouter un serveur PBS") : T("Nouveau datacenter"))</button>
+            </EmptyState>
+        }
+        else
+        {
+            <section class="infra-grid tile-grid" aria-label="@(Section == Sections.Pbs ? T("Serveurs PBS") : T("Datacenters"))">
+                @foreach (var endpoint in shown)
+                {
+                    <EndpointCard @key="endpoint.Id" Endpoint="endpoint" Status="StatusOf(endpoint)" Test="_Tests.GetValueOrDefault(AccessMap.Key(endpoint.Kind, endpoint.Id))"
+                                  OnTest="TestAsync" OnEdit="EditAsync" OnDelete="DeleteAsync"/>
+                }
+            </section>
+        }
+    }
+
+    @if (ShowSchema || Section != Sections.Tokens)
+    {
+        <p class="infra-note">
+            <i class="bi bi-shield-lock-fill" aria-hidden="true"></i>
+            <span>
+                @if (!ShowSchema && Section == Sections.Pbs)
+                {
+                    <text>@T("Chaque serveur PBS est joint par son API (port 8007) avec un jeton dédié (en-tête") <code>PBSAPIToken</code>).</text>
+                }
+                else
+                {
+                    <text>@T("Chaque datacenter est un cluster Proxmox VE (ou un nœud isolé), joint par son API avec un jeton dédié.")</text>
+                }
+                @* Explicit space: Razor eats the whitespace between </text> and the following sentence ("dédié.Secret"). *@
+                @(" ")@T("Secret du jeton chiffré au repos (AES-256-GCM), jamais renvoyé à l'interface.")
+            </span>
+        </p>
+    }
+</div>
+
+<DatacenterFormDialog @ref="_PveForm" OnSaved="SavedAsync"/>
+<DatacenterFormDialog @ref="_PbsForm" OnSaved="SavedAsync" Kind="EndpointKind.Pbs"/>
+
+@code {
+    private const string ViewPreference = "infrastructure-view";
+    private const string CardsView = "cards";
+    private const string SchemaView = "schema";
+
+    private enum Sections { Datacenters, Pbs, Tokens }
+
+    private IReadOnlyList<DatacenterDto> _Datacenters = [];
+    private IReadOnlyList<DatacenterDto> _PbsServers = [];
+    private IReadOnlyDictionary<string, InfraStatusDto> _Statuses = new Dictionary<string, InfraStatusDto>();
+    private readonly Dictionary<string, EndpointTestState> _Tests = [];
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private bool _Loaded;
+    private string _View = CardsView;
+    private string? _SelectedKey;
+    private DatacenterFormDialog? _PveForm;
+    private DatacenterFormDialog? _PbsForm;
+
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
+    /// <summary>Token guide: PVE token to write the commands for (link from a datacenter's form).</summary>
+    [SupplyParameterFromQuery(Name = "pve")]
+    public string? PveToken { get; set; }
+
+    /// <summary>Token guide: PBS token to write the commands for (rights diagnostics, PBS server form).</summary>
+    [SupplyParameterFromQuery(Name = "pbs")]
+    public string? PbsToken { get; set; }
+
+    /// <summary>Datacenter whose form opens automatically (link from the maintenance preview: a single way in).</summary>
+    [SupplyParameterFromQuery(Name = "edit")]
+    public string? EditId { get; set; }
+
+    /// <summary>Fallback URL added in advance to the form opened by <see cref="EditId" />.</summary>
+    [SupplyParameterFromQuery(Name = "fallback")]
+    public string? FallbackToAdd { get; set; }
+
+    /// <summary>"1": the form opened by <see cref="EditId" /> is tested automatically (Certificates: recognized certificate, "Check" offered).</summary>
+    [SupplyParameterFromQuery(Name = "test")]
+    public string? TestOnOpen { get; set; }
+
+    private Sections Section => Tab switch
+    {
+        "pbs" => Sections.Pbs,
+        "token" => Sections.Tokens,
+        _ => Sections.Datacenters
+    };
+
+    private EndpointKind SectionKind => Section == Sections.Pbs ? EndpointKind.Pbs : EndpointKind.Pve;
+
+    /// <summary>The diagram, except on the token guide (link from a form or a diagnostics): the guide only has room in the cards.</summary>
+    private bool ShowSchema => _View == SchemaView && Section != Sections.Tokens;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.DatacentersChanged += OnDatacentersChanged;
+        _Hub.InfraStatusChanged += OnInfraStatusChanged;
+        // Prerender (F5, typed address): the page and its spinner right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+    }
+
+    /// <summary>The form of the "?edit=" address opens once the datacenters have been read.</summary>
+    private bool _EditHandled;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_EditHandled && _Loaded && EditId is not null)
+        {
+            _EditHandled = true;
+            if (_Datacenters.FirstOrDefault(d => d.Id == EditId) is { } toEdit && _PveForm is not null)
+                await _PveForm.OpenAsync(toEdit, FallbackToAdd, TestOnOpen == "1");
+            else if (_PbsServers.FirstOrDefault(d => d.Id == EditId) is { } pbsToEdit && _PbsForm is not null)
+                await _PbsForm.OpenAsync(pbsToEdit, FallbackToAdd, TestOnOpen == "1");
+        }
+
+        if (!firstRender)
+            return;
+
+        // View remembered per browser (storage unavailable: uiPrefs.get returns null, the cards stay).
+        if (await _Js.InvokeAsync<string?>("uiPrefs.get", ViewPreference) == SchemaView)
+        {
+            _View = SchemaView;
+            StateHasChanged();
+        }
+    }
+
+    private async Task SetViewAsync(string view)
+    {
+        _View = view;
+        await _Js.TryVoidAsync("uiPrefs.set", ViewPreference, view);
+        // The token guide has no room in the diagram: back to the page without a tab.
+        if (view == SchemaView && Section == Sections.Tokens)
+            Select(null);
+    }
+
+    private void Select(string? tab) => _Navigation.NavigateTo(tab is null ? "/infrastructure" : $"/infrastructure?tab={tab}", replace: true);
+
+    /// <summary>An access was saved: a "Test succeeded" made with the old address or the old token no longer makes sense.</summary>
+    private async Task SavedAsync()
+    {
+        _Tests.Clear();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Loading = true;
+        StateHasChanged();
+        var datacenters = _Api.GetDatacentersAsync();
+        var pbs = _Api.GetPbsServersAsync();
+        var statuses = _Api.GetConnectivityAsync();
+        await Task.WhenAll(datacenters, pbs, statuses);
+        _Loading = false;
+
+        var (dcResponse, pbsResponse) = (await datacenters, await pbs);
+        if (dcResponse.Success)
+            _Datacenters = Sorted(dcResponse.Data);
+        if (pbsResponse.Success)
+            _PbsServers = Sorted(pbsResponse.Data);
+        _Error = !dcResponse.Success ? dcResponse.Error : !pbsResponse.Success ? pbsResponse.Error : null;
+        _Loaded |= dcResponse.Success && pbsResponse.Success;
+        ApplyStatuses(await statuses);
+
+        // "Manage the servers" link (?tab=pbs): the diagram opens on the first PBS.
+        if (_SelectedKey is null && Section == Sections.Pbs && _PbsServers.Count > 0)
+            _SelectedKey = AccessMap.Key(EndpointKind.Pbs, _PbsServers[0].Id);
+        StateHasChanged();
+    }
+
+    private static IReadOnlyList<DatacenterDto> Sorted(IReadOnlyList<DatacenterDto>? endpoints) =>
+        [.. (endpoints ?? []).OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)];
+
+    /// <summary>Connection check unreadable: the previous one stays displayed.</summary>
+    private void ApplyStatuses(ApiResponse<IReadOnlyList<InfraStatusDto>> response)
+    {
+        if (response is { Success: true, Data: { } statuses })
+            _Statuses = statuses.ToDictionary(s => AccessMap.Key(s.Kind, s.Id), StringComparer.Ordinal);
+    }
+
+    private InfraStatusDto? StatusOf(DatacenterDto endpoint) => _Statuses.GetValueOrDefault(AccessMap.Key(endpoint.Kind, endpoint.Id));
+
+    private DatacenterFormDialog FormOf(EndpointKind kind) => kind == EndpointKind.Pbs ? _PbsForm! : _PveForm!;
+
+    private Task EditAsync(DatacenterDto endpoint) => FormOf(endpoint.Kind).OpenAsync(endpoint);
+
+    private async Task TestAsync(DatacenterDto endpoint)
+    {
+        var key = AccessMap.Key(endpoint.Kind, endpoint.Id);
+        _Tests[key] = EndpointTestState.Running;
+        StateHasChanged();
+        var request = new ConnectionTestRequest
+        {
+            DatacenterId = endpoint.Id,
+            Settings = new DatacenterUpsertRequest
+            {
+                Name = endpoint.Name, ApiUrl = endpoint.ApiUrl, FallbackUrls = endpoint.FallbackUrls, TokenId = endpoint.TokenId, VerifyTls = endpoint.VerifyTls,
+                TlsFingerprint = endpoint.TlsFingerprint, TlsCaCertificate = endpoint.TlsCaCertificate, Protection = endpoint.Protection
+            }
+        };
+        var response = endpoint.Kind == EndpointKind.Pbs ? await _Api.TestPbsConnectionAsync(request) : await _Api.TestConnectionAsync(request);
+        _Tests[key] = new EndpointTestState(response.Data ?? new ConnectionTestResult { Success = false, ErrorMessage = response.Error?.Message, TechnicalDetails = response.Error?.TechnicalDetails },
+            DateTimeOffset.Now);
+    }
+
+    private async Task DeleteAsync(DatacenterDto endpoint)
+    {
+        var isPbs = endpoint.Kind == EndpointKind.Pbs;
+        var confirmed = await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(
+            string.Format(CultureInfo.CurrentCulture, isPbs ? Messages.Ui_Pbs_DeleteTitle : Messages.Ui_Datacenter_DeleteTitle, endpoint.Name),
+            isPbs ? Messages.Ui_Pbs_DeleteMessage : Messages.Ui_Datacenter_DeleteMessage, Messages.Ui_Delete, Danger: true, HeavyTargetName: endpoint.Name));
+        if (!confirmed)
+            return;
+
+        var response = isPbs ? await _Api.DeletePbsServerAsync(endpoint.Id) : await _Api.DeleteDatacenterAsync(endpoint.Id);
+        if (response.Success)
+        {
+            _Tests.Remove(AccessMap.Key(endpoint.Kind, endpoint.Id));
+            await LoadAsync();
+        }
+        else
+            _Toasts.ShowError(response.Error, Messages.Ui_Datacenter_DeleteFailed);
+    }
+
+    /// <summary>CSV export: the datacenters or the PBS of the tab (cards), all of them in the diagram (<paramref name="kind" /> null).</summary>
+    private async Task ExportAsync(EndpointKind? kind)
+    {
+        IReadOnlyList<DatacenterDto> rows = kind switch
+        {
+            EndpointKind.Pve => _Datacenters,
+            EndpointKind.Pbs => _PbsServers,
+            _ => [.. _Datacenters, .. _PbsServers]
+        };
+        var name = kind switch { EndpointKind.Pve => T("datacenters"), EndpointKind.Pbs => "serveurs-pbs", _ => "datacenters-et-pbs" };
+        var bytes = CsvExport.ToBytes(CsvExport.Build(rows, CsvColumns()));
+        await _Js.InvokeVoidAsync("downloadFileFromBytes", CsvExport.FileName(name, DateTimeOffset.Now), CsvExport.ContentType, Convert.ToBase64String(bytes));
+    }
+
+    private IReadOnlyList<CsvColumn<DatacenterDto>> CsvColumns() =>
+    [
+        new(T("Type"), d => d.Kind == EndpointKind.Pbs ? "PBS" : T("Proxmox VE")), new(T("Nom"), d => d.Name), new(T("Description"), d => d.Description),
+        new("URL", d => d.ApiUrl), new(T("URL de secours"), d => string.Join(" ", d.FallbackUrls)), new(T("URL active"), d => d.ActiveUrl),
+        new(T("Jeton"), d => d.TokenId), new("TLS", d => InfrastructureRules.TlsLabel(InfrastructureRules.Tls(d))),
+        new(T("Protection"), d => d.Protection == DatacenterProtection.Production ? T("production") : T("test")),
+        new(T("État"), d => StatusOf(d)?.State switch
+        {
+            InfraState.Up => T("joignable"),
+            InfraState.Degraded => T("dégradé"),
+            InfraState.Down => T("injoignable"),
+            _ => T("non vérifié")
+        }),
+        new(T("Version"), d => StatusOf(d)?.Version), new(T("Ping (ms)"), d => StatusOf(d)?.LatencyMs), new(T("Vérifié le"), d => StatusOf(d)?.CheckedAt)
+    ];
+
+    private void OnDatacentersChanged() => _ = InvokeAsync(LoadAsync);
+
+    private void OnInfraStatusChanged() => _ = InvokeAsync(async () =>
+    {
+        ApplyStatuses(await _Api.GetConnectivityAsync());
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        _Hub.DatacentersChanged -= OnDatacentersChanged;
+        _Hub.InfraStatusChanged -= OnInfraStatusChanged;
+    }
+}

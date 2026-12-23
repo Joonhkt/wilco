@@ -1,0 +1,211 @@
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    Operations tab of a client's page: the live follow-up of the chosen task, the tasks launched from the application (the running
+    ones resume their follow-up on returning to the page), the permitted catalogue operations (update, maintenance) and the
+    destruction zone ("Destroy a client"). Buttons filtered by permissions, greyed out in "View as".
+*@
+@if (_Error is not null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+else if (_Ops is null)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    var ops = _Ops;
+    var others = ops.Operations;
+    @if (ops.Message is { } message && ops.Semaphore != ClientConnectorState.NotConfigured)
+    {
+        <div class="alert alert-warning"><i class="bi bi-exclamation-triangle"></i> @message</div>
+    }
+
+    <div class="ops-layout ops-layout-single">
+        <aside class="ops-aside">
+            @if (_Live is { } live)
+            {
+                <ClientRunLive @key="live" Code="@Detail.Client.Code" RunId="live" Datacenter="ops.Datacenter" OnFinished="OnRunFinishedAsync" AnnounceAlreadyFinished="false"/>
+            }
+
+            <section class="ops-card ops-runs" aria-label="@T("Tâches lancées")">
+                <div class="ops-runs-head">
+                    <h2 class="ops-title ops-title-sm" title="@T("Tâches lancées pour ce client depuis l'application, celles en cours d'abord")">@T("Tâches")<span class="ops-dot">.</span></h2>
+                    @if (ops.CanDestroy)
+                    {
+                        @* "Destroy" in the ⋯ menu: two clicks away, far from the incident actions; reason, client code and arming unchanged. *@
+                        <div class="ops-more vm-more">
+                            <button type="button" class="btn btn-icon @(_MoreOpen ? "active" : "")" @onclick="() => _MoreOpen = !_MoreOpen" title="@T("Autres actions : détruire le client")"
+                                    aria-label="@T("Autres actions")" aria-haspopup="menu" aria-expanded="@(_MoreOpen ? "true" : "false")">
+                                <i class="bi bi-three-dots" aria-hidden="true"></i>
+                            </button>
+                            @if (_MoreOpen)
+                            {
+                                <div class="vm-more-backdrop" @onclick="() => _MoreOpen = false"></div>
+                                <div class="vm-more-menu" role="menu" @onclick="() => _MoreOpen = false">
+                                    <button class="vm-more-item act-red" role="menuitem" disabled="@(ops.DestroyOperation is null || ops.Message is not null || Locked || _Access.IsViewingAs)"
+                                            title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : Locked ? T(LockedText) : ops.Message ?? DestroyTitle(ops))" @onclick="() => _Destroy.ShowAsync()">
+                                        <i class="bi bi-trash3" aria-hidden="true"></i> @T("Détruire {0}", Detail.Client.Name)
+                                    </button>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+                @if (ops.Runs.Count == 0)
+                {
+                    <p class="text-muted small mb-0">@T("Aucune tâche lancée d'ici. Celles lancées dans Semaphore sont dans l'onglet Historique.")</p>
+                }
+                else
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    <ul class="ops-run-list">
+                        @foreach (var run in ops.Runs)
+                        {
+                            var selected = run.Id == _Live;
+                            <li>
+                                <button type="button" class="ops-run @(selected ? "ops-run-selected" : "")" aria-pressed="@(selected ? "true" : "false")"
+                                        @onclick="() => ShowRun(run.Id)"
+                                        title="@($"{ConnectorText.TaskStatus(run.Status)} · {DisplayFormat.DateTime(run.StartedAt)} · {JobRules.Elapsed(run.StartedAt, run.EndedAt, now)}{(run.Message is { } m ? $" · {m}" : "")}")">
+                                    <i class="bi @RunIcon(run.Status) ops-run-status run-@ClientRunLive.StatusClass(run.Status)" aria-hidden="true"></i>
+                                    <span class="ops-run-label">
+                                        @run.Label
+                                        @if (run.Kind != ClientRunKind.Operation)
+                                        {
+                                            <span class="badge badge-secondary">@(run.Kind switch { ClientRunKind.Deploy => T("déploiement"), ClientRunKind.Action => T("fiche@@lancement"), _ => T("destruction") })</span>
+                                        }
+                                    </span>
+                                    <span class="ops-avatar ops-avatar-@ClientOverview.AvatarIndex(run.User)" title="@run.User">@PersonInitials.Of(run.User)</span>
+                                    <span class="ops-run-when">@ClientOverview.ShortWhen(run.StartedAt, now)</span>
+                                </button>
+                            </li>
+                        }
+                    </ul>
+                }
+            </section>
+
+            @if (Detail.CanRunOperations && others.Count > 0)
+            {
+                <section class="ops-others" aria-label="@T("Autres opérations")">
+                    @foreach (var choice in others)
+                    {
+                        var operation = choice.Operation;
+                        <button type="button" class="ops-tile btn-cmd" disabled="@(choice.Unavailable is not null || Locked || _Access.IsViewingAs)"
+                                title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : Locked ? T(LockedText) : choice.Unavailable ?? TileTitle(operation))"
+                                @onclick="() => _Dialog.ShowAsync(operation)">
+                            <span class="ops-tile-icon ops-tile-@operation.Category.ToString().ToLowerInvariant()"><i class="bi @ClientOperationDialog.CategoryIcon(operation.Category)" aria-hidden="true"></i></span>
+                            <span class="ops-tile-label">@operation.Label</span>
+                        </button>
+                    }
+                </section>
+            }
+            else if (Detail.CanRunOperations && ops.Message is null)
+            {
+                <p class="ct-muted">@T("Aucune opération au catalogue des opérations : à ajouter par un administrateur.")</p>
+            }
+        </aside>
+    </div>
+
+    <ClientOperationDialog @ref="_Dialog" Code="@Detail.Client.Code" ClientName="@Detail.Client.Name" Datacenter="ops.Datacenter" OnLaunched="OnLaunchedAsync"
+                           Maintenance="Maintenance"/>
+    <ClientDestroyDialog @ref="_Destroy" Code="@Detail.Client.Code" ClientName="@Detail.Client.Name" Pool="@Detail.Client.Pool" Datacenter="ops.Datacenter"
+                         Operation="ops.DestroyOperation" OnLaunched="OnLaunchedAsync"/>
+}
+
+@code {
+    private ClientOperationsDto? _Ops;
+    private ErrorDetail? _Error;
+    private ClientOperationDialog _Dialog = null!;
+    private ClientDestroyDialog _Destroy = null!;
+
+    /// <summary>⋯ menu at the bottom of the tab (Destroy) open.</summary>
+    private bool _MoreOpen;
+
+    /// <summary>Task shown in the live follow-up (chosen in the list; by default the running one, otherwise the most recent).</summary>
+    private long? _Live;
+
+    /// <summary>The follow-up shows a task chosen in the list: a reread does not replace it.</summary>
+    private bool _Chosen;
+
+    [Parameter, EditorRequired]
+    public ClientDetailDto Detail { get; set; } = null!;
+
+    [Parameter]
+    public bool Busy { get; set; }
+
+    /// <summary>Client locked by the operation in progress (blue banner): everything is greyed out, like the big buttons (the API would refuse).</summary>
+    [Parameter]
+    public bool Locked { get; set; }
+
+    private const string LockedText = "Client verrouillé par l'opération en cours";
+
+    /// <summary>A task has finished (deployment, destruction…): the page is reread.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Client contacts and maintenance window, recalled in the form and the confirmation of an operation.</summary>
+    [Parameter]
+    public ClientMaintenanceDto? Maintenance { get; set; }
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetClientOperationsAsync(Detail.Client.Code);
+        _Error = response.Error;
+        _Ops = response.Data ?? (_Error is null ? _Ops : null);
+        if (_Ops is { } ops)
+        {
+            // Resume: the follow-up shows the running task (otherwise the most recent), as long as another has not been chosen in the list.
+            if (!_Chosen || ops.Runs.All(r => r.Id != _Live))
+            {
+                _Chosen = false;
+                _Live = (ops.Runs.FirstOrDefault(r => !r.IsFinished) ?? ops.Runs.MaxBy(r => r.Id))?.Id;
+            }
+        }
+
+        StateHasChanged();
+    }
+
+    private static string TileTitle(ClientOperationDto operation) =>
+        (string.IsNullOrWhiteSpace(operation.Description)
+            ? $"{ClientOperationRules.CategoryLabel(operation.Category)} · {operation.Label}"
+            : T("{0} : {1}", $"{ClientOperationRules.CategoryLabel(operation.Category)} · {operation.Label}", operation.Description))
+        + $" ({ClientOperationRules.ConfirmationLabel(operation.Confirmation)})";
+
+    private string DestroyTitle(ClientOperationsDto ops) =>
+        ops.DestroyOperation is { } destroy
+            ? T("Lance « {0} » : VM et pool {1} supprimés. Motif, code du client à ressaisir et armement du datacenter ; la fiche reste, marquée détruite.", destroy.TemplateName, Detail.Client.Pool)
+            : T("Aucune opération « Destruction » au catalogue des opérations : à ajouter par un administrateur.");
+
+    private static string RunIcon(SemaphoreTaskStatus status) => status switch
+    {
+        SemaphoreTaskStatus.Success => "bi-check-circle-fill",
+        SemaphoreTaskStatus.Error => "bi-x-circle-fill",
+        SemaphoreTaskStatus.Stopped or SemaphoreTaskStatus.Stopping => "bi-stop-circle-fill",
+        SemaphoreTaskStatus.Waiting or SemaphoreTaskStatus.Unknown => "bi-clock",
+        _ => "bi-arrow-repeat"
+    };
+
+    private void ShowRun(long id)
+    {
+        _Live = id;
+        _Chosen = true;
+    }
+
+    private async Task OnLaunchedAsync(ClientRunDto run)
+    {
+        ShowRun(run.Id);
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    private async Task OnRunFinishedAsync(ClientRunDto run)
+    {
+        await LoadAsync();
+        if (run.Kind != ClientRunKind.Operation)
+            await OnChanged.InvokeAsync();
+    }
+}

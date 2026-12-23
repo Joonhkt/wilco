@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    Demo code only: data generator (DemoSeeder*, for demo/wilco-demo.zip) and fake Docker
+    (SimulatedDockerShell). Never referenced by Wilco.Api: copied into the demo image only (Dockerfile, "demo" stage) and loaded at
+    startup if it is present (DemoModuleLoader); the production image does not contain it.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <RootNamespace>Wilco.Demo</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Wilco.Api\Wilco.Api.csproj" />
+  </ItemGroup>
+
+</Project>

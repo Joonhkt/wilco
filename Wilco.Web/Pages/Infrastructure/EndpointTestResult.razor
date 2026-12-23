@@ -1,0 +1,63 @@
+@*
+    Result of the last connection test started from the page (card or diagram panel): success (version, nodes or datastores, time),
+    incomplete token rights (link to the diagnostics of a PBS, "Check rights" window of a PVE), entry URLs not answering, or failure with its reason.
+*@
+@if (Test is { Result: { } result } )
+{
+    <div class="endpoint-test" role="status">
+        @if (result.Success)
+        {
+            <div class="endpoint-test-line ok" title="@result.ClusterName">
+                <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+                <span>
+                    @T("Test réussi{0} : {1}", (Test.At is { } at ? T(" à {0:HH:mm}", at.ToLocalTime()) : ""), (Endpoint.Kind == EndpointKind.Pbs
+                        ? T("PBS {0}, {1}", result.Version, Words.N(result.DatastoreCount ?? 0, T("datastore visible"), T("datastores visibles")))
+                        : T("PVE {0}, {1}", result.Version, Words.N(result.NodeCount, T("nœud"), T("nœuds")))))
+                </span>
+            </div>
+            @if (result.Warnings.Count > 0)
+            {
+                <div class="endpoint-test-line failed" title="@string.Join("\n", result.Warnings)">
+                    <i class="bi bi-shield-exclamation" aria-hidden="true"></i>
+                    <span>
+                        @T("Droits du jeton incomplets")
+                        @if (Endpoint.Kind == EndpointKind.Pbs)
+                        {
+                            <a href="@AppLinks.Pbs(Endpoint.Id)">@T("(diagnostic)")</a>
+                        }
+                        else if (OnRights.HasDelegate)
+                        {
+                            <button type="button" class="btn btn-link p-0 align-baseline" @onclick="() => OnRights.InvokeAsync()">@T("(diagnostic)")</button>
+                        }
+                    </span>
+                </div>
+            }
+            @if (result.EntryPoints.Where(e => !e.Success).ToList() is { Count: > 0 } down)
+            {
+                <div class="endpoint-test-line failed" title="@(string.Join("\n", down.Select(e => T("{0} : {1}", e.Url, e.ErrorMessage))))">
+                    <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                    <span>@T("{0} URL d'entrée sur {1} ne répond pas", down.Count, result.EntryPoints.Count)</span>
+                </div>
+            }
+        }
+        else
+        {
+            <div class="endpoint-test-line failed" title="@result.TechnicalDetails">
+                <i class="bi bi-x-circle-fill" aria-hidden="true"></i>
+                <span>@result.ErrorMessage</span>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public DatacenterDto Endpoint { get; set; } = null!;
+
+    [Parameter]
+    public EndpointTestState? Test { get; set; }
+
+    /// <summary>PVE datacenter: "(diagnostics)" opens the "Check rights" window.</summary>
+    [Parameter]
+    public EventCallback OnRights { get; set; }
+}

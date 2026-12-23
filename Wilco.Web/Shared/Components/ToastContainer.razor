@@ -1,0 +1,165 @@
+@implements IDisposable
+@inject IToastService _ToastService
+@inject IJSRuntime _Js
+
+@*
+    Transient notifications, at the bottom right (above the task banner). Never for an operation: whether it is launched, running,
+    finished or failed, the task banner is what shows it. A notification is only for what is not a task: rejected input,
+    immediate refusal from the API, copy to the clipboard.
+*@
+
+<div @ref="_Layer" class="toast-container" popover="manual" aria-live="polite">
+    @foreach (var note in _Shown)
+    {
+        <div class="note note-@note.Type.ToString().ToLowerInvariant() @(_Leaving.Contains(note.Id) ? "note-out" : "note-in")" @key="note.Id">
+            <div class="note-icon"><i class="bi @IconOf(note.Type)" aria-hidden="true"></i></div>
+            <div class="note-body">
+                @if (!string.IsNullOrEmpty(note.Title))
+                {
+                    <div class="note-title">@note.Title</div>
+                }
+                <div class="note-text"><span>@note.Message</span></div>
+                @if (note.Link is { } link)
+                {
+                    <a class="toast-link" href="@link.Href" target="@(link.NewTab ? "_blank" : null)" rel="@(link.NewTab ? "noopener" : null)" @onclick="() => Dismiss(note.Id)">@link.Label @if (link.NewTab){<i class="bi bi-box-arrow-up-right" aria-hidden="true"></i>}else if (!link.Action){<i class="bi bi-arrow-right" aria-hidden="true"></i>}</a>
+                }
+                @if (note.Retry is { } retry)
+                {
+                    @* The action goes again through its usual path (a write reopens its dialog: target and arming asked again). *@
+                    <button type="button" class="note-action note-action-lead" @onclick="() => RunAsync(note, retry)">
+                        <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")
+                    </button>
+                }
+                @if (note.Undo is { } undo)
+                {
+                    <button type="button" class="note-action note-action-lead" @onclick="() => RunAsync(note, undo)">
+                        <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Annuler")
+                    </button>
+                }
+                @if (HasDetails(note))
+                {
+                    <button type="button" class="note-action" @onclick="() => DetailsAsync(note)">@T("Détails")</button>
+                }
+            </div>
+            <button class="note-close" @onclick="() => Dismiss(note.Id)" title="@T("Fermer")" aria-label="@T("Fermer la notification")"><i class="bi bi-x" aria-hidden="true"></i></button>
+        </div>
+    }
+</div>
+
+@* A single details dialog for all notifications: it must stay open after the notification has faded away. *@
+<ErrorDetailModal @ref="_Details"/>
+
+@code {
+    private const int MostAtOnce = 6;
+
+    private readonly List<ToastMessage> _Shown = [];
+    private readonly HashSet<Guid> _Leaving = [];
+    private readonly Dictionary<Guid, Timer> _Expiry = [];
+    private ErrorDetailModal? _Details;
+    private ElementReference _Layer;
+    private bool _BringToFront;
+    private bool _Disposed;
+
+    protected override void OnInitialized() => _ToastService.OnShow += Arrive;
+
+    /// <summary>Display time: longer for an error or a warning, enough to read or to open the details.</summary>
+    private static TimeSpan LifetimeOf(ToastMessage note) => note.Lifetime ?? note.Type switch
+    {
+        ToastType.Error => TimeSpan.FromSeconds(12),
+        ToastType.Warning => TimeSpan.FromSeconds(8),
+        _ => TimeSpan.FromSeconds(5)
+    };
+
+    private void Arrive(ToastMessage note) => _ = InvokeAsync(() =>
+    {
+        _Shown.Insert(0, note);
+        for (var oldest = _Shown.Count - 1; oldest >= MostAtOnce; oldest--)
+        {
+            StopTimer(_Shown[oldest].Id);
+            _Shown.RemoveAt(oldest);
+        }
+
+        _Expiry[note.Id] = new Timer(_ => _ = InvokeAsync(() => Dismiss(note.Id)), null, LifetimeOf(note), Timeout.InfiniteTimeSpan);
+        _BringToFront = true;
+        StateHasChanged();
+    });
+
+    /// <summary>
+    ///     The container is a "popover" window, in the browser's top layer. An open modal dialog is there too, and no
+    ///     z-index gets in front of it: without this the notification would stay greyed out under the dialog's backdrop.
+    ///     The container is brought to the front at each arrival, and hidden when there is nothing left to show.
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_Disposed || (_Shown.Count > 0 && !_BringToFront))
+            return;
+        var bring = _BringToFront;
+        _BringToFront = false;
+        try
+        {
+            await _Js.InvokeVoidAsync("toastLayer.sync", _Layer, bring);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // Circuit closed, or browser without popover: the container simply stays above the page.
+        }
+    }
+
+    private void StopTimer(Guid id)
+    {
+        if (_Expiry.Remove(id, out var timer))
+            timer.Dispose();
+    }
+
+    /// <summary>Makes the notification leave (animation), then removes it.</summary>
+    private void Dismiss(Guid id)
+    {
+        if (!_Shown.Exists(n => n.Id == id) || !_Leaving.Add(id))
+            return;
+        StateHasChanged();
+        _ = DropAfterOutAsync(id);
+    }
+
+    private async Task DropAfterOutAsync(Guid id)
+    {
+        await Task.Delay(300);
+        // The layout may have been torn down during the exit: there is nothing left to draw.
+        if (_Disposed)
+            return;
+        _Shown.RemoveAll(n => n.Id == id);
+        _Leaving.Remove(id);
+        if (_Expiry.Remove(id, out var timer))
+            await timer.DisposeAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task RunAsync(ToastMessage note, Func<Task> gesture)
+    {
+        Dismiss(note.Id);
+        await gesture();
+    }
+
+    private static bool HasDetails(ToastMessage note) =>
+        !string.IsNullOrWhiteSpace(note.Error?.TechnicalDetails) || !string.IsNullOrWhiteSpace(note.Error?.Context);
+
+    private Task DetailsAsync(ToastMessage note) =>
+        note.Error is { } error && _Details is { } window
+            ? window.ShowAsync(string.IsNullOrWhiteSpace(note.Title) ? Messages.Label_Error : note.Title, error)
+            : Task.CompletedTask;
+
+    private static string IconOf(ToastType type) => type switch
+    {
+        ToastType.Error => "bi-x-circle-fill",
+        ToastType.Warning => "bi-exclamation-triangle-fill",
+        ToastType.Success => "bi-check-circle-fill",
+        _ => "bi-info-circle-fill"
+    };
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _ToastService.OnShow -= Arrive;
+        foreach (var id in _Expiry.Keys.ToList())
+            StopTimer(id);
+    }
+}

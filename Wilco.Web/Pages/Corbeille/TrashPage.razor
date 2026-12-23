@@ -1,0 +1,217 @@
+@page "/trash"
+@attribute [Authorize(Roles = UserRoles.OpenTrash)]
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@using System.Globalization
+
+@*
+    Administration › Bin: deleted walls, firewall profiles, schedules, themes and probes. Restore
+    puts the object back (as "name (restored)" if its own is taken); Delete permanently and Empty are final, name typed again. Each person
+    only sees what they have the right to delete; past "Bin: duration" (Settings), the item is deleted by itself.
+*@
+<PageTitle>@T("Corbeille - {app}")</PageTitle>
+
+<div class="page-header" data-row-fit="actions">
+    <h1>@T("Corbeille")<span class="title-dot" aria-hidden="true">.</span></h1>
+    @if (_Items is { Count: > 0 } && Shown.Any())
+    {
+        <span class="badge badge-secondary">@Words.N(Shown.Count(), T("élément"), T("éléments"))</span>
+    }
+</div>
+
+@if (_Error is not null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+
+@if (_Items is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else if (_Items.Count == 0)
+{
+    <EmptyState Icon="bi-trash" Title="@T("La corbeille est vide")" Reason="@T("Ce que vous supprimez y reste, puis s'efface tout seul.")"/>
+}
+else
+{
+    <div class="trash-bar">
+        <MultiSelect TValue="string" Label="Type" AllLabel="Type" Icon="bi-tag" Options="KindOptions" @bind-Selected="_Kinds"/>
+        <span class="trash-spacer"></span>
+        <CsvExportButton FileName="corbeille" Build="BuildCsv"/>
+        <button type="button" class="btn btn-cmd @ActionTones.Css(ActionTone.Red)" disabled="@_Busy" @onclick="EmptyAsync">
+            <i class="bi bi-trash" aria-hidden="true"></i> @T("Vider la corbeille")
+        </button>
+    </div>
+    <div class="table-responsive">
+    <table class="table table-sm trash-table">
+        <thead>
+        <tr>
+            <th>@T("Nom")</th>
+            <th>@T("Type")</th>
+            <th>@T("Supprimé par")</th>
+            <th>@T("Le")</th>
+            <th>@T("Effacé")</th>
+            <th></th>
+        </tr>
+        </thead>
+        <tbody>
+        @foreach (var item in Shown)
+        {
+            <tr>
+                <td class="trash-cell-name">
+                    <span class="trash-name">
+                        <span class="trash-icon" aria-hidden="true"><i class="bi @KindIcon(item.Kind)"></i></span>
+                        <span><b>@item.Name</b>@if (item.Detail is { Length: > 0 }) { <small>@item.Detail</small> }</span>
+                    </span>
+                </td>
+                <td data-label="@T("Type")">@KindLabel(item.Kind)</td>
+                <td data-label="@T("Supprimé par")">@item.DeletedBy</td>
+                <td class="text-muted" data-label="@T("Le")">@DisplayFormat.DateTimeMinutes(item.DeletedAt)</td>
+                <td class="@(item.DaysLeft <= 2 ? "trash-soon" : "")" data-label="@T("Effacé")">@Left(item.DaysLeft)</td>
+                <td class="trash-actions">
+                    <button type="button" class="btn btn-sm btn-cmd @ActionTones.Css(ActionTone.Blue)" disabled="@_Busy" @onclick="() => RestoreAsync(item)">
+                        <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Restaurer")
+                    </button>
+                    <button type="button" class="btn btn-sm btn-cmd @ActionTones.Css(ActionTone.Red)" disabled="@_Busy" @onclick="() => EraseAsync(item)">
+                        <i class="bi bi-trash" aria-hidden="true"></i> @T("Effacer")
+                    </button>
+                </td>
+            </tr>
+        }
+        </tbody>
+    </table>
+    </div>
+    @if (!Shown.Any())
+    {
+        <p class="text-muted">@T("Rien de ce type dans la corbeille.")</p>
+    }
+}
+
+@code {
+    /// <summary>"?type=wall": the list opens filtered on this type (the icon of the object pages); an unknown type is ignored.</summary>
+    [SupplyParameterFromQuery(Name = "type")]
+    public string? Type { get; set; }
+
+    private IReadOnlyList<TrashItemDto>? _Items;
+    private IReadOnlySet<string> _Kinds = new HashSet<string>(StringComparer.Ordinal);
+    private ErrorDetail? _Error;
+    private bool _Busy;
+
+    private IEnumerable<TrashItemDto> Shown => _Kinds.Count == 0 ? _Items ?? [] : (_Items ?? []).Where(i => _Kinds.Contains(i.Kind));
+
+    private IReadOnlyList<SelectOption<string>> KindOptions =>
+        [.. TrashKinds.All.Where(k => _Kinds.Contains(k) || _Items?.Any(i => i.Kind == k) == true).Select(k => new SelectOption<string>(k, KindLabel(k)))];
+
+    protected override void OnParametersSet() =>
+        _Kinds = Type is { Length: > 0 } && TrashKinds.All.Contains(Type) ? new HashSet<string>([Type], StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    private string BuildCsv() => CsvExport.Build([.. Shown],
+    [
+        new CsvColumn<TrashItemDto>(T("Nom"), i => i.Name),
+        new(T("Type"), i => KindLabel(i.Kind)),
+        new(T("Supprimé par"), i => i.DeletedBy),
+        new(T("Le"), i => DisplayFormat.DateTimeMinutes(i.DeletedAt)),
+        new(T("Effacé"), i => Left(i.DaysLeft))
+    ]);
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetTrashAsync();
+        _Error = response.Success ? null : response.Error;
+        // Failed reading: the list shown stays (nothing, if nothing was read), never "The bin is empty".
+        _Items = response.Success ? response.Data ?? [] : _Items;
+    }
+
+    private async Task RestoreAsync(TrashItemDto item)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.RestoreTrashItemAsync(item.Id);
+        _Busy = false;
+        if (response is { Success: true, Data: { } done })
+            _Toasts.ShowSuccess(string.Join(" ", done.Notes), T("{0} « {1} » restauré", KindLabel(done.Kind), done.Name));
+        else
+            _Toasts.ShowError(response.Error, T("Restauration impossible"));
+        await LoadAsync();
+    }
+
+    private async Task EraseAsync(TrashItemDto item)
+    {
+        var request = new ConfirmDialogRequest(T("Effacer {0} ?", item.Name), T("Il sera effacé pour de bon : il ne pourra plus être restauré."), T("Effacer"),
+            Danger: true, HeavyTargetName: item.Name, Icon: "bi-trash");
+        if (!await _Dialogs.ConfirmAsync(request))
+            return;
+        _Busy = true;
+        var response = await _Api.EraseTrashItemAsync(item.Id);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, T("Effacement impossible"));
+        await LoadAsync();
+    }
+
+    private async Task EmptyAsync()
+    {
+        var request = new ConfirmDialogRequest(T("Vider la corbeille ?"),
+            T("Les éléments que vous voyez seront effacés pour de bon ; ceux que vos droits ne montrent pas restent."), T("Vider"),
+            Danger: true, HeavyTargetName: T("corbeille"), Icon: "bi-trash");
+        if (!await _Dialogs.ConfirmAsync(request))
+            return;
+        _Busy = true;
+        // Under a type filter, only the items seen go (the window says so): they are deleted one by one.
+        ErrorDetail? failure = null;
+        if (TrashRules.IdsToEmptyUnderFilter(_Items ?? [], _Kinds) is { } shown)
+        {
+            foreach (var id in shown)
+            {
+                var erased = await _Api.EraseTrashItemAsync(id);
+                if (!erased.Success)
+                {
+                    failure = erased.Error;
+                    break;
+                }
+            }
+        }
+        else
+            failure = (await _Api.EmptyTrashAsync()) is { Success: false } emptied ? emptied.Error : null;
+        _Busy = false;
+        if (failure is not null)
+            _Toasts.ShowError(failure, T("Corbeille non vidée"));
+        await LoadAsync();
+    }
+
+    private string Left(int days) => days <= 0 ? T("aujourd'hui") : T("dans {0}", Words.N(days, T("jour"), T("jours")));
+
+    private static string KindIcon(string kind) => kind switch
+    {
+        TrashKinds.Wall => "bi-tv",
+        TrashKinds.FirewallProfile => "bi-shield",
+        TrashKinds.ActionSchedule => "bi-calendar-event",
+        TrashKinds.Theme => "bi-palette",
+        TrashKinds.Probe => "bi-activity",
+        _ => "bi-question"
+    };
+
+    private string KindLabel(string kind) => kind switch
+    {
+        TrashKinds.Wall => T("Mur"),
+        TrashKinds.FirewallProfile => T("Profil de pare-feu"),
+        TrashKinds.ActionSchedule => T("Programmation"),
+        TrashKinds.Theme => T("Thème"),
+        TrashKinds.Probe => T("Sonde"),
+        _ => kind
+    };
+}

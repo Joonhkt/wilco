@@ -1,0 +1,233 @@
+@*
+    Site diagram: the sites on an ellipse (2 side by side, 3 in a triangle, 4 at the corners), joined by their
+    links; several links between two sites are drawn in parallel. Colors: established VPN green, direct blue, ping grey dotted,
+    negotiation orange dotted, down red. Latency (or state) on each link. A site with too many VLANs carries a summary block
+    "498 VLAN ›". In compact mode (home page tile), no subtitle and no click.
+*@
+@if (Sites.Count > 0)
+{
+    var points = Points();
+    var view = ViewBox(points);
+    @* The labels are drawn after the sites: a site frame never covers them. *@
+    var tags = new List<(string Tone, double X, double Y, double W, string Text)>();
+    @* Outside a tile, the diagram carries buttons: "group" rather than "img", which would hide them from screen readers. *@
+    <svg class="ss @(Compact ? "ss-compact" : "")" viewBox="@view" preserveAspectRatio="xMidYMid meet" role="@(Compact ? "img" : "group")" aria-label="@Label()">
+        @foreach (var pair in Links.GroupBy(l => Key(l.FromId, l.ToId)))
+        {
+            var list = pair.ToList();
+            if (!points.TryGetValue(list[0].FromId, out var a) || !points.TryGetValue(list[0].ToId, out var b))
+                continue;
+            var (dx, dy) = (b.X - a.X, b.Y - a.Y);
+            var length = Math.Max(1, Math.Sqrt(dx * dx + dy * dy));
+            var (nx, ny) = (-dy / length, dx / length);
+            var gap = Compact ? 14 : 16;
+            // Labels of parallel links: never on top of each other, in the part of the link visible between the two sites.
+            var room = length / 2 - Math.Max(Edge(list[0].FromId, dx, dy, length), Edge(list[0].ToId, dx, dy, length));
+            var places = NetworkSiteLinks.LabelPlacements(dx, dy, list.Select(l => TagWidth(Text(l))).ToList(), gap, room);
+            for (var i = 0; i < list.Count; i++)
+            {
+                var link = list[i];
+                var shift = (i - (list.Count - 1) / 2.0) * gap;
+                var (x1, y1, x2, y2) = (a.X + nx * shift, a.Y + ny * shift, b.X + nx * shift, b.Y + ny * shift);
+                var tone = Tone(link);
+                <line class="ss-link ss-@tone @(Dashed(link) ? "ss-dashed" : "")" x1="@InvariantNumber.Tenths(x1)" y1="@InvariantNumber.Tenths(y1)" x2="@InvariantNumber.Tenths(x2)" y2="@InvariantNumber.Tenths(y2)">
+                    <title>@Title(link)</title>
+                </line>
+                var text = Text(link);
+                var (along, across) = places[i];
+                var (mx, my) = ((a.X + b.X) / 2 + dx / length * along + nx * across, (a.Y + b.Y) / 2 + dy / length * along + ny * across);
+                tags.Add((tone, mx, my, TagWidth(text), text));
+            }
+        }
+        @foreach (var site in Sites)
+        {
+            var p = points[site.Id];
+            var sub = Compact ? null : Subtitles?.GetValueOrDefault(site.Id);
+            var (w, h) = Box(site);
+            @* All sites in the same style: none is highlighted (the first in alphabetical order is nothing special). *@
+            var alert = SiteAlert(site.Id);
+            @* A real button placed on the frame (foreignObject): focus, Enter and Space as everywhere else. *@
+            <g class="ss-site @(alert is null ? "" : "ss-site-" + alert) @(Compact ? "" : "ss-click")">
+                @* Opaque background under the frame: its tint is translucent, the link lines (drawn before) must not show through. *@
+                <rect class="ss-box-base" x="@InvariantNumber.Tenths(p.X - w / 2)" y="@InvariantNumber.Tenths(p.Y - h / 2)" width="@InvariantNumber.Tenths(w)" height="@h" rx="14"/>
+                <rect class="ss-box" x="@InvariantNumber.Tenths(p.X - w / 2)" y="@InvariantNumber.Tenths(p.Y - h / 2)" width="@InvariantNumber.Tenths(w)" height="@h" rx="14"/>
+                @Svg("ss-name", p.X, p.Y + (sub is null ? 6 : -3), site.Name)
+                @if (sub is not null)
+                {
+                    @Svg("ss-subtitle", p.X, p.Y + 17, sub)
+                }
+                @if (!Compact)
+                {
+                    <foreignObject x="@InvariantNumber.Tenths(p.X - w / 2)" y="@InvariantNumber.Tenths(p.Y - h / 2)" width="@InvariantNumber.Tenths(w)" height="@h">
+                        <button type="button" class="ss-hit" @onclick="() => OnSite.InvokeAsync(site.Id)"
+                                aria-label="@T("{0} : ouvrir son détail", site.Name)"></button>
+                    </foreignObject>
+                }
+            </g>
+            @if (!Compact && VlanCounts?.GetValueOrDefault(site.Id) is { } vlans && vlans > VlanThreshold)
+            {
+                var label = $"{vlans} VLAN ›";
+                var bw = label.Length * 9 + 24;
+                // Outer side of the diagram (above a top site, below a bottom site): the links leave towards the center.
+                var by = p.Y < Height / 2.0 - 1 ? p.Y - h / 2.0 - 34 : p.Y + h / 2.0 + 6;
+                <g class="ss-vlans ss-click">
+                    <rect class="ss-vlans-box" x="@InvariantNumber.Tenths(p.X - bw / 2)" y="@InvariantNumber.Tenths(by)" width="@InvariantNumber.Tenths(bw)" height="28" rx="14"/>
+                    @Svg("ss-vlans-text", p.X, by + 19, label)
+                    <foreignObject x="@InvariantNumber.Tenths(p.X - bw / 2)" y="@InvariantNumber.Tenths(by)" width="@InvariantNumber.Tenths(bw)" height="28">
+                        <button type="button" class="ss-hit" @onclick="() => OnVlans.InvokeAsync(site.Id)"
+                                aria-label="@T("{0} VLAN de {1} : ouvrir le bloc VLAN", vlans, site.Name)"></button>
+                    </foreignObject>
+                </g>
+            }
+        }
+        @foreach (var tag in tags)
+        {
+            <rect class="ss-tag ss-tag-@tag.Tone" x="@InvariantNumber.Tenths(tag.X - tag.W / 2)" y="@InvariantNumber.Tenths(tag.Y - 12)" width="@InvariantNumber.Tenths(tag.W)" height="24" rx="12"/>
+            @Svg("ss-tag-text ss-text-" + tag.Tone, tag.X, tag.Y + 5, tag.Text)
+        }
+    </svg>
+}
+
+@code {
+    /// <summary>Drawing box: tighter in compact mode, so that texts keep their size in a tile.</summary>
+    private int Width => Compact ? 460 : 640;
+
+    private int Height => Compact ? 170 : 330;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<SiteDto> Sites { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<SiteLinkDto> Links { get; set; } = [];
+
+    /// <summary>"4 hosts · 3 VLAN", "firewall only", per site.</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, string>? Subtitles { get; set; }
+
+    /// <summary>VLANs of each site: beyond <see cref="VlanThreshold" />, a summary block under the site.</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, int>? VlanCounts { get; set; }
+
+    [Parameter]
+    public int VlanThreshold { get; set; } = 40;
+
+    [Parameter]
+    public bool Compact { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnSite { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnVlans { get; set; }
+
+    /// <summary>
+    ///     Center of each site: 1 in the middle, then on an ellipse (2 side by side, 3 in a triangle pointing down, 4 at the corners), spread
+    ///     as far as needed so that the frames do not overlap and every link label fits.
+    /// </summary>
+    private Dictionary<string, (double X, double Y)> Points()
+    {
+        var n = Sites.Count;
+        var (cx, cy, rx, ry) = (Width / 2.0, Height / 2.0, Width * (Compact ? 0.34 : 0.33), Height * 0.3);
+        var unit = Sites.Select((_, i) => n == 1
+            ? (X: 0.0, Y: 0.0)
+            : (X: rx * Math.Cos(-Math.PI / 2 - Math.PI / n + 2 * Math.PI * i / n), Y: ry * Math.Sin(-Math.PI / 2 - Math.PI / n + 2 * Math.PI * i / n))).ToList();
+        var index = Sites.Select((s, i) => (s.Id, i)).DistinctBy(x => x.Id).ToDictionary(x => x.Id, x => x.i, StringComparer.Ordinal);
+        var boxes = Sites.Select((s, i) => { var (w, h) = Box(s); return (unit[i].X, unit[i].Y, w, h); }).ToList();
+        var links = Links.GroupBy(l => Key(l.FromId, l.ToId))
+            .Select(g => (A: index.GetValueOrDefault(g.First().FromId, -1), B: index.GetValueOrDefault(g.First().ToId, -1), Label: g.Max(l => TagWidth(Text(l)))))
+            .ToList();
+        var scale = NetworkSiteLinks.LayoutScale(boxes, links, Compact ? 12 : 16);
+        return Sites.Select((s, i) => (s.Id, Point: (cx + unit[i].X * scale, cy + unit[i].Y * scale)))
+            .DistinctBy(x => x.Id)
+            .ToDictionary(x => x.Id, x => x.Point, StringComparer.Ordinal);
+    }
+
+    /// <summary>Drawing box: the default one, enlarged around the center if the spread sites (and their VLAN blocks) go beyond it.</summary>
+    private string ViewBox(Dictionary<string, (double X, double Y)> points)
+    {
+        var (cx, cy) = (Width / 2.0, Height / 2.0);
+        var (halfW, halfH) = (Width / 2.0, Height / 2.0);
+        foreach (var site in Sites)
+        {
+            if (!points.TryGetValue(site.Id, out var p))
+                continue;
+            var (w, h) = Box(site);
+            var vlans = !Compact && VlanCounts?.GetValueOrDefault(site.Id) is { } count && count > VlanThreshold ? 40 : 0;
+            halfW = Math.Max(halfW, Math.Abs(p.X - cx) + w / 2 + 8);
+            halfH = Math.Max(halfH, Math.Abs(p.Y - cy) + h / 2 + 8 + vlans);
+        }
+
+        return $"{InvariantNumber.Tenths(cx - halfW)} {InvariantNumber.Tenths(cy - halfH)} {InvariantNumber.Tenths(2 * halfW)} {InvariantNumber.Tenths(2 * halfH)}";
+    }
+
+    private static double TagWidth(string text) => text.Length * 8.4 + 16;
+
+    /// <summary>Frame of a site: width according to its name (and subtitle), height with or without a subtitle.</summary>
+    private (double W, double H) Box(SiteDto site)
+    {
+        var sub = Compact ? null : Subtitles?.GetValueOrDefault(site.Id);
+        return (Math.Max(site.Name.Length * (Compact ? 10.5 : 11.5), (sub?.Length ?? 0) * 8.2) + 32, sub is null ? 38 : 56);
+    }
+
+    /// <summary>Distance from the center of a site to the edge of its frame, in the direction of the link (dx, dy).</summary>
+    private double Edge(string siteId, double dx, double dy, double length)
+    {
+        if (Sites.FirstOrDefault(s => s.Id == siteId) is not { } site)
+            return 0;
+        var (w, h) = Box(site);
+        var (ux, uy) = (Math.Abs(dx) / length, Math.Abs(dy) / length);
+        return Math.Min(ux < 1e-6 ? double.PositiveInfinity : w / 2 / ux, uy < 1e-6 ? double.PositiveInfinity : h / 2 / uy);
+    }
+
+    private static string Key(string a, string b) => string.CompareOrdinal(a, b) < 0 ? $"{a}|{b}" : $"{b}|{a}";
+
+    /// <summary>vpn (vert), direct (bleu), ping (gris), nego (orange), down (rouge), unknown (gris).</summary>
+    private static string Tone(SiteLinkDto link) => link.State switch
+    {
+        SiteLinkState.Down => "down",
+        SiteLinkState.Negotiating => "nego",
+        SiteLinkState.Unknown => "unknown",
+        _ => link.Kind switch { SiteLinkKind.Vpn => "vpn", SiteLinkKind.Direct => "direct", _ => "ping" }
+    };
+
+    private static bool Dashed(SiteLinkDto link) => link.Kind == SiteLinkKind.Ping || link.State is SiteLinkState.Negotiating or SiteLinkState.Unknown;
+
+    /// <summary>Text placed on a link: latency, otherwise its state.</summary>
+    public static string Text(SiteLinkDto link)
+    {
+        var ms = link.Ms is { } value ? $"{Math.Round(value).ToString(CultureInfo.CurrentCulture)} ms" : null;
+        return (link.Kind, link.State) switch
+        {
+            (SiteLinkKind.Ping, SiteLinkState.Down) => T("ping échoue"),
+            (SiteLinkKind.Ping, _) => ms is null ? "ping" : T("ping · {0}", ms),
+            (_, SiteLinkState.Down) => T("coupé"),
+            (_, SiteLinkState.Negotiating) => T("négo."),
+            (_, SiteLinkState.Unknown) => T("non lu"),
+            (SiteLinkKind.Vpn, _) => ms ?? T("établi"),
+            _ => ms ?? T("actif")
+        };
+    }
+
+    private string Title(SiteLinkDto link)
+    {
+        var kind = link.Kind switch { SiteLinkKind.Vpn => $"VPN{(link.Name is null ? "" : $" « {link.Name} »")}", SiteLinkKind.Direct => T("lien direct"), _ => "ping" };
+        return T("{0} : {1}", $"{NameOf(link.FromId)} – {NameOf(link.ToId)}", $"{kind}, {Text(link)}{(link.Detail is null ? "" : $" ({link.Detail})")}");
+    }
+
+    private string NameOf(string id) => Sites.FirstOrDefault(s => s.Id == id)?.Name ?? id;
+
+    /// <summary>Border of a site: red if one of its links is down, orange if it is negotiating.</summary>
+    private string? SiteAlert(string id)
+    {
+        var mine = NetworkSiteLinks.Of(Links, id).ToList();
+        return mine.Any(l => l.State == SiteLinkState.Down) ? "bad" : mine.Any(l => l.State == SiteLinkState.Negotiating) ? "warn" : null;
+    }
+
+    private string Label() => Links.Count == 0
+        ? T("Sites : {0} ; aucun lien relevé", ObjectList.Values(Sites.Select(s => s.Name)))
+        : string.Join(Words.Semicolon, Links.Select(Title));
+
+    /// <summary>SVG "text" tag written as is (Razor reserves &lt;text&gt;).</summary>
+    private static MarkupString Svg(string css, double x, double y, string value) =>
+        new($"<text class=\"{css}\" x=\"{InvariantNumber.Tenths(x)}\" y=\"{InvariantNumber.Tenths(y)}\" text-anchor=\"middle\">{System.Net.WebUtility.HtmlEncode(value)}</text>");
+}

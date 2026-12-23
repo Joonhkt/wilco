@@ -1,0 +1,281 @@
+@implements IAsyncDisposable
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+
+@*
+    Node shell inside wilco. Arming asked in the window itself
+    (OperationTargetCard, a single window): already armed or test datacenter, the session opens automatically; otherwise "Arm", the code,
+    then "Open". The session is opened by the API (termproxy under the veto, "Node maintenance" right, opening and closing in the
+    log), then xterm.js connects to /node-shell/ws/{session}. At the top: the node, "Shell", "Full screen" and "Close the session". Closing
+    the window cuts the session.
+*@
+<dialog @ref="_DialogRef" class="form-dialog node-shell-dialog" @onclose="OnClosedAsync" data-esc-text="@T("Échap encore pour abandonner la saisie")">
+    <div class="ns-card" @ref="_Card">
+        <div class="ns-head">
+            <span class="ns-title">@Node<span class="title-accent">.</span></span>
+            <span class="ns-chip">@T("Shell")</span>
+            <span class="ns-spacer"></span>
+            @if (_Arming)
+            {
+                <button type="button" class="btn btn-primary btn-sm" disabled="@(!_Ready)" @onclick="OpenAsync"><i class="bi bi-terminal" aria-hidden="true"></i> @T("Ouvrir")</button>
+            }
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@(!_Started)" @onclick="FullscreenAsync"><i class="bi bi-arrows-fullscreen" aria-hidden="true"></i> @T("Plein écran")</button>
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@(!_Started)" @onclick="SaveAsync"><i class="bi bi-download" aria-hidden="true"></i> @T("Enregistrer")</button>
+            <button type="button" class="btn btn-secondary btn-sm" @onclick="CloseAsync"><i class="bi bi-box-arrow-right" aria-hidden="true"></i> @T("Fermer la session")</button>
+        </div>
+        <ApiErrorAlert Error="_Error"/>
+        @* Target and arming before the session; removed once the shell is open (the terminal takes its place). *@
+        @if (_Open && !_Started)
+        {
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("Shell de {0}", Node), Passkey: PasskeyPlan.ForAudit(AuditActions.NodeShell, targets: [PasskeyPlan.NodeTarget(Node)])))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+        <div class="dk-term ns-term" @ref="_Element" hidden="@_Arming"></div>
+        @if (_Note is not null)
+        {
+            <p class="dk-term-status text-muted small mb-0"><i class="bi bi-info-circle" aria-hidden="true"></i> @_Note
+                @* The reason for the fallback carries the button that fixes it. *@
+                @if (OnSshScript is not null)
+                {
+                    <button type="button" class="btn btn-secondary btn-sm ms-2" @onclick="SshScriptAsync"><i class="bi bi-key" aria-hidden="true"></i> @(NodeShellRouteRules.KeyRefused(_Fallback) ? T("Recoller la clé") : T("Script SSH"))</button>
+                }
+            </p>
+        }
+        <p class="dk-term-status text-muted small mb-0">
+            @if (_Status is null && _Started)
+            {
+                <LoadingSpinner Inline/>
+                <span>@T("Connexion en cours")</span>
+            }
+            else
+            {
+                @_Status
+            }
+        </p>
+    </div>
+</dialog>
+
+@code {
+    private ElementReference _DialogRef;
+    private ElementReference _Card;
+    private ElementReference _Element;
+    private IJSObjectReference? _Module;
+    private DotNetObjectReference<NodeShellDialog>? _Self;
+    private ErrorDetail? _Error;
+    private string? _Status;
+    private bool _Started;
+
+    /// <summary>Why the shell goes through the Proxmox prompt (null: through the maintenance key, without login).</summary>
+    private string? _Note;
+
+    private NodeShellFallback _Fallback;
+    private bool _Open;
+    private int _Generation;
+    private OperationTargetCard? _TargetCard;
+
+    /// <summary>Datacenter locked at opening: the card asks for arming, "Open" starts the session once the code is entered.</summary>
+    private bool _Arming;
+
+    private bool _Ready;
+
+    /// <summary>Terminal ready: command suggested by the AI, typed without Enter at the first display of the shell.</summary>
+    private string? _Prefill;
+
+    /// <summary>Conversation that suggested the command (noted in the audit), kept until the session opens.</summary>
+    private long? _ConversationId;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    private string DatacenterId => Datacenter.Id;
+
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    /// <summary>Opens the node's SSH script (paste the key again, update the script); null: no button (rights).</summary>
+    [Parameter]
+    public Func<Task>? OnSshScript { get; set; }
+
+    /// <summary>
+    ///     Opens the window and the session; a double click only opens one. <paramref name="prefill" />: terminal ready, the command suggested by
+    ///     conversation <paramref name="conversationId" /> (noted in the audit), written without Enter.
+    /// </summary>
+    public async Task ShowAsync(string? prefill = null, long? conversationId = null)
+    {
+        if (_Open)
+            return;
+        _Prefill = AiCommandRules.CanType(prefill) ? prefill : null;
+        _ConversationId = conversationId;
+        var generation = ++_Generation;
+        (_Open, _Error, _Status, _Started, _Arming, _Ready) = (true, null, null, false, false, false);
+        StateHasChanged();
+        await _Js.InvokeVoidAsync("dialogHelper.showModal", _DialogRef);
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        if (!StillOpen(generation))
+            return;
+        // Already armed (or in test): no extra step. Locked: arming is done in the card, then "Open".
+        if (_TargetCard?.Locked == true)
+        {
+            _Arming = true;
+            StateHasChanged();
+            return;
+        }
+
+        await StartAsync(generation);
+    }
+
+    /// <summary>"Open": arms with the entered code (refusal shown by the card), then opens the session.</summary>
+    private async Task OpenAsync()
+    {
+        var generation = _Generation;
+        if (_TargetCard is null || !_Ready || !await _TargetCard.ArmAsync() || !StillOpen(generation))
+            return;
+        _Arming = false;
+        StateHasChanged();
+        await StartAsync(generation);
+    }
+
+    /// <summary>Session opened by the API (arming veto) then connected to the terminal; abandoned if the window is closed in the
+    /// meantime.</summary>
+    private async Task StartAsync(int generation)
+    {
+        var response = await _Api.OpenNodeShellAsync(DatacenterId, Node, _Prefill is null ? null : _ConversationId);
+        if (response.Data is { } opened && !StillOpen(generation))
+        {
+            // Window closed during opening: the session is never connected, its closing is recorded.
+            await _Api.AbandonNodeShellAsync(DatacenterId, Node, opened.SessionId);
+            return;
+        }
+
+        if (!StillOpen(generation))
+            return;
+        if (!response.Success || response.Data is not { } session)
+        {
+            _Error = response.Error;
+            StateHasChanged();
+            return;
+        }
+
+        _Started = true;
+        _Note = session.Note;
+        _Fallback = session.Fallback;
+        StateHasChanged();
+        _Module ??= await _Js.InvokeAsync<IJSObjectReference>("import", "./js/docker-terminal.js");
+        _Self ??= DotNetObjectReference.Create(this);
+        if (!StillOpen(generation))
+        {
+            await _Api.AbandonNodeShellAsync(DatacenterId, Node, session.SessionId);
+            return;
+        }
+
+        // False: closed while xterm was loading, the session was never connected.
+        if (!await _Module.InvokeAsync<bool>("open", _Element, session.SessionId, true, _Self, "node-shell/ws", _Prefill))
+            await _Api.AbandonNodeShellAsync(DatacenterId, Node, session.SessionId);
+    }
+
+    /// <summary>The window opened by this call still is (neither closed nor reopened in the meantime).</summary>
+    private bool StillOpen(int generation) => _Open && generation == _Generation;
+
+    private async Task FullscreenAsync()
+    {
+        if (_Module is null)
+            return;
+        try
+        {
+            await _Module.InvokeVoidAsync("fullscreen", _Card);
+            await _Module.InvokeVoidAsync("focus", _Element);
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit closed: no more browser to serve.
+        }
+    }
+
+    /// <summary>"Save": the session text (command output included) as a .log file, like the Docker logs.</summary>
+    private async Task SaveAsync()
+    {
+        if (_Module is not null)
+            try
+            {
+                await _Module.InvokeVoidAsync("download", _Element, $"shell-{Node}-{DateTime.Now.ToString("yyyyMMdd-HHmm", System.Globalization.CultureInfo.InvariantCulture)}.log");
+            }
+            catch (JSDisconnectedException)
+            {
+                // Circuit closed: no more browser to serve.
+            }
+    }
+
+    /// <summary>"Close the session": the session is cut, the window closed.</summary>
+    private async Task CloseAsync()
+    {
+        try
+        {
+            await _Js.InvokeVoidAsync("dialogHelper.close", _DialogRef);
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit closed: no more window to close.
+        }
+    }
+
+    private async Task SshScriptAsync()
+    {
+        await CloseAsync();
+        if (OnSshScript is not null)
+            await OnSshScript();
+    }
+
+    private async Task OnClosedAsync()
+    {
+        _Open = false;
+        _Started = false;
+        _Note = null;
+        _Fallback = NodeShellFallback.None;
+        _Arming = false;
+        if (_Module is null)
+            return;
+        try
+        {
+            await _Module.InvokeVoidAsync("close", _Element);
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit closed: the session closes with it.
+        }
+    }
+
+    /// <summary>
+    ///     Real state of the stream, called by docker-terminal.js: connected (the API waits for the host prompt), ready (a shell answers: first
+    ///     display), or closed with the reason given by the API (login prompt, refusal, rights removed).
+    /// </summary>
+    [JSInvokable]
+    public Task OnTerminalStatus(string status, string reason)
+    {
+        _Status = status switch
+        {
+            "connected" => T("Connexion au nœud."),
+            "ready" when _Prefill is not null => T("Commande tapée, sans Entrée : relisez-la, puis Entrée pour la lancer."),
+            "ready" => T("Session ouverte : exit pour la fermer."),
+            _ => string.IsNullOrEmpty(reason) ? T("Session fermée.") : T("Session fermée : {0}", reason)
+        };
+        return InvokeAsync(StateHasChanged);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (_Module is not null)
+            {
+                await _Module.InvokeVoidAsync("close", _Element);
+                await _Module.DisposeAsync();
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit closed: the browser has already cut everything.
+        }
+
+        _Self?.Dispose();
+    }
+}

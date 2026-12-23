@@ -1,0 +1,57 @@
+/* "Sync with another PBS", modeled on the job window: direction, fields, consequence of the dangerous box. Theme tokens only. */
+.pbsy-ways { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; margin-bottom: 0.75rem; }
+
+.pbsy-way {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.125rem;
+    padding: 0.625rem 0.75rem;
+    border: 0;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+}
+
+.pbsy-way.active { background: var(--primary-light); color: var(--primary-text); }
+.pbsy-way small { color: var(--text-muted); }
+
+.pbsy-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem 1rem; margin-bottom: 0.5rem; }
+.pbsy-grid label { display: block; }
+.pbsy-hint { display: block; margin-top: 0.25rem; color: var(--text-muted); font-size: 0.8125rem; }
+
+.pbsy-switch { display: flex; gap: 0.75rem; align-items: flex-start; margin: 0.5rem 0; }
+.pbsy-switch > span { display: flex; flex-direction: column; }
+.pbsy-switch small { color: var(--text-muted); }
+
+.pbsy-danger {
+    display: flex;
+    gap: 0.5rem;
+    margin: 0.5rem 0;
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--radius-12);
+    background: var(--danger-bg);
+    color: var(--danger);
+}
+
+.pbsy-fold {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin: 0.25rem 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-secondary);
+    font-weight: 600;
+    font-size: 0.875rem;
+    cursor: pointer;
+}
+
+.pbsy-advanced { padding: 0.75rem; border-radius: var(--radius-12); background: var(--bg-secondary); }
+
+@media (max-width: 600px) {
+    .pbsy-ways, .pbsy-grid { grid-template-columns: 1fr; }
+}

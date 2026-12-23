@@ -1,0 +1,337 @@
+@inject IProxmoxApiClient _Api
+@implements IDisposable
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Reduce RAM" on a node (Health, "assigned RAM" item): a single window. The running VMs of the node with
+    their RAM used over 30 days (peak), the proposed RAM (peak + configured margin, editable), the gain, and whether the change applies live
+    (container) or at the next restart; without enough days of measurements, no proposal (a manual value is still possible).
+    "When": at the next restart (default) or "Restart now". The target and arming at the bottom; the API rechecks each VM.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Réduire la RAM")" TitleIcon="bi-memory" CssClass="vm-dialog hrd-dialog" CloseLabel="@(_Results is null ? T("Annuler") : T("Fermer"))">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Plan is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Plan is { } plan)
+        {
+            <p class="hrd-lead"><strong>@T("Nœud · {0}", plan.Node)</strong> <span class="text-muted">@T("{0} en marche, {1} attribués sur {2}", Words.N(plan.Rows.Count, T("VM"), T("VM@@pluriel")), DisplayFormat.Amount(plan.AssignedBytes), DisplayFormat.Amount(plan.PhysicalBytes))</span></p>
+            @if (_Results is { } results)
+            {
+                <div class="hrd-results" role="status">
+                    <strong>@T("{0} sur {1} réduites", results.Succeeded, results.Items.Count)</strong>
+                    <ul>
+                        @foreach (var item in results.Items)
+                        {
+                            <li class="@(item.Success ? "" : "hrd-failed")">
+                                <i class="bi @(item.Success ? "bi-check-circle" : "bi-x-circle")" aria-hidden="true"></i>
+                                <strong>@NameOf(item.VmId)</strong>
+                                @if (item.Success)
+                                {
+                                    <span class="text-muted">@(_RestartedNow && !HotOf(item.VmId) ? T("RAM changée, VM redémarrée") : HotOf(item.VmId) ? T("appliqué à chaud") : T("au prochain redémarrage"))</span>
+                                }
+                                else
+                                {
+                                    <span>@T("refusée : {0}", item.Error?.Message ?? "")</span>
+                                }
+                            </li>
+                        }
+                    </ul>
+                    @if (results.Failed > 0)
+                    {
+                        <p class="text-muted">@T("Les VM refusées restent dans la liste : le geste se reprend une fois la cause réglée.")</p>
+                    }
+                </div>
+            }
+
+            <table class="table hrd-table">
+                <thead>
+                <tr>
+                    <th></th>
+                    <th>@T("VM")</th>
+                    <th>@T("Attribuée")</th>
+                    <th>@T("Utilisée sur 30 jours")</th>
+                    <th>@T("Proposée")</th>
+                    <th>@T("Gain")</th>
+                    <th>@T("Prise en compte")</th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var row in plan.Rows)
+                {
+                    var editable = row.Reason != RamReductionRules.Nothing;
+                    <tr class="@(_Shown == row.VmId ? "hrd-row-shown" : "")" @onclick="() => Show(row.VmId)">
+                        <td>
+                            <input type="checkbox" class="form-check-input" disabled="@(!editable || !Usable(row))" checked="@_Checked.Contains(row.VmId)"
+                                   @onclick:stopPropagation="true" @onchange="() => Toggle(row.VmId)" aria-label="@T("Réduire la RAM de {0}", row.Name)"/>
+                        </td>
+                        <td><strong>@row.Name</strong><br/><span class="text-muted small">@(row.Type == GuestType.Lxc ? T("CT") : T("VM")) @row.VmId · @T("en marche")</span></td>
+                        <td>@DisplayFormat.Amount(row.AllocatedBytes)</td>
+                        <td>
+                            @if (row.PeakBytes is { } peak)
+                            {
+                                @DisplayFormat.Amount(peak)
+                                <br/>
+                                <span class="text-muted small">@T("pic · {0} %", Percent(peak, row.AllocatedBytes))</span>
+                            }
+                            else
+                            {
+                                <span class="text-muted">@T("pas de mesure")</span>
+                            }
+                        </td>
+                        <td @onclick:stopPropagation="true">
+                            @if (row.Reason == RamReductionRules.Nothing)
+                            {
+                                <span class="text-muted">@T("rien à réduire")</span>
+                            }
+                            else
+                            {
+                                <input type="number" class="form-control hrd-input" min="1" max="@MaxGb(row)" step="1" value="@_Values.GetValueOrDefault(row.VmId)"
+                                       @onchange="e => SetValue(row.VmId, e.Value?.ToString())" aria-label="@T("RAM proposée de {0}, en Go", row.Name)"/>
+                                <span class="text-muted small">@T("Go")</span>
+                                @if (Gb(row.VmId) is not null && !Usable(row))
+                                {
+                                    <br/>
+                                    <span class="text-muted small">@T("Autant ou plus que l'attribuée : rien à réduire")</span>
+                                }
+                                else if (row.Reason == RamReductionRules.NoHistory)
+                                {
+                                    <br/>
+                                    <span class="text-muted small">@T("{0} sur {1} : pas de proposition", Words.N(row.DaysOfData, T("jour de mesures"), T("jours de mesures")), Words.N(plan.MinDays, T("jour"), T("jours")))</span>
+                                }
+                            }
+                        </td>
+                        <td>@GainText(row)</td>
+                        <td class="small">@(row.Hot ? T("à chaud, sans redémarrage") : T("au prochain redémarrage"))</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+            @if (plan.Rows.FirstOrDefault(r => r.VmId == _Shown) is { Daily.Count: > 1 } shown)
+            {
+                <div class="hrd-chart">
+                    <strong>@T("{0} · RAM utilisée, par jour, sur 30 jours", shown.Name)</strong>
+                    <svg viewBox="0 0 300 70" preserveAspectRatio="none" role="img" aria-label="@T("RAM utilisée par jour")">
+                        @{
+                            var top = (double)Math.Max(shown.AllocatedBytes, shown.Daily.Max());
+                            var points = Points(shown, top);
+                        }
+                        <polyline class="hrd-line" points="@points"/>
+                        <line class="hrd-allocated" x1="0" x2="300" y1="@Y(shown.AllocatedBytes, top)" y2="@Y(shown.AllocatedBytes, top)"/>
+                        @if (Gb(shown.VmId) is not null)
+                        {
+                            <line class="hrd-proposed" x1="0" x2="300" y1="@Y(Gb(shown.VmId)!.Value * Giga, top)" y2="@Y(Gb(shown.VmId)!.Value * Giga, top)"/>
+                        }
+                    </svg>
+                    <div class="hrd-legend small text-muted">
+                        <span>@T("il y a 30 j")</span>
+                        <span>@T("Attribuée {0}", DisplayFormat.Amount(shown.AllocatedBytes))</span>
+                        <span>@T("Pic des 30 jours {0}", DisplayFormat.Amount(shown.PeakBytes ?? 0))</span>
+                        <span>@T("Moyenne {0}", DisplayFormat.Amount(shown.AverageBytes ?? 0))</span>
+                        <span>@T("aujourd'hui")</span>
+                    </div>
+                    <p class="text-muted small">@T("Proposée = pic des 30 jours + {0} %, arrondie au Go (réglage dans Paramètres).", plan.MarginPercent)</p>
+                </div>
+            }
+
+            <div class="hrd-when">
+                <span class="hrd-label">@T("Quand")</span>
+                <SingleSelect TValue="bool" Icon="bi-clock" Options="WhenOptions" Value="_RestartNow" ValueChanged="@(v => _RestartNow = v)" AriaLabel="@T("Quand")"/>
+                <span class="text-muted small">@T("Les VM n'ont pas de ballon : la nouvelle RAM ne compte qu'après un redémarrage. « Redémarrer maintenant » n'est jamais choisi d'office.")</span>
+            </div>
+            @if (CheckedCount(plan) is var count and > 0)
+            {
+                <p class="hrd-summary"><strong>@(count == 1 ? T("{0} cochée : −{1}.", Words.N(count, T("VM"), T("VM@@pluriel")), DisplayFormat.Amount(TotalGain(plan))) : T("{0} cochées : −{1}.", Words.N(count, T("VM"), T("VM@@pluriel")), DisplayFormat.Amount(TotalGain(plan))))</strong>
+                    <span class="text-muted">@T("{0} passe de {1} % à {2} % de RAM attribuée.", plan.Node, Percent(plan.AssignedBytes, plan.PhysicalBytes), Percent(plan.AssignedBytes - TotalGain(plan), plan.PhysicalBytes))</span></p>
+            }
+        }
+        @if (_Datacenter is not null && _Plan is not null)
+        {
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(_Datacenter, TargetScope, Passkey: Passkey))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Plan is null || CheckedCount(_Plan) == 0 || _Access.IsViewingAs)" Tone="ActionTone.Yellow" CssClass="btn-cmd vm-dialog-primary" OnClick="RunAsync">
+            <i class="bi bi-memory" aria-hidden="true"></i> @T("Réduire la RAM de {0}", Words.N(Math.Max(1, _Checked.Count), T("VM"), T("VM@@pluriel")))
+        </ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    /// <summary>Reading of the current opening: a window reopened on another target abandons the earlier reading.</summary>
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private const long Giga = 1L << 30;
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private RamReductionDto? _Plan;
+    private BulkPowerResult? _Results;
+    private ErrorDetail? _Error;
+    private DatacenterRef? _Datacenter;
+    private readonly HashSet<int> _Checked = [];
+    private readonly Dictionary<int, string> _Values = [];
+    private int _Shown;
+    private bool _RestartNow;
+    private bool _RestartedNow;
+    private bool _Ready;
+    private bool _Busy;
+    private string _Node = "";
+
+    /// <summary>RAM reduced: the Health item is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private IReadOnlyList<SelectOption<bool>> WhenOptions =>
+    [
+        new(false, T("Au prochain redémarrage de chaque VM")),
+        new(true, T("Redémarrer maintenant les VM qui en ont besoin"))
+    ];
+
+    private PasskeyPlan Passkey
+    {
+        get
+        {
+            var codes = new[]
+            {
+                OperationCodes.ForAudit(AuditActions.UpdateConfig, AuditEntityTypes.VirtualMachine), OperationCodes.ForAudit(AuditActions.Reboot, AuditEntityTypes.VirtualMachine),
+                OperationCodes.ForTool(ToolIds.BulkPower)
+            }.OfType<OperationCode>();
+            return PasskeyPlan.ForCodes(codes, Math.Max(1, _Checked.Count) * (_RestartNow ? 2 : 1) + 1);
+        }
+    }
+
+    private string TargetScope => T("{0} sur {1}", Words.N(Math.Max(1, _Checked.Count), T("VM"), T("VM@@pluriel")), _Plan?.Node ?? "");
+
+    private string NameOf(int vmId) => _Plan?.Rows.FirstOrDefault(r => r.VmId == vmId)?.Name ?? vmId.ToString(CultureInfo.InvariantCulture);
+    private bool HotOf(int vmId) => _Plan?.Rows.FirstOrDefault(r => r.VmId == vmId)?.Hot == true;
+    private static int Percent(long value, long total) => total <= 0 ? 0 : (int)Math.Round(value * 100.0 / total, MidpointRounding.AwayFromZero);
+    private static string Y(long bytes, double top) => (70 - bytes / top * 66).ToString("0.#", CultureInfo.InvariantCulture);
+    private string GainText(RamReductionRowDto row) =>
+        Gb(row.VmId) is { } gb && gb * Giga < row.AllocatedBytes ? "−" + DisplayFormat.Amount(row.AllocatedBytes - gb * Giga) : "";
+
+    private static string Points(RamReductionRowDto row, double top) =>
+        string.Join(' ', row.Daily.Select((v, i) => string.Create(CultureInfo.InvariantCulture, $"{i * 300.0 / Math.Max(1, row.Daily.Count - 1):0.#},{70 - v / top * 66:0.#}")));
+
+    private static long MaxGb(RamReductionRowDto row) => Math.Max(1, (row.AllocatedBytes - 1) / Giga);
+
+    /// <summary>GB entered (integer, at least 1, below the assigned RAM); null: empty or invalid field.</summary>
+    private long? Gb(int vmId) => _Values.TryGetValue(vmId, out var text) && long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var gb) && gb >= 1 ? gb : null;
+
+    /// <summary>Entered value that actually reduces the RAM (below the assigned amount): only such a row gets checked and counts.</summary>
+    private bool Usable(RamReductionRowDto row) => Gb(row.VmId) is { } gb && RamReductionRules.IsReduction(gb * 1024, row.AllocatedBytes, 0);
+
+    private int CheckedCount(RamReductionDto plan) => plan.Rows.Count(r => _Checked.Contains(r.VmId) && Usable(r));
+
+    private long TotalGain(RamReductionDto plan) =>
+        plan.Rows.Where(r => _Checked.Contains(r.VmId) && Usable(r)).Sum(r => r.AllocatedBytes - Gb(r.VmId)!.Value * Giga);
+
+    /// <summary>Opens the window on a node: the measurements are read on opening, VMs with a proposal are checked by default.</summary>
+    public async Task ShowAsync(DatacenterRef datacenter, string node)
+    {
+        _Busy = false;
+        _Reads.Renew();
+        (_Datacenter, _Node, _Plan, _Results, _Error, _Busy, _Ready, _RestartNow) = (datacenter, node, null, null, null, false, false, false);
+        _Checked.Clear();
+        _Values.Clear();
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        await LoadAsync(true);
+    }
+
+    private async Task LoadAsync(bool checkProposed)
+    {
+        var ct = _Reads.Token;
+        var read = await _Api.GetRamReductionAsync(_Datacenter!.Id, _Node);
+        if (ct.IsCancellationRequested)
+            return;
+        (_Plan, _Error) = (read.Data, read.Error);
+        if (_Plan is not null)
+        {
+            _Values.Clear();
+            _Checked.RemoveWhere(id => _Plan.Rows.All(r => r.VmId != id || r.ProposedBytes is null));
+            foreach (var row in _Plan.Rows)
+            {
+                if (row.ProposedBytes is { } proposed)
+                {
+                    _Values[row.VmId] = (proposed / Giga).ToString(CultureInfo.InvariantCulture);
+                    if (checkProposed)
+                        _Checked.Add(row.VmId);
+                }
+            }
+
+            _Shown = _Plan.Rows.FirstOrDefault(r => _Checked.Contains(r.VmId) || r.ProposedBytes is not null)?.VmId ?? _Plan.Rows.FirstOrDefault()?.VmId ?? 0;
+        }
+
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void Show(int vmId) => _Shown = vmId;
+
+    private void Toggle(int vmId)
+    {
+        if (!_Checked.Remove(vmId))
+            _Checked.Add(vmId);
+    }
+
+    private void SetValue(int vmId, string? text)
+    {
+        _Values[vmId] = text ?? "";
+        // A value entered by hand (VM without a proposal) checks the VM; a cleared field, or a value that does not reduce, unchecks it.
+        if (_Plan?.Rows.FirstOrDefault(r => r.VmId == vmId) is not { } row || !Usable(row))
+            _Checked.Remove(vmId);
+        else
+            _Checked.Add(vmId);
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Plan is null || _Datacenter is null || _Checked.Count == 0)
+            return;
+        var items = _Plan.Rows.Where(r => _Checked.Contains(r.VmId) && Gb(r.VmId) is { } gb && gb * Giga < r.AllocatedBytes)
+            .Select(r => new GuestMemoryTarget { DatacenterId = _Datacenter.Id, VmId = r.VmId, MemoryMb = Gb(r.VmId)!.Value * 1024 }).ToList();
+        if (items.Count == 0)
+            return;
+        _Busy = true;
+        _Error = null;
+        var restart = _RestartNow;
+        var result = await _Runner.RunBulkInFormAsync(() => _Api.BulkReduceMemoryAsync(new BulkMemoryRequest { Items = items, RestartNow = restart }),
+            T("Réduire la RAM — {0}", Words.N(items.Count, T("VM"), T("VM@@pluriel"))), item => NameOf(item.VmId));
+        _Busy = false;
+        if (result is null)
+            return;
+        _RestartedNow = restart;
+        if (result.Failed == 0)
+        {
+            if (_Dialog is not null)
+                await _Dialog.CloseAsync();
+            await OnChanged.InvokeAsync();
+            return;
+        }
+
+        // A refused VM (locked…) stays in the list, checked; those that succeeded leave the selection and the list is read again.
+        _Results = result;
+        var failed = result.Items.Where(i => !i.Success).Select(i => i.VmId).ToHashSet();
+        _Checked.RemoveWhere(id => !failed.Contains(id));
+        var keep = _Values.Where(v => failed.Contains(v.Key)).ToDictionary(v => v.Key, v => v.Value);
+        await LoadAsync(false);
+        foreach (var (id, value) in keep)
+        {
+            _Values[id] = value;
+            _Checked.Add(id);
+        }
+
+        await OnChanged.InvokeAsync();
+    }
+}

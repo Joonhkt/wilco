@@ -1,0 +1,139 @@
+@*
+    UniFi in the Network report: controllers (last reading, parts not read) and their devices (gateways, switches, access
+    points: model, IP, state, version, clients behind them). The UniFi port of each host is in the host table, the UniFi
+    gateway on its card of the diagram, the site-to-site VPNs with the tunnels.
+*@
+@{
+    var devices = Report.UnifiDevices.Where(d => Dc is null || d.DatacenterId == Dc || d.DatacenterId is null).ToList();
+}
+<section class="net-card" id="net-unifi" aria-label="@T("UniFi")">
+    <div class="net-card-head">
+        <h2><i class="bi bi-wifi" aria-hidden="true"></i> @T("UniFi")</h2>
+        <span class="text-muted">@T("équipements et clients lus sur les contrôleurs, en lecture seule")</span>
+        <span class="net-spacer"></span>
+        @if (devices.Count > 0)
+        {
+            <CsvExportButton FileName="reseau-unifi-equipements" Build="() => DevicesCsv(devices)"/>
+        }
+        @if (CanEdit)
+        {
+            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => OnEdit.InvokeAsync(null)"><i class="bi bi-router" aria-hidden="true"></i> @T("Ajouter un contrôleur UniFi")</button>
+        }
+    </div>
+    @if (Report.UnifiControllers.Count == 0)
+    {
+        <p class="text-muted mb-0">
+            @T("Aucun contrôleur UniFi : ajoutez-en un pour voir le port de chaque hôte, les équipements et les VPN site à site.")
+        </p>
+    }
+    else
+    {
+        <ul class="net-fw-list">
+            @foreach (var status in Report.UnifiControllers)
+            {
+                var controller = status.Controller;
+                <li class="net-fw-row">
+                    <i class="bi @(status.Error is null ? "bi-check-circle" : "bi-exclamation-triangle net-text-warning")" aria-hidden="true"></i>
+                    <strong>@controller.Name</strong>
+                    <span class="font-mono">@controller.Url</span>
+                    <span class="text-muted">@T("site {0}", controller.Site)</span>
+                    <span class="text-muted net-fw-state">
+                        @if (status.Error is { } error)
+                        {
+                            @error
+                        }
+                        else if (status.ReadAt is { } at)
+                        {
+                            @T("{0}, {1} dont {2} d'un hôte ou d'une VM · lu le {3}", Words.N(status.Devices, T("équipement"), T("équipements")), Words.N(status.Clients, T("client"), T("clients")), Words.N(status.Matched, T("rapproché"), T("rapprochés")), DisplayFormat.DayAt(at))
+                        }
+                        else
+                        {
+                            <text>@T("pas encore lu")</text>
+                        }
+                    </span>
+                    @if (CanEdit)
+                    {
+                        <button type="button" class="btn btn-outline-secondary btn-sm btn-icon" title="@T("Modifier le contrôleur")" aria-label="@T("Modifier le contrôleur {0}", controller.Name)"
+                                @onclick="() => OnEdit.InvokeAsync(controller)"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+                    }
+                </li>
+                @foreach (var unread in status.Unread)
+                {
+                    <li class="net-fw-row text-muted small"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("non lu : {0}", unread)</li>
+                }
+            }
+        </ul>
+        @if (devices.Count > 0)
+        {
+            <div class="table-responsive">
+                <table class="table table-sm net-table">
+                    <thead>
+                    <tr><th>@T("Équipement")</th><th>@T("Nature")</th><th>@T("Modèle")</th><th>@T("IP")</th><th>@T("État")</th><th>@T("Version")</th><th>@T("Datacenter")</th><th>@T("Clients")</th></tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var unifi in devices)
+                    {
+                        var device = unifi.Device;
+                        <tr class="@(device.Online ? "" : "net-row-warning") @(ReseauSchema.UnifiMatched(Found, device.Name) ? "net-row-match" : "")">
+                            <td class="fw-semibold"><i class="bi @ReseauSchema.UnifiIcon(device.Kind)" aria-hidden="true"></i> @device.Name</td>
+                            <td>@NetworkReport.UnifiKindText(device.Kind)@(unifi.GatewayIp is { } gateway ? T(" · passerelle {0}", gateway) : "")</td>
+                            <td>@device.Model</td>
+                            <td class="font-mono">@(device.Ip ?? "—")</td>
+                            <td>
+                                <span class="badge @(device.Online ? "badge-success" : "badge-danger")">@(device.Online ? T("en ligne") : UnifiState(device.State))</span>
+                            </td>
+                            <td class="font-mono">@device.Version</td>
+                            <td>@(unifi.DatacenterId is { } dc ? Report.Sites.FirstOrDefault(s => s.Id == dc)?.Name : "—")</td>
+                            <td>@unifi.Clients</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public NetworkReportDto Report { get; set; } = null!;
+
+    [Parameter]
+    public string? Dc { get; set; }
+
+    /// <summary>CSV of the displayed devices.</summary>
+    private string DevicesCsv(IReadOnlyList<NetworkUnifiDeviceDto> devices) => CsvExport.Build(devices,
+    [
+        new CsvColumn<NetworkUnifiDeviceDto>(T("Équipement"), d => d.Device.Name),
+        new CsvColumn<NetworkUnifiDeviceDto>(T("Nature"), d => NetworkReport.UnifiKindText(d.Device.Kind)),
+        new CsvColumn<NetworkUnifiDeviceDto>(T("Modèle"), d => d.Device.Model),
+        new CsvColumn<NetworkUnifiDeviceDto>(T("IP"), d => d.Device.Ip),
+        new CsvColumn<NetworkUnifiDeviceDto>(T("Passerelle"), d => d.GatewayIp),
+        new CsvColumn<NetworkUnifiDeviceDto>(T("État"), d => d.Device.Online ? T("en ligne") : UnifiState(d.Device.State)),
+        new CsvColumn<NetworkUnifiDeviceDto>(T("Version"), d => d.Device.Version),
+        new CsvColumn<NetworkUnifiDeviceDto>(T("Datacenter"), d => d.DatacenterId is { } dc ? Report.Sites.FirstOrDefault(site => site.Id == dc)?.Name : null),
+        new CsvColumn<NetworkUnifiDeviceDto>(T("Clients"), d => d.Clients)
+    ]);
+
+    /// <summary>State read on the controller, in French ("offline" → "hors ligne"); an unknown state stays as is.</summary>
+    private static string UnifiState(string? state) => state?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "offline" or "disconnected" => T("hors ligne"),
+        "online" or "connected" => T("en ligne"),
+        "upgrading" => T("mise à jour"),
+        "provisioning" => "configuration",
+        "pending" or "pending adoption" => T("à adopter"),
+        var other => other
+    };
+
+    /// <summary>Results of the report search: the rows found are highlighted ("Show on the page").</summary>
+    [Parameter]
+    public IReadOnlyList<NetworkSearchHit> Found { get; set; } = [];
+
+    [Parameter]
+    public bool CanEdit { get; set; }
+
+    /// <summary>Add (null) or edit a controller.</summary>
+    [Parameter]
+    public EventCallback<NetworkUnifiControllerDto?> OnEdit { get; set; }
+}

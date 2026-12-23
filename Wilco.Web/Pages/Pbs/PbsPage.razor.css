@@ -1,0 +1,7 @@
+/* PBS page: content in a column. */
+
+.pbs-page {
+    display: flex;
+    flex-direction: column;
+    gap: 1.75rem;
+}

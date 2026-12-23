@@ -1,0 +1,72 @@
+@*
+    Reports › Load and optimization › Heat map: hour of the day × day of the week, server time. Each cell is the
+    average of the points of the chosen series (Maximum or Average) that fall in this slot, of the sum of the vCPUs used by the VMs;
+    the tooltip gives the maximum of the cell, its date and the number of points. Single-hue scale, from 0 to the darkest cell.
+*@
+<section class="lr-card" aria-label="@T("Carte de chaleur")">
+    <header class="lr-card-head">
+        <h3>@T("Carte de chaleur")</h3><span class="lr-dim">@T("heure de la journée × jour de la semaine")</span>
+        <span class="lr-spacer"></span>
+        <CsvExportButton FileName="@("charge-carte-de-chaleur-" + Dc.DatacenterName)" Build="BuildCsv"/>
+    </header>
+    @if (Dc.Heatmap.Count == 0)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Pas de mesure sur la période.")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        var max = Dc.Heatmap.Max(c => c.Average);
+        var darkest = LoadReportDisplay.Darkest(Dc.Heatmap);
+        <div class="lh-wrap">
+            <div class="lh-grid" role="img" aria-label="@T("Carte de chaleur des vCPU utilisés, par jour de la semaine et heure")">
+                <span class="lh-corner"></span>
+                @for (var hour = 0; hour < 24; hour++)
+                {
+                    <span class="lh-hour">@(hour % 3 == 0 ? hour.ToString("00", CultureInfo.InvariantCulture) : "")</span>
+                }
+                @foreach (var day in LoadReportDisplay.DayOrder)
+                {
+                    <span class="lh-day">@LoadReportDisplay.DayName(day)</span>
+                    @for (var hour = 0; hour < 24; hour++)
+                    {
+                        var cell = _Cells.GetValueOrDefault((day, hour));
+                        <span class="lh-cell lh-@(cell is null ? 0 : LoadReportDisplay.HeatLevel(cell.Average, max))" title="@(cell is null ? null : LoadReportDisplay.HeatTooltip(cell))"></span>
+                    }
+                }
+            </div>
+            <div class="lh-scale" aria-hidden="true">
+                <span>0</span>
+                <span class="lh-ramp"></span>
+                <span>@T("{0} vCPU", LoadReportDisplay.Number(max, 2))</span>
+            </div>
+        </div>
+        <p class="lr-note">@LoadReportDisplay.HeatLegend(Report.Cf)</p>
+        @if (darkest is not null)
+        {
+            <p class="lr-note">@T("Case la plus foncée : {0} {1:00}:00, {2} vCPU en moyenne, maximum {3} le {4}.", LoadReportDisplay.DayName(darkest.Day), darkest.Hour,
+                LoadReportDisplay.Number(darkest.Average, 2), LoadReportDisplay.Number(darkest.Max, 2), LoadReportDisplay.At(darkest.MaxAt))</p>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadReportDto Report { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public LoadDatacenterDto Dc { get; set; } = null!;
+
+    private Dictionary<(int Day, int Hour), LoadHeatCellDto> _Cells = [];
+
+    protected override void OnParametersSet() => _Cells = Dc.Heatmap.ToDictionary(c => (c.Day, c.Hour));
+
+    private string BuildCsv() => CsvExport.Build(Dc.Heatmap.OrderBy(c => Array.IndexOf((int[])[1, 2, 3, 4, 5, 6, 0], c.Day)).ThenBy(c => c.Hour).ToList(),
+    [
+        new CsvColumn<LoadHeatCellDto>(T("Jour"), c => LoadReportDisplay.DayName(c.Day)),
+        new CsvColumn<LoadHeatCellDto>(T("Heure@@durée"), c => c.Hour),
+        new CsvColumn<LoadHeatCellDto>(T("Moyenne"), c => c.Average),
+        new CsvColumn<LoadHeatCellDto>(T("Maximum"), c => c.Max),
+        new CsvColumn<LoadHeatCellDto>(T("Date du maximum"), c => c.MaxAt),
+        new CsvColumn<LoadHeatCellDto>(T("Points"), c => c.Points)
+    ]);
+}

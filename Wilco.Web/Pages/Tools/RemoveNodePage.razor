@@ -1,0 +1,292 @@
+@page "/tools/remove-node"
+@attribute [Authorize(Roles = UserRoles.RemoveClusterNodes)]
+@inject RouteResolver _Routes
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+
+<PageTitle>@T("Retirer un nœud - {app}")</PageTitle>
+
+@*
+    "Remove a node from the cluster" (Tools › Danger zone): red "Definitive" banner, 1. the node (cards) and the
+    quorum without it, 2. what the script does, in order, computed for this node (NodeRemovalRules), 3. the target and arming
+    (OperationTargetCard), the name to type and the red button. One job does everything, stopped at the first error; only refusals: quorum lost
+    without this node, Ceph too small without its OSDs. The API re-reads everything on click.
+*@
+<div class="rn">
+    <section class="rn-head">
+        <h1 class="rn-title">@T("Retirer un nœud du cluster")<span class="rn-dot" aria-hidden="true">.</span></h1>
+        <DatacenterPicker Value="@Dc" ValueChanged="SelectDatacenter"/>
+    </section>
+
+    <section class="rn-banner" role="alert">
+        <i class="bi bi-exclamation-octagon-fill rn-banner-icon" aria-hidden="true"></i>
+        <span class="rn-banner-text">
+            <strong>@T("Définitif : le nœud quitte le cluster pour de bon.")</strong>
+            <span>@T("Pour revenir, il doit être réinstallé. Pour un arrêt de quelques heures :") <a href="@MaintenanceHref">@T("Maintenance d'un nœud")</a>.</span>
+        </span>
+    </section>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (string.IsNullOrEmpty(Dc))
+    {
+        <p class="rn-muted">@T("Choisissez un datacenter.")</p>
+    }
+    else if (_Page is not { } page)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else
+    {
+        <div class="rn-grid">
+            <section class="rn-card" aria-label="@T("Nœud à retirer")">
+                <h2>@T("1. Préparer · le nœud à retirer")</h2>
+                @foreach (var n in page.Nodes)
+                {
+                    <a class="rn-node @(n.Name == Node ? "rn-node-on" : "")" href="@AppLinks.RemoveNode(Dc, n.Name)" aria-current="@(n.Name == Node ? "true" : null)">
+                        <i class="bi bi-circle-fill rn-state @(n.Online ? "rn-state-on" : "rn-state-off")" aria-label="@(n.Online ? T("En ligne") : T("Hors ligne"))"></i>
+                        <strong>@n.Name</strong>
+                        <small>@Hint(n)</small>
+                    </a>
+                }
+                @if (page.Plan?.Quorum is { } quorum)
+                {
+                    <span class="rn-muted">@quorum</span>
+                }
+            </section>
+
+            <section class="rn-card" aria-label="@T("Ce que le script va faire")">
+                <h2>@T("2. Vérifier · ce qui sera fait, dans l'ordre")</h2>
+                @if (page.Plan is not { } plan)
+                {
+                    <p class="rn-muted">@(_Loading ? T("Lecture en cours") : T("Choisissez le nœud."))</p>
+                }
+                else
+                {
+                    <div class="rn-steps">
+                        @foreach (var step in plan.Steps)
+                        {
+                            <div class="rn-step">
+                                <span class="rn-step-icon" aria-hidden="true"><i class="bi @Icon(step.Kind)"></i></span>
+                                <span class="rn-step-text">
+                                    @if (step.Kind == NodeRemovalStepKind.Delnode)
+                                    {
+                                        <span><code>@step.Label</code></span>
+                                    }
+                                    else
+                                    {
+                                        <span>@step.Label</span>
+                                    }
+                                    @if (step.Detail is { } detail)
+                                    {
+                                        <small><ObjectLines Text="@detail"/></small>
+                                    }
+                                    @if (step.Warning is { } warning)
+                                    {
+                                        <small class="rn-warning"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @warning</small>
+                                    }
+                                </span>
+                                @if (step.Note is { } note)
+                                {
+                                    <em class="rn-note">@note</em>
+                                }
+                            </div>
+                        }
+                    </div>
+                    @if (!plan.Online)
+                    {
+                        <div class="rn-dead-note">
+                            <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                            <span>@T("Nœud déjà mort : ses VM sur stockage partagé repartent sur un autre nœud ; une VM sur disque local est perdue et nommée ici.")</span>
+                        </div>
+                    }
+                }
+            </section>
+        </div>
+
+        @if (page.Plan is { } shown)
+        {
+            @if (shown.Refusals.Count > 0)
+            {
+                <div class="alert alert-danger" role="alert">
+                    <i class="bi bi-x-octagon-fill" aria-hidden="true"></i>
+                    <div>
+                        <strong>@T("Retrait impossible")</strong>
+                        <ul class="rn-refusals">
+                            @foreach (var refusal in shown.Refusals)
+                            {
+                                <li>@refusal</li>
+                            }
+                        </ul>
+                    </div>
+                </div>
+            }
+            @if (shown.RunningJobId is { } running)
+            {
+                <div class="alert alert-warning" role="status">
+                    <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                    <div>@(shown.RunningJobTitle is { } title ? T("Opération en cours : {0}.", title) : T("Opération en cours.")) <a href="@JobRules.PagePath(running)">@T("Voir")</a></div>
+                </div>
+            }
+
+            <section class="rn-card rn-confirm" aria-label="@T("Confirmer")">
+                <h2>@T("3. Lancer")</h2>
+                @if (_Datacenter is { } dc && shown.Ready && CanAct)
+                {
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), shown.Node, Passkey: PasskeyPlan.ForNodeRemove(shown.Node)))"
+                                         HeavyTargetName="@shown.Node" ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+                <div class="rn-confirm-actions">
+                    <button type="button" class="btn btn-danger rn-go" disabled="@(_Busy || !_Ready || !shown.Ready || !CanAct)" title="@ButtonTitle(shown)"
+                            @onclick="RunAsync">
+                        <i class="bi bi-dash-circle" aria-hidden="true"></i> @T("Retirer {0}", shown.Node)
+                    </button>
+                </div>
+            </section>
+            <p class="rn-muted">@T("Une opération suivie au bandeau des tâches, arrêtée à la première erreur. Seuls refus : quorum perdu sans ce nœud, ou Ceph trop petit sans ses OSD.")</p>
+        }
+    }
+</div>
+
+@code {
+    private NodeRemovalPageDto? _Page;
+    private string? _PageDc;
+    private IReadOnlyList<DatacenterDto> _Datacenters = [];
+    private DatacenterDto? _Datacenter;
+    private ErrorDetail? _Error;
+    private OperationTargetCard? _TargetCard;
+    private (string? Dc, string? Node)? _LoadedFor;
+    private bool _Loading;
+    private bool _Ready;
+    private bool _Busy;
+
+    [SupplyParameterFromQuery(Name = "dc")]
+    public string? Dc { get; set; }
+
+    /// <summary>"?dc=" by name ("?dc=labo") or id: the datacenter is found before any loading.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        Dc = await _Routes.DatacenterQueryAsync(Dc);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    [SupplyParameterFromQuery(Name = "node")]
+    public string? Node { get; set; }
+
+    /// <summary>Act: "Node maintenance" right on this datacenter, outside "View as".</summary>
+    private bool CanAct => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Dc) && !_Access.IsViewingAs;
+
+    private string MaintenanceHref => $"/tools?tool={Uri.EscapeDataString(ToolIds.Maintenance)}" + (string.IsNullOrEmpty(Dc) ? "" : $"&dc={AppLinks.Dc(Dc)}");
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        // Prerendering (F5, typed address): the page and the spinner right away, the readings once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        _Datacenters = (await _Api.GetDatacentersAsync()).Data ?? [];
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _Datacenter = _Datacenters.FirstOrDefault(d => d.Id == Dc);
+        // Prerendering (F5, typed address): the page and the spinner right away, the readings once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        if (_LoadedFor == (Dc, Node))
+            return;
+        _LoadedFor = (Dc, Node);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        _Ready = false;
+        if (string.IsNullOrEmpty(Dc))
+        {
+            _Page = null;
+            return;
+        }
+
+        _Loading = true;
+        var (dc, node) = (Dc, Node);
+        // Another node of the same datacenter: the cards stay during the reading of the plan (Ceph, HA, SSH key).
+        _Page = _PageDc == dc ? _Page is null ? null : _Page with { Plan = null } : null;
+        _PageDc = dc;
+        StateHasChanged();
+        var response = await _Api.GetNodeRemovalAsync(dc, node);
+        // Reading of a previous node: ignored, without cutting off "Reading" of the reading in flight.
+        if ((Dc, Node) != (dc, node))
+            return;
+        _Loading = false;
+        (_Page, _Error) = (response.Data, response.Error);
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void SelectDatacenter(string id) => _Navigation.NavigateTo(AppLinks.RemoveNode(id));
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Page?.Plan is not { } plan || string.IsNullOrEmpty(Dc))
+            return;
+        _Busy = true;
+        // The name as typed: the API compares it itself and re-reads the whole plan (a direct call does not bypass it).
+        var typed = _TargetCard?.Typed ?? "";
+        var job = await _Runner.RunClientInFormAsync(() => _Api.RemoveNodeAsync(Dc, plan.Node, new NodeRemovalRequest { Confirm = typed }),
+            T("Retirer {0} du cluster", plan.Node), null, error => _Error = error);
+        _Busy = false;
+        if (job is null)
+        {
+            // Refusal (the plan has changed since opening): plan re-read, the refusal kept above.
+            var refused = _Error;
+            await LoadAsync();
+            _Error = refused ?? _Error;
+            return;
+        }
+
+        // The job is in the tasks banner (GuestActionRunner); the page re-read (the node will disappear at the end).
+        await LoadAsync();
+    }
+
+    /// <summary>"3 VM · 2 OSD · 1 mon", or "offline for 14 min" in front.</summary>
+    private static string Hint(NodeRemovalNodeDto node)
+    {
+        var parts = new List<string>();
+        if (node.OfflineNote is { } offline)
+            parts.Add(offline);
+        parts.Add(InventoryFigures.GuestsText(node.Guests));
+        if (node.Templates > 0)
+            parts.Add(Words.N(node.Templates, T("template"), T("templates")));
+        if (node.Osds > 0)
+            parts.Add($"{node.Osds} OSD");
+        if (node.Monitor)
+            parts.Add(T("1 moniteur"));
+        return string.Join(" · ", parts);
+    }
+
+    private static string? ButtonTitle(NodeRemovalPlanDto plan) => plan.Refusals.FirstOrDefault() ?? plan.RunningJobTitle;
+
+    private static string Icon(NodeRemovalStepKind kind) => kind switch
+    {
+        NodeRemovalStepKind.Ha => "bi-shield-x",
+        NodeRemovalStepKind.MoveGuests => "bi-box-arrow-right",
+        NodeRemovalStepKind.RecoverGuests => "bi-arrow-left-right",
+        NodeRemovalStepKind.DropLost => "bi-x-octagon",
+        NodeRemovalStepKind.Ceph => "bi-database-dash",
+        NodeRemovalStepKind.Config => "bi-hdd-network",
+        NodeRemovalStepKind.Shutdown => "bi-power",
+        NodeRemovalStepKind.Delnode => "bi-terminal",
+        _ => "bi-folder-x"
+    };
+}

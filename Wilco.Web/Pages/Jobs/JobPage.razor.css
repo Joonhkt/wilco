@@ -1,0 +1,332 @@
+/* Page of an operation: header (navy block, title, state, actions), four key figures, monitored wait, tree of subtasks,
+   footer (correlation, history). */
+
+.op-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 1.4rem;
+}
+
+/* Navy block in both themes (like the sign-in panel); a border sets it apart from the navy background of the dark theme. */
+.op-head-icon {
+    display: flex;
+    flex: 0 0 3.375rem;
+    align-items: center;
+    justify-content: center;
+    width: 3.375rem;
+    height: 3.375rem;
+    border-radius: var(--radius-16);
+    background: var(--hero-bg);
+    box-shadow: inset 0 0 0 1px var(--border-color);
+    color: var(--brand-accent);
+    font-size: 1.656rem;
+}
+
+.op-head-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+}
+
+.op-head-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+}
+
+.op-head-title h1 {
+    margin: 0;
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.title-dot { color: var(--primary); }
+
+/* State as a rounded badge. */
+.op-state ::deep .badge {
+    padding: 0.3rem 0.8rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.8125rem;
+}
+
+.op-head-sub {
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+.op-head-spacer { flex: 1 1 auto; }
+
+.op-head-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.op-head-actions .btn-outline-secondary { background: var(--btn-secondary-on-page); }
+
+/* Copy the detail: white square button, icon only. */
+.op-copy ::deep .copy-btn-compact {
+    justify-content: center;
+    min-width: 41px;
+    height: 41px;
+    padding: 0 0.6rem;
+    border: 1px solid var(--btn-secondary-border);
+    border-radius: var(--radius-7);
+    background: var(--btn-secondary-on-page);
+    color: var(--btn-secondary-text);
+    font-size: 1rem;
+}
+
+.op-copy ::deep .copy-btn-compact:hover { color: var(--btn-secondary-hover-text); background: var(--btn-secondary-on-page); }
+
+/* Key figures: a single row, tightened then scrolling as one block by row-fit (data-row-fit="kpi"). */
+.op-tiles {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+}
+
+.op-tile,
+.op-watch,
+.op-tree {
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.op-tile {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    min-width: 0;
+    padding: 1.1rem 1.25rem;
+}
+
+.op-tile-icon {
+    display: flex;
+    flex: 0 0 var(--tile-disc-size);
+    align-items: center;
+    justify-content: center;
+    width: var(--tile-disc-size);
+    height: var(--tile-disc-size);
+    border-radius: 50%;
+    font-size: var(--tile-icon-size);
+}
+
+.op-tile-icon-primary { background: var(--primary-light); color: var(--primary); }
+.op-tile-icon-danger { background: var(--danger-bg); color: var(--danger); }
+.op-tile-icon-warning { background: var(--warning-bg); color: var(--warning); }
+
+.op-tile-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 0;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+/* Never any cut-off text ("With warnin…"): the label wraps inside the card. */
+.op-tile-label {
+    color: var(--text-primary);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+a.op-tile-link { text-decoration: none; }
+a.op-tile-link:hover { color: var(--primary-text); }
+
+.op-tile-big {
+    color: var(--tile-number);
+    font-size: var(--tile-figure-size);
+    font-weight: 600;
+    line-height: 1.05;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.op-tile-big > small {
+    color: var(--text-muted);
+    font-size: 0.9375rem;
+    font-weight: 600;
+}
+
+.op-danger { color: var(--danger-text); }
+
+/* Progress ring: rail always visible, done part in blue (orange if there are failures). */
+.op-ring {
+    position: relative;
+    flex: 0 0 64px;
+    width: 64px;
+    height: 64px;
+}
+
+.op-ring > svg {
+    display: block;
+    width: 64px;
+    height: 64px;
+}
+
+.op-ring-track,
+.op-ring-fill {
+    fill: none;
+    stroke-width: 7;
+}
+
+.op-ring-track { stroke: var(--bar-track); }
+
+.op-ring-fill {
+    stroke: var(--primary);
+    stroke-linecap: round;
+    transition: stroke-dasharray 0.3s ease;
+}
+
+.op-ring-warning { stroke: var(--warning); }
+
+.op-ring-text {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-primary);
+    font-size: 0.9375rem;
+    font-weight: 600;
+}
+
+/* Monitored wait: a yellow side stripe, the step and the reason, then measure, trend, worsenings and deadline. */
+.op-watch {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.4fr) repeat(3, minmax(0, 1fr));
+    gap: 1.25rem;
+    align-items: center;
+    margin-bottom: 1.25rem;
+    padding: 1.25rem 1.5rem;
+    background: var(--warning-bg);
+    box-shadow: var(--shadow-card);
+}
+
+.op-watch-main {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    min-width: 0;
+}
+
+.op-watch-fact {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+}
+
+.op-k,
+.op-s {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.op-watch-measure {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.op-trend {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 1rem;
+}
+
+.op-trend-better { color: var(--success-text); }
+.op-trend-worse { color: var(--danger-text); }
+.op-trend-stable { color: var(--warning-text); }
+
+.op-alert { margin-bottom: 1.25rem; }
+
+/* Tree of subtasks. */
+.op-tree {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 1.1rem 1.4rem;
+}
+
+.op-tree-head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding-bottom: 0.4rem;
+}
+
+.op-tree-head h2 {
+    margin: 0;
+    font-size: 1.25rem;
+    font-weight: 600;
+}
+
+.op-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    margin-top: 1.25rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.op-foot code {
+    color: var(--text-primary);
+    font-size: 0.75rem;
+}
+
+.op-foot a {
+    font-weight: 600;
+    text-decoration: none;
+}
+
+@media (max-width: 1199px) {
+    .op-watch { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .op-watch-main { grid-column: 1 / -1; }
+}
+
+@media (max-width: 575px) {
+    .op-tiles { gap: 0.6rem; }
+    .op-tile { gap: 0.6rem; padding: 0.75rem; }
+    .op-tile-icon { flex-basis: 36px; width: var(--tile-disc-size); height: var(--tile-disc-size); font-size: var(--tile-icon-size); }
+    .op-watch,
+    .op-tree { padding: 0.75rem; }
+}
+
+.op-previous {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+    margin: 0 0 1rem;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+}
+
+.op-previous a { text-decoration: none; }
+
+/* Maintenance: chosen steps, main bar and estimate, in one card above the tiles. */
+.op-chosen {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    margin-bottom: 1rem;
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-10);
+    background: var(--bg-card);
+}

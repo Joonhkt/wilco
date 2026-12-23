@@ -1,0 +1,125 @@
+/* Live follow-up of a client's task: navy panel. Light theme: wilco navy on
+   the grey background; dark theme: raised background, to stand out from the navy background of the page. */
+
+.run-live {
+    --live-bg: var(--brand-navy);
+    --live-shape: var(--login-shape);
+    --live-inset: var(--login-shape);
+    --live-button: var(--brand-navy-2);
+    --live-text: var(--brand-white);
+    --live-muted: var(--sidebar-text);
+    --live-log: var(--login-hero-muted);
+
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.875rem;
+    min-width: 0;
+    padding: 1.25rem;
+    overflow: hidden;
+    border-radius: var(--radius-16);
+    background: var(--live-bg);
+    color: var(--live-text);
+}
+
+[data-theme="dark"] .run-live {
+    --live-bg: var(--bg-elevated);
+    --live-shape: var(--bg-card);
+    --live-inset: var(--page-bg);
+    --live-button: var(--bg-card);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .run-live {
+        --live-bg: var(--bg-elevated);
+        --live-shape: var(--bg-card);
+        --live-inset: var(--page-bg);
+        --live-button: var(--bg-card);
+    }
+}
+
+.run-live > * { position: relative; }
+
+.run-live > .run-live-shape {
+    position: absolute;
+    top: -70px;
+    right: -60px;
+    width: 200px;
+    height: 200px;
+    border-radius: 50%;
+    background: var(--live-shape);
+}
+
+.run-live-head { display: flex; align-items: center; gap: 0.625rem; }
+
+.run-live-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 2.25rem;
+    height: 2.25rem; font-size: 1.062rem;
+    border-radius: 50%;
+    background: var(--primary-fill);
+    color: var(--on-primary);
+}
+
+.run-ok { background: var(--login-accent-infra); color: var(--brand-navy); }
+.run-failed { background: var(--login-accent-clients); color: var(--brand-navy); }
+.run-stopped { background: var(--login-accent-labo); color: var(--brand-navy); }
+.run-waiting { background: var(--live-button); color: var(--live-text); }
+
+.run-live-title { flex: 1; min-width: 0; }
+.run-live-label { overflow-wrap: anywhere; font-size: 1rem; font-weight: 600; }
+.run-live-meta { color: var(--live-muted); font-size: 0.75rem; }
+
+.run-live-elapsed { color: var(--login-accent-infra); font-size: 1.625rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.run-live-values { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; color: var(--live-muted); font-size: 0.75rem; }
+.run-live-values code { color: var(--live-text); overflow-wrap: anywhere; }
+
+.run-live-message { color: var(--live-muted); font-size: 0.75rem; }
+.run-live-message-error { color: var(--login-accent-clients); }
+
+/* Log: reversed column, the scrollbar stays at the bottom (last line in view). */
+.run-live-log {
+    display: flex;
+    flex-direction: column-reverse;
+    max-height: 280px;
+    padding: 0.875rem;
+    overflow: auto;
+    border-radius: var(--radius-10);
+    background: var(--live-inset);
+}
+
+.run-live-lines {
+    color: var(--live-log);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.log-task { color: var(--live-text); }
+.log-ok { color: var(--login-accent-infra); }
+.log-changed { color: var(--brand-yellow); }
+.log-failed { color: var(--login-accent-clients); }
+.log-muted { color: var(--live-muted); }
+
+.run-live-actions { display: flex; gap: 0.625rem; }
+
+.run-live-actions .btn,
+.run-live-actions ::deep .run-live-copy {
+    flex: 1;
+    justify-content: center;
+    color: var(--live-text);
+}
+
+
+.run-live-actions ::deep .run-live-copy {
+    border: none;
+    background: var(--live-button);
+}
+
+.run-live-actions ::deep .run-live-copy:hover { background: var(--live-shape); color: var(--live-text); }

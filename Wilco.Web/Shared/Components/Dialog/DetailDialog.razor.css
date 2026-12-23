@@ -1,0 +1,74 @@
+/* Detail or form window (DetailDialog): a native <dialog> in three bands, title, scrolling content, button footer.
+   The two edge bands keep their height; only the content shrinks and scrolls. */
+
+.detail-dialog {
+    width: 90vw;
+    max-width: 650px;
+    max-height: 80vh;
+    padding: 0;
+    color: var(--text-primary);
+    background-color: var(--bg-card);
+    border: none;
+    border-radius: var(--radius-12);
+    box-shadow: var(--shadow-dialog);
+}
+
+.detail-dialog[open] { display: flex; flex-direction: column; }
+.detail-dialog::backdrop { background: var(--backdrop-color); }
+
+/* Top and bottom bands: same padding, a rule towards the content. */
+.dialog-header,
+.dialog-footer {
+    display: flex;
+    flex-shrink: 0;
+    padding: 1rem 1.25rem;
+}
+
+.dialog-header { align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border-color); }
+.dialog-footer { justify-content: flex-end; gap: 0.75rem; border-top: 1px solid var(--border-color); }
+
+.dialog-header h3 { margin: 0; color: var(--text-primary); font-size: 1.125rem; font-weight: 600; }
+
+.dialog-close-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.25rem;
+    color: var(--text-muted);
+    background: none;
+    border: none;
+    border-radius: var(--radius-4);
+    cursor: pointer;
+    transition: color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.dialog-close-btn:hover { color: var(--text-primary); background-color: var(--bg-secondary); }
+
+/* Content: the only part that scrolls. Its edges are shaded as long as there is something left to read on that side, without script: two veils of the
+   background color follow the text (local) and hide two shadows fixed at the edges (scroll) when at the very top or bottom. */
+.dialog-content {
+    flex: 1;
+    min-height: 0;
+    padding: 1.25rem;
+    overflow-y: auto;
+    background:
+        linear-gradient(var(--bg-card) 30%, transparent) top / 100% 2rem no-repeat local,
+        linear-gradient(transparent, var(--bg-card) 70%) bottom / 100% 2rem no-repeat local,
+        radial-gradient(farthest-side at 50% 0, color-mix(in srgb, var(--backdrop-color) 45%, transparent), transparent) top / 100% 0.9rem no-repeat scroll,
+        radial-gradient(farthest-side at 50% 100%, color-mix(in srgb, var(--backdrop-color) 45%, transparent), transparent) bottom / 100% 0.9rem no-repeat scroll;
+}
+
+/* Raw text (Content): code block, line breaks kept. */
+.detail-content {
+    margin: 0;
+    padding: 1rem;
+    overflow-x: auto;
+    color: var(--code-text);
+    background-color: var(--code-bg);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-4);
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+}

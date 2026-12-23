@@ -1,0 +1,718 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject HubService _Hub
+@implements IDisposable
+
+@*
+    "Free host RAM" (Tools › Bulk VMs): common content of the window (RamReclaimDialog) and of the dedicated page (RamReclaimPage), without a
+    copy: the panel holds the state, title, body and footer, the host places them. ② Read-only analysis (nothing is touched before the
+    button): per node, the most recoverable first, VMs checked above the threshold, ignored VMs collapsed with their reason; target and arming
+    at the bottom. ③ In progress: each VM drops its cache (Linux), inflates its balloon then gives it back, the bar counts the VMs.
+    ④ Result: before and after per node (0 to 100 %), the total recovered, what needs a second attempt with "Retry". ⑤ States: analysis in
+    progress, nothing to free, not armed, node without a balloon, failure of a VM (its balloon always given back).
+*@
+@if (ChildContent is not null)
+{
+    @ChildContent(this)
+}
+
+@code {
+    /// <summary>Host layout (window or page): receives the panel (title, body, footer) and places them.</summary>
+    [Parameter]
+    public RenderFragment<RamReclaimPanel>? ChildContent { get; set; }
+
+    /// <summary>"Tools › Bulk VMs · datacenter" trail at the top of the body (the window); the dedicated page has its own return to the node.</summary>
+    [Parameter]
+    public bool ShowCrumb { get; set; } = true;
+
+    /// <summary>Title of the window or page: follows the step (analysis, follow-up).</summary>
+    public string Title => DialogTitle;
+
+    /// <summary>Label of the window's close button, depending on the step.</summary>
+    public string CloseLabel => _Job is { IsFinished: false } ? T("Fermer, la suite tourne en tâche de fond") : _Job is null ? T("Annuler") : T("Fermer");
+
+    /// <summary>Analysis step (no follow-up started): the only one where the dedicated page can take over the choices.</summary>
+    public bool Analysing => _Job is null;
+
+    /// <summary>Chosen datacenter, nodes and threshold, carried over into the address of the dedicated page.</summary>
+    public string PageHref => AppLinks.RamReclaim(_DcId, _Nodes.Order(StringComparer.Ordinal), _Analysis is null ? null : _ThresholdGb);
+
+    public RenderFragment Body => @<text>
+        @if (ShowCrumb)
+        {
+            <p class="ramr-crumb">@T("Outils › VM en masse")@(Datacenter is { } d ? $" · {d.Name}" : "")</p>
+        }
+        @if (RightMissing is { } missing)
+        {
+            @* Without the "Tools" function: said on opening, form read-only, button greyed out. *@
+            <div class="alert alert-warning" role="status"><i class="bi bi-person-lock" aria-hidden="true"></i> @missing</div>
+        }
+        @if (_Job is null)
+        {
+            <fieldset class="tool-readonly" disabled="@ReadOnlyForm">
+                @Analysis
+            </fieldset>
+        }
+        else
+        {
+            @Progress
+        }
+        <ApiErrorAlert Error="_Error" OnRetry="@(_Analysis is null ? EventCallback.Factory.Create(this, () => AnalyseAsync(false)) : default)"/>
+        @if (Datacenter is { } dc)
+        {
+            <OperationTargetCard @ref="_TargetCard" @key="dc.Id" Target="@(new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), Words.N(TargetCount, T("VM"), T("VM@@pluriel")), Passkey: PasskeyPlan.ForTool(ToolIds.RamReclaim, TargetIds.Select(id => PasskeyPlan.GuestTarget(GuestType.Qemu, id)))))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+
+    </text>;
+
+    public RenderFragment Footer => @<text>
+        @if (_Job is null)
+        {
+            @if (BlockedReason is { } reason)
+            {
+                <span class="ramr-blocked">@reason</span>
+            }
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(BlockedReason is not null)" Unavailable="@NothingToReclaim" Title="@(NothingToReclaim ? BlockedReason : null)" CssClass="vm-dialog-primary" OnClick="() => ApplyAsync(_Chosen.ToList())">
+                <i class="bi bi-memory" aria-hidden="true"></i> @(ChosenBytes > 0 ? T("Libérer {0} sur {1}", DisplayFormat.Bytes(ChosenBytes), Words.N(_Chosen.Count, T("VM"), T("VM@@pluriel"))) : T("Libérer la RAM"))
+            </ArmedSubmit>
+        }
+        else
+        {
+            <a class="btn btn-outline-secondary vm-dialog-secondary" href="@JobRules.PagePath(_Job.Id)"><i class="bi bi-list-task" aria-hidden="true"></i> @T("Voir dans Tâches")</a>
+            @if (_Job.IsFinished && RetryIds.Count > 0)
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" CssClass="vm-dialog-primary" OnClick="() => ApplyAsync(RetryIds)">
+                    <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer {0}", Words.N(RetryIds.Count, T("VM"), T("VM@@pluriel")))
+                </ArmedSubmit>
+            }
+        }
+
+    </text>;
+
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+
+    private string? _DcId;
+
+    /// <summary>Datacenter of the displayed analysis: the checked VMs are its own, never sent to another.</summary>
+    private string? _AnalysedDc;
+
+    /// <summary>Analysis replaced by the next one (another datacenter, reopening): the oldest one is never applied.</summary>
+    private readonly CtsSlot _Reads = new();
+    private IReadOnlySet<string> _Nodes = new HashSet<string>();
+    private RamReclaimAnalysisDto? _Analysis;
+    private bool _Loading;
+    // Last kept analysis displayed, the up-to-date analysis being read; "Free" waits for the latter.
+    private bool _Refreshing;
+    private int _ThresholdGb = 2;
+    private int? _ThresholdOverride;
+    private readonly HashSet<int> _Chosen = [];
+    private readonly HashSet<string> _Open = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _ShowSmall = new(StringComparer.Ordinal);
+
+    private JobDto? _Job;
+    private RamReclaimProgressDto? _Progress;
+    private IReadOnlyList<int> _Launched = [];
+    private int _ProgressVersion;
+    private bool _Disposed;
+
+    /// <summary>Offered datacenters (those of the Tools page or of the dedicated page).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DatacenterDto> Datacenters { get; set; } = [];
+
+    private DatacenterDto? Datacenter => Datacenters.FirstOrDefault(d => d.Id == _DcId);
+
+    private string DialogTitle => _Job is not null ? T("Libérer la RAM de {0}", Words.N(_Launched.Count, T("VM"), T("VM@@pluriel"))) : T("Libérer la RAM des hôtes");
+
+    private IReadOnlyCollection<int> TargetIds => _Job is null ? _Chosen : _Launched;
+
+    private int TargetCount => TargetIds.Count;
+
+    /// <summary>
+    ///     Starts on the requested datacenter (otherwise the only one), on the requested nodes (a single one if a node's RAM tile asked for it; none: all)
+    ///     and the requested threshold ("seuil": that of the dedicated page; null: that of the settings). <paramref name="beforeAnalysis" />: the window
+    ///     opens before the VMs are read.
+    /// </summary>
+    public async Task StartAsync(string? datacenterId, IReadOnlySet<string> nodes, int? thresholdGb = null, Func<Task>? beforeAnalysis = null)
+    {
+        (_Job, _Error, _Progress, _Analysis) = (null, null, null, null);
+        _Chosen.Clear();
+        _Open.Clear();
+        _ShowSmall.Clear();
+        _Launched = [];
+        _DcId = Datacenters.Any(d => d.Id == datacenterId) ? datacenterId : Datacenters.Count == 1 ? Datacenters[0].Id : null;
+        _Nodes = nodes;
+        _ThresholdOverride = thresholdGb;
+        if (beforeAnalysis is not null)
+            await beforeAnalysis();
+        await AnalyseAsync(true);
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    protected override void OnInitialized() => _Hub.JobUpdated += OnJobUpdated;
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Reads.Dispose();
+        _Hub.JobUpdated -= OnJobUpdated;
+    }
+
+    private async Task ChooseDatacenterAsync(string? id)
+    {
+        if (id == _DcId)
+            return;
+        _DcId = id;
+        _Nodes = new HashSet<string>();
+        await AnalyseAsync(true);
+    }
+
+    /// <summary>Read-only analysis; <paramref name="defaults" />: threshold and boxes taken from the analysis.</summary>
+    private async Task AnalyseAsync(bool defaults)
+    {
+        var ct = _Reads.Renew();
+        (_Analysis, _AnalysedDc, _Refreshing) = (null, null, false);
+        _Chosen.Clear();
+        if (_DcId is not { } dc)
+        {
+            _Loading = false;
+            return;
+        }
+
+        _Loading = true;
+        StateHasChanged();
+        var response = await _Api.GetRamReclaimAnalysisAsync(dc, ct: ct);
+        // Analysis of a datacenter left during the reading: its VMs are never checked under the next one (same numbers, other VMs).
+        if (ct.IsCancellationRequested || dc != _DcId)
+            return;
+        _Loading = false;
+        _AnalysedDc = response.Data is null ? null : dc;
+        _Error = response.Error;
+        _Analysis = response.Data;
+        if (_Analysis is { } a)
+        {
+            if (defaults)
+            {
+                _ThresholdGb = _ThresholdOverride ?? a.ThresholdGb;
+                _ThresholdOverride = null;
+            }
+
+            CheckDefaults();
+            if (a.Nodes.FirstOrDefault(n => Shown(n.Node)) is { } first)
+                _Open.Add(first.Node);
+            _Refreshing = a.Refreshing;
+        }
+
+        StateHasChanged();
+        if (_Refreshing)
+            _ = InvokeAsync(() => RefreshAnalysisAsync(dc, ct));
+    }
+
+    /// <summary>
+    ///     Up-to-date analysis after the last kept one: put in its place (same datacenter, no launch in between); the boxes left at their
+    ///     defaults follow the new analysis, those changed by hand are kept (VMs still candidates only).
+    /// </summary>
+    private async Task RefreshAnalysisAsync(string dc, CancellationToken ct)
+    {
+        var response = await _Api.GetRamReclaimAnalysisAsync(dc, ct: ct, fresh: true);
+        if (ct.IsCancellationRequested || dc != _DcId || _Job is not null)
+            return;
+        _Refreshing = false;
+        if (response.Data is { } fresh)
+        {
+            var untouched = _Chosen.SetEquals(Candidates.Where(v => RamReclaimRules.Checked(v, ThresholdBytes)).Select(v => v.VmId));
+            _Analysis = fresh;
+            if (untouched)
+                CheckDefaults();
+            else
+                _Chosen.IntersectWith(Candidates.Select(v => v.VmId));
+        }
+        else
+            _Error = response.Error;
+
+        StateHasChanged();
+    }
+
+    private bool Shown(string node) => _Nodes.Count == 0 || _Nodes.Contains(node);
+
+    private long ThresholdBytes => Math.Max(0, _ThresholdGb) * ByteUnits.Gib;
+
+    private void CheckDefaults()
+    {
+        _Chosen.Clear();
+        foreach (var vm in Candidates.Where(v => RamReclaimRules.Checked(v, ThresholdBytes)))
+            _Chosen.Add(vm.VmId);
+    }
+
+    private void SetThreshold(ChangeEventArgs e)
+    {
+        _ThresholdGb = int.TryParse(e.Value?.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var gb) ? Math.Clamp(gb, 0, 64) : 0;
+        CheckDefaults();
+    }
+
+    private void SetNodes(IReadOnlySet<string> nodes)
+    {
+        _Nodes = nodes;
+        CheckDefaults();
+    }
+
+    private IEnumerable<RamReclaimVmDto> Candidates => (_Analysis?.Guests ?? []).Where(v => v.Skip is null && v.RecoverableBytes > 0 && Shown(v.Node));
+
+    private IEnumerable<RamReclaimVmDto> Ignored => (_Analysis?.Guests ?? []).Where(v => v.Skip is not null && Shown(v.Node));
+
+    private IEnumerable<RamReclaimNodeDto> ShownNodes => (_Analysis?.Nodes ?? []).Where(n => Shown(n.Node));
+
+    private long ChosenBytes => (_Analysis?.Guests ?? []).Where(v => _Chosen.Contains(v.VmId)).Sum(v => v.RecoverableBytes);
+
+    private void Toggle(int vmId, bool on)
+    {
+        if (on)
+            _Chosen.Add(vmId);
+        else
+            _Chosen.Remove(vmId);
+    }
+
+    private void Fold(string node)
+    {
+        if (!_Open.Remove(node))
+            _Open.Add(node);
+    }
+
+    /// <summary>Missing right for a datacenter (null: on one of them), given by the Tools page or the dedicated page; the API refuses too.</summary>
+    [Parameter]
+    public Func<string?, string?>? MissingRight { get; set; }
+
+    private string? RightMissing => MissingRight?.Invoke(_DcId);
+
+    /// <summary>No datacenter to act on: the whole form read-only (datacenter choice included).</summary>
+    private bool ReadOnlyForm => MissingRight?.Invoke(null) is not null;
+
+    /// <summary>Analysis done and no VM to free: the button is greyed out (nothing to run), its reason in a tooltip.</summary>
+    private bool NothingToReclaim => _Analysis is not null && !Candidates.Any();
+
+    private string? BlockedReason =>
+        RightMissing is not null ? T("Lecture seule : droit manquant")
+        : _DcId is null ? T("Choisissez un datacenter")
+        : _Loading || _Refreshing ? T("Lecture des VM en cours")
+        : _Analysis is null ? null
+        : !Candidates.Any() && Ignored.Any() && !Ignored.Any(v => v.Skip is not RamReclaimSkip.BalloonDisabled) ? T("Aucune VM avec ballon")
+        : !Candidates.Any() ? T("Aucune VM à libérer")
+        : _Chosen.Count == 0 ? T("Cochez des VM") : null;
+
+    private static string Method(RamReclaimVmDto v) => v.Method == RamReclaimMethod.CacheThenBalloon ? T("Cache puis ballon") : T("Ballon seul");
+
+    private static string Status(RamReclaimVmDto v) => v.Windows ? T("Windows") : v.Status == GuestStatuses.Running ? T("en marche") : T("arrêtée");
+
+    private static string Reason(RamReclaimSkip skip) => skip switch
+    {
+        RamReclaimSkip.BalloonDisabled => T("Ballooning désactivé"),
+        RamReclaimSkip.NoAgent => T("Agent absent ou muet"),
+        RamReclaimSkip.NoBalloonDriver => T("Pilote du ballon absent ou muet"),
+        RamReclaimSkip.Stopped => T("Éteinte"),
+        _ => T("Modèle ou verrouillée")
+    };
+
+    private static string ReasonHint(RamReclaimSkip skip) => skip switch
+    {
+        RamReclaimSkip.BalloonDisabled => T("la RAM dynamique est coupée"),
+        RamReclaimSkip.NoAgent => T("le guest agent ne répond pas"),
+        RamReclaimSkip.NoBalloonDriver => T("VirtIO Balloon / qemu-ga : aucune mesure récente"),
+        RamReclaimSkip.Stopped => T("rien à reprendre"),
+        _ => T("une sauvegarde ou une tâche est en cours")
+    };
+
+    private static string Names(IReadOnlyList<RamReclaimVmDto> vms) =>
+        vms.Count switch
+        {
+            1 => vms[0].Name,
+            2 => T("{0} et {1}", vms[0].Name, vms[1].Name),
+            3 => T("{0}, {1} et 1 autre", vms[0].Name, vms[1].Name),
+            _ => T("{0}, {1} et {2} autres", vms[0].Name, vms[1].Name, vms.Count - 2)
+        };
+
+    private static string Pct(long part, long total) => DisplayFormat.CompactPercent(DisplayFormat.Ratio(part, total));
+
+    // --- Launch and follow-up ---
+
+    private async Task ApplyAsync(IReadOnlyList<int> vmIds)
+    {
+        if (_Busy)
+            return;
+
+        if (_DcId is not { } dc || vmIds.Count == 0 || _AnalysedDc != dc)
+            return;
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.ApplyRamReclaimAsync(dc, new RamReclaimRequest { VmIds = vmIds, DatacenterId = dc }), T("Libérer la RAM"), null,
+            error => _Error = error);
+        _Busy = false;
+        if (job is null)
+        {
+            // "Nothing to free" refusal (a VM gone silent since the analysis): the list is re-read to show the ignored VM with the same
+            // reason as the refusal, which stays displayed.
+            if (_Error is { Code: ApiErrorCodes.ValidationError } refused)
+            {
+                await AnalyseAsync(false);
+                _Error ??= refused;
+            }
+
+            return;
+        }
+
+        _Launched = vmIds;
+        _Progress = null;
+        _Job = job;
+        await RefreshProgressAsync();
+    }
+
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.Id != _Job?.Id)
+            return;
+        _ = InvokeAsync(async () =>
+        {
+            _Job = job;
+            await RefreshProgressAsync();
+        });
+    }
+
+    /// <summary>Follow-up re-read at each news from the job (the last requested wins).</summary>
+    private async Task RefreshProgressAsync()
+    {
+        if (_DcId is null || _Job is not { } job)
+            return;
+        var version = ++_ProgressVersion;
+        var response = await _Api.GetRamReclaimProgressAsync(_DcId, job.Id);
+        if (version != _ProgressVersion)
+            return;
+        _Error = response.Error;
+        if (response.Data is { } data)
+        {
+            _Progress = data;
+            _Launched = data.Guests.Select(g => g.VmId).ToList();
+            if (job.IsFinished && data.Nodes.Any(n => n.Measuring))
+                _ = MeasureAgainAsync(version);
+        }
+
+        StateHasChanged();
+    }
+
+    /// <summary>"measuring": the follow-up is re-read every 3 s until the node's measurement is stable (the job, finished, no longer notifies).</summary>
+    private async Task MeasureAgainAsync(int version)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        if (!_Disposed && version == _ProgressVersion)
+            await InvokeAsync(RefreshProgressAsync);
+    }
+
+    private IReadOnlyList<int> RetryIds => (_Progress?.Guests ?? []).Where(g => g.Outcome is RamReclaimOutcome.Partial or RamReclaimOutcome.Failed).Select(g => g.VmId).ToList();
+
+    private static string PhaseCss(RamReclaimVmProgressDto vm, RamReclaimPhase phase) =>
+        vm.Phase > phase ? "ramr-step-done"
+        : vm.Phase == phase ? "ramr-step-now" : "ramr-step-next";
+
+    private static string Result(RamReclaimVmProgressDto vm) => vm.Outcome switch
+    {
+        RamReclaimOutcome.Done when vm.RecoveredBytes > 0 => T("{0} récupérés", DisplayFormat.Bytes(vm.RecoveredBytes)),
+        RamReclaimOutcome.Done => vm.Reason ?? T("faite"),
+        RamReclaimOutcome.Partial => T("partielle : {0}", DisplayFormat.Bytes(vm.RecoveredBytes)),
+        RamReclaimOutcome.Failed => T("non faite : {0}", vm.Reason ?? ""),
+        _ => vm.Phase == RamReclaimPhase.Waiting ? T("en attente") : T("en cours")
+    };
+
+    private RenderFragment Analysis => @<div class="ramr">
+        <div class="ramr-filters">
+            <div class="ramr-field">
+                <label class="vmx-label" for="ramr-dc">@T("Datacenter")</label>
+                <SingleSelect TValue="string" Id="ramr-dc" Icon="bi-hdd-network" Options="@(Datacenters.Select(d => new SelectOption<string>(d.Id, d.Name)).ToList())" Value="@(_DcId ?? "")"
+                              ValueChanged="@(id => ChooseDatacenterAsync(id))" AriaLabel="@T("Datacenter")"/>
+            </div>
+            @if (_Analysis is { } loaded)
+            {
+                <MultiSelect TValue="string" Label="@T("Nœuds")" AllLabel="@T("Tous les nœuds")" Icon="bi-hdd-rack"
+                             Options="@(loaded.Nodes.Select(n => new SelectOption<string>(n.Node, n.Node)).ToList())" Selected="_Nodes" SelectedChanged="SetNodes"/>
+            }
+            <label class="ramr-field ramr-threshold">
+                <span class="vmx-label"><i class="bi bi-funnel" aria-hidden="true"></i> @T("Seulement les VM d'au moins")</span>
+                <span class="ramr-pair"><input type="number" class="form-control form-control-sm" min="0" max="64" value="@_ThresholdGb" @onchange="SetThreshold"/> @T("Go récupérables")</span>
+            </label>
+        </div>
+
+        @if (_Loading)
+        {
+            <div class="ramr-reading"><LoadingSpinner Inline/> @T("Lecture des VM : guest agent, 8 VM à la fois")</div>
+        }
+        else if (_Analysis is { } a)
+        {
+            if (_Refreshing)
+            {
+                <div class="ramr-reading"><LoadingSpinner Inline/> @T("Lecture des VM en cours")</div>
+            }
+
+            var nodes = ShownNodes.ToList();
+            var total = nodes.Sum(n => n.TotalBytes);
+            var recoverable = Candidates.Sum(v => v.RecoverableBytes);
+            var guestUsed = nodes.Sum(n => n.GuestsUsedBytes);
+            if (!Candidates.Any(v => v.RecoverableBytes >= ThresholdBytes) && !nodes.Any(n => n is { Eligible: 0, BalloonDisabled: > 0 }))
+            {
+                <div class="ramr-empty">
+                    <i class="bi bi-check2-circle" aria-hidden="true"></i>
+                    <strong>@T("Rien à libérer pour l'instant")</strong>
+                    <span class="text-muted">@T("Les VM de {0} ont déjà rendu ce qu'elles n'utilisent pas : moins de {1} Go à reprendre par VM. Baisse le seuil pour voir les plus petites.", Words.N(nodes.Count, T("nœud"), T("nœuds")), _ThresholdGb)</span>
+                </div>
+            }
+            else
+            {
+                <section class="ramr-total" aria-label="@T("Récupérable")">
+                    <p><strong class="ramr-big">@T("{0} récupérables sur {1}", DisplayFormat.Bytes(recoverable), Words.N(nodes.Count, T("nœud"), T("nœuds")))</strong><br/>
+                        <small class="text-muted">@T("{0} de la RAM du datacenter, d'après l'agent des VM (utilisé dans la VM) comparé à Proxmox", DisplayFormat.CompactPercent(RamReclaimRules.DatacenterShare(a.Nodes, recoverable)))</small></p>
+                    <div class="ramr-bar" role="img" aria-label="@T("Utilisée dans les VM, récupérable, libre")">
+                        <span class="ramr-bar-used" style="width: @Width(guestUsed, total)"></span>
+                        <span class="ramr-bar-free" style="width: @Width(recoverable, total)"></span>
+                    </div>
+                    <div class="ramr-legend">
+                        <span><i class="ramr-dot ramr-bar-used" aria-hidden="true"></i> @T("Utilisée dans les VM")</span>
+                        <span><i class="ramr-dot ramr-bar-free" aria-hidden="true"></i> @T("Récupérable")</span>
+                        <span><i class="ramr-dot ramr-dot-rest" aria-hidden="true"></i> @T("Libre")</span>
+                    </div>
+                </section>
+            }
+
+            <section class="ramr-block" aria-label="@T("Par nœud")">
+                <h3 class="ramr-title">@T("Par nœud, le plus récupérable d'abord")</h3>
+                <div class="ramr-nodes">
+                    <div class="ramr-node-head">
+                        <span>@T("Nœud")</span><span>@T("RAM du nœud")</span><span>@T("Utilisée par Proxmox")</span><span>@T("Utilisée dans les VM")</span><span>@T("Récupérable")</span>
+                    </div>
+                    @foreach (var n in nodes)
+                    {
+                        var node = n.Node;
+                        var open = _Open.Contains(node);
+                        var vms = Candidates.Where(v => v.Node == node).ToList();
+                        var big = vms.Where(v => v.RecoverableBytes >= ThresholdBytes).ToList();
+                        var small = vms.Where(v => v.RecoverableBytes < ThresholdBytes).ToList();
+                        <div class="ramr-node" @key="node">
+                            <button type="button" class="ramr-node-row" aria-expanded="@(open ? "true" : "false")" @onclick="() => Fold(node)">
+                                <span><i class="bi @(open ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> <i class="bi bi-hdd-rack" aria-hidden="true"></i> <strong>@node</strong></span>
+                                <span data-label="@T("RAM du nœud")">@DisplayFormat.Bytes(n.TotalBytes)</span>
+                                <span data-label="@T("Utilisée par Proxmox")">@DisplayFormat.Bytes(n.UsedBytes) <small class="text-muted">@T("{0} du nœud", Pct(n.UsedBytes, n.TotalBytes))</small></span>
+                                <span data-label="@T("Utilisée dans les VM")">@DisplayFormat.Bytes(n.GuestsUsedBytes) <small class="text-muted">@Pct(n.GuestsUsedBytes, n.TotalBytes)</small></span>
+                                <span data-label="@T("Récupérable")">@if (n.RecoverableBytes > 0)
+                                    {
+                                        <strong class="ramr-gain">@DisplayFormat.Bytes(n.RecoverableBytes)</strong> <small class="text-muted">@Pct(n.RecoverableBytes, n.TotalBytes)</small>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-muted">@T("rien")</span>
+                                    }</span>
+                            </button>
+                            @if (n is { Eligible: 0, BalloonDisabled: > 0 })
+                            {
+                                var off = Ignored.Where(v => v.Node == node && v.Skip == RamReclaimSkip.BalloonDisabled).ToList();
+                                <div class="alert alert-warning ramr-note">
+                                    <span>@T("Aucune VM de {0} n'a la RAM dynamique : sans ballon, {app} ne peut rien reprendre. Active-la VM par VM, depuis sa fiche.", node)</span>
+                                    <a class="btn btn-sm btn-outline-secondary" href="@AppLinks.Guest(_DcId!, off[0].VmId)"><i class="bi bi-toggle-on" aria-hidden="true"></i> @T("Activer la RAM dynamique de {0}", Words.N(off.Count, T("VM"), T("VM@@pluriel")))</a>
+                                </div>
+                            }
+                            @if (open && vms.Count > 0)
+                            {
+                                <table class="table table-sm ramr-vms">
+                                    <thead>
+                                    <tr><th></th><th>@T("VM")</th><th>@T("Utilisée par Proxmox")</th><th>@T("Utilisée dans la VM")</th><th>@T("Récupérable")</th><th>@T("Méthode")</th></tr>
+                                    </thead>
+                                    <tbody>
+                                    @foreach (var v in _ShowSmall.Contains(node) ? vms : big)
+                                    {
+                                        var id = v.VmId;
+                                        <tr @key="id">
+                                            <td><input type="checkbox" class="form-check-input" checked="@_Chosen.Contains(id)" aria-label="@v.Name" @onchange="@(e => Toggle(id, e.Value is true))"/></td>
+                                            <td><strong>@v.Name</strong><br/><small class="text-muted">@T("n° {0}", id) · @Status(v)</small></td>
+                                            <td>@DisplayFormat.Bytes(v.ProxmoxUsedBytes)</td>
+                                            <td>@DisplayFormat.Bytes(v.GuestUsedBytes)@if (v.Method == RamReclaimMethod.CacheThenBalloon)
+                                                {
+                                                    <br/><small class="text-muted">@T("cache compris, vidé en plus")</small>
+                                                }
+                                                else if (v.Windows)
+                                                {
+                                                    <br/><small class="text-muted">@T("pas de cache à vider")</small>
+                                                }
+                                                else if (v.CacheExcluded)
+                                                {
+                                                    <br/><small class="text-muted">@T("tag wilco-sans-vidage")</small>
+                                                }</td>
+                                            <td><strong class="ramr-gain">@DisplayFormat.Bytes(v.RecoverableBytes)</strong></td>
+                                            <td><span class="badge @(v.Method == RamReclaimMethod.CacheThenBalloon ? "badge-info" : "badge-secondary")">@Method(v)</span></td>
+                                        </tr>
+                                    }
+                                    </tbody>
+                                </table>
+                                @if (small.Count > 0 && !_ShowSmall.Contains(node))
+                                {
+                                    <button type="button" class="btn btn-link btn-sm ramr-small" @onclick="() => _ShowSmall.Add(node)">
+                                        <i class="bi bi-chevron-down" aria-hidden="true"></i> @T("{0} sous {1} Go, {2} au total, {3}", Words.N(small.Count, T("VM"), T("VM@@pluriel")), _ThresholdGb, DisplayFormat.Bytes(small.Sum(v => v.RecoverableBytes)), Words.Of(small.Count, T("non cochée"), T("non cochées")))
+                                    </button>
+                                }
+                            }
+                        </div>
+                    }
+                </div>
+            </section>
+
+            @if (Ignored.Any())
+            {
+                var ignored = Ignored.ToList();
+                <details class="ramr-ignored">
+                    <summary><i class="bi bi-eye-slash" aria-hidden="true"></i> <strong>@T("VM ignorées")</strong> <span class="text-muted">@T("{0}, avec la raison", Words.N(ignored.Count, T("VM"), T("VM@@pluriel")))</span></summary>
+                    <ul class="ramr-groups">
+                        @foreach (var group in ignored.GroupBy(v => v.Skip!.Value).OrderBy(g => g.Key))
+                        {
+                            var list = group.ToList();
+                            <li @key="group.Key">
+                                <span class="ramr-count">@list.Count</span>
+                                <span><strong>@Reason(group.Key)</strong><br/><small class="text-muted">@Names(list) : @ReasonHint(group.Key)</small></span>
+                                @if (group.Key is RamReclaimSkip.BalloonDisabled or RamReclaimSkip.NoAgent or RamReclaimSkip.NoBalloonDriver)
+                                {
+                                    <a class="btn btn-sm btn-outline-secondary" href="@AppLinks.Guest(_DcId!, list[0].VmId)">
+                                        <i class="bi @(group.Key == RamReclaimSkip.BalloonDisabled ? "bi-toggle-on" : "bi-eye")" aria-hidden="true"></i> @(group.Key == RamReclaimSkip.BalloonDisabled ? T("Activer") : T("Voir"))
+                                    </a>
+                                }
+                            </li>
+                        }
+                    </ul>
+                </details>
+            }
+
+            <p class="ramr-hint"><i class="bi bi-sliders" aria-hidden="true"></i> @T("{0} à la fois par nœud · réglage dans Paramètres", Words.N(a.ParallelPerNode, T("VM"), T("VM@@pluriel")))</p>
+            <div class="alert alert-info ramr-note">
+                <span>@T("Le cache de fichiers de Linux est vidé dans la VM : elle relit ses fichiers un peu plus lentement quelques minutes. Le ballon est gonflé puis rendu : la VM garde sa RAM attribuée, la RAM libérée revient dans le nœud. Une marge de {0} % est gardée dans chaque VM.", a.MarginPercent)</span>
+                @if (!a.CacheDropAvailable)
+                {
+                    <span>@T("Clé SSH des nœuds absente : ballon seul, sans vider le cache.")</span>
+                }
+            </div>
+        }
+    </div>;
+
+    private RenderFragment Progress => @<div class="ramr">
+        @if (_Job is { } job && _Progress is { } p)
+        {
+            var done = p.Guests.Count(g => g.Phase == RamReclaimPhase.Finished);
+            var recovered = p.Guests.Sum(g => g.RecoveredBytes);
+            if (!job.IsFinished)
+            {
+                <section class="ramr-total">
+                    <p><strong class="ramr-big">@T("Libération en cours : {0} sur {1}", done, Words.N(p.Guests.Count, T("VM"), T("VM@@pluriel")))</strong><br/>
+                        <small class="text-muted">@T("compté par VM, pas par étape · {0} récupérés pour l'instant", DisplayFormat.Bytes(recovered))</small></p>
+                    <div class="ramr-bar"><span class="ramr-bar-free" style="width: @Width(done, p.Guests.Count)"></span></div>
+                    <p class="ramr-hint"><i class="bi bi-sliders" aria-hidden="true"></i> @T("{0} à la fois par nœud · réglage dans Paramètres", Words.N(_Analysis?.ParallelPerNode ?? 2, T("VM"), T("VM@@pluriel")))</p>
+                </section>
+                @foreach (var group in p.Guests.GroupBy(g => g.Node))
+                {
+                    var vms = group.ToList();
+                    var finished = vms.All(v => v.Phase == RamReclaimPhase.Finished);
+                    <section class="ramr-block" @key="group.Key">
+                        <h3 class="ramr-title"><i class="bi bi-hdd-rack" aria-hidden="true"></i> @group.Key <small class="text-muted">@Words.N(vms.Count, T("VM"), T("VM@@pluriel"))@if (vms.Sum(v => v.RecoveredBytes) is > 0 and var gain) { <text> · @T("{0} récupérés", DisplayFormat.Bytes(gain))</text> }</small></h3>
+                        @if (finished)
+                        {
+                            var ok = vms.Count(v => v.Outcome != RamReclaimOutcome.Failed);
+                            <p class="ramr-hint"><i class="bi @(ok == vms.Count ? "bi-check-circle-fill text-success" : "bi-exclamation-triangle-fill text-warning")" aria-hidden="true"></i> @T("{0} sur {1}", ok, Words.N(vms.Count, T("VM faite"), T("VM faites"))) <span class="text-muted">@ObjectList.Values(vms.Select(v => v.Name))</span></p>
+                        }
+                        else
+                        {
+                            <ul class="ramr-rows">
+                                @foreach (var v in vms)
+                                {
+                                    <li @key="v.VmId">
+                                        <span><strong>@v.Name</strong><br/><small class="text-muted">@T("n° {0}", v.VmId) · @(v.Windows ? T("Windows") : T("Linux"))</small></span>
+                                        <span class="ramr-steps">
+                                            @if (v.Method == RamReclaimMethod.CacheThenBalloon)
+                                            {
+                                                <span class="ramr-step @PhaseCss(v, RamReclaimPhase.Cache)"><i class="bi bi-trash3" aria-hidden="true"></i> @T("Vider le cache")</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="ramr-step ramr-step-done"><i class="bi bi-dash-circle" aria-hidden="true"></i> @T("Sans cache")</span>
+                                            }
+                                            <span class="ramr-step @PhaseCss(v, RamReclaimPhase.Inflate)"><i class="bi bi-arrows-collapse" aria-hidden="true"></i> @T("Ballon gonflé")</span>
+                                            <span class="ramr-step @PhaseCss(v, RamReclaimPhase.Restore)"><i class="bi bi-arrows-expand" aria-hidden="true"></i> @T("Ballon rendu")</span>
+                                        </span>
+                                        <span class="ramr-result">@Result(v)<br/><small class="text-muted">@T("prévu {0}", DisplayFormat.Bytes(v.PlannedBytes))</small></span>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </section>
+                }
+            }
+            else
+            {
+                var counts = (Done: p.Guests.Count(g => g.Outcome == RamReclaimOutcome.Done), Partial: p.Guests.Count(g => g.Outcome == RamReclaimOutcome.Partial),
+                    Failed: p.Guests.Count(g => g.Outcome == RamReclaimOutcome.Failed));
+                <section class="ramr-total">
+                    <p><strong class="ramr-big">@T("{0} récupérés sur {1}", DisplayFormat.Bytes(recovered), Words.N(p.Nodes.Count, T("nœud"), T("nœuds")))</strong><br/>
+                        <small class="text-muted">@T("{0}, {1}, {2} en échec · prévu {3}", Words.N(counts.Done, T("VM faite"), T("VM faites")), Words.N(counts.Partial, T("partielle"), T("partielles")), counts.Failed, DisplayFormat.Bytes(p.Guests.Sum(g => g.PlannedBytes)))</small></p>
+                </section>
+                <section class="ramr-block" aria-label="@T("RAM utilisée du nœud")">
+                    @foreach (var n in p.Nodes)
+                    {
+                        <div class="ramr-after" @key="n.Node">
+                            <span><i class="bi bi-hdd-rack" aria-hidden="true"></i> <strong>@n.Node</strong><br/><small class="text-muted">@T("RAM utilisée du nœud")</small></span>
+                            <span class="ramr-after-bar">
+                                <span class="ramr-scale">
+                                    <span class="ramr-before" style="width: @Fraction(n.Before)"></span>
+                                    @if (n.After is { } after)
+                                    {
+                                        <span class="ramr-now" style="width: @Fraction(after)"></span>
+                                    }
+                                </span>
+                                <small class="text-muted ramr-axis"><span>0 %</span><span>100 %</span></small>
+                            </span>
+                            <span class="ramr-result">@DisplayFormat.CompactPercent(n.Before) → @(n.Measuring ? T("mesure en cours") : n.After is { } a2 ? DisplayFormat.CompactPercent(a2) : "—")
+                                @if (n.RecoveredBytes > 0)
+                                {
+                                    <br/><strong class="ramr-gain">@T("−{0} récupérés", DisplayFormat.Bytes(n.RecoveredBytes))</strong>
+                                }
+                                else
+                                {
+                                    <br/><small class="text-muted">@T("rien récupéré")</small>
+                                }</span>
+                        </div>
+                    }
+                </section>
+                @if (p.Guests.Any(g => g.Outcome is RamReclaimOutcome.Partial or RamReclaimOutcome.Failed))
+                {
+                    <section class="ramr-block" aria-label="@T("À regarder")">
+                        <h3 class="ramr-title">@T("À regarder")</h3>
+                        <ul class="ramr-rows">
+                            @foreach (var v in p.Guests.Where(g => g.Outcome is RamReclaimOutcome.Partial or RamReclaimOutcome.Failed))
+                            {
+                                var id = v.VmId;
+                                <li @key="id">
+                                    <i class="bi @(v.Outcome == RamReclaimOutcome.Failed ? "bi-x-circle-fill text-danger" : "bi-exclamation-triangle-fill text-warning")" aria-hidden="true"></i>
+                                    <span class="ramr-result"><strong>@v.Name</strong> @(v.Outcome == RamReclaimOutcome.Failed
+                                        ? T("non faite : {0}", v.Reason ?? "")
+                                        : T("partielle : {0} sur {1}", DisplayFormat.Bytes(v.RecoveredBytes), DisplayFormat.Bytes(v.PlannedBytes)))</span>
+                                    <ArmedSubmit Ready="_Ready" Busy="_Busy" CssClass="btn-sm" OnClick="() => ApplyAsync([id])"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")</ArmedSubmit>
+                                </li>
+                            }
+                        </ul>
+                    </section>
+                }
+                <div class="alert alert-info ramr-note">
+                    <span>@T("Les VM gardent leur RAM attribuée : si l'une la réclame, elle la reprend sur le nœud. Le ballon d'une VM en échec est toujours rendu : elle n'a rien perdu. Refais l'analyse dans quelques jours pour voir ce qui revient.")</span>
+                </div>
+            }
+        }
+        else
+        {
+            <LoadingSpinner Inline/>
+        }
+    </div>;
+
+    private static string Width(long part, long total) => Fraction(DisplayFormat.Ratio(part, total));
+
+    private static string Fraction(double value) => (Math.Clamp(value, 0, 1) * 100).ToString("0.#", CultureInfo.InvariantCulture) + "%";
+}

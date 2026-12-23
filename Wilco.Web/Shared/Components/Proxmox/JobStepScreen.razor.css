@@ -1,0 +1,4 @@
+/* Server screen in the output of a wait: at most the block width, time in small print above. */
+.jss { margin: 0 0 0.5rem; }
+.jss figcaption { margin-bottom: 0.25rem; color: var(--text-muted); font-size: 0.75rem; }
+.jss img { display: block; max-width: 100%; height: auto; border-radius: var(--radius-6); background: var(--bg-secondary); }

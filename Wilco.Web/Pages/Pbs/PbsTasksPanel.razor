@@ -1,0 +1,89 @@
+@* Recent tasks of a PBS, filterable by type and state; a click opens the log (Copy button). *@
+
+<div class="px-section">
+    <h2 class="px-section-title">
+        <i class="bi bi-list-task"></i> @T("Tâches récentes")
+        <span class="ms-auto">
+            <a class="btn btn-link btn-sm" href="@WebLinks.PbsTasks(Server.ActiveUrl)" target="_blank" rel="noopener" title="@T("Tâches dans l'interface PBS")">
+                @T("PBS") <i class="bi bi-arrow-up-right" aria-hidden="true"></i>
+            </a>
+        </span>
+    </h2>
+    @if (!Readable)
+    {
+        <div class="alert alert-warning py-2"><i class="bi bi-eye-slash"></i> @T("Le jeton n'a pas Sys.Audit sur /system/tasks : PBS ne lui montre que les tâches qu'il a lancées lui-même.")</div>
+    }
+    @* Reading of the tasks failed: the error, not an empty list that would suggest there are no tasks. *@
+    <ApiErrorAlert Error="Error" OnRetry="OnRetry" CssClass="mb-2"/>
+    @if (Tasks is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (Error is null)
+    {
+        <div class="filters-bar" data-row-fit="filters">
+            @* Checkbox filters: counters computed on the tasks kept by the other filter. *@
+            <MultiSelect TValue="string" Label="@T("Type")" AllLabel="@T("Tous les types")" Icon="bi-gear" Options="TypeOptions" @bind-Selected="_Types"/>
+            <MultiSelect TValue="TaskState" Label="@T("État")" AllLabel="@T("Tous les états")" Icon="bi-flag" Options="StateOptions" @bind-Selected="_States"/>
+            <span class="text-muted small ms-auto" data-rf-keep>@Filtered.Count / @Tasks.Count</span>
+        </div>
+        <TaskTable Tasks="Filtered" ShowDatacenter="false" ExportFileName="@($"pbs-taches-{Server.Name}")" OnStopped="OnRetry"/>
+    }
+</div>
+
+@code {
+    private const string TypeKey = "type";
+    private const string StateKey = "state";
+
+    private static IReadOnlyList<SelectOption<TaskState>> _StateChoices =>
+    [
+        new(TaskState.Error, T("En erreur")), new(TaskState.Warning, T("Avec avertissements")), new(TaskState.Ok, T("Réussies")), new(TaskState.Running, T("En cours"))
+    ];
+
+    private IReadOnlySet<string> _Types = new HashSet<string>(StringComparer.Ordinal);
+    private IReadOnlySet<TaskState> _States = new HashSet<TaskState>();
+
+    [Parameter, EditorRequired]
+    public DatacenterDto Server { get; set; } = null!;
+
+    /// <summary>Tasks read (null: being read).</summary>
+    [Parameter]
+    public IReadOnlyList<TaskDto>? Tasks { get; set; }
+
+    /// <summary>Error of the task reading (null: read).</summary>
+    [Parameter]
+    public ErrorDetail? Error { get; set; }
+
+    /// <summary>Read again ("Retry" button of the error).</summary>
+    [Parameter]
+    public EventCallback OnRetry { get; set; }
+
+    /// <summary>The token sees all the tasks of the server.</summary>
+    [Parameter]
+    public bool Readable { get; set; } = true;
+
+    private List<TaskDto> Filtered => Apply(null).ToList();
+
+    /// <summary>Tasks kept by the filters, except <paramref name="except" /> (the values of a filter are counted without it).</summary>
+    private IEnumerable<TaskDto> Apply(string? except) => (Tasks ?? [])
+        .Where(t => except == TypeKey || SelectionRules.Matches(_Types, Family(t.Type)))
+        .Where(t => except == StateKey || SelectionRules.Matches(_States, t.State));
+
+    // Families of the tasks read (Backup, Verification…), sorted by label.
+    private IReadOnlyList<SelectOption<string>> TypeOptions =>
+        SelectionRules.WithCounts(SelectionRules.FromValues((Tasks ?? []).Select(t => Family(t.Type))), Apply(TypeKey), t => [Family(t.Type)]);
+
+    private IReadOnlyList<SelectOption<TaskState>> StateOptions => SelectionRules.WithCounts(_StateChoices, Apply(StateKey), t => [t.State]);
+
+    /// <summary>Readable family of a PBS task type (backup, garbage_collection, verificationjob…).</summary>
+    internal static string Family(string type) => type switch
+    {
+        "backup" => T("Sauvegarde"),
+        "reader" or "restore" => T("Restauration / lecture"),
+        "garbage_collection" => T("Garbage collection"),
+        "verify" or "verificationjob" or "verify_snapshot" or "verify_group" => T("Vérification"),
+        "prune" or "prunejob" => T("Purge"),
+        "sync" or "syncjob" or "pull" or "push" => T("Synchronisation"),
+        _ => type
+    };
+}

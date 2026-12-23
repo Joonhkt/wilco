@@ -1,0 +1,80 @@
+/* "Add disks": the free disks per node (checkboxes), class and encryption, then the target and the arming. Theme tokens only. */
+.cob-lead { margin: 0 0 0.75rem; color: var(--text-muted); }
+
+.cob-node {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin-bottom: 0.625rem;
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+}
+
+.cob-node-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.cob-node-head > strong { overflow-wrap: anywhere; }
+.cob-node-head > strong > i { color: var(--text-muted); }
+
+.cob-all {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+    cursor: pointer;
+}
+
+.cob-disk {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    cursor: pointer;
+}
+
+.cob-disk-name { font-size: 0.875rem; font-weight: 500; }
+
+.cob-disk-info {
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cob-options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem;
+    margin: 0.75rem 0;
+}
+
+.cob-option {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.cob-option .form-select { width: auto; }
+
+.cob-check {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    cursor: pointer;
+}
+
+.cob-way {
+    margin: 0 0 0.75rem;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+.cob-db { width: 11rem; }

@@ -1,0 +1,66 @@
+@using Wilco.Pages.Vms
+
+@*
+    "New stack" of the Docker page: the form of the creation window (NewStackForm), with the target and
+    arming at the bottom; a single window, the button acts directly.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Nouvelle pile Docker")" CssClass="vm-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        @if (_Open && Datacenter is { } datacenter)
+        {
+            <NewStackForm @ref="_Form" Datacenter="datacenter" ReadOf="ReadOf" OnReadyChanged="StateHasChanged"/>
+            <OperationTargetCard Target="@(new OperationTarget(datacenter, _Form?.Summary ?? T("Nouvelle pile Docker"), Passkey: PasskeyPlan.ForTool(ToolIds.NewStack)))" ReadyChanged="ready => _Ready = ready"/>
+        }
+    </ChildContent>
+    <Footer>
+        @* Greyed out: its reason written next to the button (name, host, compose), not only as a tooltip. *@
+        @if (_Form?.Blocker is { } why)
+        {
+            <span class="nsd-why" role="status">@why</span>
+        }
+        <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || !_Ready || _Form?.CanCreate != true)" title="@(_Form?.Blocker ?? (!_Ready ? T("Complétez d'abord la confirmation de la cible, en haut de la fenêtre.") : null))" @onclick="CreateAsync"><i class="bi bi-stack" aria-hidden="true"></i> @T("Créer la pile")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private NewStackForm? _Form;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+
+    /// <summary>Datacenter of the stack (tab of the Docker page).</summary>
+    [Parameter]
+    public DatacenterRef? Datacenter { get; set; }
+
+    /// <summary>Reading of a host (its stacks): a stack name already taken is refused as you type.</summary>
+    [Parameter]
+    public Func<DockerHostDto, DockerHostReadDto?> ReadOf { get; set; } = _ => null;
+
+    /// <summary>Job started: the page reads its hosts again when it ends.</summary>
+    [Parameter]
+    public EventCallback OnCreated { get; set; }
+
+    public async Task ShowAsync()
+    {
+        (_Open, _Ready, _Busy) = (true, false, false);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private async Task CreateAsync()
+    {
+        if (_Form is null)
+            return;
+        _Busy = true;
+        var done = await _Form.CreateAsync();
+        _Busy = false;
+        if (!done)
+            return;
+        _Open = false;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnCreated.InvokeAsync();
+    }
+}

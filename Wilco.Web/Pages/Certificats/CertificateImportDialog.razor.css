@@ -1,0 +1,15 @@
+/* Import and ACME windows of the Certificates page. */
+.crt-form { display: flex; flex-direction: column; gap: .75rem; }
+.crt-form .form-label { display: flex; flex-direction: column; gap: .25rem; }
+.crt-format { display: flex; gap: .5rem; }
+.crt-hint { margin: 0; font-size: .85rem; opacity: .8; }
+/* File check: title then detail on its own line. */
+.crt-check { display: flex; flex-direction: column; gap: .125rem; }
+
+/* File fields in the theme colours (button like .btn-secondary), no more the raw native control. */
+.crt-form .form-label ::deep input[type="file"] { color: var(--text-secondary); font-size: .85rem; }
+.crt-form .form-label ::deep input[type="file"]::file-selector-button {
+    margin-right: .75rem; padding: .375rem .75rem; border: 1px solid var(--border-color); border-radius: var(--radius-8);
+    background-color: var(--bg-secondary); color: var(--text-primary); font: inherit; cursor: pointer;
+}
+.crt-form .form-label ::deep input[type="file"]::file-selector-button:hover { background-color: var(--table-row-hover); border-color: var(--text-muted); }

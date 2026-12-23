@@ -1,0 +1,23 @@
+@* "Data from …" banner: the page shows the last view of a source that is unreachable or too slow to answer. Same texts as
+   Health (StaleDataRules); nothing displayed when everything is fresh. Dashboard, Reports and Capacity. *@
+@if (StaleDataRules.Banner(At, Unreachable, Slow) is { } text)
+{
+    <div class="alert alert-warning mb-3 dash-no-print stale-data-banner" role="status">
+        <i class="bi bi-clock-history" aria-hidden="true"></i>
+        <span>@text</span>
+    </div>
+}
+
+@code {
+    /// <summary>Time of the data shown (last complete reading).</summary>
+    [Parameter]
+    public DateTimeOffset? At { get; set; }
+
+    /// <summary>Unreachable datacenters and PBS.</summary>
+    [Parameter]
+    public IReadOnlyList<string> Unreachable { get; set; } = [];
+
+    /// <summary>A reading exceeded its timeout: its last reading is shown.</summary>
+    [Parameter]
+    public bool Slow { get; set; }
+}

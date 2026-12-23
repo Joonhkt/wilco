@@ -1,0 +1,29 @@
+.ap-card { display: flex; flex-direction: column; gap: 0.75rem; margin-top: 1.25rem; padding: 1.125rem 1.25rem; border-radius: var(--radius-18); background: var(--bg-card); }
+.ap-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; }
+.ap-title { margin: 0; font-size: 1rem; font-weight: 600; }
+.ap-dot { color: var(--primary); }
+.ap-sub, .ap-note { color: var(--text-muted); font-size: 0.75rem; }
+.ap-note { margin: 0; }
+/* Written reason for the greyed button. */
+.ap-why { margin: 0; color: var(--warning-text); font-size: 0.8rem; }
+.ap-new { margin-left: auto; }
+.ap-row { display: grid; grid-template-columns: minmax(140px, 1.4fr) minmax(70px, 0.5fr) minmax(180px, 2fr) minmax(120px, 0.8fr) auto; align-items: center; gap: 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid var(--border-light); }
+.ap-hdr { padding-top: 0; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.ap-name { font-weight: 600; overflow-wrap: anywhere; }
+.ap-url { overflow: hidden; color: var(--text-muted); font-size: 0.75rem; text-overflow: ellipsis; white-space: nowrap; }
+.ap-pill { justify-self: start; padding: 0.125rem 0.5rem; border-radius: var(--radius-pill); font-size: 0.75rem; font-weight: 600; }
+.ap-pill.ok { background: var(--success-bg); color: var(--success-text); }
+.ap-pill.bad { background: var(--danger-bg); color: var(--danger-text); }
+.ap-bad { margin: 0; color: var(--danger-text); font-size: 0.8125rem; }
+.ap-add { display: flex; flex-direction: column; gap: 0.625rem; padding-top: 0.5rem; }
+.ap-h4 { margin: 0; font-size: 0.875rem; font-weight: 600; }
+.ap-fld { display: flex; flex-direction: column; gap: 0.25rem; }
+.ap-lab { font-size: 0.75rem; font-weight: 600; }
+.ap-ro { color: var(--text-muted); font-size: 0.8125rem; }
+.ap-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+
+@media (max-width: 700px) {
+    .ap-row { grid-template-columns: 1fr auto; }
+    .ap-hdr { display: none; }
+    .ap-url { grid-column: 1 / -1; }
+}

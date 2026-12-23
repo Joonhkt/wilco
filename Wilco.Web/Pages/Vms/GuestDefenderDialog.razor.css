@@ -1,0 +1,18 @@
+.defender-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 1.05rem;
+}
+
+.defender-active .bi {
+    color: var(--success-text);
+}
+
+.defender-disabled .bi {
+    color: var(--health-warning);
+}
+
+.defender-vbs {
+    margin-top: 0.75rem;
+}

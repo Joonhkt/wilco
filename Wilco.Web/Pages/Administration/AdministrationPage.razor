@@ -1,0 +1,193 @@
+@page "/administration"
+@layout AdministrationLayout
+@attribute [Authorize]
+@inject AccessState _Access
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+@inject PublicSettingsState _Settings
+@using System.Security.Claims
+
+@*
+    Administration page: one square per permitted administration page (Settings, Integrations,
+    Datacenters and PBS, Permissions), with a sentence and no figure; underneath, the link to the audit log for those who can read it.
+    With a single permitted page, it opens that page directly; with none ("View as", no administration right),
+    it says so.
+*@
+<PageTitle>@T("Administration - {app}")</PageTitle>
+
+@if (_Empty && !_Access.IsViewingAs)
+{
+    @* Nothing permitted: same redirect as the other closed pages (/no-access), see OnInitializedAsync. *@
+    <div class="page-header">
+        <h1><i class="bi bi-gear"></i> Administration</h1>
+    </div>
+    <LoadingSpinner/>
+}
+else if (_Empty)
+{
+    <div class="page-header">
+        <h1><i class="bi bi-gear"></i> Administration</h1>
+    </div>
+    <div class="empty-state">
+        <i class="bi bi-shield-lock"></i>
+        <p>@T("En « voir comme », l'application est en lecture seule : l'administration n'est pas proposée.")</p>
+        <p class="small text-muted">@T("Quittez « voir comme » (bandeau en haut de la page) pour revenir à l'administration.")</p>
+    </div>
+}
+else if (_Tiles.Count > 0)
+{
+    <div class="adm">
+        <div class="adm-head">
+            <h1>Administration<span class="adm-dot" aria-hidden="true">.</span></h1>
+            @if (AdministrationOverview.RoleBadge(_Access.Current) is { } badge)
+            {
+                <span class="adm-role" title="@T("Votre rôle et son périmètre")"><i class="bi bi-shield-fill-check" aria-hidden="true"></i>@badge</span>
+            }
+        </div>
+
+        <section class="adm-tiles tile-grid-s" aria-label="@T("Pages d'administration")">
+            @foreach (var entry in _Tiles)
+            {
+                <a class="adm-tile" href="@entry.Href" title="@entry.Hint" style="--adm-accent: var(@Accent(entry.Href))">
+                    <span class="adm-disc" aria-hidden="true"><i class="bi @entry.Icon"></i></span>
+                    <span class="adm-text">
+                        <span class="adm-name">@entry.Label</span>
+                        <span class="adm-desc">@Summary(entry.Href)</span>
+                    </span>
+                    <i class="bi bi-arrow-right adm-go" aria-hidden="true"></i>
+                </a>
+            }
+        </section>
+
+        @* Connector of a prod outside the stack: its final place is the wilco Status page. *@
+        <AuthorizeView Roles="@UserRoles.ManageSettings"><div class="adm-actions"><AjouterProdDialog/></div></AuthorizeView>
+
+        @if (_Audit is { } audit)
+        {
+            <a class="adm-audit" href="@audit.Href" title="@audit.Hint">
+                <span class="adm-audit-disc" aria-hidden="true"><i class="bi @audit.Icon"></i></span>
+                <span class="adm-audit-text">
+                    <strong>@audit.Label</strong>
+                    <small>@T("Qui a fait quoi, et quand : toutes les actions, avec leur numéro")</small>
+                </span>
+                @if (!_AuditCountLoaded)
+                {
+                    <span class="adm-audit-count"><LoadingSpinner Inline="true"/></span>
+                }
+                else if (_AuditCount is { } count)
+                {
+                    <span class="adm-audit-count">
+                        <span class="adm-audit-events">@count.Events</span>
+                        @if (count.Denied is { } denied)
+                        {
+                            @* The count of refusals leads to the log already filtered on these refusals (the whole block is a link: no nested link). *@
+                            <span class="adm-audit-denied" role="link" tabindex="0" title="@T("Voir les accès refusés dans le journal")"
+                                  @onclick="OpenDenied" @onclick:preventDefault="true" @onclick:stopPropagation="true"
+                                  data-own-enter @onkeydown="OnDeniedKey" @onkeydown:stopPropagation="true"><i class="bi bi-x-circle-fill" aria-hidden="true"></i>@denied</span>
+                        }
+                    </span>
+                }
+                <i class="bi bi-arrow-right adm-audit-go" aria-hidden="true"></i>
+            </a>
+        }
+    </div>
+}
+
+@code {
+    private bool _Empty;
+
+    /// <summary>Audit log filtered on the action of the refusals.</summary>
+    private void OpenDenied() => _Navigation.NavigateTo(_DeniedHref);
+
+    /// <summary>Link of the refusals, over the same period as the count.</summary>
+    private string _DeniedHref = $"/audit?action={Uri.EscapeDataString(AuditActions.AccessDenied)}";
+
+    private void OnDeniedKey(KeyboardEventArgs e)
+    {
+        if (e.Key is "Enter" or " ")
+            OpenDenied();
+    }
+    private IReadOnlyList<AdministrationEntry> _Tiles = [];
+
+    /// <summary>Audit log: a link under the squares, reserved to those who can read it.</summary>
+    private AdministrationEntry? _Audit;
+
+    /// <summary>Events of the last 7 days and recent refusals: the only number on the page; absent as long as the log is not read (or unreadable).</summary>
+    private AuditBannerText? _AuditCount;
+
+    /// <summary>False as long as the log is not read: a small spinner holds the place of the number.</summary>
+    private bool _AuditCountLoaded;
+
+    /// <summary>Days of trash retention (public setting), said on the tile; the default value as long as the setting is not read.</summary>
+    private int _TrashDays = int.Parse(Entities.Settings.TrashSettings.RetentionDays.Default, System.Globalization.CultureInfo.InvariantCulture);
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        var user = _AuthenticationState is null ? new ClaimsPrincipal() : (await _AuthenticationState).User;
+        var menu = AdministrationMenu.For(_Access.Ui(user));
+        if (menu.Count == 0)
+        {
+            _Empty = true;
+            if (!_Access.IsViewingAs)
+                _Navigation.NavigateTo("/no-access?ReturnUrl=" + Uri.EscapeDataString("/administration"), replace: true);
+            return;
+        }
+
+        if (!AdministrationMenu.HasOverview(menu))
+        {
+            // A single permitted page: nothing to present, the Administration page opens it.
+            _Navigation.NavigateTo(AdministrationMenu.Home(menu)!, replace: true);
+            return;
+        }
+
+        var entries = menu.SelectMany(g => g.Entries).ToList();
+        _Audit = entries.FirstOrDefault(e => e.Href == "/audit");
+        _Tiles = [.. entries.Where(e => e.Href != "/audit")];
+        // Prerender: the default value right away, the setting read once the page is interactive.
+        if (_Tiles.Any(e => e.Href == "/trash") && RendererInfo.IsInteractive)
+            _TrashDays = (int)await _Settings.GetIntegerAsync(Entities.Settings.TrashSettings.RetentionDays);
+        // Prerender (F5, typed address): the squares right away, the log count once the page is interactive.
+        if (_Audit is not null && RendererInfo.IsInteractive)
+            await LoadAuditCountAsync();
+    }
+
+    private async Task LoadAuditCountAsync()
+    {
+        var response = await _Api.GetAuditSummaryAsync();
+        _AuditCountLoaded = true;
+        // Unreadable log: the banner remains, without the number.
+        if (response.Data is { } summary)
+        {
+            _AuditCount = AdministrationOverview.AuditBanner(summary);
+            _DeniedHref = AdministrationOverview.DeniedHref(summary);
+        }
+    }
+
+    /// <summary>Colour of a page's badge (theme tokens <c>--admin-accent-*</c>).</summary>
+    private static string Accent(string href) => href switch
+    {
+        "/settings" => "--admin-accent-settings",
+        "/integrations" => "--admin-accent-integrations",
+        "/infrastructure" => "--admin-accent-datacenters",
+        "/rights" => "--admin-accent-rights",
+        _ => "--primary"
+    };
+
+    /// <summary>The sentence of a square: what one does on the page, without any figure.</summary>
+    private string Summary(string href) => href switch
+    {
+        "/settings" => T("Délais, seuils, limites et options de l'application."),
+        "/integrations" => T("Messagerie, Teams, Odoo, Semaphore, Guacamole, Uptime Kuma."),
+        "/infrastructure" => T("Ajouter ou modifier un datacenter Proxmox ou un serveur PBS."),
+        "/rights" => T("Comptes, groupes, profils, rôles et « voir comme »."),
+        "/configuration" => T("Reprendre la configuration, partie par partie."),
+        "/certificates" => T("Échéances des certificats, import et ACME."),
+        "/wilco-state" => T("Cœur, base, portail et connecteurs : état et flux."),
+        "/trash" => T("Éléments supprimés, restaurables {0}.", Words.N(_TrashDays, T("jour"), T("jours"))),
+        _ => ""
+    };
+}

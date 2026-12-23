@@ -1,0 +1,135 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    SDN page: "Apply" (the pending changes, the nodes not up to date, what prevents applying), then the target and
+    arming at the bottom (OperationTargetCard), in a single window. Starts a job (Tasks). "New VNet": SdnNewVnetDialog.
+    Rules: SdnRules (the API checks everything again).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="sda" Title="@T("Appliquer le SDN")" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Open)
+        {
+            var behind = SdnRules.NodesBehind(Page);
+            <ul class="sda-plan">
+                @foreach (var (kind, name, change) in Changes())
+                {
+                    <li><span class="sda-change sda-change-@change.ToString().ToLowerInvariant()">@ChangeWord(change, kind == "zone")</span> @kind <strong>@name</strong></li>
+                }
+                @if (behind.Count > 0)
+                {
+                    <li><ObjectLines Text="@T("SDN à appliquer sur : {0}", ObjectList.Below(behind))"/></li>
+                }
+            </ul>
+            <p class="sda-note">@T("Proxmox recharge le réseau de chaque nœud ; chacun est ensuite contrôlé.")</p>
+            @if (Refusals.Count > 0)
+            {
+                <div class="alert alert-warning">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <div>@foreach (var reason in Refusals)
+                         {
+                             <div>@reason</div>
+                         }</div>
+                </div>
+            }
+            @* Refusal inside the window, with its details (a toast went behind the open window). *@
+            <ApiErrorAlert Error="_Error"/>
+            @* Target and arming visible by default; the button stays greyed out until the request is right. *@
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Page.Datacenter, "SDN", Passkey: PasskeyPlan.ForAudits([AuditActions.Sdn], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @* The pending configuration reset to the one in place (POST /cluster/sdn/rollback); nothing is reloaded on the nodes. *@
+        @if (SdnRules.RollbackRefusal(Page) is null)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Page.RunningJobTitle is not null)" Tone="ActionTone.Yellow"
+                         Title="@T("Remet la configuration SDN comme celle en place : les changements en attente sont perdus.")" OnClick="RollbackAsync">
+                <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Annuler les changements")
+            </ArmedSubmit>
+        }
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!CanAct)" OnClick="RunAsync">
+            <i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Appliquer")
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public SdnPageDto Page { get; set; } = null!;
+
+    /// <summary>Job started: the page follows it and re-reads itself when it ends.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private IReadOnlyList<string> Refusals => SdnRules.ApplyRefusals(Page);
+
+    private bool CanAct => Refusals.Count == 0;
+
+    public async Task ShowAsync()
+    {
+        (_Open, _Ready, _Busy, _Error) = (true, false, false, null);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private IEnumerable<(string Kind, string Name, SdnChange Change)> Changes() =>
+        Page.Zones.Where(z => z.Change != SdnChange.None).Select(z => ("zone", z.Name, z.Change))
+            .Concat(Page.Vnets.Where(v => v.Change != SdnChange.None).Select(v => ("VNet", v.Name, v.Change)))
+            .Concat(Page.Subnets.Where(s => s.Change != SdnChange.None).Select(s => (T("sous-réseau"), s.Cidr, s.Change)));
+
+    /// <summary>Word for the change, agreeing with the object ("New zone", "New VNet").</summary>
+    private static string ChangeWord(SdnChange change, bool feminine) => change switch
+    {
+        SdnChange.New => feminine ? T("Nouvelle") : T("Nouveau"),
+        SdnChange.Changed => feminine ? T("Modifiée") : T("Modifié"),
+        _ => feminine ? T("Supprimée") : T("Supprimé")
+    };
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _Error) = (true, null);
+        var id = Page.Datacenter.Id;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.ApplySdnAsync(id), T("Appliquer le SDN"), null, error => _Error = error);
+        _Busy = false;
+        if (job is null)
+            return;
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    /// <summary>Changes cancelled: the page re-reads itself.</summary>
+    [Parameter]
+    public EventCallback OnRolledBack { get; set; }
+
+    private async Task RollbackAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _Error) = (true, null);
+        var id = Page.Datacenter.Id;
+        var done = await _Runner.RunClientInFormAsync(() => _Api.RollbackSdnAsync(id), T("Annuler les changements SDN"), T("Changements SDN annulés"),
+            error => _Error = error);
+        _Busy = false;
+        if (done is null)
+            return;
+        await CloseAsync();
+        await OnRolledBack.InvokeAsync();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed() => _Open = false;
+}

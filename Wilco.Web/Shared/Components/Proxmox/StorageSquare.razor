@@ -1,0 +1,62 @@
+@*
+    Choice square of a storage (restore, add or move a disk, migrate): its name, the bar of its used space (and the share
+    the operation would add), the free space or the reason that rules it out. The free space is read through DiskMovePlanner.Free,
+    the same everywhere.
+*@
+<PickSquare Icon="@Icon" Name="@Storage.Storage" Hint="@Hint" Warning="@Warning" Title="@Title" Selected="Selected" Disabled="Disabled" DisabledReason="@DisabledReason"
+            ShowReason="ShowReason" Fraction="@DisplayFormat.Ratio(Storage.Used, Storage.Total)" Added="@Share(Storage, IncomingBytes)"
+            BarLevel="usage-progress" OnClick="OnClick"/>
+
+@code {
+    [Parameter, EditorRequired]
+    public StorageSummary Storage { get; set; } = null!;
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter]
+    public string? Hint { get; set; }
+
+    [Parameter]
+    public string? Warning { get; set; }
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public bool Selected { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public string? DisabledReason { get; set; }
+
+    [Parameter]
+    public bool ShowReason { get; set; }
+
+    /// <summary>Bytes the operation would put there: their share is added to the bar (none: nothing).</summary>
+    [Parameter]
+    public long? IncomingBytes { get; set; }
+
+    [Parameter]
+    public EventCallback OnClick { get; set; }
+
+    /// <summary>"240 GB free".</summary>
+    public static string FreeText(StorageSummary storage) => T("{0} libres", DisplayFormat.Bytes(DiskMovePlanner.Free(storage)));
+
+    /// <summary>Arrival storages offered for a node: "local-lvm (240 GB free)".</summary>
+    public static IReadOnlyList<SelectOption<string>> ArrivalOptions(ArrivalChoiceDto choice) =>
+        [.. choice.Storages.Select(s => new SelectOption<string>(s.Storage, $"{s.Storage} ({FreeText(s)})"))];
+
+    /// <summary>"240 GB free · local" (nothing after the free space for a shared storage).</summary>
+    public static string FreeLocalText(StorageSummary storage) =>
+        T("{0} libres{1}", DisplayFormat.Bytes(DiskMovePlanner.Free(storage)), storage.Shared ? "" : T(" · local"));
+
+    /// <summary>"2.8 TB free · shared", "240 GB free · local".</summary>
+    public static string FreePlaceText(StorageSummary storage) =>
+        T("{0} libres · {1}", DisplayFormat.Bytes(DiskMovePlanner.Free(storage)), storage.Shared ? T("partagé") : "local");
+
+    private static double? Share(StorageSummary storage, long? bytes) =>
+        storage.Total > 0 && bytes is > 0 ? (double)bytes.Value / storage.Total : null;
+}

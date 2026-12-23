@@ -1,0 +1,215 @@
+/* Tile of an integration: rounded card, state shown by the frame (dotted: never
+   configured or disabled; red: last test failed; orange: incomplete), large figure, status line, footer with a switch. */
+
+.itile {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-width: 0;
+    padding: 1.375rem;
+    border: 2px solid transparent;
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.itile.off { border: 2px dashed var(--input-border); }
+.itile.warning { border-color: var(--warning); }
+.itile.failed { border-color: var(--danger); }
+
+.itile-head {
+    display: flex;
+    align-items: center;
+    gap: 0.875rem;
+}
+
+.itile-icon {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 3.5rem;
+    height: 3.5rem;
+    border-radius: var(--radius-16);
+    background: var(--primary-light);
+    color: var(--primary);
+    font-size: 1.562rem;
+}
+
+.itile.off .itile-icon {
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+}
+
+.itile-title {
+    flex: 1;
+    min-width: 0;
+}
+
+.itile-name {
+    color: var(--text-primary);
+    font-size: 1.0625rem;
+    font-weight: 600;
+}
+
+.itile-sub {
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.itile-state {
+    flex: 0 0 auto;
+    color: var(--success);
+    font-size: 1.25rem;
+}
+
+.itile.off .itile-state { color: var(--text-muted); }
+.itile.warning .itile-state { color: var(--warning); }
+.itile.failed .itile-state { color: var(--danger); }
+
+.itile-figures {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem 1.125rem;
+}
+
+.itile-figure {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.375rem;
+}
+
+.itile-value {
+    color: var(--tile-number);
+    font-size: var(--tile-figure-size);
+    font-weight: 600;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+
+.itile-figure.muted .itile-value { color: var(--text-muted); }
+.itile-figure.danger .itile-value { color: var(--danger); }
+
+.itile-unit {
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}
+
+/* SMTP server = test mailbox (Mailpit, MailHog): pill saying nothing is sent out, button on its own line (the text wraps, never cut). */
+.itile-mailbox {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    min-width: 0;
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--radius-16);
+    background: var(--info-bg);
+    color: var(--info-text);
+}
+
+.itile-mailbox-text {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    min-width: 0;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.itile-mailbox .btn { white-space: nowrap; }
+
+/* Address of the test message (email): a discreet line, wrapped if long. */
+.itile-testto {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.375rem;
+    min-width: 0;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+}
+
+.itile-note {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.itile-note-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.itile-note.success { color: var(--success-text); }
+.itile-note.warning { color: var(--warning-text); }
+.itile-note.danger { color: var(--danger-text); }
+
+/* Switch, Assistant, Test or Set up and "⋮": always on ONE line, in this order on each tile (row-fit.js: "⋯" then
+   icons only when the card is narrow). */
+.itile-foot {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    margin-top: auto;
+    padding-top: 0.875rem;
+    border-top: 1px solid var(--border-light);
+}
+
+/* Switch, Assistant, Test and "⋮" on one line in a 340 px card; square "⋮", at the height of the neighboring buttons. */
+.itile-foot .btn:not(.btn-icon) { padding-inline: 0.875rem; }
+.itile-foot .btn-icon { flex: none; width: var(--btn-icon-h); height: var(--btn-icon-h); padding: 0; }
+
+.itile-spacer { flex: 1 0 0; }
+
+/* Switch: gray (off) or blue (on) track, round white knob. */
+.itile-switch {
+    position: relative;
+    flex: 0 0 auto;
+    width: 44px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--input-border);
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.itile-switch.on { background: var(--primary-fill); }
+.itile-switch:disabled { opacity: 0.6; cursor: wait; }
+
+.itile-switch:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+}
+
+.itile-knob {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    border-radius: var(--radius-pill);
+    background: var(--on-primary);
+    transition: left 0.15s ease;
+}
+
+.itile-switch.on .itile-knob { left: 23px; }
+
+@media (prefers-reduced-motion: reduce) {
+    .itile-switch,
+    .itile-knob { transition: none; }
+}

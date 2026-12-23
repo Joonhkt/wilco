@@ -1,0 +1,41 @@
+@using Wilco.Pages.Vms
+@inject IProxmoxApiClient _Api
+
+@* Vulnerabilities of a node: the same page as the Software tab of a VM, on the node's packages (read with the services, every 24 h). *@
+@if (_Error is not null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+else
+{
+    <GuestSoftwareTab HostNode="@Detail.Node.Summary.Name" Datacenter="new DatacenterRef(Detail.Datacenter.Id, Detail.Datacenter.Name, Detail.Datacenter.Protection)" Software="_Software" PendingPackages="Detail.Node.PendingUpdates" OnRefreshed="@(read => _Software = read)"/>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    private GuestSoftwareDto? _Software;
+    private ErrorDetail? _Error;
+    private string? _LoadedFor;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = $"{Detail.Datacenter.Id}|{Detail.Node.Summary.Name}";
+        if (_LoadedFor == key)
+            return;
+        _LoadedFor = key;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        _Software = null;
+        var response = await _Api.GetGuestSoftwareAsync(Detail.Datacenter.Id, HostSoftwareRules.NodeKey(Detail.Node.Summary.Name));
+        if (response.Data is { } software)
+            _Software = software;
+        else
+            _Error = response.Error;
+    }
+}

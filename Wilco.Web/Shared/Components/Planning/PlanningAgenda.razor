@@ -1,0 +1,398 @@
+@namespace Wilco.Shared.Components.Planning
+@inject IJSRuntime _Js
+@inject NavigationManager _Navigation
+
+@*
+    Calendar shared by the backup and action schedulers:
+    Week view (one row per night, one block per run, hours shown as chosen, drag a block) or Month view (Monday → Sunday grid,
+    pills "22:00 Update · 12 VMs", "+N" beyond 3, a click on a day opens its week). No API call: the parent gives the
+    items (Items) and rebuilds the list when OnRangeChanged announces another period. Computations in PlanningAgendaRules (pure core).
+*@
+<section class="pa-card" aria-labelledby="@TitleId">
+    <div class="pa-head">
+        <strong id="@TitleId">@(_View == PlanningView.Week ? T("Agenda de la semaine") : T("Agenda du mois"))</strong>
+        <span class="pa-nav">
+            <button type="button" class="pa-step" title="@T("Période précédente")" aria-label="@T("Période précédente")" @onclick="() => StepAsync(-1)"><i class="bi bi-chevron-left" aria-hidden="true"></i></button>
+            <span class="pa-period" aria-live="polite">@PeriodLabel</span>
+            <button type="button" class="pa-step" title="@T("Période suivante")" aria-label="@T("Période suivante")" @onclick="() => StepAsync(1)"><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
+        </span>
+        <span class="pa-seg" role="group" aria-label="@T("Vue de l'agenda")">
+            <button type="button" class="@(_View == PlanningView.Week ? "on" : "")" aria-pressed="@(_View == PlanningView.Week ? "true" : "false")" @onclick="() => SetViewAsync(PlanningView.Week)">@T("Semaine@@agenda")</button>
+            <button type="button" class="@(_View == PlanningView.Month ? "on" : "")" aria-pressed="@(_View == PlanningView.Month ? "true" : "false")" @onclick="() => SetViewAsync(PlanningView.Month)">@T("Mois@@agenda")</button>
+        </span>
+        <button type="button" class="pa-today" @onclick="TodayAsync">@T("Aujourd'hui")</button>
+        @if (_View == PlanningView.Week)
+        {
+            <span class="pa-hours">
+                <button type="button" class="pa-pill pa-pill-button" aria-expanded="@(_HoursOpen ? "true" : "false")" aria-haspopup="dialog"
+                        title="@T("Heures affichées")" @onclick="() => _HoursOpen = !_HoursOpen">
+                    @T("de {0} à {1}", BackupPlannerRules.Clock(_Window.From, DayStartHour), BackupPlannerRules.Clock(_Window.To, DayStartHour))
+                </button>
+                @if (_HoursOpen)
+                {
+                    var fromHour = BackupPlannerRules.HourOf(_Window.From, DayStartHour);
+                    var toHour = BackupPlannerRules.HourOf(_Window.To, DayStartHour);
+                    <span class="pa-hours-pop" role="dialog" aria-label="@T("Heures affichées")">
+                        <span class="pa-hours-row">
+                            <span class="pa-hint">@T("De")</span>
+                            <SingleSelect TValue="int" AriaLabel="@T("De")" Options="HourOptions" Value="fromHour" ValueChanged="h => SetHoursAsync(h, toHour)" CssClass="w-auto"/>
+                            <span class="pa-hint">@T("à@@heure")</span>
+                            <SingleSelect TValue="int" AriaLabel="À@@heure" Options="HourOptions" Value="toHour" ValueChanged="h => SetHoursAsync(fromHour, h)" CssClass="w-auto"/>
+                        </span>
+                        <span class="pa-hours-row">
+                            <button type="button" class="pa-chip @(_Hours == (18, 8) ? "on" : "")" @onclick="() => SetHoursAsync(18, 8)">@T("Nuit 18 → 08")</button>
+                            <button type="button" class="pa-chip @(_Hours is null ? "on" : "")" @onclick="() => SetHoursAsync(null, null)">
+                                @T("Passages {0} → {1}", HourShort(_AutoWindow.From), HourShort(_AutoWindow.To))
+                            </button>
+                            <button type="button" class="pa-chip @(_Hours is { } same && same.From == same.To ? "on" : "")" @onclick="() => SetHoursAsync(DayStartHour, DayStartHour)">24 h</button>
+                        </span>
+                        <span class="pa-hint">@T("Gardé pour vous. Par défaut : les heures où il y a des passages.")</span>
+                    </span>
+                }
+            </span>
+        }
+        @if (BackgroundLabel is { Length: > 0 } label)
+        {
+            <button type="button" role="switch" class="pa-chip @(_ShowBackground ? "on" : "")" aria-checked="@(_ShowBackground ? "true" : "false")"
+                    @onclick="() => { _ShowBackground = !_ShowBackground; Recompute(); }">@T("{0} en fond grisé", label)</button>
+        }
+        @if (HeaderContent is not null)
+        {
+            @HeaderContent(_View)
+        }
+    </div>
+
+    @if (_View == PlanningView.Week)
+    {
+        <div class="pa-grid" ondragstart="event.dataTransfer && event.dataTransfer.setData('text/plain', '')">
+            <span></span>
+            <div class="pa-ticks" aria-hidden="true">
+                @foreach (var tick in _Window.Ticks)
+                {
+                    <span style="left:@Pct(_Window.Percent(tick))">@BackupPlannerRules.Clock(tick, DayStartHour)</span>
+                }
+            </div>
+            @for (var day = 0; day < 7; day++)
+            {
+                var row = day;
+                var date = _Range.From.AddDays(row);
+                var blocks = _Placed.Where(b => b.Row == row && b.End > _Window.From && b.Start < _Window.To).ToList();
+                var lanes = blocks.Count == 0 ? 1 : blocks.Max(b => b.Lane) + 1;
+                <b class="pa-day @(date == Today ? "pa-today-day" : "")" title="@DayTitle(row)">@DayShort(row) <span class="pa-date">@date.Day.ToString(CultureInfo.CurrentCulture)</span></b>
+                <div class="pa-row" style="height:@(8 + lanes * 20)px">
+                    @foreach (var tick in _Window.Ticks)
+                    {
+                        <span class="pa-line" style="left:@Pct(_Window.Percent(tick))" aria-hidden="true"></span>
+                    }
+                    @if (CanAdd && _Dragging is null)
+                    {
+                        @for (var start = _Window.From; start < _Window.To; start += ClickStep)
+                        {
+                            var at = start;
+                            <span class="pa-add" title="@T("Programmer ici")" style="left:@Pct(_Window.Percent(at));width:@Pct(_Window.Percent(at + ClickStep) - _Window.Percent(at))"
+                                  @onclick="() => AddAsync(PlanningAgendaRules.SlotStart(date, DayStartHour, at, ClickStep))"></span>
+                        }
+                    }
+                    @foreach (var block in blocks)
+                    {
+                        var item = block.Item;
+                        var dragging = _Dragging is { } d && d.Item.Key == item.Key;
+                        <span role="button" tabindex="0" class="pa-block @ToneClass(item) @(item.Background ? "pa-back" : "") @(dragging ? "pa-dragging" : "")" style="@BlockStyle(block)"
+                              title="@item.Tooltip" aria-label="@(item.Tooltip ?? item.Title)"
+                              draggable="@(item.Draggable && !item.Background ? "true" : "false")" @ondragstart="() => StartDrag(block)" @ondragend="EndDrag"
+                              @onclick="() => OpenAsync(item)" data-own-enter @onkeydown="e => OnKeyAsync(e, item)">@BackupPlannerRules.Clock(block.Start, DayStartHour)</span>
+                    }
+                    @if (_Dragging is { } drag)
+                    {
+                        @if (drag.Row == row)
+                        {
+                            @for (var start = _Window.From; start < _Window.To; start += Snap)
+                            {
+                                var at = start;
+                                <span class="pa-slot" style="left:@Pct(_Window.Percent(at));width:@Pct(_Window.Percent(at + Snap) - _Window.Percent(at))"
+                                      @ondragenter="() => _HoverStart = at" @ondragover:preventDefault="true" @ondrop="() => DropAsync(at)"></span>
+                            }
+                        }
+                        @* All the runs of the schedule move together: a ghost on each row it runs on. *@
+                        @if (_HoverStart is { } hover)
+                        {
+                            @foreach (var same in blocks.Where(b => b.Item.Key == drag.Item.Key))
+                            {
+                                var moved = same.Start + (hover - drag.Start);
+                                <span class="pa-ghost" style="left:@Pct(_Window.Percent(moved));width:@Pct(Math.Max(MinPercent, _Window.Percent(moved + Math.Max(1, same.Item.Minutes)) - _Window.Percent(moved)));top:@(4 + same.Lane * 20)px"
+                                      aria-hidden="true">@BackupPlannerRules.Clock(moved, DayStartHour)</span>
+                            }
+                        }
+                    }
+                </div>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="pa-month">
+            @for (var column = 0; column < 7; column++)
+            {
+                <b class="pa-colhead">@DayShort(column)</b>
+            }
+            @foreach (var week in _Grid)
+            {
+                @foreach (var cell in week)
+                {
+                    var day = cell.Date;
+                    var shown = PlanningAgendaRules.DayItems(_Visible, day, MonthMax);
+                    <div class="pa-cell @(day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? "we" : "") @(cell.InMonth ? "" : "out") @(CanAddDay ? "pa-addable" : "")"
+                         title="@(CanAddDay ? T("Programmer ici") : null)" @onclick="() => ClickDayAsync(day)">
+                        <button type="button" class="pa-daybtn" title="@T("Ouvrir la semaine")" aria-label="@DayName(day)" @onclick="() => OpenWeekAsync(day)" @onclick:stopPropagation="true">
+                            <span class="@(cell.IsToday ? "pa-now" : "")">@MonthDayLabel(day)</span>
+                        </button>
+                        @foreach (var item in shown.Shown)
+                        {
+                            <span role="button" tabindex="0" class="pa-pastille @ToneClass(item)" style="@PillStyle(item)" title="@item.Tooltip" aria-label="@(item.Tooltip ?? item.Title)"
+                                  @onclick="() => OpenAsync(item)" @onclick:stopPropagation="true" data-own-enter @onkeydown="e => OnKeyAsync(e, item)" @onkeydown:stopPropagation="true">@item.Start.ToString("HH:mm", CultureInfo.InvariantCulture) @item.Title</span>
+                        }
+                        @if (shown.More > 0)
+                        {
+                            <button type="button" class="pa-more" title="@T("Ouvrir la semaine")" @onclick="() => OpenWeekAsync(day)" @onclick:stopPropagation="true">+@shown.More.ToString(CultureInfo.CurrentCulture)</button>
+                        }
+                        @foreach (var back in shown.Background)
+                        {
+                            <span class="pa-bgline" title="@back.Tooltip">@back.Title @back.Start.ToString("HH:mm", CultureInfo.InvariantCulture)</span>
+                        }
+                    </div>
+                }
+            }
+        </div>
+    }
+
+    @if (LegendContent is not null)
+    {
+        <p class="pa-legend">@LegendContent(_View)</p>
+    }
+</section>
+
+@code {
+    /// <summary>Minimum width of a block, in % of the range: a run of a few minutes stays visible and clickable.</summary>
+    private const double MinPercent = 4;
+
+    /// <summary>Pills shown per day of the month, before the "+N".</summary>
+    private const int MonthMax = 3;
+
+    private PlanningView _View = PlanningView.Week;
+    private DateOnly _Anchor = DateOnly.FromDateTime(DateTime.Now);
+    private PlanningRange _Range = PlanningAgendaRules.RangeOf(PlanningView.Week, DateOnly.FromDateTime(DateTime.Now));
+    private IReadOnlyList<IReadOnlyList<PlanningMonthDay>> _Grid = [];
+    private IReadOnlyList<PlanningAgendaItem> _Visible = [];
+    private IReadOnlyList<PlanningPlaced> _Placed = [];
+    private PlannerWindow _Window = BackupPlannerRules.Window([], 12);
+    private PlannerWindow _AutoWindow = BackupPlannerRules.Window([], 12);
+    private (int From, int To)? _Hours;
+    private bool _HoursOpen;
+    private bool _ShowBackground = true;
+    private PlanningPlaced? _Dragging;
+    private int? _HoverStart;
+
+    /// <summary>Items of the requested period (<see cref="OnRangeChanged" />), given by the parent.</summary>
+    [Parameter]
+    public IReadOnlyList<PlanningAgendaItem> Items { get; set; } = [];
+
+    /// <summary>The parent is notified of another period (arrows, view, "Today", a day of the month): it rebuilds <see cref="Items" />.</summary>
+    [Parameter]
+    public EventCallback<PlanningRange> OnRangeChanged { get; set; }
+
+    /// <summary>A click on an item without <see cref="PlanningAgendaItem.Href" />.</summary>
+    [Parameter]
+    public EventCallback<PlanningAgendaItem> OnItemClick { get; set; }
+
+    /// <summary>A click on an empty cell of the week: start of the cell (day and time); without this function, nothing is clickable.</summary>
+    [Parameter]
+    public EventCallback<DateTime> OnSlotClicked { get; set; }
+
+    /// <summary>A click on a day of the month: that day; without this function, the day opens its week.</summary>
+    [Parameter]
+    public EventCallback<DateOnly> OnDayClicked { get; set; }
+
+    /// <summary>The person has the right to schedule: the empty cells of the week and the days of the month offer to add.</summary>
+    [Parameter]
+    public bool CanAdd { get; set; }
+
+    /// <summary>An item dragged and dropped onto another time (week view).</summary>
+    [Parameter]
+    public EventCallback<PlanningMove> OnMove { get; set; }
+
+    /// <summary>Hour at which a row of the week starts (12: noon to noon, 0: whole days).</summary>
+    [Parameter]
+    public int DayStartHour { get; set; }
+
+    /// <summary>Drag step, in minutes.</summary>
+    [Parameter]
+    public int SnapMinutes { get; set; } = 15;
+
+    /// <summary>uiPrefs key of the hours shown, kept for the person; empty: not kept.</summary>
+    [Parameter]
+    public string? HoursPreference { get; set; }
+
+    /// <summary>Identifier of the title (two calendars on one page do not share theirs).</summary>
+    [Parameter]
+    public string TitleId { get; set; } = "pa-title";
+
+    /// <summary>Name of the background items ("Backups"): shows the "Backups as greyed background" choice; empty: no choice.</summary>
+    [Parameter]
+    public string? BackgroundLabel { get; set; }
+
+    /// <summary>Parent's additions to the header (block duration, overlaps), depending on the view.</summary>
+    [Parameter]
+    public RenderFragment<PlanningView>? HeaderContent { get; set; }
+
+    /// <summary>Legend under the calendar, depending on the view.</summary>
+    [Parameter]
+    public RenderFragment<PlanningView>? LegendContent { get; set; }
+
+    private static DateOnly Today => DateOnly.FromDateTime(DateTime.Now);
+
+    private int Snap => Math.Max(5, SnapMinutes);
+
+    private int ClickStep => PlanningAgendaRules.ClickStep(Snap);
+
+    private bool CanAddDay => CanAdd && OnDayClicked.HasDelegate;
+
+    private Task AddAsync(DateTime start) => OnSlotClicked.InvokeAsync(start);
+
+    private Task ClickDayAsync(DateOnly day) => CanAddDay ? OnDayClicked.InvokeAsync(day) : OpenWeekAsync(day);
+
+    protected override void OnInitialized() => Recompute();
+
+    protected override void OnParametersSet() => Recompute();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && HoursPreference is { Length: > 0 } key
+            && BackupPlannerRules.ParseHours(await _Js.InvokeAsync<string?>("uiPrefs.get", key)) is { } hours)
+        {
+            _Hours = hours;
+            Recompute();
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>Period, visible items, placed blocks and hour range: rebuilt on every change.</summary>
+    private void Recompute()
+    {
+        _Range = PlanningAgendaRules.RangeOf(_View, _Anchor);
+        _Visible = _ShowBackground || BackgroundLabel is not { Length: > 0 } ? Items : [.. Items.Where(i => !i.Background)];
+        if (_View == PlanningView.Month)
+        {
+            _Grid = PlanningAgendaRules.MonthGrid(_Anchor, Today);
+            return;
+        }
+
+        var monday = _Range.From;
+        _AutoWindow = PlanningAgendaRules.AutoWindow(PlanningAgendaRules.Place(_Visible, monday, DayStartHour), DayStartHour);
+        _Window = _Hours is { } hours ? BackupPlannerRules.HoursWindow(hours.From, hours.To, DayStartHour) : _AutoWindow;
+        _Placed = PlanningAgendaRules.Place(_Visible, monday, DayStartHour, (int)Math.Ceiling(_Window.Span * MinPercent / 100));
+    }
+
+    private async Task ChangeAsync(PlanningView view, DateOnly anchor)
+    {
+        (_View, _Anchor, _HoursOpen) = (view, anchor, false);
+        EndDrag();
+        Recompute();
+        await OnRangeChanged.InvokeAsync(_Range);
+    }
+
+    private Task StepAsync(int direction) => ChangeAsync(_View, PlanningAgendaRules.Step(_View, _Anchor, direction));
+
+    private Task SetViewAsync(PlanningView view) => view == _View ? Task.CompletedTask : ChangeAsync(view, _Anchor);
+
+    private Task TodayAsync() => ChangeAsync(_View, Today);
+
+    private Task OpenWeekAsync(DateOnly day) => ChangeAsync(PlanningView.Week, day);
+
+    private async Task OpenAsync(PlanningAgendaItem item)
+    {
+        if (item.Background)
+            return;
+        if (item.Href is { Length: > 0 } href)
+            _Navigation.NavigateTo(href);
+        else
+            await OnItemClick.InvokeAsync(item);
+    }
+
+    private async Task OnKeyAsync(KeyboardEventArgs e, PlanningAgendaItem item)
+    {
+        if (e.Key is "Enter" or " ")
+            await OpenAsync(item);
+    }
+
+    /// <summary>Hours shown (null: those of the runs), kept for the person; a shortcut closes the choice again.</summary>
+    private async Task SetHoursAsync(int? from, int? to)
+    {
+        _Hours = from is { } f && to is { } t ? (f, t) : null;
+        if (from is null || from == to || (from, to) == (18, 8))
+            _HoursOpen = false;
+        Recompute();
+        if (HoursPreference is { Length: > 0 } key)
+            await _Js.TryVoidAsync("uiPrefs.set", key, _Hours is { } h ? BackupPlannerRules.HoursKey(h.From, h.To) : "");
+    }
+
+    private static readonly IReadOnlyList<SelectOption<int>> HourOptions = [.. Enumerable.Range(0, 24).Select(h => new SelectOption<int>(h, HourLabel(h)))];
+
+    private static string HourLabel(int hour) => string.Create(CultureInfo.InvariantCulture, $"{hour:00}:00");
+
+    /// <summary>Hour of a row minute on two digits ("08"): "Runs 12 → 08" shortcut.</summary>
+    private string HourShort(int minute) => BackupPlannerRules.HourOf(minute, DayStartHour).ToString("00", CultureInfo.InvariantCulture);
+
+    /// <summary>Short day name in each person's language (Lun., Mon), 0 = Monday.</summary>
+    private static string DayShort(int day) =>
+        CultureInfo.CurrentCulture.TextInfo.ToTitleCase(CultureInfo.CurrentCulture.DateTimeFormat.GetAbbreviatedDayName((DayOfWeek)((day + 1) % 7)));
+
+    private static string DayLong(int day) => CultureInfo.CurrentCulture.DateTimeFormat.GetDayName((DayOfWeek)((day + 1) % 7));
+
+    private string DayTitle(int day) =>
+        DayStartHour == 0 ? DayLong(day) : T("Nuit du {0} au {1}", DayLong(day), DayLong((day + 1) % 7));
+
+    private static string DayName(DateOnly day) => day.ToString("dddd d MMMM", CultureInfo.CurrentCulture);
+
+    /// <summary>"26"; the 1st of the month with its month ("1 Nov").</summary>
+    private static string MonthDayLabel(DateOnly day) =>
+        day.Day == 1 ? day.ToString("d MMM", CultureInfo.CurrentCulture) : day.Day.ToString(CultureInfo.CurrentCulture);
+
+    private string PeriodLabel => _View == PlanningView.Week
+        ? $"{_Range.From.ToString("dd/MM", CultureInfo.CurrentCulture)} → {_Range.To.ToString("dd/MM", CultureInfo.CurrentCulture)}"
+        : CultureInfo.CurrentCulture.TextInfo.ToTitleCase(_Anchor.ToString("MMMM yyyy", CultureInfo.CurrentCulture));
+
+    private static string Pct(double value) => string.Create(CultureInfo.InvariantCulture, $"{value:0.###}%");
+
+    private static string ToneClass(PlanningAgendaItem item) =>
+        item.Tone == PlanningTone.Warning ? "pa-warning" : item.Tone == PlanningTone.Unknown ? "pa-unknown" : item.Soft ? "pa-soft" : "";
+
+    private string BlockStyle(PlanningPlaced block)
+    {
+        var left = _Window.Percent(block.Start);
+        var width = Math.Max(MinPercent, _Window.Percent(block.End) - left);
+        var color = block.Item.Tone == PlanningTone.Normal && block.Item.Color is { Length: > 0 } c ? $"background:{c};" : "";
+        return string.Create(CultureInfo.InvariantCulture, $"left:{left:0.###}%;width:{width:0.###}%;top:{4 + block.Lane * 20}px;{color}");
+    }
+
+    private static string PillStyle(PlanningAgendaItem item) =>
+        item.Tone == PlanningTone.Normal && item.Color is { Length: > 0 } c ? $"background:{c};" : "";
+
+    // ------------------------------------------------------------------ Dragging a block
+
+    private void StartDrag(PlanningPlaced block)
+    {
+        if (!block.Item.Draggable || block.Item.Background)
+            return;
+        (_Dragging, _HoverStart) = (block, null);
+    }
+
+    private void EndDrag() => (_Dragging, _HoverStart) = (null, null);
+
+    private async Task DropAsync(int start)
+    {
+        var drag = _Dragging;
+        EndDrag();
+        if (drag is not null && start != drag.Start)
+            await OnMove.InvokeAsync(new PlanningMove(drag.Item, drag.Start, start));
+    }
+}

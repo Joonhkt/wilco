@@ -1,0 +1,479 @@
+# wilco: docker compose up -d   then   https://<host>:8443   (installation code: docker compose logs api)
+# One file, no variable to set: database, keys, API (with the local connector), interface and portal. Everything else is set
+# in the first installation wizard, then in Administration › Settings.
+# Optional overrides (environment variables or .env file): WILCO_PORT (HTTPS, 8443), WILCO_HTTP_PORT (8080),
+# WILCO_TUNNEL_PORT (7424), WILCO_PORTAIL_PORT (8444), WILCO_BIND (address in front of these ports, with its colon: "127.0.0.1:"; every address by default), WILCO_VERSION, WILCO_REGISTRY, WILCO_EDITION (-demo), WILCO_CONNECTEUR_IMAGE, WILCO_WS_ORIGINES (extra WebSocket origins).
+# Pinned images: WILCO_API_IMAGE, WILCO_WEB_IMAGE, WILCO_PORTAIL_IMAGE (local ID sha256:…, written in the .env by
+# deploy/build-images.sh) and WILCO_CONNECTEUR_IMAGE; an image set here wins over WILCO_VERSION. To update:
+# build (or pull) the new version with this script, then docker compose up -d.
+# Container limits (memory, processes): WILCO_API_MEMOIRE (2g), WILCO_API_PROCESSUS (1024), WILCO_WEB_MEMOIRE (1g),
+# WILCO_WEB_PROCESSUS (512), WILCO_PORTAIL_MEMOIRE (512m), WILCO_PORTAIL_PROCESSUS (256).
+# WILCO_SCRIPTS_AUTO (false): true = at startup, scripts on nodes and PBS servers older than wilco are updated with the SSH key,
+# without arming, one server at a time (offline, in maintenance or with a running job: skipped); summary in the bell and in the SCRIPTS-AUTO: line of the log.
+# Several stacks on one host: one project name each (docker compose -p wilco-test up -d); volumes carry that name.
+# To back up: all volumes; the "cles" volume (keys) separately, offline: without it, the database and the vault are unreadable.
+# Exceptions, by profile: demo (fake Proxmox and fake services, with its own .env.demo and project name), demo-connexion (fake directory and fake SSO on
+# top), connecteur (VM of a remote site that only runs the connector: docker compose --profile connecteur up -d connecteur).
+# Images are built with deploy/build-images.sh <version> [demo] as long as ghcr.io is not open.
+#
+# Volumes are prefixed with the name of the Compose project.
+name: wilco
+
+services:
+  # Once at startup: creates the missing keys (database password, master key, signing key, cookie certificate),
+  # never overwrites, then stops. No network, read-only outside /cles, files 0400.
+  cles:
+    image: ${WILCO_API_IMAGE:-${WILCO_REGISTRY-}wilco-api${WILCO_EDITION:-}:${WILCO_VERSION:-1.0.0-beta.3}}
+    command: [ "cles" ]
+    restart: "no"
+    read_only: true
+    network_mode: none
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # VOLUME paths of the API image: covered here (empty tmpfs, api-data read-only), otherwise each run leaves 4 anonymous
+    # volumes.
+    tmpfs:
+      - /tmp
+      - /app/connecteur
+      - /pki/coeur
+      - /pki/portail
+    volumes:
+      - cles:/cles
+      - api-data:/app/data:ro
+
+  postgres:
+    # Latest stable PostgreSQL (18.x) on the latest Alpine. Changing the major version requires a data migration
+    # (pg_upgrade or dump / restore): never just a tag change.
+    image: postgres:18.6-alpine3.24
+    restart: unless-stopped
+    depends_on:
+      cles:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_DB: wilco
+      POSTGRES_USER: wilco
+      POSTGRES_PASSWORD_FILE: /cles/postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - type: volume
+        source: cles
+        target: /cles
+        read_only: true
+        volume:
+          subpath: base
+    # Internal network with the API only: the interface and the portal cannot reach the database.
+    networks:
+      - base
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U wilco -d wilco" ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  api:
+    image: ${WILCO_API_IMAGE:-${WILCO_REGISTRY-}wilco-api${WILCO_EDITION:-}:${WILCO_VERSION:-1.0.0-beta.3}}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Read-only file system (try it on a test installation first): only the volumes below are writable; /tmp
+    # (buffered request bodies, .NET diagnostic sockets) and /home/app in memory. The Data Protection keys of the API are ephemeral (made again
+    # at every startup, hence "No XML encryptor configured"): the API protects nothing with them (token signed with the key of the cles volume,
+    # API tokens hashed in the database, no cookie, no antiforgery). Guard: DeploiementDurciTests.
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+      - /home/app:size=16m,uid=1654,gid=1654,mode=0700
+    mem_limit: ${WILCO_API_MEMOIRE:-2g}
+    pids_limit: ${WILCO_API_PROCESSUS:-1024}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - api-data:/app/data
+      - connecteur-data:/app/connecteur
+      - coeur-pki:/pki/coeur
+      - portail-pki:/pki/portail
+      - cles:/cles:ro
+    environment:
+      # Administrator's consent to the update of server scripts only, at startup (see the header); false by default.
+      Wilco__ScriptsAuto: ${WILCO_SCRIPTS_AUTO:-false}
+      # Image named by the command of the "Add a production" wizard: the one the connecteur profile pulls.
+      Wilco__ConnecteurImage: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.3}}
+    ports:
+      # Tunnel of the remote connectors: nothing listens on it until the wizard or Settings opens it; filter it in the firewall.
+      - "${WILCO_BIND:-}${WILCO_TUNNEL_PORT:-7424}:7424"
+    networks:
+      - interne
+      - base
+      - portail-sync
+
+  web:
+    image: ${WILCO_WEB_IMAGE:-${WILCO_REGISTRY-}wilco-web${WILCO_EDITION:-}:${WILCO_VERSION:-1.0.0-beta.3}}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Read-only (try it on a test installation first): Data Protection keys (web-keys) and certificate (web-tls) in their volumes,
+    # /tmp in memory.
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    mem_limit: ${WILCO_WEB_MEMOIRE:-1g}
+    pids_limit: ${WILCO_WEB_PROCESSUS:-512}
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      # HTTPS port as seen by the browser: target of the redirect from the HTTP port.
+      Tls__PublicHttpsPort: ${WILCO_PORT:-8443}
+      # WebSocket origins on top of the public address and the certificate names (comma-separated list); empty by default.
+      Security__WebSocketOrigins: ${WILCO_WS_ORIGINES:-}
+    ports:
+      - "${WILCO_BIND:-}${WILCO_HTTP_PORT:-8080}:8080"
+      - "${WILCO_BIND:-}${WILCO_PORT:-8443}:8443"
+    volumes:
+      - web-keys:/home/app/.aspnet/DataProtection-Keys
+      - web-tls:/data/tls
+      # cles volume: web subfolder only (signing key, cookie certificate); neither the master key nor the database password.
+      - type: volume
+        source: cles
+        target: /cles
+        read_only: true
+        volume:
+          subpath: web
+    networks:
+      - interne
+
+  # Client portal: separate network, without database or interface, where only the core reaches it. Client screens stay off until they
+  # are given a certificate: the core does not push one. By hand (deploy/portail-ecrans.md), in a docker-compose.override.yml, for example:
+  #   volumes:     [ "./portail-ecrans:/ecrans:ro" ]
+  #   environment: { Portail__Ecrans__Certificat: /ecrans/ecrans.crt, Portail__Ecrans__Cle: /ecrans/ecrans.key,
+  #                  Portail__ProxysDeConfiance: <address of the reverse proxy> }
+  portail:
+    image: ${WILCO_PORTAIL_IMAGE:-${WILCO_REGISTRY-}wilco-portail:${WILCO_VERSION:-1.0.0-beta.3}}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    user: app
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=64m
+    mem_limit: ${WILCO_PORTAIL_MEMOIRE:-512m}
+    pids_limit: ${WILCO_PORTAIL_PROCESSUS:-256}
+    environment:
+      # Reverse proxy in front of the portal (addresses or networks, commas): without it, one single sign-in limit for everyone.
+      Portail__ProxysDeConfiance: ${WILCO_PORTAIL_PROXYS:-}
+    volumes:
+      - portail-data:/data
+      - portail-pki:/pki:ro
+    ports:
+      - "${WILCO_BIND:-}${WILCO_PORTAIL_PORT:-8444}:8443"
+    networks:
+      - portail-sync
+      - portail-dmz
+
+  # Remote site: only the connector, no inbound port (it opens the tunnel to the core).
+  #   docker compose --profile connecteur up -d connecteur
+  # Enrolment and settings, by hand, before starting (see deploy/connecteur/README.md):
+  #   docker compose --profile connecteur run --rm enroler --coeur … --jeton … --empreinte-ac …
+  connecteur:
+    profiles: [ "connecteur" ]
+    image: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.3}}
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    environment:
+      TZ: Europe/Paris
+    volumes:
+      # connecteur.json, certificate, key (which never leaves the VM), CA, token secrets: folder of the VM, also read by the
+      # update tool (deploy/connecteur/maj) and by the LXC variant.
+      - /etc/wilco-connecteur:/etc/wilco-connecteur:ro
+      # Vault of the VM (provisioning and personal tokens), renewed certificate (tls/) and core keys (cles-coeur/), read before
+      # those in /etc: the only writable folder of the service.
+      - connecteur-coffre:/var/lib/wilco-connecteur
+      # Exchange with the VM's update tool (request from the core, sign of life, last run): never a key.
+      - /var/lib/wilco-connecteur-maj:/var/lib/wilco-connecteur/maj
+    networks:
+      - sortie
+
+  # Enrolment: the only one, with "datacenter", to write to /etc/wilco-connecteur; started by hand (run --rm), never by "up".
+  enroler:
+    profiles: [ "connecteur" ]
+    image: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.3}}
+    entrypoint: [ "dotnet", "Wilco.Connecteur.Host.dll", "enroler" ]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - /etc/wilco-connecteur:/etc/wilco-connecteur
+    networks:
+      - sortie
+
+  # Datacenters served (add: ajouter, remove: retirer); the token secret comes through stdin: run --rm -T datacenter ajouter <id> … < file.
+  datacenter:
+    profiles: [ "connecteur" ]
+    image: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.3}}
+    entrypoint: [ "dotnet", "Wilco.Connecteur.Host.dll", "datacenter" ]
+    read_only: true
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - /etc/wilco-connecteur:/etc/wilco-connecteur
+
+  # Update settings (window, health delay, source) and pinned publishing key, at installation.
+  maj:
+    profiles: [ "connecteur" ]
+    image: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.3}}
+    entrypoint: [ "dotnet", "Wilco.Connecteur.Host.dll", "maj" ]
+    read_only: true
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - /etc/wilco-connecteur:/etc/wilco-connecteur
+      - /var/lib/wilco-connecteur-maj:/var/lib/wilco-connecteur/maj
+
+  # --- Demo: docker compose -p wilco-demo --env-file .env.demo --profile demo up -d (wilco-api-demo and wilco-web-demo images: Dev mode, demo package
+  # and settings in the image). Three fake Proxmox clusters, a fake PBS and the fake services. Never expose it. ---
+  fake-pve-paris:
+    profiles: [ "demo" ]
+    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.3}
+    environment:
+      FAKEPVE_CLUSTER: pve-paris
+      FAKEPVE_PEERS: http://pve-lyon.example.com:8006,http://pve-metz.example.com:8006
+      FAKEPVE_PBS_SERVER: pbs-paris.example.com
+      FAKEPVE_PBS_URL: http://pbs-paris.example.com:8007
+      FAKEPVE_SEED: "1"
+      FAKEPVE_LINKS_DEMO: "1"
+      FAKEPVE_SHOWCASE: "1"
+      FAKEPVE_DEMO: "1"
+      FAKEPVE_NODES: "3"
+      FAKEPVE_CEPH_FLAGS: "-"
+      FAKEPVE_CEPH_RECOVERY_MINUTES: "0"
+      FAKEPVE_CEPH_SPARE: "1"
+      FAKEPVE_POWERON_SECONDS: "60"
+      FAKEPVE_TOKEN_ID: wilco@pve!wilco
+      FAKEPVE_COPY_SECONDS: "40"
+      FAKEPVE_TOKEN_SECRET: 00000000-0000-0000-0000-000000000000
+    networks:
+      interne:
+        aliases:
+          - pve-paris.example.com
+
+  fake-pve-lyon:
+    profiles: [ "demo" ]
+    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.3}
+    depends_on:
+      - fake-pve-paris
+    environment:
+      FAKEPVE_CLUSTER: pve-lyon
+      FAKEPVE_PEERS: http://pve-paris.example.com:8006,http://pve-metz.example.com:8006
+      FAKEPVE_PBS_SERVER: pbs-paris.example.com
+      FAKEPVE_PBS_URL: http://pbs-paris.example.com:8007
+      FAKEPVE_SEED: "2"
+      FAKEPVE_SHOWCASE: "1"
+      FAKEPVE_DEMO: "1"
+      FAKEPVE_NODES: "3"
+      FAKEPVE_NODE_PREFIX: lyon-pve
+      FAKEPVE_GATEWAY_VM: "1"
+      FAKEPVE_CEPH_ORPHAN: "1"
+      FAKEPVE_LABO_DEMO: "1"
+      FAKEPVE_NODE_MEMORY_GB: "96"
+      FAKEPVE_HA_RULES: "1"
+      FAKEPVE_HA_STOP_SECONDS: "5"
+      # Start: a node with no room left for a new kernel (Health item "Purge old kernels").
+      FAKEPVE_BOOT_SHORT: lyon-pve-02
+      FAKEPVE_TOKEN_ID: wilco@pve!wilco
+      FAKEPVE_COPY_SECONDS: "40"
+      FAKEPVE_TOKEN_SECRET: 00000000-0000-0000-0000-000000000000
+    networks:
+      interne:
+        aliases:
+          - pve-lyon.example.com
+
+  # Fake cluster of the clients: one pool per client with an application server and a MariaDB database.
+  fake-pve-metz:
+    profiles: [ "demo" ]
+    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.3}
+    depends_on:
+      - fake-pve-paris
+    environment:
+      FAKEPVE_CLUSTER: pve-metz
+      FAKEPVE_PEERS: http://pve-paris.example.com:8006,http://pve-lyon.example.com:8006
+      FAKEPVE_PBS_SERVER: pbs-paris.example.com
+      FAKEPVE_PBS_URL: http://pbs-paris.example.com:8007
+      FAKEPVE_SEED: "3"
+      FAKEPVE_CLIENT_VLANS: "1"
+      FAKEPVE_SHOWCASE: "1"
+      FAKEPVE_CEPH_FLAGS: "-"
+      FAKEPVE_CEPH_RECOVERY_MINUTES: "0"
+      FAKEPVE_DEMO: "1"
+      FAKEPVE_NODES: "3"
+      FAKEPVE_NODE_PREFIX: metz-pve
+      FAKEPVE_HA_MAINTENANCE: metz-pve-03
+      FAKEPVE_TOKEN_ID: wilco@pve!wilco
+      FAKEPVE_COPY_SECONDS: "40"
+      FAKEPVE_TOKEN_SECRET: 00000000-0000-0000-0000-000000000000
+    networks:
+      interne:
+        aliases:
+          - pve-metz.example.com
+
+  fake-pbs:
+    profiles: [ "demo" ]
+    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.3}
+    depends_on:
+      - fake-pve-paris
+    environment:
+      FAKEPVE_MODE: pbs
+      FAKEPVE_DEMO: "1"
+      FAKEPVE_CLUSTER: pbs-paris
+      FAKEPVE_PBS_NAMESPACES: "pve-paris,pve-lyon,pve-metz"
+      FAKEPVE_PBS_HOSTS: "pve-paris/paris-dc1-pve-node-01,pve-paris/paris-dc1-pve-node-02,pve-paris/paris-dc1-pve-node-03,pve-lyon/lyon-lab-lyon-pve-01,pve-lyon/lyon-lab-lyon-pve-02,pve-lyon/lyon-lab-lyon-pve-03,pve-metz/metz-metz-pve-01,pve-metz/metz-metz-pve-02,pve-metz/metz-metz-pve-03"
+      FAKEPVE_SHOWCASE: "1"
+      FAKEPVE_TOKEN_ID: wilco@pbs!wilco
+      FAKEPVE_TOKEN_SECRET: 00000000-0000-0000-0000-000000000000
+      ASPNETCORE_URLS: http://0.0.0.0:8007
+    networks:
+      interne:
+        aliases:
+          - pbs-paris.example.com
+
+  # Fake Odoo, Teams, SMTP mailbox (2525), Semaphore, Guacamole, Uptime Kuma, Redfish, OSV…: one name per simulated service. Pages readable
+  # from this computer only: http://localhost:8090
+  fake-services:
+    profiles: [ "demo" ]
+    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.3}
+    depends_on:
+      - fake-pve-paris
+      - fake-pve-metz
+    environment:
+      FAKEPVE_MODE: services
+      FAKEPVE_DEMO: "1"
+      ASPNETCORE_URLS: http://0.0.0.0:8090
+      FAKEPVE_SMTP_PORT: "2525"
+      FAKEPVE_ODOO_DB: example
+      FAKEPVE_ODOO_LOGIN: wilco@example.com
+      FAKEPVE_ODOO_KEY: demo-odoo-key
+      FAKEPVE_SEMAPHORE_TOKEN: demo-semaphore-token
+      FAKEPVE_SEMAPHORE_PVE_URL: http://pve-metz.example.com:8006
+      FAKEPVE_SEMAPHORE_PVE_TOKEN: wilco@pve!wilco
+      FAKEPVE_SEMAPHORE_PVE_SECRET: 00000000-0000-0000-0000-000000000000
+      FAKEPVE_GUACAMOLE_USER: wilco
+      FAKEPVE_GUACAMOLE_PASSWORD: demo-guacamole
+      FAKEPVE_REDFISH_USER: wilco
+      FAKEPVE_REDFISH_PASSWORD: demo-redfish
+      FAKEPVE_IPMI_PORT: "6623"
+      FAKEPVE_IPMI_PASSWORD: demo-ipmi
+    ports:
+      - "127.0.0.1:8090:8090"
+    networks:
+      interne:
+        aliases:
+          - smtp.example.com
+          - teams.example.com
+          - odoo.example.com
+          - semaphore.example.com
+          - guacamole.example.com
+          - kuma.example.com
+          - pfsense-lyon.example.com
+          - unifi.example.com
+          - traefik.example.com
+          - bmc.example.com
+
+  # --- Demo with a sign-in page: on top of the demo profile (docker compose -p wilco-demo --env-file .env.demo --profile demo --profile demo-connexion up -d). Fake
+  # Active Directory (OpenLDAP, LDAPS 636) and fake OpenID provider "SSO Example" (accounts: see the development help). ---
+  fake-ldap:
+    profiles: [ "demo-connexion" ]
+    image: ${WILCO_REGISTRY-}wilco-fakeldap:${WILCO_VERSION:-1.0.0-beta.3}
+    environment:
+      DEMO_PASSWORD: demo
+      LDAP_BIND_PASSWORD: demo-annuaire
+    volumes:
+      - demo-certs:/certs
+    networks:
+      interne:
+        aliases:
+          - ldap.example.com
+
+  fake-sso:
+    profiles: [ "demo-connexion" ]
+    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.3}
+    depends_on:
+      fake-ldap:
+        condition: service_healthy
+    environment:
+      FAKEPVE_MODE: services
+      ASPNETCORE_URLS: http://0.0.0.0:8090;https://0.0.0.0:8443
+      Kestrel__Certificates__Default__Path: /demo-certs/server.crt
+      Kestrel__Certificates__Default__KeyPath: /demo-certs/server.key
+      FAKEPVE_OIDC_ISSUER: https://sso.example.com:8443/oidc
+      FAKEPVE_OIDC_BROWSER_URL: http://localhost:8095/oidc
+      FAKEPVE_OIDC_CLIENT_ID: wilco
+      FAKEPVE_OIDC_SECRET: demo-sso-secret
+      FAKEPVE_OIDC_SIGNING_KEY: /demo-certs/sso-signing.key
+    volumes:
+      - demo-certs:/demo-certs:ro
+    ports:
+      - "127.0.0.1:8095:8090"
+    networks:
+      interne:
+        aliases:
+          - sso.example.com
+
+networks:
+  # Database ↔ API only: internal (no way out), neither interface nor portal on it.
+  base:
+    internal: true
+  # API ↔ interface, and way out for the API to Proxmox and the Internet.
+  interne:
+  # Core → portal link only: internal (no way out to the Internet), neither database nor interface on it.
+  portail-sync:
+    internal: true
+  # Client screens: outbound network of the portal alone (no core, database or interface on it).
+  portail-dmz:
+  # Connector of a remote site (connecteur profile).
+  sortie:
+
+volumes:
+  # Generated keys (database password, master key, signing key, cookie certificate): back up separately, offline.
+  cles:
+  postgres-data:
+  api-data:
+  # Vault of the local connector: datacenter tokens, SSH keys, integration secrets. Losing it = entering everything again.
+  connecteur-data:
+  web-keys:
+  # Self-signed HTTPS certificate: losing it creates another one (new fingerprint to check).
+  web-tls:
+  portail-data:
+  # Certificates of the core ↔ portal link, issued by the core: coeur-pki is mounted only there; portail-pki is read-only in the portal.
+  coeur-pki:
+  portail-pki:
+  # Vault of the connector of a remote site (connecteur profile).
+  connecteur-coffre:
+  # "Example Demo CA" authority and certificates of the fake directory and fake SSO, created by fake-ldap (demo-connexion profile).
+  demo-certs:

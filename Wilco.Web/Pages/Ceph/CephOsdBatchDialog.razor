@@ -1,0 +1,299 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Add disks" (Ceph page), a single window: the free disks of all the nodes (checkboxes), the class and the
+    encryption, then the target and the arming at the bottom (OperationTargetCard). One OSD at a time, waited for up and in; stop at the
+    first failure. Refused when Ceph is not healthy or is paused. Rules: CephOsdBatchRules, revalidated by the API.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="cob" Title="@T("Ajouter des disques")" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Open)
+        {
+            @if (Refusals.Count > 0)
+            {
+                <div class="alert alert-warning">
+                    <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                    <div>@T("Pas maintenant : {0}.", string.Join(Words.Semicolon, Refusals))</div>
+                </div>
+            }
+            else if (_Plan is not { } plan)
+            {
+                @if (_Error is null)
+                {
+                    <LoadingSpinner/>
+                }
+            }
+            else if (CephOsdBatchRules.Nodes(plan) is { Count: 0 })
+            {
+                <p class="text-muted mb-0">@T("Aucun disque libre sur les nœuds.")</p>
+            }
+            else
+            {
+                <p class="cob-lead">@T("Un OSD par disque, un à la fois.") <strong>@T("Les disques cochés seront effacés.")</strong></p>
+                @foreach (var node in CephOsdBatchRules.Nodes(plan))
+                {
+                    <div class="cob-node">
+                        <div class="cob-node-head">
+                            <strong><i class="bi bi-hdd-rack" aria-hidden="true"></i> @node.Name</strong>
+                            @if (node.FreeDisks.Count > 1)
+                            {
+                                <label class="cob-all">
+                                    <input type="checkbox" checked="@AllChosen(node)" @onchange="e => ToggleNode(node, e.Value is true)"/> @T("Tout cocher")
+                                </label>
+                            }
+                        </div>
+                        @foreach (var disk in node.FreeDisks)
+                        {
+                            var key = (node.Name, disk.DevPath);
+                            <label class="cob-disk">
+                                <input type="checkbox" checked="@_Chosen.Contains(key)" @onchange="e => Toggle(key, e.Value is true)"/>
+                                <span class="cob-disk-name">@disk.DevPath</span>
+                                <span class="cob-disk-info">@Describe(disk)</span>
+                                <DiskEncryptionBadge Sed="SedOf(node.Name, disk.DevPath)" Loading="!_SedRead" Error="@_Seds.GetValueOrDefault(node.Name)?.Error"/>
+                            </label>
+                        }
+                    </div>
+                }
+                <div class="cob-options">
+                    <div class="cob-option">
+                        <span>@T("Classe")</span>
+                        <SingleSelect TValue="string" Icon="bi-hdd" AriaLabel="@T("Classe de disque")" Options="ClassOptions" @bind-Value="_Class"/>
+                    </div>
+                    @* Encryption: hardware (SED) only if every checked disk already encrypts by itself; otherwise greyed out with the reason. *@
+                    <div class="cob-option" role="radiogroup" aria-label="@T("Chiffrement")">
+                        <span>@T("Chiffrement")</span>
+                        <label class="cob-check" title="@(HardwareReason ?? T("Le disque chiffre par lui-même : plus rapide"))">
+                            <input type="radio" name="cob-encryption" checked="@(_Encryption == CephOsdEncryption.Hardware)" disabled="@(HardwareReason is not null)"
+                                   @onchange="() => _Encryption = CephOsdEncryption.Hardware"/> @T("Matériel (SED)")
+                        </label>
+                        <label class="cob-check" title="@T("Chiffré par Ceph (dm-crypt) : plus lent qu'un SED")">
+                            <input type="radio" name="cob-encryption" checked="@(_Encryption == CephOsdEncryption.Ceph)" @onchange="() => _Encryption = CephOsdEncryption.Ceph"/> @T("Ceph (dm-crypt)")
+                        </label>
+                        <label class="cob-check">
+                            <input type="radio" name="cob-encryption" checked="@(_Encryption == CephOsdEncryption.None)" @onchange="() => _Encryption = CephOsdEncryption.None"/> @T("Aucun")
+                        </label>
+                    </div>
+                    @* Database (DB) and journal (WAL) of the OSDs on a separate fast disk, the same name on each node. *@
+                    <label class="cob-option">
+                        <span>@T("Disque DB")</span>
+                        <input type="text" class="form-control form-control-sm font-mono cob-db" @bind="_DbDevice" @bind:event="oninput" placeholder="/dev/nvme0n1"
+                               autocomplete="off" title="@T("Facultatif : la base de chaque OSD sur ce disque rapide, présent sur chaque nœud")"/>
+                    </label>
+                    <label class="cob-option">
+                        <span>@T("Disque WAL")</span>
+                        <input type="text" class="form-control form-control-sm font-mono cob-db" @bind="_WalDevice" @bind:event="oninput" placeholder="/dev/nvme1n1"
+                               autocomplete="off" title="@T("Facultatif : le journal de chaque OSD sur ce disque ; vide : avec la base")"/>
+                    </label>
+                </div>
+                @if (_Chosen.Count > 0 && HardwareReason is { } noHardware)
+                {
+                    <p class="cob-way"><i class="bi bi-shield" aria-hidden="true"></i> @T("Matériel (SED) : {0}.", noHardware)</p>
+                }
+                @* Security: the global range cannot be read without the disk password; "Hardware" only on confirmation. *@
+                @if (_Encryption == CephOsdEncryption.Hardware)
+                {
+                    <label class="cob-way">
+                        <input type="checkbox" @bind="_RangeConfirmed"/> @T("Je confirme : chaque disque se verrouille à la coupure ({app} ne peut pas le lire)")
+                    </label>
+                }
+                @if (CephOsdBatchRules.WayNote(Request.Disks, plan) is { } way)
+                {
+                    <p class="cob-way"><i class="bi bi-key" aria-hidden="true"></i> @way</p>
+                }
+                <CephConsistencyBlock DatacenterId="@Datacenter.Id" Gesture="CephGesture.Setup" @bind-Ignore="_Ignore" BlockedChanged="@(blocked => _Blocked = blocked)"
+                                      RefreshKey="batch" OnLaunched="OnRepairLaunchedAsync"/>
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("Ceph"), Passkey: PasskeyPlan.ForTool(ToolIds.CephOsd)))" ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!CanAct || _Blocked)" OnClick="RunAsync">
+            <i class="bi bi-device-hdd" aria-hidden="true"></i> @(_Chosen.Count > 1 ? T("Ajouter {0} disques", _Chosen.Count) : T("Ajouter"))
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private static IReadOnlyList<SelectOption<string>> ClassOptions =>
+        [new("", T("Détectée")), .. NodeSshRules.OsdDeviceClasses.Select(c => new SelectOption<string>(c, c.ToUpperInvariant()))];
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CephSetupPlanDto? _Plan;
+    private ErrorDetail? _Error;
+    private readonly HashSet<(string Node, string DevPath)> _Chosen = [];
+    private string _Class = "";
+    private CephOsdEncryption _Encryption;
+
+    /// <summary>Hardware encryption (SED) of each node's disks, read with the SSH key after the plan.</summary>
+    private Dictionary<string, NodeDiskSedDto> _Seds = new(StringComparer.Ordinal);
+
+    private bool _SedRead;
+    private string _DbDevice = "";
+    private string _WalDevice = "";
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _Reading;
+
+    /// <summary>Ceph consistency: decision to start despite the discrepancies, action blocked by them.</summary>
+    private bool _Ignore;
+    private bool _RangeConfirmed;
+    private bool _Blocked;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Ceph as read by the page: health and pause (refusal before anything).</summary>
+    [Parameter, EditorRequired]
+    public CephOverviewDto Overview { get; set; } = null!;
+
+    /// <summary>Job launched: the page rereads Ceph (and again when it ends).</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private IReadOnlyList<string> Refusals => CephOsdBatchRules.Refusals(Overview);
+
+    /// <summary>Opened while Ceph was not healthy: the plan is read as soon as the page rereads Ceph and nothing refuses any more.</summary>
+    protected override async Task OnParametersSetAsync()
+    {
+        if (CephOsdBatchRules.ShouldLoadPlan(_Open, Refusals.Count > 0, _Plan is not null, _Error is not null, _Reading))
+            await LoadAsync();
+    }
+
+    private CephOsdBatchRequest Request => new()
+    {
+        Disks = _Chosen.Select(c => new CephDiskRef { Node = c.Node, DevPath = c.DevPath }).ToList(),
+        DeviceClass = _Class.Length == 0 ? null : _Class,
+        Encrypted = _Encryption == CephOsdEncryption.Ceph,
+        Hardware = _Encryption == CephOsdEncryption.Hardware,
+        HardwareRangeConfirmed = _Encryption == CephOsdEncryption.Hardware && _RangeConfirmed,
+        DbDevice = TextRules.NullIfBlank(_DbDevice),
+        WalDevice = TextRules.NullIfBlank(_WalDevice),
+        IgnoreConsistency = _Ignore
+    };
+
+    private bool CanAct => Refusals.Count == 0 && _Plan is { } plan && CephOsdBatchRules.Validate(Request, plan) is null;
+
+    private void Toggle((string Node, string DevPath) key, bool on)
+    {
+        if (on)
+            _Chosen.Add(key);
+        else
+            _Chosen.Remove(key);
+        _Encryption = DiskSedRules.DefaultChoice(_Chosen.Count, _SedRead ? Blockers.Count : _Chosen.Count, _Encryption);
+    }
+
+    private DiskSedDto? SedOf(string node, string devPath) => _Seds.GetValueOrDefault(node)?.Disks.FirstOrDefault(s => s.DevPath == devPath);
+
+    /// <summary>Checked disks that do not already encrypt by themselves.</summary>
+    private IReadOnlyList<string> Blockers => DiskSedRules.HardwareBlockers(_Chosen, SedOf);
+
+    /// <summary>Why "Hardware (SED)" is greyed out; null: possible.</summary>
+    private string? HardwareReason =>
+        _Chosen.Count == 0 ? T("cochez d'abord des disques")
+        : !_SedRead ? T("lecture du chiffrement des disques en cours")
+        : Blockers is { Count: > 0 } blockers ? T("chiffrement du disque pas activé sur {0}", ObjectList.Values(blockers))
+        : null;
+
+    private bool AllChosen(CephSetupNodeDto node) => node.FreeDisks.All(d => _Chosen.Contains((node.Name, d.DevPath)));
+
+    /// <summary>"Check all" of a node: all its free disks, the other nodes untouched.</summary>
+    private void ToggleNode(CephSetupNodeDto node, bool on)
+    {
+        foreach (var disk in node.FreeDisks)
+            Toggle((node.Name, disk.DevPath), on);
+    }
+
+    private static string Describe(CephFreeDiskDto disk) =>
+        string.Join(" · ", new[] { disk.Size is { } size ? DisplayFormat.Bytes(size) : null, disk.Type, disk.Model }.Where(s => !string.IsNullOrWhiteSpace(s)));
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_Open, _Busy, _Ready, _Plan, _Error, _Class, _Encryption, _Ignore, _Blocked) = (true, false, false, null, null, "", CephOsdEncryption.None, false, false);
+        // The plan read is already announced: a render of the page during opening does not launch a second one.
+        _Reading = Refusals.Count == 0;
+        _RangeConfirmed = false;
+        (_Seds, _SedRead) = (new Dictionary<string, NodeDiskSedDto>(StringComparer.Ordinal), false);
+        (_DbDevice, _WalDevice) = ("", "");
+        _Chosen.Clear();
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (Refusals.Count == 0)
+            await ReadAsync(ct);
+        else
+            _Reading = false;
+    }
+
+    private Task LoadAsync() => ReadAsync(_Reads.Renew());
+
+    private async Task ReadAsync(CancellationToken ct)
+    {
+        _Error = null;
+        _Reading = true;
+        var response = await _Api.GetCephSetupPlanAsync(Datacenter.Id);
+        if (ct.IsCancellationRequested)
+            return;
+        _Reading = false;
+        (_Plan, _Error) = (response.Data, response.Error);
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        if (_Plan is { } plan)
+            await LoadSedAsync(plan, ct);
+    }
+
+    /// <summary>SED of the free disks, one node at a time in parallel; an unreadable node keeps its reason (Hardware greyed out for its disks).</summary>
+    private async Task LoadSedAsync(CephSetupPlanDto plan, CancellationToken ct)
+    {
+        var reads = await Task.WhenAll(CephOsdBatchRules.Nodes(plan).Select(async n =>
+        {
+            var response = await _Api.GetNodeDiskSedAsync(Datacenter.Id, n.Name);
+            return response.Data ?? new NodeDiskSedDto { Node = n.Name, Error = response.Error?.Message };
+        }));
+        if (ct.IsCancellationRequested)
+            return;
+        // Two reads under the same node name: the first one kept, no more exception in the window.
+        (_Seds, _SedRead) = (reads.GroupBy(r => r.Node, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal), true);
+        _Encryption = DiskSedRules.DefaultChoice(_Chosen.Count, Blockers.Count, _Encryption);
+        StateHasChanged();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.AddCephOsdsAsync(Datacenter.Id, Request), T("Ajouter des disques"));
+        _Busy = false;
+        if (job is null)
+            return;
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    /// <summary>Consistency repair launched from the window: it closes, the page follows the job.</summary>
+    private async Task OnRepairLaunchedAsync(JobDto job)
+    {
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private void OnClosed()
+    {
+        _Reads.Cancel();
+        (_Open, _Reading) = (false, false);
+    }
+}

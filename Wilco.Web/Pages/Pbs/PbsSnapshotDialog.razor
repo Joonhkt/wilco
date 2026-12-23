@@ -1,0 +1,132 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    Operation on a backup of a group (group detail, "…" of the row): a single window. Delete (the group to retype),
+    protect, unprotect or edit the note; the armed PBS at the bottom. The API reads the backup again before acting.
+*@
+<ArmedDialog @ref="_Dialog" HeaderClass="@(_Action == PbsSnapshotAction.Delete ? "dialog-header-danger" : "")" TitleIcon="@Icon" Title="@Title" OnClose="() => _Snapshot = null">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Snapshot is { } snapshot)
+        {
+            <p class="mb-2">
+                <strong>@Group</strong> <span class="text-muted">@T("du {0} · {1}", DisplayFormat.DateTime(snapshot.Time), DisplayFormat.Bytes(snapshot.Size))</span>
+            </p>
+            @switch (_Action)
+            {
+                case PbsSnapshotAction.Notes:
+                    <label class="form-label" for="pbs-snapshot-notes">@T("Note")</label>
+                    <textarea id="pbs-snapshot-notes" class="form-control mb-2" rows="3" maxlength="@PbsValidator.MaxNotesLength" @bind="_Notes" @bind:event="oninput"></textarea>
+                    break;
+                case PbsSnapshotAction.Delete:
+                    <p class="text-muted small mb-2">@T("Rien ne se récupère ; la place revient après le prochain nettoyage (GC).")</p>
+                    break;
+                case PbsSnapshotAction.Protect:
+                    <p class="text-muted small mb-2">@T("Une sauvegarde protégée n'est plus ni purgée ni supprimée.")</p>
+                    break;
+                default:
+                    <p class="text-muted small mb-2">@T("La purge pourra de nouveau retirer cette sauvegarde.")</p>
+                    break;
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(new DatacenterRef(Server.Id, Server.Name, Server.Protection), Store, EndpointKind.Pbs, Passkey: PasskeyPlan.ForAudits([AuditActions.PbsSnapshotDelete, AuditActions.PbsProtect, AuditActions.PbsNotes, AuditActions.PbsChangeOwner], count: 1, kind: EndpointKind.Pbs)))"
+                                 HeavyTargetName="@(_Action == PbsSnapshotAction.Delete ? Group : null)" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn @(_Action == PbsSnapshotAction.Delete ? "btn-danger" : "btn-primary")"
+                disabled="@(_Busy || !_Ready || NotesInvalid || _Access.IsViewingAs)" @onclick="RunAsync"><i class="bi @ButtonIcon" aria-hidden="true"></i> @Button</button>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private PbsSnapshotAction _Action;
+    private PbsSnapshotDto? _Snapshot;
+    private string _Notes = "";
+    private ErrorDetail? _Error;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterDto Server { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string Store { get; set; } = "";
+
+    /// <summary>Done: the group detail reads its backups again.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private string Group => _Snapshot is { } s ? PbsOperationRules.Label(s.BackupType, s.BackupId) : "";
+
+    private bool NotesInvalid => _Action == PbsSnapshotAction.Notes && PbsValidator.Notes(_Notes) is not null;
+
+    private string Title => _Action switch
+    {
+        PbsSnapshotAction.Delete => T("Supprimer la sauvegarde"),
+        PbsSnapshotAction.Protect => T("Protéger la sauvegarde"),
+        PbsSnapshotAction.Unprotect => T("Déprotéger la sauvegarde"),
+        _ => T("Note de la sauvegarde")
+    };
+
+    private string ButtonIcon => _Action switch
+    {
+        PbsSnapshotAction.Delete => "bi-trash",
+        PbsSnapshotAction.Protect => "bi-shield-lock",
+        PbsSnapshotAction.Unprotect => "bi-unlock",
+        _ => "bi-check-lg"
+    };
+
+    private string Button => _Action switch
+    {
+        PbsSnapshotAction.Delete => T("Supprimer"),
+        PbsSnapshotAction.Protect => T("Protéger"),
+        PbsSnapshotAction.Unprotect => T("Déprotéger"),
+        _ => T("Enregistrer")
+    };
+
+    private string Icon => _Action switch
+    {
+        PbsSnapshotAction.Delete => "bi-exclamation-triangle",
+        PbsSnapshotAction.Protect => "bi-lock",
+        PbsSnapshotAction.Unprotect => "bi-unlock",
+        _ => "bi-pencil"
+    };
+
+    public async Task ShowAsync(PbsSnapshotAction action, PbsSnapshotDto snapshot)
+    {
+        _Busy = false;
+        (_Action, _Snapshot, _Notes, _Error, _Ready, _Busy) = (action, snapshot, snapshot.Comment ?? "", null, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Snapshot is not { } snapshot)
+            return;
+        _Busy = true;
+        var request = new PbsSnapshotRequest
+        {
+            Namespace = snapshot.Namespace, BackupType = snapshot.BackupType, BackupId = snapshot.BackupId, Time = snapshot.Time, Action = _Action,
+            Notes = _Action == PbsSnapshotAction.Notes ? _Notes : null, Confirm = _TargetCard?.Typed ?? ""
+        };
+        var done = await _Runner.RunClientInFormAsync(() => _Api.RunPbsSnapshotAsync(Server.Id, Store, request), $"{Title} {Group}",
+            T("{0} {1} : fait.", Title, Group), error => _Error = error);
+        _Busy = false;
+        if (done is null)
+            return;
+        await CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+}

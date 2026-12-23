@@ -1,0 +1,94 @@
+@namespace Wilco.Shared.Components
+@typeparam TValue
+
+@*
+    <SingleSelect>: a single value; a click chooses and closes. Look of a form field, or of a filter pill with
+    Filter. To check several values (filters): <MultiSelect>.
+*@
+<SelectMenu TValue="TValue"
+            Options="Options"
+            IsChecked="IsCurrent"
+            OnChoose="ChooseAsync"
+            Searchable="Searchable"
+            ShowCounts="ShowCounts ?? true"
+            Text="@ButtonText"
+            Tip="@ButtonText"
+            Icon="@Icon"
+            Dim="@(Current is null)"
+            Field="!Filter"
+            Disabled="Disabled"
+            Id="@Id"
+            AriaLabel="@(AriaLabel is null ? Translated(Label) : T(AriaLabel))"
+            CssClass="@CssClass"/>
+
+@code {
+    [Parameter]
+    public IReadOnlyList<SelectOption<TValue>> Options { get; set; } = [];
+
+    [Parameter]
+    public TValue Value { get; set; } = default!;
+
+    [Parameter]
+    public EventCallback<TValue> ValueChanged { get; set; }
+
+    /// <summary>Text of the button when the value is not in the list (nothing chosen).</summary>
+    [Parameter]
+    public string? Placeholder { get; set; }
+
+    /// <summary>Name of the value, repeated in front of it in the button ("Period: 24 h").</summary>
+    [Parameter]
+    public string? Label { get; set; }
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    /// <summary>Filter bar pill rather than form field.</summary>
+    [Parameter]
+    public bool Filter { get; set; }
+
+    [Parameter]
+    public bool? Searchable { get; set; }
+
+    [Parameter]
+    public bool? ShowCounts { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? AriaLabel { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    private SelectOption<TValue>? Current => Options.FirstOrDefault(o => IsCurrent(o.Value));
+
+    private string ButtonText
+    {
+        get
+        {
+            var chosen = Current is { } option
+                ? SelectionRules.DisplayLabel(option)
+                : Translated(Placeholder) ?? Translated(Label) ?? (Value is null ? "" : SelectionRules.ValueText(Value));
+            return string.IsNullOrEmpty(Label) || Current is null
+                ? chosen
+                : string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.Listes_Summary_One, T(Label), chosen);
+        }
+    }
+
+    // The fixed texts of the pages are written in French: translated here, once for all pages.
+    private static string? Translated(string? text) => text is null ? null : T(text);
+
+    private bool IsCurrent(TValue value) => EqualityComparer<TValue>.Default.Equals(value, Value);
+
+    private async Task ChooseAsync(TValue value)
+    {
+        if (IsCurrent(value))
+            return;
+        Value = value;
+        await ValueChanged.InvokeAsync(value);
+    }
+}

@@ -1,0 +1,301 @@
+@using System.Globalization
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Install the write account" for a reverse proxy whose server is a VM of a managed datacenter, in the window that shows it
+    (a site window refused by the account, or the proxy's "Write account" window): the VM found by the proxy's address, the
+    exact command (collapsed), the target and arming (OperationTargetCard, passkey of the command), then the button. The account, its group,
+    the current {app} key and the sudo rules of the helper are put in place as root by the QEMU agent; the API runs the account's SSH test again.
+    Step ("Connect" window): read-only (HAProxy: read account and key restricted to cat; Traefik: nothing to put in place, its API),
+    read and write, or remove write access. "Deposit the key" block: "Automatic" (QEMU agent: target and arming) or "Manual" (the
+    same script, byte for byte, to paste as root, then "Check", without arming: {app} changes nothing itself); the accounts used
+    with "Edit"; without an agent, "Automatic" is greyed out and a light red box says so. The buttons (install, remove, Check) are in
+    the window footer, next to "Close" (FooterButtons + OnFooterChanged).
+*@
+<div class="rpa">
+    @if (_Probe is null)
+    {
+        <div class="rpa-line"><LoadingSpinner Inline/> @T("Lecture de l'agent QEMU")</div>
+    }
+    else if (_Done is { } done)
+    {
+        <p class="rpa-ok" role="status"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @done</p>
+    }
+    else if (_Probe.ApiRead)
+    {
+        @* Traefik in read mode: its API; its static configuration is never changed automatically (router restart). *@
+        <p class="rpa-line" role="status"><i class="bi bi-info-circle" aria-hidden="true"></i> @_Probe.Reason</p>
+        @if (Reading is { State: not ReverseProxyReadState.Read } unread)
+        {
+            <span class="rpa-hint">@(unread.State == ReverseProxyReadState.NoAccess && !Proxy.HasSecret
+                ? T("L'API demande un compte : créez dans Traefik un compte en lecture pour {app} (basicAuth, par exemple {0}), puis enregistrez-le dans Intégrations, proxy {1}.", ReverseProxySites.DefaultUser, Proxy.Name)
+                : T("L'API ne répond pas à {app} : ouvrez-la au seul serveur de {app}, à la main (configuration statique de Traefik, puis redémarrage)."))</span>
+            <a class="rpa-link" href="/help/reverse-proxy#api-ouverte" target="_blank" rel="noopener">@T("Marche à suivre")</a>
+        }
+    }
+    else
+    {
+        @* "Deposit the key": Automatic (QEMU agent) or Manual (script to paste as root), the accounts used, then the action; the buttons are in the footer. *@
+        var agent = AgentReady;
+        <span class="rpa-title">@(Step == ReverseProxyAccountStep.RemoveWrite ? T("Retirer la clé") : T("Déposer la clé"))</span>
+        <div class="rpa-choice" role="radiogroup" aria-label="@T("Déposer la clé")">
+            <button type="button" role="radio" aria-checked="@(_Manual ? "false" : "true")" class="@(_Manual ? "" : "active")" disabled="@(!agent || _Busy || _Verifying)" @onclick="() => _Manual = false">@T("Automatique")</button>
+            <button type="button" role="radio" aria-checked="@(_Manual ? "true" : "false")" class="@(_Manual ? "active" : "")" disabled="@(_Probe.ManualCommand is null || _Busy || _Verifying)" @onclick="() => _Manual = true">@T("Manuel")</button>
+        </div>
+        @if (!agent)
+        {
+            <div class="rpa-alert" role="alert">
+                <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                <div>
+                    <strong>@(_Probe.AgentMissing ? T("Pas d'agent QEMU sur {0} : dépôt automatique impossible.", _Probe.VmName.Length > 0 ? _Probe.VmName : Proxy.Name)
+                        : T("Dépôt automatique impossible."))</strong>
+                    @if (_Probe.Reason is { Length: > 0 } reason)
+                    {
+                        <span>@reason</span>
+                    }
+                    @if (_Probe.AgentMissing)
+                    {
+                        <span>@T("Pour l'automatique la prochaine fois : installez qemu-guest-agent dans la VM (apt install qemu-guest-agent) et activez l'option « Agent QEMU » de la VM dans Proxmox.")</span>
+                    }
+                </div>
+            </div>
+        }
+        <div class="rpa-accounts">
+            @if (_Probe.ReadUser.Length > 0 && Step is ReverseProxyAccountStep.Read or ReverseProxyAccountStep.ReadWrite)
+            {
+                <span>@T("Compte en lecture : {0}", _Probe.ReadUser) <a class="rpa-link act-blue" href="/integrations" target="_blank" rel="noopener">@T("Modifier")</a></span>
+            }
+            @if (Step != ReverseProxyAccountStep.Read && _Probe.User.Length > 0)
+            {
+                <span>@T("Compte d'écriture : {0}", _Probe.User) <a class="rpa-link act-blue" href="@($"/settings?p={Entities.Settings.ReverseProxySettings.WriteUser.Key}")" target="_blank" rel="noopener">@T("Modifier")</a></span>
+            }
+        </div>
+        @if (!_Manual && agent)
+        {
+            @* Through the QEMU agent: the script that is run, as is, then the target and arming (the button is in the footer). *@
+            <span class="dk-label">@Intro(_Probe)</span>
+            <details class="rpa-command">
+                <summary>@T("Voir le script")</summary>
+                @Script(_Probe.Command!)
+            </details>
+            <OperationTargetCard Target="_Target!" ReadyChanged="@(ready => _Ready = ready)"/>
+            @if (_Error is { } error)
+            {
+                <p class="rpa-err" role="alert">@error.Message</p>
+            }
+        }
+        else if (_Manual && _Probe.ManualCommand is { } manual)
+        {
+            @* Manual: the same script, to paste as root; {app} changes nothing itself (no arming), then "Check" (footer) re-reads the connection. *@
+            <span class="dk-label">@(agent ? T("Manuel : collez ce script sur {0} en root, puis « Vérifier »", Proxy.Name)
+                : T("Sans agent invité : collez ce script sur {0} en root, puis « Vérifier »", Proxy.Name))</span>
+            @Script(manual)
+            @if (_Missing is { } missing)
+            {
+                <p class="rpa-err" role="alert">@missing</p>
+            }
+        }
+    }
+    @if (!OnFooterChanged.HasDelegate)
+    {
+        @* Outside a window with a shared footer: the buttons stay under the body. *@
+        <div class="rpa-actions">@FooterButtons</div>
+    }
+</div>
+
+@code {
+    private ReverseProxyAccountProbeDto? _Probe;
+    private OperationTarget? _Target;
+    private ErrorDetail? _Error;
+    private string? _Done;
+    private string? _For;
+    private bool _Ready, _Busy, _Verifying, _Manual;
+    private string? _Missing;
+    private string? _FooterKey;
+
+    /// <summary>The QEMU agent can deposit the key: VM found, command read, target confirmable.</summary>
+    private bool AgentReady => _Probe is { Ready: true, Command: not null } && _Target is not null;
+
+    /// <summary>The action buttons have changed (mode, arming, waiting): the window that holds them in its footer redraws.</summary>
+    [Parameter]
+    public EventCallback OnFooterChanged { get; set; }
+
+    /// <summary>
+    ///     This block is still displayed: the window shows its buttons only on that condition. An <c>@ref</c> keeps the previous block (other level,
+    ///     other proxy) until the next render: without this, its armed button stayed clickable in the footer for the duration of a round trip.
+    /// </summary>
+    public bool Live { get; private set; } = true;
+
+    public void Dispose() => Live = false;
+
+    private enum FooterKind { None, Install, Verify }
+
+    private FooterKind Footer =>
+        !Live || _Probe is null || _Done is not null ? FooterKind.None
+        : _Probe.ApiRead ? (Reading is { State: not ReverseProxyReadState.Read } ? FooterKind.Verify : FooterKind.None)
+        : _Manual ? (_Probe.ManualCommand is not null ? FooterKind.Verify : FooterKind.None)
+        : AgentReady ? FooterKind.Install
+        : FooterKind.None;
+
+    /// <summary>
+    ///     The action buttons, next to "Close" (window footer, <c>@ref</c> + OnFooterChanged): "Install" / "Remove write access"
+    ///     with its arming through the agent, or "Check" when done by hand. Without a shared footer, the window shows them under the body.
+    /// </summary>
+    public RenderFragment FooterButtons => @<text>
+        @if (Footer == FooterKind.Install)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" OnClick="InstallAsync" Tone="@(Step == ReverseProxyAccountStep.RemoveWrite ? ActionTone.Red : ActionTone.Neutral)">
+                <i class="bi @(Step == ReverseProxyAccountStep.RemoveWrite ? "bi-person-dash" : "bi-person-gear")" aria-hidden="true"></i> @Action
+            </ArmedSubmit>
+        }
+        else if (Footer == FooterKind.Verify)
+        {
+            @VerifyButton
+        }
+    </text>;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var key = $"{Footer}|{_Ready}|{_Busy}|{_Verifying}|{Step}";
+        if (key == _FooterKey)
+            return;
+        _FooterKey = key;
+        if (OnFooterChanged.HasDelegate)
+            await OnFooterChanged.InvokeAsync();
+    }
+
+    /// <summary>Proxy whose write account is installed.</summary>
+    [Parameter]
+    [EditorRequired]
+    public ReverseProxyDto Proxy { get; set; } = null!;
+
+    /// <summary>Account installed and SSH test successful: the window re-reads the proxy state (or retries its action).</summary>
+    [Parameter]
+    public EventCallback OnInstalled { get; set; }
+
+    /// <summary>Action: write account only (a site window), or the one chosen in "Connect".</summary>
+    [Parameter]
+    public ReverseProxyAccountStep Step { get; set; } = ReverseProxyAccountStep.Write;
+
+    /// <summary>Last reading of the proxy (Traefik: what its API answers).</summary>
+    [Parameter]
+    public ReverseProxyReadingDto? Reading { get; set; }
+
+    private string Action => Step switch
+    {
+        ReverseProxyAccountStep.Read => T("Connecter en lecture seule"),
+        ReverseProxyAccountStep.ReadWrite => T("Connecter en lecture et écriture"),
+        ReverseProxyAccountStep.RemoveWrite => T("Retirer l'écriture"),
+        _ => T("Installer le compte d'écriture")
+    };
+
+    private string Intro(ReverseProxyAccountProbeDto probe) => Step switch
+    {
+        ReverseProxyAccountStep.Read => T("{app} pose dans {1} par l'agent QEMU, en root : compte {0} créé s'il manque, clé de {app} limitée à la lecture du fichier, droit de le lire.", probe.ReadUser, probe.VmName),
+        ReverseProxyAccountStep.ReadWrite when probe.ReadUser.Length > 0 => T("{app} pose dans {2} par l'agent QEMU, en root : compte {0} en lecture, puis compte {1} et ses règles sudo (créés s'ils manquent).", probe.ReadUser, probe.User, probe.VmName),
+        ReverseProxyAccountStep.RemoveWrite => T("{app} retire dans {1} par l'agent QEMU, en root : ses règles sudo, puis sa clé du compte {0}. Le compte et les autres clés sont gardés.", probe.User, probe.VmName),
+        _ => T("{app} installe le compte {0} dans {1} par l'agent QEMU, en root : compte et groupe créés s'ils manquent, clé actuelle de {app}, règles sudo de l'aide.", probe.User, probe.VmName)
+    };
+
+    private RenderFragment VerifyButton => @<button type="button" class="btn @ActionTones.ConfirmButton(ActionTone.Neutral)" disabled="@_Verifying" @onclick="VerifyAsync">
+            @if (_Verifying)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else
+            {
+                <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+            }
+            @T("Vérifier")
+        </button>;
+
+    /// <summary>The script, as it is run or pasted (byte for byte): one instruction per line, scrolling inside the box, "Copy".</summary>
+    private RenderFragment Script(string script) => @<div class="dk-command dk-command-script">
+        <pre class="dk-command-text">@script</pre>
+        <CopyButton Text="@script" Title="@T("Copier le script")"/>
+    </div>;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_For == Proxy.Id + "|" + Step)
+            return;
+        _For = Proxy.Id + "|" + Step;
+        (_Probe, _Target, _Ready, _Error, _Done, _Missing, _Manual) = (null, null, false, null, null, null, true);
+        var probe = Step == ReverseProxyAccountStep.Write ? await _Api.ProbeReverseProxyAccountAsync(Proxy.Id) : await _Api.ProbeReverseProxyAccessAsync(Proxy.Id, Step);
+        var read = probe.Data ?? new ReverseProxyAccountProbeDto { Reason = probe.Error?.Message };
+        if (read is { Ready: true, Command: { } command, DatacenterId: { } datacenterId }
+            && ((await _Api.GetDatacentersAsync()).Data ?? []).FirstOrDefault(d => d.Id == datacenterId) is { } dc)
+            _Target = new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), $"{read.VmName} #{read.VmId.ToString(CultureInfo.InvariantCulture)}",
+                Passkey: PasskeyPlan.ForGuestCommand(GuestType.Qemu, read.VmId, command));
+        _Probe = read;
+        _Manual = !AgentReady;
+    }
+
+    /// <summary>
+    ///     "Check" after the command pasted by hand: the reading of a site window (SSH test of the account, along the write path);
+    ///     if ready, the window says so and re-reads itself; otherwise what is still missing, as the API says it.
+    /// </summary>
+    private async Task VerifyAsync()
+    {
+        if (_Verifying || !Live)
+            return;
+        _Verifying = true;
+        _Missing = null;
+        // Read-only: "Try" (re-read of the proxy); write: the reading of a site window; removal: the write must be refused.
+        if (Step == ReverseProxyAccountStep.Read)
+        {
+            var read = await _Api.ReadReverseProxyAsync(Proxy.Id);
+            _Verifying = false;
+            if (read.Data is { State: ReverseProxyReadState.Read })
+            {
+                _Done = T("{0} lu : {1}.", Proxy.Name, Words.N(read.Data.Sites.Count, "site", "sites"));
+                await OnInstalled.InvokeAsync();
+                return;
+            }
+
+            _Missing = read.Data?.Error ?? read.Error?.Message ?? "?";
+            return;
+        }
+
+        var options = await _Api.GetReverseProxySiteOptionsAsync(Proxy.Id, null);
+        _Verifying = false;
+        var writable = options.Data?.Writable == true;
+        if (options.Data is not null && writable != (Step == ReverseProxyAccountStep.RemoveWrite))
+        {
+            _Done = Step == ReverseProxyAccountStep.RemoveWrite ? T("Écriture retirée de {0} : {app} ne fait plus que lire.", Proxy.Name)
+                : T("Compte d'écriture prêt sur {0} : clé de {app} acceptée, sudo prêt.", Proxy.Name);
+            await OnInstalled.InvokeAsync();
+            return;
+        }
+
+        var reason = options.Data?.WhyNot ?? options.Error?.Message ?? "?";
+        _Missing = Step == ReverseProxyAccountStep.RemoveWrite && writable ? T("{app} écrit encore sur {0}.", Proxy.Name) : reason;
+    }
+
+    /// <summary>"Install the write account": the command read, run with the target and arming of this window.</summary>
+    private async Task InstallAsync()
+    {
+        if (_Busy || !Live)
+            return;
+        if (_Probe?.Command is not { } command)
+            return;
+        _Busy = true;
+        _Error = null;
+        // The VM shown (datacenter, number, identity confirmed at reading): the API refuses if the address carries another VM at launch.
+        var request = new ReverseProxyAccountRequest { Command = command, DatacenterId = _Probe.DatacenterId, VmId = _Probe.VmId, Identity = _Probe.Identity };
+        var installed = await _Runner.RunClientInFormAsync(async () =>
+        {
+            // Refusal in the VM (sudo missing, account not created) or failed SSH test: stated in the window, not as a success toast.
+            var response = Step == ReverseProxyAccountStep.Write ? await _Api.InstallReverseProxyAccountAsync(Proxy.Id, request)
+                : await _Api.InstallReverseProxyAccessAsync(Proxy.Id, Step, request);
+            return response is { Success: true, Data.Error: { } refused } ? ApiResponse<ReverseProxyAccountResultDto>.Fail(ErrorDetail.FromMessage(refused)) : response;
+        }, T("{0} : {1}", Action, Proxy.Name), null, error => _Error = error);
+        _Busy = false;
+        if (installed is null)
+            return;
+        _Done = installed.Message;
+        await OnInstalled.InvokeAsync();
+    }
+}

@@ -1,0 +1,138 @@
+/* Page of a stack: "compose changed" pill, banner and line-by-line diff, "Save and apply"
+   and its report under the editor. Theme tokens only (light and dark). */
+.dk-mod { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.1rem 0.55rem; border-radius: var(--radius-pill); background: var(--info-bg); color: var(--info-text); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.dkc-drift { display: flex; align-items: center; gap: 0.75rem; margin: 0 0 1rem; padding: 0.75rem 1rem; border-radius: var(--radius-12); background: var(--info-bg); color: var(--info-text); font-size: 0.8125rem; }
+.dkc-drift > .bi { font-size: 1.15rem; }
+.dkc-drift > span { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.dkc-drift strong { font-weight: 600; }
+.dkc-drift .btn { margin-left: auto; white-space: nowrap; }
+.dkc-diff-head { display: flex; flex-wrap: wrap; gap: 1rem; margin: 0 0 0.5rem; color: var(--text-muted); font-size: 0.75rem; }
+.dkc-diff-head b { font-weight: 600; }
+.dkc-minus { color: var(--danger); }
+.dkc-plus { color: var(--success); }
+.dkc-diff { min-height: 300px; max-height: calc(var(--vh100) - 26rem); margin: 0; padding: 0.85rem 0; overflow: auto; border-radius: var(--radius-10); background: var(--code-bg); color: var(--code-text); font-family: var(--font-mono); font-size: 0.8125rem; line-height: 1.55; }
+.dkc-diff div { padding: 0 1rem; white-space: pre; }
+.dkc-diff .dkc-del { background: color-mix(in srgb, var(--danger) 28%, transparent); }
+.dkc-diff .dkc-add { background: color-mix(in srgb, var(--success) 32%, transparent); }
+.dkc-diff .dkc-ctx { opacity: 0.75; }
+.dks-hint.dkc-restore-ask { flex: 1 1 260px; color: var(--text-primary); }
+.dks-hint.dkc-hint { display: flex; align-items: center; gap: 0.75rem; }
+.dkc-count { margin-left: auto; padding: 0.05rem 0.5rem; border-radius: var(--radius-pill); background: var(--info-bg); color: var(--info-text); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.dkc-done { display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.85rem; border-radius: var(--radius-10); background: var(--success-bg); color: var(--success-text); font-size: 0.8125rem; }
+.dkc-done > .bi { font-size: 1.1rem; }
+.dkc-done a { margin-left: auto; color: inherit; font-weight: 600; text-decoration: none; }
+.dkc-apply { display: inline-flex; align-items: center; gap: 0.4rem; }
+.dkc-short { display: none; }
+@media (max-width: 639.98px) {
+    .dkc-drift { flex-wrap: wrap; }
+    .dkc-drift .btn { margin-left: 0; }
+    .dkc-long { display: none; }
+    .dkc-short { display: inline; }
+}
+.dks-error pre { padding: 0; border: 0; background: transparent; color: inherit; }
+
+/* Stack summary: figures like the inventory, clickable container name (its logs). */
+.dks-tiles { --tile-s-w: 12.5rem; margin: 0 0 1.25rem; }
+.dks-tiles ::deep .px-stat-content { align-items: flex-start; gap: 0.2rem; text-align: left; min-width: 0; }
+.dks-tiles ::deep .px-stat-label { font-size: 0.85rem; }
+.dks-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+
+/* "Resources" card of the summary: same rendering as that of the VM page, read-only. */
+.dks-res { display: flex; flex-direction: column; gap: 1.125rem; min-width: 0; margin: 0 0 1.25rem; padding: 1.1rem 1.25rem; border-radius: var(--radius-14); background: var(--bg-card); box-shadow: var(--shadow-card); }
+.dks-res h2 { margin: 0; font-size: 1rem; font-weight: 600; color: var(--text-primary); }
+.dks-res-dot { color: var(--primary); }
+.dks-res-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.125rem 1.25rem; align-items: start; }
+.dks-res-col { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+.dks-res-title { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); }
+.dks-res-value { overflow: hidden; font-size: 1rem; font-weight: 600; line-height: 1.3; color: var(--tile-number); text-overflow: ellipsis; text-decoration: none; white-space: nowrap; }
+a.dks-res-value:hover { color: var(--primary); text-decoration: none; }
+.dks-res-hint { font-size: 0.75rem; color: var(--text-muted); }
+.dks-res-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 0.875rem; font-weight: 500; }
+.dks-res-link { overflow: hidden; padding: 0; border: 0; background: none; color: var(--primary-text); font: inherit; font-weight: 600; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.dks-res-link:hover:not(:disabled) { color: var(--primary); }
+.dks-res-link:disabled { color: var(--text-muted); cursor: default; }
+.dks-res-ports { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+@media (max-width: 639.98px) { .dks-res { padding: 1rem; } .dks-res-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Page of a stack on the model of the VM page: side-by-side list on the left (like the Inventory), then the page.
+   The list is stuck to the top like that of the VM page and shows all stacks; it only scrolls on its own if it exceeds the screen (the open
+   stack is then brought back into view). Its z-index is higher than that of the tab strip (20), whose side shadow covered the bottom of the
+   list;
+   hidden below 1200 px, the page then takes the whole width. */
+.dks-split { display: block; }
+.dks-main { min-width: 0; }
+.dks-side { display: none; }
+@media (min-width: 1200px) {
+    .dks-split.dks-split-on { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+    .dks-split-on .dks-side {
+        position: sticky;
+        top: 1rem;
+        z-index: 21;
+        max-height: calc(var(--vh100) - 8rem);
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        padding: 0.75rem;
+        border-radius: var(--radius-14);
+        background: var(--bg-card);
+        box-shadow: var(--shadow-card);
+    }
+}
+/* Flex column: "flex: 1 1 16rem" of .search-wrapper would make it 16 rem high (magnifier 100 px lower than the field). */
+.dks-side-search { flex: 0 0 auto; min-width: 0; max-width: none; margin-bottom: 0.25rem; }
+.dks-side-empty { padding: 0.5rem; }
+.dks-side-group { display: flex; align-items: center; gap: 0.4rem; padding: 0.6rem 0.5rem 0.25rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.dks-side-group > span:first-of-type { overflow-wrap: anywhere; }
+.dks-side-group .dk-count { margin-left: auto; text-transform: none; letter-spacing: 0; }
+.dks-side-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.dks-side-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.45rem 0.6rem; border-radius: var(--radius-10); color: var(--text-primary); font-size: 0.8125rem; text-decoration: none; }
+.dks-side-row:hover { background: var(--bg-hover); color: var(--text-primary); text-decoration: none; }
+.dks-side-row.active { background: var(--primary-light); color: var(--primary-text); font-weight: 600; }
+.dks-side-row .dk-state { flex: none; font-size: 0.55rem; }
+.dks-side-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.dks-side-count { flex: none; color: var(--text-muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+
+/* Header: "update" pill next to the state; big buttons in two groups, never on two lines (pw-fit.js). */
+.dks-upd { background: var(--warning-bg); color: var(--warning-text); }
+.dks-sheet .sheet-meta a { display: inline-flex; align-items: center; gap: 0.3rem; color: var(--primary-text); font-weight: 600; text-decoration: none; }
+.dks-cmds { display: flex; flex-wrap: nowrap; align-items: center; gap: 0.5rem 2rem; min-width: 0; max-width: 100%; }
+.dks-cmds .pw-group { display: inline-grid; flex: none; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0.5rem; min-width: 0; }
+.dks-cmds .pw-btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; min-width: 0; padding-inline: 0.75rem; white-space: nowrap; }
+.dks-cmds ::deep .why-wrap { display: inline-flex; min-width: 0; }
+.dks-cmds ::deep .why-wrap > .pw-btn { flex: 1 1 auto; }
+.dks-cmds.pw-tight { gap: 0.5rem 0.75rem; }
+.dks-cmds.pw-tight .pw-group { gap: 0.25rem; }
+.dks-cmds.pw-tight .pw-btn { padding-inline: 0.4rem; }
+.dks-cmds.pw-tight .pw-btn > span { font-size: 0.75rem; }
+.dks-cmds.pw-icons .pw-group { grid-auto-columns: auto; }
+.dks-cmds.pw-icons .pw-btn { position: relative; min-width: 2.75rem; padding-inline: 0.5rem; }
+.dks-cmds.pw-icons .pw-btn > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Summary: activity of the host VM (curves like the VM page), then the containers in brief. */
+.dks-activity { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; margin: 0 0 1.25rem; }
+.dks-activity-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.625rem; }
+.dks-activity-head h2 { margin: 0; color: var(--text-primary); font-size: 1rem; font-weight: 600; }
+.dks-activity-grid { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+/* Width of the card, not of the screen, same thresholds as the VM page: by four from 42 rem, by two from 24 rem. */
+.dks-activity { container: dks-activity / inline-size; }
+@container dks-activity (min-width: 24rem) { .dks-activity-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container dks-activity (min-width: 42rem) { .dks-activity-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.dks-activity ::deep .sparkline { background: var(--bg-card); box-shadow: var(--shadow-card); border-radius: var(--radius-12); }
+/* The 4 tiles of the stack on one row: row-fit "kpi" tightens then scrolls the row, even on a phone. */
+.dks-tiles { flex-wrap: nowrap; }
+.dks-short h2 { display: flex; align-items: center; gap: 0.5rem; }
+.dks-short-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.dks-short-row { display: grid; grid-template-columns: auto minmax(8rem, 1fr) minmax(0, 1.5fr) auto; align-items: center; gap: 0.75rem; padding: 0.45rem 0; font-size: 0.8125rem; }
+.dks-short-name, .dks-short-image { min-width: 0; overflow-wrap: anywhere; }
+.dks-short-image { color: var(--text-muted); }
+.dks-short-ports { display: flex; gap: 0.25rem; }
+.dks-more { display: flex; align-items: center; gap: 0.25rem; color: var(--text-muted); font-size: 0.8125rem; }
+@media (max-width: 639.98px) {
+    .dks-short-row { grid-template-columns: auto minmax(0, 1fr); }
+    .dks-short-image, .dks-short-ports { grid-column: 2; }
+}
+
+/* .env tab: values hidden until "Show values". */
+.dks-env-mask { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; padding: 1rem; border: 1px solid var(--border-color); border-radius: var(--radius-8); color: var(--text-muted); }
+.dks-env-keys { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }

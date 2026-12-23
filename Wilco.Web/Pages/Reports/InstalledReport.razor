@@ -1,0 +1,416 @@
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Nav
+@implements IDisposable
+
+@*
+    Reports › Installed: a package searched across all the VMs read, sorted by version (from the oldest
+    to the newest), its systems, its VMs; "on N VMs, in N versions, N VMs to update". Search kept in the address ("?q=").
+    Searched as you type (no more need for Enter), the address follows (Back, "?q=" link), read
+    from the API snapshot (right away).
+    No empty page: by default the list of all software, filters
+    Datacenter, System, State and key figures like the Inventory ("?dc=", "?os=", "?state="), a line saying what the page is for; a
+    click on a software (or an exact name searched) shows its versions, as before.
+*@
+<div class="ir">
+    <p class="ir-purpose">@T("Tous les logiciels installés sur vos VM : qui a quelle version, ce qui est en retard ou vulnérable.")</p>
+
+    @if (_Result is { } top)
+    {
+        var counts = InstalledListRules.Counts(top.Packages);
+        @* Key figures on a single row: each one filters the list, a second click removes the filter. *@
+        <section class="ir-tiles tile-grid-s" aria-label="@T("Chiffres clés, cliquables comme filtres")">
+            <StatCard Icon="bi-box-seam" Value="@Number(counts.Software)" Label="@Words.Of(counts.Software, T("logiciel"), T("logiciels"))"
+                      Title="@T("Tous les logiciels des VM lues. Un clic retire le filtre État.")" OnClick="ShowAllStatesAsync" CssClass="ir-tile"/>
+            <StatCard Icon="bi-pc-display" Value="@Number(top.Read)" Label="@Words.Of(top.Read, T("VM lue"), T("VM lues"))"
+                      Title="@T("VM dont les paquets sont lus. Un clic retire tous les filtres.")" OnClick="ShowAllAsync" CssClass="ir-tile"/>
+            <StatCard Icon="bi-arrow-up-circle" Value="@Number(counts.ToUpdate)" Label="@T("à mettre à jour")"
+                      Title="@T("Logiciels dont une VM est en retard sur la plus récente de son système, ou a une faille. Un clic filtre la liste.")"
+                      OnClick="() => ToggleStateAsync(InstalledListRules.ToUpdate)" Pressed="@IsOnly(InstalledListRules.ToUpdate)" CssClass="ir-tile ir-tile-update"/>
+            <StatCard Icon="bi-shield-exclamation" Value="@Number(counts.Vulnerable)" Label="@T("avec faille")"
+                      Title="@T("Logiciels dont une version a une faille connue. Un clic filtre la liste.")"
+                      OnClick="() => ToggleStateAsync(InstalledListRules.Vulnerable)" Pressed="@IsOnly(InstalledListRules.Vulnerable)" CssClass="ir-tile ir-tile-vuln"/>
+        </section>
+    }
+
+    <div class="ir-bar">
+        <span class="ir-search">
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input type="search" class="form-control" @bind="_Query" @bind:event="oninput" @bind:after="OnTypedAsync" placeholder="@T("Logiciel : openssl, sudo, nginx")" aria-label="@T("Logiciel cherché")"/>
+        </span>
+        @if (DatacenterOptions.Count > 1)
+        {
+            <MultiSelect TValue="string" Label="Datacenter" Icon="bi-building" Compact="true" Options="DatacenterOptions" @bind-Selected="_Dcs" @bind-Selected:after="SearchAsync"/>
+        }
+        <MultiSelect TValue="string" Label="@T("Système")" Icon="bi-pc-display" Compact="true" Options="SystemOptions" @bind-Selected="_Systems" @bind-Selected:after="SearchAsync"/>
+        <MultiSelect TValue="string" Label="@T("État")" Icon="bi-activity" Compact="true" Options="StateOptions" @bind-Selected="_States" @bind-Selected:after="StatesChangedAsync"/>
+        <CsvExportButton FileName="@(Detail ? "installe-versions" : "installe-logiciels")" Build="BuildCsv"/>
+    </div>
+
+    <ApiErrorAlert Error="_Error" OnRetry="SearchAsync"/>
+
+    @if (_Result is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else if (Detail)
+    {
+        var result = _Result;
+        <p class="ir-sentence">
+            <button type="button" class="ir-back" @onclick="ShowListAsync" title="@T("Revenir à la liste de tous les logiciels")"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Tous les logiciels")</button>
+            @T("{0} : sur {1}, en {2}.", result.Query, Words.N(result.Guests, T("machine"), T("machines")), Words.N(result.Versions.Count, T("version"), T("versions")))
+            @if (result.ToUpdate > 0)
+            {
+                @(" ")<strong>@T("{0} à mettre à jour.", Words.N(result.ToUpdate, T("machine"), T("machines")))</strong>
+            }
+        </p>
+        <section class="ir-card" aria-label="@T("Versions")">
+            <div class="ir-table-wrap">
+                <table class="ir-table">
+                    <thead>
+                    <tr>
+                        <th scope="col">@T("Version")</th>
+                        <th scope="col">@T("Système")</th>
+                        <th scope="col">@T("Machines")</th>
+                        <th scope="col"><span class="visually-hidden">@T("Nombre de machines")</span></th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var version in result.Versions)
+                    {
+                        <tr>
+                            <td>
+                                <span class="ir-version">@version.Version</span>
+                                @if (version.Count > 0)
+                                {
+                                    <span class="ir-vulns"><span class="@VulnerabilityDisplay.Css(VulnerabilityDisplay.Risk(version.Severity))">@VulnerabilityDisplay.Label(version.Severity)</span> <span class="ir-count">@version.Count</span></span>
+                                }
+                                else
+                                {
+                                    <span class="risk-muted ir-vulns">@T("aucune")</span>
+                                }
+                            </td>
+                            <td class="ir-system">@ObjectList.Values(version.Systems)</td>
+                            <td>
+                                <span class="ir-guests">
+                                    @foreach (var guest in version.Guests.Take(ShownGuests))
+                                    {
+                                        @* Node or VM, each one marked and opened on its page. *@
+                                        @if (guest.Node is { } node && guest.Family == GuestFamily.Node)
+                                        {
+                                            <a class="ir-guest" href="@AppLinks.Node(guest.DatacenterId, node)" title="@T("Nœud de {0}", guest.DatacenterName)"><i class="bi bi-hdd-rack" aria-hidden="true"></i> @guest.Name</a>
+                                        }
+                                        else
+                                        {
+                                            <a class="ir-guest" href="@($"{AppLinks.Guest(guest.DatacenterId, guest.VmId)}?tab=software")" title="@guest.DatacenterName">@guest.Name</a>
+                                        }
+                                    }
+                                    @if (version.Guests.Count > ShownGuests)
+                                    {
+                                        <span class="ir-more" title="@ObjectList.Lines(version.Guests.Skip(ShownGuests).Select(g => g.Name))">+@(version.Guests.Count - ShownGuests)</span>
+                                    }
+                                </span>
+                            </td>
+                            <td class="ir-total">@Words.N(version.Guests.Count, T("machine"), T("machines"))</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+    else if (_Result.Packages.Count == 0 && _Result.Query.Length > 0)
+    {
+        <p class="ir-sentence">@ReportCountTexts.NotFound(_Result.Query, _Result.Read)</p>
+    }
+    else if (Rows.Count == 0)
+    {
+        <p class="ir-sentence">@(_Result.Read == 0 ? T("Aucune VM lue pour l'instant : les paquets se lisent avec les services, toutes les 24 h.") : T("Aucun logiciel avec ces filtres."))</p>
+    }
+    else
+    {
+        var rows = Rows;
+        @* List of everything: one software per row, a click opens its versions and its VMs. *@
+        <section class="ir-card" aria-label="@T("Logiciels")">
+            <div class="ir-table-wrap">
+                <table class="ir-table ir-list">
+                    <thead>
+                    <tr>
+                        <th scope="col">@T("Logiciel")</th>
+                        <th scope="col" class="ir-num">VM</th>
+                        <th scope="col" class="ir-num ir-col-versions">@T("Versions")</th>
+                        <th scope="col" class="ir-num">@T("À mettre à jour")</th>
+                        <th scope="col">@T("Faille")</th>
+                        <th scope="col" class="ir-col-system">@T("Système")</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var row in rows.Take(_Shown))
+                    {
+                        <tr class="ir-row" @onclick="() => OpenAsync(row.Name)">
+                            <td><button type="button" class="ir-name" title="@T("Voir ses versions et ses VM")">@row.Name</button></td>
+                            <td class="ir-num">@Number(row.Guests)</td>
+                            <td class="ir-num ir-col-versions">@Number(row.Versions)</td>
+                            <td class="ir-num">
+                                @if (row.ToUpdate > 0)
+                                {
+                                    <strong class="ir-update">@Number(row.ToUpdate)</strong>
+                                }
+                                else
+                                {
+                                    <span class="risk-muted">0</span>
+                                }
+                            </td>
+                            <td>
+                                @if (row.Count > 0)
+                                {
+                                    <span class="ir-vulns"><span class="@VulnerabilityDisplay.Css(VulnerabilityDisplay.Risk(row.Severity))">@VulnerabilityDisplay.Label(row.Severity)</span> <span class="ir-count">@row.Count</span></span>
+                                }
+                                else
+                                {
+                                    <span class="risk-muted">@T("aucune")</span>
+                                }
+                            </td>
+                            <td class="ir-system ir-col-system">
+                                @foreach (var family in row.Families)
+                                {
+                                    <span class="ir-family"><i class="bi @FamilyIcon(family)" aria-hidden="true"></i> @family</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        @if (rows.Count > _Shown)
+        {
+            <button type="button" class="ir-more-rows" @onclick="() => _Shown += PageSize">@T("Afficher {0} de plus sur {1}", Math.Min(PageSize, rows.Count - _Shown), Number(rows.Count))</button>
+        }
+    }
+    <p class="ir-note">@T("Windows : les programmes du registre (Programmes et fonctionnalités). Paquets lus avec les services, toutes les 24 h.")</p>
+</div>
+
+@code {
+    /// <summary>Quoted VMs shown by default on one line; the rest as "+N".</summary>
+    private const int ShownGuests = 5;
+
+    /// <summary>Software shown at once (the page stays responsive over thousands of packages); the rest on click.</summary>
+    private const int PageSize = 200;
+
+    /// <summary>Changes at each "Read now" of the Reports page.</summary>
+    [Parameter]
+    public int RefreshKey { get; set; }
+
+    /// <summary>New reading announced in the header ("Read now"): in progress, then finished with the time of the reading.</summary>
+    [Parameter]
+    public EventCallback<ReportReading> Reading { get; set; }
+
+    /// <summary>An exact name searched (or a software clicked): its versions; otherwise the list.</summary>
+    private bool Detail => _Result is { Query.Length: > 0, Versions.Count: > 0 } r
+                           && r.Packages.Any(p => string.Equals(p.Name, r.Query, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Rows shown: those of the State filter, sorted by default (most VMs to update first).</summary>
+    private IReadOnlyList<InstalledPackageDto> Rows => InstalledListRules.Filter(_Result?.Packages ?? [], _States);
+
+    private IReadOnlyList<SelectOption<string>> DatacenterOptions =>
+        [.. _Datacenters.Select(dc => new SelectOption<string>(dc.DatacenterId, dc.DatacenterName) { Icon = "bi-building" })];
+
+    private IReadOnlyList<SelectOption<string>> SystemOptions =>
+        [.. (_Result?.Systems ?? []).Select(s => new SelectOption<string>(s.Name, s.Name) { Icon = FamilyIcon(s.Family), Count = s.Guests })];
+
+    private IReadOnlyList<SelectOption<string>> StateOptions
+    {
+        get
+        {
+            var counts = InstalledListRules.Counts(_Result?.Packages ?? []);
+            return
+            [
+                new SelectOption<string>(InstalledListRules.UpToDate, T("À jour")) { Icon = "bi-check-circle", Count = counts.UpToDate },
+                new SelectOption<string>(InstalledListRules.ToUpdate, T("À mettre à jour")) { Icon = "bi-arrow-up-circle", Count = counts.ToUpdate },
+                new SelectOption<string>(InstalledListRules.Vulnerable, T("Avec faille")) { Icon = "bi-shield-exclamation", Count = counts.Vulnerable }
+            ];
+        }
+    }
+
+    private static string FamilyIcon(string family) => family == InstalledListRules.Windows ? "bi-windows" : "bi-terminal";
+
+    private static string Number(int value) => value.ToString("N0", CultureInfo.CurrentCulture);
+
+    private bool IsOnly(string state) => _States.Count == 1 && _States.Contains(state);
+
+    /// <summary>CSV of what is displayed: the software list (filtered, sorted), or the versions of an open software.</summary>
+    private string BuildCsv() => Detail
+        ? CsvExport.Build(_Result?.Versions ?? [],
+        [
+            new CsvColumn<InstalledVersionDto>(T("Version"), v => v.Version),
+            new CsvColumn<InstalledVersionDto>(T("Système"), v => ObjectList.Values(v.Systems)),
+            new CsvColumn<InstalledVersionDto>(T("Failles"), v => v.Count > 0 ? VulnerabilityDisplay.Label(v.Severity) : T("aucune")),
+            new CsvColumn<InstalledVersionDto>(T("Nombre de failles"), v => v.Count),
+            new CsvColumn<InstalledVersionDto>(T("Nombre de VM"), v => v.Guests.Count),
+            new CsvColumn<InstalledVersionDto>(T("Machines"), v => ObjectList.Values(v.Guests.Select(g => g.Family == GuestFamily.Node ? $"{g.Name} ({T("nœud")})" : g.Name)))
+        ])
+        : CsvExport.Build(Rows,
+        [
+            new CsvColumn<InstalledPackageDto>(T("Logiciel"), r => r.Name),
+            new CsvColumn<InstalledPackageDto>(T("Nombre de VM"), r => r.Guests),
+            new CsvColumn<InstalledPackageDto>(T("Versions"), r => r.Versions),
+            new CsvColumn<InstalledPackageDto>(T("À mettre à jour"), r => r.ToUpdate),
+            new CsvColumn<InstalledPackageDto>(T("Avec faille"), r => r.Vulnerable),
+            new CsvColumn<InstalledPackageDto>(T("Failles"), r => r.Count > 0 ? VulnerabilityDisplay.Label(r.Severity) : T("aucune")),
+            new CsvColumn<InstalledPackageDto>(T("Nombre de failles"), r => r.Count),
+            new CsvColumn<InstalledPackageDto>(T("Système"), r => ObjectList.Values(r.Families))
+        ]);
+
+    private int _LoadedKey = -1;
+    private string _Query = "";
+    private IReadOnlySet<string> _Dcs = new HashSet<string>();
+    private IReadOnlySet<string> _Systems = new HashSet<string>();
+    private IReadOnlySet<string> _States = new HashSet<string>();
+    private int _Shown = PageSize;
+    private InstalledSearchDto? _Result;
+    private IReadOnlyList<GuestRefDto> _Datacenters = [];
+    private ErrorDetail? _Error;
+    private readonly CtsSlot _Debounce = new();
+    private string? _OwnUri;
+
+    protected override void OnInitialized() => FromAddress(_Nav.Uri);
+
+    /// <summary>Search and filters carried by the address ("?q=", "?dc=" by id or name, "?os=", "?state=").</summary>
+    private void FromAddress(string location)
+    {
+        var query = System.Web.HttpUtility.ParseQueryString(new Uri(location).Query);
+        _Query = (query["q"] ?? "").Trim();
+        _Dcs = InstalledListRules.Split(query["dc"]).Select(d => RouteNames.DatacenterId(d) ?? d).ToHashSet(StringComparer.Ordinal);
+        _Systems = InstalledListRules.Split(query["os"]);
+        _States = InstalledListRules.Split(query["state"]);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == RefreshKey)
+            return;
+        _LoadedKey = RefreshKey;
+        try
+        {
+            await LoadAsync();
+        }
+        finally
+        {
+            await Reading.InvokeAsync(new ReportReading(false, _Result?.ReadAt));
+        }
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender)
+            _Nav.LocationChanged += OnLocationChanged;
+    }
+
+    public void Dispose()
+    {
+        _Nav.LocationChanged -= OnLocationChanged;
+        _Debounce.Dispose();
+    }
+
+    /// <summary>Address changed without typing (Back, "?q=" link to this open page): the search and filters follow the address.</summary>
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        if (InstalledSearchRules.Followed(e.Location, _OwnUri) is null)
+            return;
+        FromAddress(e.Location);
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    /// <summary>Search as you type: a single request after a 300 ms pause.</summary>
+    private async Task OnTypedAsync()
+    {
+        _Debounce.Renew();
+        try
+        {
+            await Task.Delay(300, _Debounce.Token);
+            await SearchAsync();
+        }
+        catch (TaskCanceledException)
+        {
+            // Next keystroke: this search is replaced.
+        }
+    }
+
+    private Task OpenAsync(string name)
+    {
+        _Query = name;
+        return SearchAsync();
+    }
+
+    private Task ShowListAsync()
+    {
+        _Query = "";
+        return SearchAsync();
+    }
+
+    private Task ShowAllStatesAsync()
+    {
+        _States = new HashSet<string>();
+        return StatesChangedAsync();
+    }
+
+    private Task ShowAllAsync()
+    {
+        (_Query, _Dcs, _Systems, _States) = ("", new HashSet<string>(), new HashSet<string>(), new HashSet<string>());
+        return SearchAsync();
+    }
+
+    /// <summary>State tile: the list on this state only, a second click removes the filter.</summary>
+    private Task ToggleStateAsync(string state)
+    {
+        _States = IsOnly(state) ? new HashSet<string>() : new HashSet<string> { state };
+        return StatesChangedAsync();
+    }
+
+    /// <summary>State filter: applied to the rows already there (no new reading), kept in the address.</summary>
+    private Task StatesChangedAsync()
+    {
+        _Shown = PageSize;
+        Remember();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Search, Datacenter or System changed: kept in the address, read again from the API snapshot (right away).</summary>
+    private async Task SearchAsync()
+    {
+        _Shown = PageSize;
+        Remember();
+        await LoadAsync();
+    }
+
+    private void Remember()
+    {
+        _OwnUri = _Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
+        {
+            ["q"] = _Query.Trim().Length > 0 ? _Query.Trim() : null, ["dc"] = InstalledListRules.Join(_Dcs),
+            ["os"] = InstalledListRules.Join(_Systems), ["state"] = InstalledListRules.Join(_States)
+        });
+        _Nav.NavigateTo(_OwnUri, replace: true);
+    }
+
+    /// <summary>Search overtaken by the next one (typing, filter): the older one is never applied.</summary>
+    private readonly Entities.Services.RequestSequence _Searches = new();
+
+    private async Task LoadAsync()
+    {
+        var request = _Searches.Next();
+        var response = await _Api.SearchInstalledAsync(_Query.Trim(), [.. _Dcs], [.. _Systems]);
+        if (!_Searches.IsCurrent(request))
+            return;
+        (_Result, _Error) = response.Success ? (response.Data, null) : (_Result, response.Error);
+        if (_Result is { Datacenters.Count: > 0 } result)
+            _Datacenters = result.Datacenters;
+    }
+}

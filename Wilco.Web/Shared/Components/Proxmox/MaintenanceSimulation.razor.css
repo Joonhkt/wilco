@@ -1,0 +1,25 @@
+/* Test result ("Test without changing anything"): a card like the other sections of the wizard (.mw-card), the verdict at the top, then the
+   checks as compact lines (icon, name, reason), the successful ones folded. */
+.mw-sim { gap: 0.625rem; width: 100%; }
+.mw-sim-verdict { display: flex; align-items: center; gap: 0.5rem; margin: 0; padding: 0.625rem 0.875rem; border-radius: var(--radius-12); font-size: 0.875rem; }
+.mw-sim-verdict.mw-sim-ok { background: var(--success-bg); color: var(--success-text); }
+.mw-sim-verdict.mw-sim-warn { background: var(--warning-bg); color: var(--warning-text); }
+.mw-sim-verdict.mw-sim-bad { background: var(--danger-bg); color: var(--danger-text); }
+.mw-sim-verdict.mw-sim-info { background: var(--primary-light); color: var(--primary-text); }
+.mw-sim-verdict i { color: inherit; }
+.mw-sim-lines { display: grid; margin: 0; padding: 0; list-style: none; font-size: 0.8125rem; }
+.mw-sim-lines li { display: grid; grid-template-columns: 1rem minmax(8rem, 14rem) minmax(0, 1fr); align-items: baseline; gap: 0 0.625rem; padding: 0.375rem 0.25rem; border-top: 1px solid var(--border-subtle); }
+.mw-sim-lines li:first-child { border-top: 0; }
+.mw-sim-lines li b { font-weight: 600; overflow-wrap: anywhere; }
+.mw-sim-lines span { min-width: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.mw-sim-more > summary { color: var(--primary-text); font-size: 0.8125rem; font-weight: 500; cursor: pointer; }
+.mw-sim-more > .mw-sim-lines { margin-top: 0.25rem; }
+.mw-sim-ok li > i, li.mw-sim-ok > i { color: var(--success); }
+.mw-sim-warn li > i, li.mw-sim-warn > i { color: var(--warning); }
+.mw-sim-bad li > i, li.mw-sim-bad > i { color: var(--danger); }
+.mw-sim-info li > i, li.mw-sim-info > i { color: var(--info); }
+
+@media (max-width: 767px) {
+    .mw-sim-lines li { grid-template-columns: 1rem minmax(0, 1fr); }
+    .mw-sim-lines li > span { grid-column: 2; }
+}

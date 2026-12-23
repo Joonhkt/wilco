@@ -1,0 +1,27 @@
+@*
+    "See the N objects in the Inventory" of a page header (datacenter, node): the Inventory filtered by the address (?dc=, ?node=,
+    AppLinks), nothing without objects.
+*@
+@if (Parts.Total > 0)
+{
+    @* The tooltip says what the N objects count (VMs, templates, Docker): the datacenter card only counts VMs and CTs excluding templates. *@
+    <a class="@CssClass" href="@Href" title="@T("Inventaire filtré sur {0} : {1}", Scope, InventoryFigures.TotalLabel(Parts))">@(Parts.Total == 1 ? T("Voir l'objet dans l'Inventaire") : T("Voir les {0} objets dans l'Inventaire", Parts.Total))</a>
+}
+
+@code {
+    /// <summary>Filtered Inventory (<see cref="AppLinks.Inventory(string)" />, <see cref="AppLinks.NodeInventory" />).</summary>
+    [Parameter, EditorRequired]
+    public string Href { get; set; } = "";
+
+    /// <summary>VMs, LXC containers, templates and Docker containers (<see cref="DatacenterSheetRules.InventoryParts" />), like the filtered
+    /// Inventory.</summary>
+    [Parameter]
+    public InventoryCounts Parts { get; set; } = new();
+
+    /// <summary>Name of the datacenter or node, in the tooltip.</summary>
+    [Parameter]
+    public string Scope { get; set; } = "";
+
+    [Parameter]
+    public string? CssClass { get; set; }
+}

@@ -1,0 +1,95 @@
+@*
+    "CRUSH rules" tab of the Ceph page: "Create a rule" at the top (with the right), then one line per
+    rule: name and rule in plain words, type, root, one copy per, disks, pools (one per line), pencil and trash. An impossible action
+    stays greyed out with its reason (tooltip, and in plain words under the icons). On a phone, one rule per block. Rules:
+    CephCrushRuleRules.
+*@
+@if (CanManage)
+{
+    <div class="crt-actions">
+        <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@Blocked" title="@T("Créer une règle CRUSH : racine, une copie par, disques")"
+                @onclick="OnCreate"><i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Créer une règle")</button>
+    </div>
+}
+@if (Overview.CrushRules.Count == 0)
+{
+    <p class="text-muted mb-0">@T("Carte CRUSH illisible : aucune règle lue.")</p>
+}
+else
+{
+    <div class="table-responsive">
+        <table class="table table-sm mb-0 crt-rules">
+            <thead>
+            <tr>
+                <th>@T("Règle")</th><th>@T("Type")</th><th>@T("Racine")</th><th>@T("Une copie par")</th><th>@T("Disques")</th><th>@T("Pools")</th>
+                @if (CanManage)
+                {
+                    <th><span class="visually-hidden">@T("Gestes")</span></th>
+                }
+            </tr>
+            </thead>
+            <tbody>
+            @foreach (var rule in Overview.CrushRules)
+            {
+                var edit = CephCrushRuleRules.EditBlock(rule);
+                var delete = CephCrushRuleRules.DeleteBlock(rule);
+                <tr>
+                    <td class="crt-name"><span class="fw-semibold">@rule.Name</span><span class="crt-describe">@CephCrushRuleRules.Describe(rule)</span></td>
+                    <td>@(rule.Type == CephCrushTypes.Replicated ? T("répliquée") : rule.Type == CephCrushTypes.Erasure ? T("erasure coding") : rule.Type)</td>
+                    <td>@(rule.Readable ? rule.Root ?? "—" : "—")</td>
+                    <td>@(rule.Readable && rule.Domain is not null ? CephCrushRuleRules.LevelLabel(rule.Domain) : "—")</td>
+                    <td>@(rule.Readable ? rule.DeviceClass ?? T("tous") : "—")</td>
+                    <td class="crt-pools">
+                        @if (rule.Pools.Count == 0)
+                        {
+                            <span class="text-muted">@T("aucun")</span>
+                        }
+                        @foreach (var pool in rule.Pools)
+                        {
+                            <span>@pool</span>
+                        }
+                    </td>
+                    @if (CanManage)
+                    {
+                        <td class="crt-tools">
+                            <span class="crt-icons">
+                                <button type="button" class="btn btn-icon btn-sm @ActionTones.Css(ActionTone.Blue)" title="@(edit ?? T("Modifier la règle"))" aria-label="@T("Modifier la règle {0}", rule.Name)"
+                                        disabled="@(Blocked || edit is not null)" @onclick="() => OnEdit.InvokeAsync(rule)"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+                                <button type="button" class="btn btn-icon btn-sm @ActionTones.Css(ActionTone.Red)" title="@(delete?.Replace('\n', ' ') ?? T("Supprimer la règle"))" aria-label="@T("Supprimer la règle {0}", rule.Name)"
+                                        disabled="@(Blocked || delete is not null)" @onclick="() => OnDelete.InvokeAsync(rule)"><i class="bi bi-trash" aria-hidden="true"></i></button>
+                            </span>
+                            @foreach (var reason in CephCrushRuleRules.Reasons(rule))
+                            {
+                                <span class="crt-reason">@reason</span>
+                            }
+                        </td>
+                    }
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public CephOverviewDto Overview { get; set; } = null!;
+
+    /// <summary>Right to manage Ceph on this datacenter: without it, the list only.</summary>
+    [Parameter]
+    public bool CanManage { get; set; }
+
+    /// <summary>"View as": actions greyed out.</summary>
+    [Parameter]
+    public bool Blocked { get; set; }
+
+    [Parameter]
+    public EventCallback OnCreate { get; set; }
+
+    [Parameter]
+    public EventCallback<CephCrushRuleDto> OnEdit { get; set; }
+
+    [Parameter]
+    public EventCallback<CephCrushRuleDto> OnDelete { get; set; }
+
+}

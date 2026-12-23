@@ -1,0 +1,45 @@
+@* Top Lab users: the people who reserve the most RAM (number set in Settings). *@
+<WidgetLoad Response="Board.Data.Pilotage" Context="pilotage">
+    @if (pilotage.TopUsers.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucun environnement de labo en ce moment.")</div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-sm dash-table">
+                <thead>
+                <tr>
+                    <th>#</th>
+                    <th>@T("Personne")</th>
+                    <th>@T("Équipe")</th>
+                    <th class="text-end">Env.</th>
+                    <th class="text-end">RAM</th>
+                    <th class="text-end">@T("Coût / mois")</th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var (user, rank) in pilotage.TopUsers.Select((u, i) => (u, i + 1)))
+                {
+                    <tr>
+                        <td>@rank</td>
+                        <td>@user.Name</td>
+                        <td class="text-muted">@user.Team</td>
+                        <td class="text-end">@user.Environments</td>
+                        <td class="text-end">@Format.Gb(user.RamGb)</td>
+                        <td class="text-end">@Format.Euros(user.MonthlyCost)</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

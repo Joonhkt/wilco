@@ -1,0 +1,145 @@
+@implements IDisposable
+@inject HubService _Hub
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _Settings
+@using Entities.Settings
+
+@*
+    Detail of a running job ("Jobs" tab of the Tasks page), the same as its line in My tasks (TaskTray): links to the
+    datacenter, the node and what is targeted (OperationPath), log of the current task, VM page, what the job is waiting for (JobWaiting:
+    action, decision, restore queue "position 2 of 3"), then the progress bar (read from the Proxmox log, or the steps
+    done) with the estimated remaining time (JobLiveRules). A finished job shows nothing: its line already has its duration and state. Updated
+    live (SignalR), the log is read again at the pace of "Refresh of a running task's log".
+*@
+@if (Summary is { IsFinished: false } && _Job is { } job)
+{
+    var tasks = _Hub.Tasks.Where(t => t.JobId == job.Id).ToList();
+    var entry = TaskTrayGroups.Build(tasks, [job]).FirstOrDefault(e => e.JobId == job.Id);
+    var path = entry is null ? null : OperationPaths.Of(entry);
+    var waiting = JobWaiting.Of(job);
+    var current = tasks.FirstOrDefault(t => !t.IsFinished) ?? tasks.FirstOrDefault();
+    var guestId = current is null ? null : TaskTrayGroups.GuestId(current);
+    var remaining = JobLiveRules.Remaining(job, _Progress, DateTimeOffset.UtcNow);
+    var remainingText = GuestSheetRules.RemainingLabel(remaining);
+    <span class="job-live">
+        <span class="task-tray-sub job-live-links">
+            @if (path is not null)
+            {
+                <OperationPath View="path" MoreHref="@JobRules.PagePath(job.Id)"/>
+            }
+            <button type="button" class="btn btn-link btn-sm btn-icon journal-btn" title="@T("Journal de l'opération")" aria-label="@T("Journal de l'opération")"
+                    @onclick="() => _LogDialog!.ShowJournalAsync(job)" @onclick:stopPropagation="true"><i class="bi bi-journal-text" aria-hidden="true"></i></button>
+            @if (current is not null)
+            {
+                <button type="button" class="btn btn-link btn-sm btn-icon" title="@T("Voir la tâche : fiche et journal Proxmox")" aria-label="@T("Voir la tâche : fiche et journal Proxmox")"
+                        @onclick="() => _LogDialog!.ShowAsync(current)" @onclick:stopPropagation="true"><i class="bi bi-terminal" aria-hidden="true"></i></button>
+            }
+            @if (guestId is { } id && current is not null)
+            {
+                <a class="btn btn-link btn-sm btn-icon" href="@AppLinks.Guest(current.DatacenterId, id)" title="@T("Fiche de la VM {0}", id)" aria-label="@T("Fiche de la VM {0}", id)"
+                   @onclick:stopPropagation="true"><i class="bi bi-display" aria-hidden="true"></i></a>
+            }
+        </span>
+        @if (waiting is not null)
+        {
+            <span class="task-tray-waiting"><i class="bi @waiting.Icon" aria-hidden="true"></i> @waiting.Text</span>
+        }
+        <JobAnswer Job="job"/>
+        @if (_Progress is not null && current is { IsFinished: false })
+        {
+            <TaskProgressBar Progress="_Progress" TaskType="@current.Type" CssClass="task-tray-progress"/>
+        }
+        else if (JobLiveRules.StepFraction(job) is { } fraction)
+        {
+            var steps = job.StepTotal;
+            <span class="task-progress task-tray-progress" role="status">
+                <span class="task-progress-track" aria-hidden="true"><span class="task-progress-fill" style="width:@CssLength.Progress(fraction)"></span></span>
+                <span class="task-progress-text">@job.Done / @Words.N(steps, T("étape"), T("étapes"))@(remainingText is null ? "" : $" · {remainingText}")</span>
+            </span>
+        }
+    </span>
+    <TaskLogDialog @ref="_LogDialog"/>
+}
+
+@code {
+    private JobDto? _Job;
+    private TaskProgress? _Progress;
+    private TaskLogDialog? _LogDialog;
+    private Timer? _Timer;
+    private bool _Disposed;
+    private bool _Reading;
+
+    /// <summary>The job of the line; when finished, the component shows nothing.</summary>
+    [Parameter, EditorRequired]
+    public JobSummaryDto? Summary { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.JobUpdated += OnJobUpdated;
+        _Hub.TaskUpdated += OnTaskUpdated;
+        if (Summary is { IsFinished: false } summary && (await _Api.GetJobAsync(summary.Id)).Data is { } job)
+            _Job = job;
+        if (_Disposed)
+            return;
+        var period = TimeSpan.FromSeconds(Math.Max(1, await _Settings.GetIntegerAsync(TasksSettings.LogRefreshSeconds)));
+        if (!_Disposed)
+            _Timer = new Timer(_ => _ = InvokeAsync(ReadProgressAsync), null, TimeSpan.Zero, period);
+    }
+
+    private void OnJobUpdated(JobDto job) => _ = InvokeAsync(() =>
+    {
+        if (Summary is null || job.Id != Summary.Id)
+            return;
+        _Job = job;
+        StateHasChanged();
+    });
+
+    private void OnTaskUpdated(TaskDto task) => _ = InvokeAsync(() =>
+    {
+        if (Summary is not null && task.JobId == Summary.Id)
+            StateHasChanged();
+    });
+
+    /// <summary>Reads again the log of the job's current task (migration, backup, restore…: those that write their progress).</summary>
+    private async Task ReadProgressAsync()
+    {
+        if (_Reading || _Disposed || Summary is not { IsFinished: false } summary)
+            return;
+        var task = _Hub.Tasks.FirstOrDefault(t => t.JobId == summary.Id && !t.IsFinished && TaskProgressParser.Reports(t.Type));
+        if (task is null)
+        {
+            if (_Progress is not null)
+            {
+                _Progress = null;
+                StateHasChanged();
+            }
+
+            return;
+        }
+
+        _Reading = true;
+        try
+        {
+            if ((await _Api.GetTaskLogAsync(task.DatacenterId, task.Upid)).Data is { } log && TaskProgressParser.Read(log, DateTimeOffset.UtcNow - task.StartedAt) is { } read)
+                _Progress = read;
+        }
+        catch (HttpRequestException)
+        {
+            // Log unreadable for now: the progress will resume at the next reading.
+        }
+        finally
+        {
+            _Reading = false;
+        }
+
+        StateHasChanged();
+    }
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Hub.JobUpdated -= OnJobUpdated;
+        _Hub.TaskUpdated -= OnTaskUpdated;
+        _Timer?.Dispose();
+    }
+}

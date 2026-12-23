@@ -1,0 +1,300 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _Settings
+
+@*
+    "Load" block of a node page: CPU, I/O delay, RAM, swap and system disk over the chosen period (24 h by default), current
+    value in large, marker line (Health thresholds, I/O delay set in Settings), peak of the period; the value of
+    each point on hover. Proxmox history (rrddata, average of each step). The "24 h max" of CPU, RAM and system disk
+    (read in the background, MAX consolidation, like everywhere else) is recalled next to the title, whatever the period of the charts.
+*@
+<section class="np-card np-load" aria-label="@T("Charge")">
+    <div class="np-card-head">
+        <h2 class="np-section-title">@T("Charge")</h2>
+        @if (_ReadAt is { } readAt)
+        {
+            <span class="np-note">@T("lue à {0}{1}", DisplayFormat.Time(readAt), (_Step is { } step ? T(" · moyenne par {0}", StatsCards.StepLabel(step)) : ""))</span>
+        }
+        <span class="np-seg" role="group" aria-label="@T("Période")">
+            @foreach (var (timeframe, label) in Periods)
+            {
+                <button type="button" aria-pressed="@(timeframe == _Timeframe ? "true" : "false")" @onclick="() => SelectAsync(timeframe)"
+                        disabled="@(!Detail.Node.Summary.Online)">
+                    @label
+                </button>
+            }
+        </span>
+    </div>
+    @if (!Detail.Node.Summary.Online)
+    {
+        <p class="text-muted small mb-0">@T("Nœud hors ligne : sa charge n'est pas lisible.")</p>
+    }
+    else
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        <div class="np-figures">
+            @foreach (var figure in Figures())
+            {
+                <StatsEntry Request="@SlideRequest(figure.Key)" Title="@FigureHint(figure.Key)">
+                <figure class="np-figure np-figure-@figure.Key" title="@figure.Summary">
+                    <figcaption>
+                        <span>
+                            @figure.Title
+                            @if (figure.Max is { } max)
+                            {
+                                <small class="np-figure-max" title="@T("Maximum de la période des maxima (historique Proxmox, consolidation MAX)")">@max</small>
+                            }
+                        </span>
+                        <b>@figure.Current</b>
+                    </figcaption>
+                    <div class="sparkline-plot np-plot">
+                        <svg viewBox="0 0 @ChartWidth @ChartHeight" preserveAspectRatio="none" role="img" aria-label="@($"{figure.Title}, {PeriodLabel}")">
+                            @foreach (var grid in _Grid)
+                            {
+                                <line class="np-grid" x1="0" y1="@grid" x2="@ChartWidth" y2="@grid"></line>
+                            }
+                            @if (figure.Mark is { } mark && mark > 0 && mark <= figure.Top)
+                            {
+                                var y = NodePlanRules.Svg(LoadChart.Y(mark, figure.Top, ChartHeight));
+                                <line class="np-mark" x1="0" y1="@y" x2="@ChartWidth" y2="@y"></line>
+                            }
+                            <path class="np-area" d="@LoadChart.Area(figure.Values, figure.Top, ChartWidth, ChartHeight, _Xs, _GapSteps)"></path>
+                            <path class="np-line" d="@LoadChart.Line(figure.Values, figure.Top, ChartWidth, ChartHeight, _Xs, _GapSteps)"></path>
+                        </svg>
+                        @if (figure.Mark is { } markValue && markValue > 0 && markValue <= figure.Top)
+                        {
+                            @* The dashed orange line states its value, at its left end. *@
+                            var markFromTop = LoadChart.Y(markValue, figure.Top, ChartHeight) / ChartHeight;
+                            <span class="np-mark-label @(LivePlot.LabelBelow(markFromTop) ? "below" : "")" style="top:@(LivePlot.Number(markFromTop * 100))%">@T("repère {0}", DisplayFormat.CompactPercent(markValue))</span>
+                        }
+                        @if (figure.Values.Count > 1)
+                        {
+                            @* One band per area, a SINGLE tooltip per curve, rendered for the hovered area. *@
+                            <div class="sparkline-hits" @onpointerleave="OnLeave">
+                                @foreach (var band in LoadChart.HitBands(figure.Values, _Xs, ChartWidth, _HitMax))
+                                {
+                                    @if (band.Peak is { } index && figure.Values[index] is { } value)
+                                    {
+                                        var key = (figure.Key, band.First);
+                                        var on = _Hovered == key;
+                                        <div class="sparkline-hit @(on ? "on" : null)" style="@band.Style" @onpointerenter="() => _Hovered = key">
+                                            @if (on)
+                                            {
+                                                <span class="sparkline-cursor"></span>
+                                                <span class="sparkline-tip @(_Xs[index] > ChartWidth / 2 ? "left" : "")">@Tip(figure, band, value)</span>
+                                            }
+                                        </div>
+                                    }
+                                }
+                            </div>
+                        }
+                    </div>
+                    <span class="np-axis" aria-hidden="true">
+                        @foreach (var tick in Ticks)
+                        {
+                            <span>@tick</span>
+                        }
+                    </span>
+                    <span class="np-foot">@figure.Foot</span>
+                </figure>
+                </StatsEntry>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    private const double ChartWidth = 200;
+    private const double ChartHeight = 64;
+
+    /// <summary>Offered periods.</summary>
+    // Labels read at display time ("7 j" becomes "7 d" in English), never frozen in a static field.
+    private static (string Timeframe, string Label)[] Periods => [("hour", "1 h"), ("day", "24 h"), ("week", T("{0} j", 7)), ("month", T("{0} j", 30))];
+
+    private static readonly string[] _Grid = ["16", "32", "48"];
+
+    private string _Timeframe = "day";
+
+    /// <summary>Hovered area (curve, first point of the area): only its tooltip is rendered.</summary>
+    private (string Figure, int First)? _Hovered;
+
+    // Finger: the touched tooltip stays until the next touch.
+    private void OnLeave(PointerEventArgs e)
+    {
+        if (e.PointerType != "touch")
+            _Hovered = null;
+    }
+    private IReadOnlyList<NodeRrdPointDto> _Points = [];
+    private double[] _Xs = [];
+    private DateTimeOffset? _ReadAt;
+    private TimeSpan? _Step;
+    private ErrorDetail? _Error;
+    private int? _LoadedKey;
+    private int _HitMax = int.Parse(InterfaceSettings.ChartHitZones.Default, CultureInfo.InvariantCulture);
+    private int _GapSteps = LoadChart.DefaultGapSteps;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Changes at each re-reading of the page: the load is read again.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    /// <summary>24 h load read with the page (default period), taken if it is for this re-reading.</summary>
+    [Parameter]
+    public NodePrefetch? Prefetch { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == ReloadKey)
+            return;
+        _LoadedKey = ReloadKey;
+        var prefetched = _Timeframe == "day"
+            ? Prefetch?.Take<IReadOnlyList<NodeRrdPointDto>>(NodePrefetch.LoadDay, Detail.Datacenter.Id, Detail.Node.Summary.Name, ReloadKey)
+            : null;
+        _PeakHours = (int)await _Settings.GetIntegerAsync(InterfaceSettings.PeakHours);
+        _HitMax = (int)await _Settings.GetIntegerAsync(InterfaceSettings.ChartHitZones);
+        _GapSteps = (int)await _Settings.GetIntegerAsync(InterfaceSettings.ChartGapSteps);
+        await ReadAsync(prefetched);
+    }
+
+    private async Task SelectAsync(string timeframe)
+    {
+        _Timeframe = timeframe;
+        await LoadAsync();
+    }
+
+    private Task LoadAsync() => ReadAsync(null);
+
+    private readonly RequestSequence _Reads = new();
+
+    private async Task ReadAsync(Task<ApiResponse<IReadOnlyList<NodeRrdPointDto>>>? prefetched)
+    {
+        if (!Detail.Node.Summary.Online)
+            return;
+        // Period changed quickly: the points of the earlier reading never arrive under the label of the new one.
+        var read = _Reads.Next();
+        var response = await (prefetched ?? _Api.GetNodeRrdAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name, _Timeframe));
+        if (!_Reads.IsCurrent(read))
+            return;
+        if (response.Success && response.Data is { } points)
+        {
+            // Proxmox returns a bit more than the period: cut to its duration, from the last point.
+            var since = points.Count == 0 ? DateTimeOffset.MinValue : points[^1].Time - LoadChart.Window(_Timeframe);
+            _Points = points.Where(p => p.Time >= since).ToList();
+            var times = _Points.Select(p => p.Time).ToList();
+            _Xs = LoadChart.Positions(times, LoadChart.Window(_Timeframe), ChartWidth);
+            _Step = LoadChart.Step(times);
+            _ReadAt = DateTimeOffset.Now;
+            _Error = null;
+        }
+        else
+            _Error = response.Error;
+    }
+
+    /// <summary>A curve: values (fractions), top of scale, marker, current value, footer and summary.</summary>
+    private sealed record Figure(string Key, string Title, IReadOnlyList<double?> Values, double Top, double? Mark, string Current, string Foot,
+        string Summary, Func<double, string> Format, string? Max = null);
+
+    private int _PeakHours = 24;
+
+    /// <summary>"24 h max · 41 %" of a measure (maximum read in the background by the inventory), nothing without a maximum above the current
+    /// value.</summary>
+    private string? Max(double? peak, double current) =>
+        UsagePeak.Beyond(peak, current) is { } shown ? UsagePeak.Label(_PeakHours, shown) : null;
+
+    private IEnumerable<Figure> Figures()
+    {
+        var st = Detail.Status;
+        var s = Detail.Node.Summary;
+        var marks = Detail.Marks;
+
+        var cpu = _Points.Select(p => p.Cpu).ToList();
+        var cpuNow = DisplayFormat.CompactPercent(st?.CpuUsage ?? s.CpuUsage);
+        var threads = st?.Threads is > 0 and var t ? T(" · {0} threads", t) : "";
+        yield return new Figure("cpu", "CPU", cpu, 1, Mark(marks.CpuPercent), cpuNow, PeakText(cpu) + threads,
+            T("CPU sur {0} : actuel {1}{2}{3}", PeriodLabel, cpuNow, PeakSummary(cpu), (marks.CpuPercent > 0 ? T(" · seuil {0} %", marks.CpuPercent) : "")), DisplayFormat.CompactPercent, Max(s.CpuPeak, st?.CpuUsage ?? s.CpuUsage));
+
+        var io = _Points.Select(p => p.IoWait).ToList();
+        var ioMark = Mark(marks.IoWaitPercent);
+        var ioNow = DisplayFormat.CompactPercent(st?.IoWait ?? 0);
+        yield return new Figure("io", T("Attente E/S"), io, 1, ioMark, st?.IoWait is null ? "—" : ioNow, PeakText(io),
+            T("Attente E/S sur {0} : actuel {1}{2}{3}", PeriodLabel, ioNow, PeakSummary(io), (ioMark is null ? "" : T(" · repère {0} %", marks.IoWaitPercent))), DisplayFormat.CompactPercent);
+
+        var ram = _Points.Select(p => StatsCards.Ratio(p.MemUsed, p.MemTotal)).ToList();
+        var (memUsed, memTotal) = st is not null ? (st.MemUsed, st.MemTotal) : (s.MemUsed, s.MemTotal);
+        var ramNow = DisplayFormat.CompactPercent(DisplayFormat.Ratio(memUsed, memTotal));
+        yield return new Figure("ram", "RAM", ram, 1, Mark(marks.RamPercent), ramNow,
+            $"{DisplayFormat.Bytes(memUsed)} / {DisplayFormat.Bytes(memTotal)}{(marks.RamPercent > 0 ? T(" · seuil {0} %", marks.RamPercent) : "")}",
+            T("RAM sur {0} : actuel {1}{2}", PeriodLabel, ramNow, PeakSummary(ram)), DisplayFormat.CompactPercent, Max(s.MemPeak, DisplayFormat.Ratio(memUsed, memTotal)));
+
+        var swap = _Points.Select(p => StatsCards.Ratio(p.SwapUsed, p.SwapTotal)).ToList();
+        var swapNow = st is { SwapTotal: > 0 } ? DisplayFormat.CompactPercent(DisplayFormat.Ratio(st.SwapUsed, st.SwapTotal)) : "—";
+        yield return new Figure("swap", T("Swap"), swap, 1, null, swapNow,
+            st is { SwapTotal: > 0 } ? $"{DisplayFormat.Bytes(st.SwapUsed)} / {DisplayFormat.Bytes(st.SwapTotal)}" : T("pas de swap"),
+            T("Swap sur {0} : actuel {1}{2}", PeriodLabel, swapNow, PeakSummary(swap)), DisplayFormat.CompactPercent);
+
+        var root = _Points.Select(p => StatsCards.Ratio(p.RootUsed, p.RootTotal)).ToList();
+        var (rootUsed, rootTotal) = st is not null ? (st.RootUsed, st.RootTotal) : (s.DiskUsed, s.DiskTotal);
+        var rootNow = DisplayFormat.CompactPercent(DisplayFormat.Ratio(rootUsed, rootTotal));
+        yield return new Figure("root", T("Disque /"), root, 1, Mark(marks.StorageWarningPercent), rootNow,
+            $"{DisplayFormat.Bytes(rootUsed)} / {DisplayFormat.Bytes(rootTotal)}{(marks.StorageWarningPercent > 0 ? T(" · seuil {0} %", marks.StorageWarningPercent) : "")}",
+            T("Disque système sur {0} : actuel {1}{2}", PeriodLabel, rootNow, PeakSummary(root)), DisplayFormat.CompactPercent, Max(s.DiskPeak, DisplayFormat.Ratio(rootUsed, rootTotal)));
+    }
+
+    /// <summary>Clicked curve: its stat in the page's panel, over the block's period (I/O delay is on the CPU card).</summary>
+    private StatsSlideRequest SlideRequest(string key) =>
+        new(StatsSlideKind.Node, Detail.Datacenter.Id, Detail.Node.Summary.Name, StatsRules.TileMetric(key), _Timeframe)
+        {
+            Node = Detail.Node.Summary.Name,
+            Threads = Detail.Status?.Threads ?? 0,
+            Lead = StatsRules.LeadSeries(key)
+        };
+
+    private static string FigureHint(string key) => key switch
+    {
+        "cpu" => T("Toutes les statistiques du CPU"),
+        "io" => T("Toutes les statistiques de l'attente E/S"),
+        "ram" => T("Toutes les statistiques de la RAM"),
+        "swap" => T("Toutes les statistiques du swap"),
+        _ => T("Toutes les statistiques du disque système")
+    };
+
+    private static double? Mark(int percent) => percent > 0 ? percent / 100.0 : null;
+
+    private string PeakText(IReadOnlyList<double?> values) =>
+        LoadChart.Peak(values) is { } peak ? T("pic {0} à {1}", DisplayFormat.CompactPercent(peak.Value), When(peak.Index)) : T("pas de données");
+
+    private string PeakSummary(IReadOnlyList<double?> values) =>
+        LoadChart.Peak(values) is { } peak ? T(" · pic {0} à {1}", DisplayFormat.CompactPercent(peak.Value), When(peak.Index)) : "";
+
+    // Tooltip of an area: the time and value of a single point; several points: the area's range and its peak, which "peak X % at …" under the
+    // curve matches.
+    private string Tip(Figure figure, ChartHitBand band, double peak) =>
+        band.First == band.Last
+            ? $"{When(band.First)}\n{figure.Title} {figure.Format(peak)}"
+            : $"{When(band.First)} – {When(band.Last)}\n{figure.Title} · {T("pic {0} à {1}", figure.Format(peak), When(band.Peak ?? band.First))}";
+
+    private string When(int index) =>
+        index < _Points.Count
+            ? _Points[index].Time.ToLocalTime().ToString(_Timeframe is "hour" or "day" ? "HH:mm" : "dd/MM HH:mm", CultureInfo.CurrentCulture)
+            : "";
+
+    private string PeriodLabel => _Timeframe switch
+    {
+        "hour" => "1 h",
+        "week" => T("7 jours"),
+        "month" => T("30 jours"),
+        _ => "24 h"
+    };
+
+    /// <summary>Ticks under the curves: start of the period, middle, now.</summary>
+    private string[] Ticks => _Timeframe switch
+    {
+        "hour" => ["−1 h", T("−30 min"), T("maintenant")],
+        "week" => [T("−{0} j", 7), T("−{0} j", 3.5), T("maintenant")],
+        "month" => [T("−{0} j", 30), T("−{0} j", 15), T("maintenant")],
+        _ => ["−24 h", "−12 h", T("maintenant")]
+    };
+
+}

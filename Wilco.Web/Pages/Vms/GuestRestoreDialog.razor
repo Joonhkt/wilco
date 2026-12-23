@@ -1,0 +1,240 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Restore" window, opened by the orange round button of a row: reminder of the backup, "Restore the
+    disks to" (original storages, or a storage of the node, as squares), "Start after the restore", orange warning, then
+    "Stop and restore" (confirmation with the name to retype, arming; the API checks the rights again before stopping anything).
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Restaurer")" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Backup is { } backup)
+        {
+            <div class="vmx-recall">
+                <i class="bi bi-archive" aria-hidden="true"></i>
+                <span>
+                    <strong>@DisplayFormat.DateTime(backup.Created) · @DisplayFormat.Bytes(backup.Size)</strong>
+                    <small>@backup.Storage@(string.IsNullOrWhiteSpace(backup.Notes) ? "" : $" · {backup.Notes}")</small>
+                </span>
+            </div>
+
+            @* Content of the backup: its configuration read in one click, before restoring. *@
+            <div class="vmx-section rs-content">
+                <button type="button" class="btn btn-link btn-sm p-0" aria-expanded="@(_ContentOpen ? "true" : "false")" @onclick="ToggleContentAsync">
+                    <i class="bi @(_ContentOpen ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Contenu de la sauvegarde")
+                </button>
+                @if (_ContentOpen)
+                {
+                    @if (_Content is null)
+                    {
+                        <span class="text-muted small">@T("Lecture")</span>
+                    }
+                    else if (_Content.Error is { } error)
+                    {
+                        <span class="text-muted small">@T("Configuration illisible : {0}", error)</span>
+                    }
+                    else
+                    {
+                        <ul class="rs-content-list small">
+                            <li>
+                                <strong>@(_Content.Name ?? Guest.Summary.Name)</strong>
+                                @if (BackupContentRules.Vcpus(_Content) is { } cpus)
+                                {
+                                    <span> · @T("{0} vCPU", cpus)</span>
+                                }
+                                @if (_Content.MemoryMb is { } mb)
+                                {
+                                    <span> · @DisplayFormat.Bytes(mb * 1024 * 1024)</span>
+                                }
+                                @if (_Content.OsType is { } os)
+                                {
+                                    <span class="text-muted"> · @os</span>
+                                }
+                            </li>
+                            @foreach (var d in _Content.Disks)
+                            {
+                                <li>
+                                    <i class="bi bi-hdd" aria-hidden="true"></i> @d.Key · @d.Storage@(d.Size is { } size ? $" · {size}" : "")
+                                    @if (d.Excluded)
+                                    {
+                                        <span class="badge badge-warning">@T("hors sauvegarde")</span>
+                                    }
+                                </li>
+                            }
+                            @foreach (var n in _Content.Nics)
+                            {
+                                <li><i class="bi bi-ethernet" aria-hidden="true"></i> @n.Key · @n.Model · @n.Bridge@(n.Tag is { } tag ? T(" · VLAN {0}", tag) : "")</li>
+                            }
+                        </ul>
+                    }
+                }
+            </div>
+
+            <div class="vmx-section">
+                <span class="vmx-label" id="rs-storage">@T("Restaurer les disques sur")</span>
+                <ApiErrorAlert Error="_Error" OnRetry="LoadStoragesAsync"/>
+                <PickSquares LabelledBy="rs-storage" CssClass="vmx-squares">
+                    <PickSquare Name="@T("Stockages d'origine")" Hint="@OriginHint" Selected="@(_Storage.Length == 0 && !OriginRefused)" OnClick="@(() => _Storage = "")"
+                                Disabled="OriginRefused" DisabledReason="@T("Hors de vos groupes d'objets : ajoutez le stockage à un groupe.")" ShowReason="OriginRefused"/>
+                    @foreach (var s in _Storages)
+                    {
+                        <StorageSquare Storage="s" Hint="@StorageSquare.FreeLocalText(s)" Selected="@(_Storage == s.Storage)" OnClick="() => _Storage = s.Storage"/>
+                    }
+                </PickSquares>
+            </div>
+
+            @if (LiveAllowed)
+            {
+                @* Start during the copy: the VM runs right away on the PBS backup, the disks are copied behind. *@
+                <label class="vmx-check"><input type="checkbox" class="form-check-input" @bind="_Live"/> @T("Démarrer pendant la copie des disques")</label>
+            }
+            @if (!_Live)
+            {
+                <label class="vmx-check"><input type="checkbox" class="form-check-input" @bind="_StartAfter"/> @T("Démarrer après la restauration")</label>
+            }
+            <div class="vmx-section rs-limit">
+                <label class="vmx-label" for="rs-limit">@T("Limite de débit")</label>
+                <div class="vmx-inline">
+                    <input id="rs-limit" type="number" min="1" max="10240" class="form-control vmx-number @(LimitError is null ? "" : "is-invalid")" placeholder="@T("aucune")" @bind="_Limit" @bind:event="oninput"/>
+                    <span class="text-muted small">@T("Mo/s")</span>
+                    @if (LimitError is not null)
+                    {
+                        <span class="text-danger small" role="alert">@LimitError</span>
+                    }
+                </div>
+            </div>
+
+            <div class="vmx-note" role="alert">
+                <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                <span class="vmx-note-text">
+                    @* Short: the shutdown first if it is running or paused, then what is lost. *@
+                    @T("{0} : ce qui a été écrit depuis le {1} sera perdu.", (Active ? T("Arrêtée puis remplacée") : T("Remplacée")), DisplayFormat.DayAt(backup.Created))
+                </span>
+            </div>
+        }
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Restore))"
+                             ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : Guest.Protected ? VmDetail.ProtectedReason : null)" Above="true" CssClass="vm-dialog-primary">
+        <button type="button" class="btn btn-cmd vmx-btn-restore vm-dialog-primary" disabled="@(_Backup is null || _Access.IsViewingAs || Locked || Guest.Protected || _Busy || !_Ready || LimitError is not null || (_Storage.Length == 0 && OriginRefused))"
+                title="@(Locked ? GuestLockRules.Tooltip : null)" @onclick="RestoreAsync">
+            <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @(Active ? T("Arrêter et remplacer {0}", Guest.Summary.Name) : T("Remplacer {0}", Guest.Summary.Name))
+        </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    /// <summary>VM paused (effective state, QMP included): it is still running, never "seen as stopped".</summary>
+    private bool Paused => GuestFacts.EffectiveStatus(Guest.Summary.Status, Guest.QmpStatus) == InventoryFigures.Paused;
+
+    /// <summary>Running or paused: stopped first, then replaced ("Stop and restore").</summary>
+    private bool Active => Guest.Summary.IsRunning || Paused;
+
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private BackupDto? _Backup;
+    private IReadOnlyList<StorageSummary> _Storages = [];
+    private ErrorDetail? _Error;
+    private string _Storage = "";
+    private bool _StartAfter = true;
+
+    // Restore: start during the copy (VM, PBS backup) and rate limit in MB/s.
+    private bool _Live;
+    private int? _Limit;
+
+    private bool LiveAllowed => Guest.Summary.Type == GuestType.Qemu && _Backup is { } b && RestoreOptionsRules.IsPbsVolume(b.VolId);
+
+    private string? LimitError => RestoreOptionsRules.Refusal(false, _Limit, true, null);
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    /// <summary>Current storages of the VM's disks ("ceph-vm, zfs_local"), those they get back by default.</summary>
+    private string OriginHint =>
+        ObjectList.Values(Guest.Disks.Where(GuestFacts.IsDataDisk).Select(d => d.Storage).OfType<string>().Distinct()) is { Length: > 0 } list
+            ? list
+            : T("chaque disque sur le sien");
+
+    /// <summary>Original storages outside the person's object groups: card greyed out (the API would refuse them).</summary>
+    private bool OriginRefused => _Access.Current is { } access
+                                  && !ResourceScopeRules.OriginAllowed(AccessScope.Of(access.Grants, Capabilities.VmBackups), Datacenter.Id,
+                                      Guest.Disks.Where(GuestFacts.IsDataDisk).Select(d => d.Storage).OfType<string>().Distinct());
+
+    private bool _ContentOpen;
+    private BackupContentDto? _Content;
+
+    /// <summary>Opens or closes the content; read once per opening of the window.</summary>
+    private async Task ToggleContentAsync()
+    {
+        _ContentOpen = !_ContentOpen;
+        if (!_ContentOpen || _Content is not null || _Backup is not { } backup)
+            return;
+        var response = await _Api.GetBackupContentAsync(Datacenter.Id, Guest.Summary.VmId, backup.VolId);
+        // Window reopened on another backup during the reading: this content is not its own.
+        if (!ReferenceEquals(_Backup, backup))
+            return;
+        _Content = response.Success && response.Data is { } data ? data : new BackupContentDto { Error = response.Error?.Message ?? T("erreur inconnue") };
+    }
+
+    public async Task ShowAsync(BackupDto backup)
+    {
+        _ActionError = null;
+        _Busy = false;
+        (_Backup, _Storage, _StartAfter, _Busy, _Live, _Limit) = (backup, "", true, false, false, null);
+        (_ContentOpen, _Content) = (false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        // Read again at each opening: after a migration, those of the old node no longer apply.
+        await LoadStoragesAsync();
+    }
+
+    private async Task LoadStoragesAsync()
+    {
+        var response = await _Api.GetDiskTargetStoragesAsync(Datacenter.Id, Guest.Summary.VmId, "backups");
+        (_Storages, _Error) = response.Success ? (response.Data ?? [], null) : (_Storages, response.Error);
+        // Original storages outside their object groups: the first of theirs chosen by default, not a refusal on sending.
+        if (_Storage.Length == 0 && _Access.Current is { } access)
+            _Storage = ResourceScopeRules.RestoreDefault(AccessScope.Of(access.Grants, Capabilities.VmBackups), Datacenter.Id,
+                Guest.Disks.Where(GuestFacts.IsDataDisk).Select(d => d.Storage).OfType<string>().Distinct(), _Storages.Select(s => s.Storage));
+        StateHasChanged();
+    }
+
+    /// <summary>Restores the backup onto the VM: name retyped, targeted datacenter and arming at the bottom of the window.</summary>
+    private async Task RestoreAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Backup is not { } backup)
+            return;
+        var g = Guest.Summary;
+        var storage = _Storage.Length == 0 ? null : _Storage;
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(
+            () => _Api.RestoreBackupAsync(Datacenter.Id, g.VmId,
+                new RestoreRequest { VolId = backup.VolId, Storage = storage, ConfirmName = g.Name, StartAfter = _StartAfter && !_Live, StopFirst = Active, LiveRestore = _Live && LiveAllowed, BwlimitMbps = _Limit }),
+            T("Restauration — {0}", g.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is not null && _Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+}

@@ -1,0 +1,47 @@
+@*
+    Package update running in this VM: on its page, under the name, a pill, a bar (fraction done over the
+    announced total; animated track until it is), "12 of 34 packages" and the link to the operation. Local wilco task
+    (no Proxmox UPID): its end shows it for a second in green (or red), the page hides it at its next refresh.
+*@
+@{
+    var fraction = PackageBarRules.Fraction(Task.ProgressDone, Task.ProgressTotal);
+    var count = PackageBarRules.Count(Task.ProgressDone, Task.ProgressTotal, Windows);
+    var tone = Task.State switch { TaskState.Running => "run", TaskState.Error => "error", _ => "ok" };
+}
+<div class="vm-package-bar vm-package-bar-@tone" role="status">
+    <span class="sheet-chip vm-package-chip">
+        <i class="bi @(Task.IsFinished ? (Task.State == TaskState.Error ? "bi-x-circle" : "bi-check-circle") : "bi-circle-fill icon-pulse")" aria-hidden="true"></i>
+        @(Task.State switch
+        {
+            TaskState.Running => Windows ? T("Mise à jour de Windows") : T("Mise à jour des paquets"),
+            TaskState.Error => T("Mise à jour échouée"),
+            _ => T("Mise à jour terminée")
+        })
+    </span>
+    @if (!Task.IsFinished)
+    {
+        <span class="task-progress vm-package-progress">
+            <span class="task-progress-track @(fraction is null ? "indeterminate" : "")" aria-hidden="true">
+                <span class="task-progress-fill" style="width:@CssLength.Progress(fraction)"></span>
+            </span>
+        </span>
+        @if (count is not null)
+        {
+            <span class="vm-package-count">@count</span>
+        }
+    }
+    @if (Task.JobId is { } jobId)
+    {
+        <a class="vm-package-link" href="@JobRules.PagePath(jobId)" title="@T("Voir l'opération : sous-tâches, étapes, journaux")">@T("Voir l'opération")</a>
+    }
+</div>
+
+@code {
+    /// <summary>Local "Update" task of the VM (<see cref="TaskDto.IsLocal" />).</summary>
+    [Parameter, EditorRequired]
+    public TaskDto Task { get; set; } = null!;
+
+    /// <summary>Windows VM: "updates" rather than "packages".</summary>
+    [Parameter]
+    public bool Windows { get; set; }
+}

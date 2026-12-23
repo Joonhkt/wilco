@@ -1,0 +1,30 @@
+@implements IAsyncDisposable
+@inject IJSRuntime _Js
+@inject LiveStore _Store
+
+@*
+    Hidden tab: the live charts no longer redraw and nothing is sent to the browser; shown again,
+    each datacenter read in the meantime redraws once. Placed once in the layout; nothing on screen.
+*@
+
+@code {
+    private DotNetObjectReference<LiveVisibility>? _Self;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        _Self = DotNetObjectReference.Create(this);
+        await _Js.TryVoidAsync("liveSpark.watchVisibility", _Self);
+    }
+
+    /// <summary>Called by js/live-spark.js at each change of visibility of the tab.</summary>
+    [JSInvokable]
+    public void SetVisible(bool visible) => _Store.SetVisible(visible);
+
+    public async ValueTask DisposeAsync()
+    {
+        await _Js.TryVoidAsync("liveSpark.unwatchVisibility");
+        _Self?.Dispose();
+    }
+}

@@ -1,0 +1,45 @@
+@*
+    Part of a page that loads on its own (instant loading): the page
+    shows right away (header, tabs, buttons) and each part shows its own spinner, then its error with "Retry", then its
+    content. Data already known (page already seen) shows at once, even while it is being reread: Ready stays true.
+*@
+@if (!Ready && Error is not null)
+{
+    <ApiErrorAlert Error="Error" OnRetry="OnRetry" CssClass="@CssClass"/>
+}
+else if (!Ready && Quiet)
+{
+    @* Quiet box (a single spinner per page): the page already carries its spinner, only a grey placeholder here. *@
+    <div class="section-quiet" aria-hidden="true"></div>
+}
+else if (!Ready)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    @ChildContent
+}
+
+@code {
+    /// <summary>True as soon as the part has its data (read or already known).</summary>
+    [Parameter]
+    public bool Ready { get; set; }
+
+    /// <summary>Error of the reading, shown instead of the spinner as long as the part has nothing to display.</summary>
+    [Parameter]
+    public ErrorDetail? Error { get; set; }
+
+    [Parameter]
+    public EventCallback OnRetry { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    /// <summary>True: no spinner here, a quiet box (the page shows its spinner only once elsewhere). The error is still displayed.</summary>
+    [Parameter]
+    public bool Quiet { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

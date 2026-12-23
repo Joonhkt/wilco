@@ -1,0 +1,189 @@
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+
+@*
+    Wizard of the client registry (Integrations page), read only: datacenters of the clients (setting), pools read from Proxmox
+    (import preview, nothing is created), Semaphore configured with a project, then the import (from the pools or from Semaphore), on the
+    registry page, import panel open. "All set" only if no step has an item to fix.
+*@
+<SetupWizard Steps="_Steps" Current="_Step" Busy="_Busy" CanNext="CanNext" FinishLabel="@T("Importer")" OnPrevious="() => _Step--" OnNext="NextAsync"
+             OnFinish="@(() => _Navigation.NavigateTo("/clients/registry?import=true"))">
+    @if (_Readiness is not { } readiness)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else if (_Step == 0)
+    {
+        <p class="setup-lead">@T("Les datacenters qui portent les clients.")</p>
+        <div class="setup-checks">
+            @if (readiness.Names.Count == 0)
+            {
+                <SetupCheck State="ReadinessState.ToFix" Text="@T("Aucun datacenter des clients")"/>
+            }
+            @foreach (var name in readiness.Names)
+            {
+                var unknown = readiness.Unknown.Contains(name, StringComparer.OrdinalIgnoreCase);
+                <SetupCheck State="@(unknown ? ReadinessState.ToFix : ReadinessState.Ok)" Text="@name"
+                            Title="@(unknown ? T("Aucun datacenter de ce nom") : null)"/>
+            }
+        </div>
+        <AuthorizeView Roles="@UserRoles.ManageSettings">
+            <a class="setup-link" href="/settings?p=clients.datacenters">@T("Datacenters des clients : Paramètres")</a>
+        </AuthorizeView>
+    }
+    else if (_Step == 1)
+    {
+        <p class="setup-lead">@T("Les pools lus sur Proxmox : un pool par client.")</p>
+        <div class="setup-checks">
+            @foreach (var (datacenter, pools, created, error) in _Pools ?? [])
+            {
+                @if (error is not null)
+                {
+                    <SetupCheck State="ReadinessState.ToFix" Text="@T("{0} : {1}", datacenter, error)"/>
+                }
+                else if (pools == 0)
+                {
+                    <SetupCheck State="ReadinessState.ToFix" Text="@(T("{0} : aucun pool lu", datacenter))" Title="@T("Le jeton Proxmox doit avoir Pool.Audit")"/>
+                }
+                else
+                {
+                    <SetupCheck State="ReadinessState.Ok" Text="@(T("{0} : {1}, {2}", datacenter, Words.N(pools, T("pool"), T("pools")), Words.N(created, T("nouveau"), T("nouveaux"))))"/>
+                }
+            }
+        </div>
+        @if (_Pools?.Any(p => p.Error is null && p.Pools == 0) == true)
+        {
+            <p class="setup-note">@T("Aucun pool lu : donnez le droit Pool.Audit au jeton Proxmox.")</p>
+        }
+    }
+    else if (_Step == 2)
+    {
+        <p class="setup-lead">@T("Semaphore, avec le projet des clients.")</p>
+        <div class="setup-checks">
+            @if (!readiness.SemaphoreConfigured || readiness.SemaphoreProjectId is null)
+            {
+                <SetupCheck State="ReadinessState.ToFix" Text="@(readiness.SemaphoreConfigured ? T("Aucun projet choisi") : T("Semaphore non réglé"))"/>
+            }
+            else if (_Semaphore is { ProjectId: null })
+            {
+                <SetupCheck State="ReadinessState.ToFix" Text="@(T("Projet n° {0} introuvable", readiness.SemaphoreProjectId))"/>
+            }
+            else if (_Semaphore is { } semaphore)
+            {
+                var toFix = ConnectorReadiness.ToFix(semaphore.Checks);
+                <SetupCheck State="ReadinessState.Ok" Text="@ProjectName(semaphore)"/>
+                @if (toFix > 0)
+                {
+                    <SetupCheck State="ReadinessState.Info" Text="@T("{0} à corriger", Words.N(toFix, T("point"), T("points")))"/>
+                }
+            }
+            else if (_SemaphoreError is not null)
+            {
+                <SetupCheck State="ReadinessState.ToFix" Text="@_SemaphoreError"/>
+            }
+        </div>
+        <div>
+            <button type="button" class="btn btn-outline-primary" @onclick="() => OnOpenAssistant.InvokeAsync(IntegrationAssistant.Semaphore)"><i class="bi bi-magic" aria-hidden="true"></i> @T("Assistant Semaphore")</button>
+        </div>
+    }
+    else if (ToFixSteps(readiness) is { Count: > 0 } toFix)
+    {
+        <p class="setup-lead">@T("À régler avant l'import.")</p>
+        <div class="setup-checks">
+            @foreach (var step in toFix)
+            {
+                <SetupCheck State="ReadinessState.ToFix" Text="@step"/>
+            }
+        </div>
+    }
+    else
+    {
+        <p class="setup-lead">@T("Tout est prêt : importez depuis les pools ou depuis Semaphore, à vérifier avant l'import.")</p>
+    }
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+</SetupWizard>
+
+@code {
+    /// <summary>"Semaphore assistant": the window switches to the Semaphore wizard.</summary>
+    [Parameter]
+    public EventCallback<string> OnOpenAssistant { get; set; }
+
+    private static readonly IReadOnlyList<string> _Steps = ["Datacenters", "Pools", "Semaphore", "Importer"];
+
+    private sealed record PoolRead(string Datacenter, int Pools, int New, string? Error);
+
+    private int _Step;
+    private bool _Busy;
+    private RegistryReadinessDto? _Readiness;
+    private ErrorDetail? _Error;
+    private IReadOnlyList<PoolRead>? _Pools;
+    private ConnectorReadinessDto? _Semaphore;
+    private string? _SemaphoreError;
+
+    private bool CanNext => _Step != 0 || _Readiness is { Datacenters.Count: > 0 };
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetRegistryReadinessAsync();
+        _Readiness = response.Data;
+        _Error = response.Error;
+    }
+
+    /// <summary>Moves forward; the next step is read when it opens (datacenter pools, then Semaphore).</summary>
+    private async Task NextAsync()
+    {
+        _Step++;
+        _Busy = true;
+        if (_Step == 1)
+            await ReadPoolsAsync();
+        else if (_Step == 2)
+            await ReadSemaphoreAsync();
+        _Busy = false;
+    }
+
+    /// <summary>Import preview of each client datacenter (reading the pools, nothing is created).</summary>
+    private async Task ReadPoolsAsync()
+    {
+        var pools = new List<PoolRead>();
+        foreach (var datacenter in _Readiness?.Datacenters ?? [])
+        {
+            var preview = await _Api.PreviewClientImportAsync(datacenter.Id);
+            pools.Add(preview.Data is { } data
+                ? new PoolRead(datacenter.Name, data.Items.Count, data.Items.Count(i => i.Status == ClientImportStatus.New), null)
+                : new PoolRead(datacenter.Name, 0, 0, preview.Error?.Message ?? T("lecture impossible")));
+        }
+
+        _Pools = pools;
+    }
+
+    private async Task ReadSemaphoreAsync()
+    {
+        if (_Semaphore is not null || _Readiness is not { SemaphoreConfigured: true, SemaphoreProjectId: not null })
+            return;
+        var response = await _Api.GetSemaphoreReadinessAsync();
+        _Semaphore = response.Data;
+        _SemaphoreError = response.Error?.Message;
+    }
+
+    /// <summary>Steps that showed an item to fix (orange badge): datacenters, pools, Semaphore.</summary>
+    private List<string> ToFixSteps(RegistryReadinessDto readiness)
+    {
+        var steps = new List<string>();
+        if (readiness.Names.Count == 0 || readiness.Unknown.Count > 0)
+            steps.Add(_Steps[0]);
+        if (_Pools?.Any(p => p.Error is not null || p.Pools == 0) == true)
+            steps.Add(_Steps[1]);
+        if (!readiness.SemaphoreConfigured || readiness.SemaphoreProjectId is null || _Semaphore is { ProjectId: null }
+            || (_Semaphore is null && _SemaphoreError is not null) || (_Semaphore is { } semaphore && ConnectorReadiness.ToFix(semaphore.Checks) > 0))
+            steps.Add(_Steps[2]);
+        return steps;
+    }
+
+    private static string ProjectName(ConnectorReadinessDto semaphore) =>
+        semaphore.Projects.FirstOrDefault(p => p.Id == semaphore.ProjectId) is { } project ? T("Projet « {0} »", project.Name) : T("Projet n° {0}", semaphore.ProjectId);
+}

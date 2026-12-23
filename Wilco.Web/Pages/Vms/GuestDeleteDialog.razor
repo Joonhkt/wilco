@@ -1,0 +1,197 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+
+@*
+    "Delete…" (VM page, "…" of a row or of the Inventory bulk bar): a single window. The VMs and what prevents it
+    (running, busy), their PBS backups and the box to delete those too, then the target: the armed datacenter, the VM name (or
+    the number of VMs) to retype, and each PBS concerned armed if the box is ticked. The API checks everything again at launch (plan read again).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="gdd" HeaderClass="dialog-header-danger" TitleIcon="bi-exclamation-triangle" Title="@Title" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Open && _Plan is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Plan is { } plan && _Datacenter is { } datacenter)
+        {
+            <ul class="gdd-list">
+                @foreach (var guest in plan.Guests)
+                {
+                    <li>
+                        <strong>@guest.Name</strong> <span class="text-muted">@guest.VmId@(guest.Template ? T(" · modèle") : "")</span>
+                        @if (guest.Refusal is { } refusal)
+                        {
+                            <div class="gdd-refusal">@refusal</div>
+                        }
+                        else if (guest.Running)
+                        {
+                            <div class="@(_StopFirst ? "text-muted small" : "gdd-refusal")">@T("{0} est {1}.", guest.Name, (guest.Paused ? T("en pause") : T("en marche")))</div>
+                        }
+                        else if (guest.Backups.Count > 0 || guest.FileBackups.Count > 0)
+                        {
+                            @* PBS backups, then those of a non-PBS storage (NAS): flagged too. *@
+                            <div class="text-muted small">
+                                @string.Join(" · ", guest.Backups.Select(b => T("{0} sur {1}@@lieu", Words.N(b.Count, T("sauvegarde"), T("sauvegardes")), b.ServerName))
+                                    .Concat(guest.FileBackups.GroupBy(b => b.Storage).Select(s => T("{0} sur {1}@@lieu", Words.N(s.Count(), T("sauvegarde"), T("sauvegardes")), s.Key))))
+                            </div>
+                        }
+                        @if (guest.UnusedVolumes > 0)
+                        {
+                            @* Old volumes (unusedN) from a disk move: destroyed with the VM, never a surprise. *@
+                            <div class="text-muted small">@(guest.UnusedVolumes == 1 ? T("1 volume inutilisé sera détruit") : T("{0} volumes inutilisés seront détruits", guest.UnusedVolumes))</div>
+                        }
+                    </li>
+                }
+            </ul>
+            <p class="gdd-warning">@T("Disques supprimés avec {0} ; rien ne se récupère.", (plan.Guests.Count == 1 ? (plan.Guests[0].Type == GuestType.Lxc ? T("le conteneur") : T("la VM")) : T("les VM")))</p>
+
+            @if (AnyRunning)
+            {
+                @* Running: stopped first, forced stop if the clean shutdown fails; unticked, nothing goes. *@
+                <label class="gdd-check">
+                    <input type="checkbox" class="form-check-input" @bind="_StopFirst"/>
+                    @T("Arrêter puis supprimer (arrêt forcé si l'arrêt propre échoue)")
+                </label>
+                @if (_StopFirst)
+                {
+                    @* An immediate stop instead of the clean shutdown that waits for the OS; unticked by default, red once ticked. *@
+                    <label class="gdd-check @(_ForceStop ? "gdd-refusal" : "")">
+                        <input type="checkbox" class="form-check-input" @bind="_ForceStop"/>
+                        @T("Forcer l'arrêt tout de suite")
+                    </label>
+                    <p class="@(_ForceStop ? "gdd-refusal" : "text-muted") small ms-4">@GuestDeleteRules.StopNote(_ForceStop, _GraceSeconds)</p>
+                }
+            }
+
+            @if (BackupGroups.Count > 0 || FileBackupCount > 0)
+            {
+                <label class="gdd-check">
+                    <input type="checkbox" class="form-check-input" @bind="_Backups" @bind:after="ResetReadyAsync" disabled="@(BackupsProblem is not null)"/>
+                    @T("Supprimer aussi {0} sauvegardes ({1})", (plan.Guests.Count == 1 ? T("ses") : T("leurs")), Words.N(BackupGroups.Sum(b => b.Count) + FileBackupCount, T("sauvegarde"), T("sauvegardes")))
+                </label>
+                @if (BackupsProblem is { } problem)
+                {
+                    <p class="gdd-refusal small">@problem</p>
+                }
+            }
+            @foreach (var warning in plan.Warnings)
+            {
+                <p class="text-muted small mb-1"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @warning</p>
+            }
+
+            @if (Refused is null)
+            {
+                <OperationTargetCard Target="@(new OperationTarget(datacenter, Scope, Passkey: PasskeyPlan.ForGuestDelete(plan.Guests.Select(g => (g.Type, g.VmId)), _Backups ? plan.Guests.SelectMany(g => g.FileBackups).Select(b => b.Storage).Distinct() : null)))" HeavyTargetName="@Expected" @ref="_TargetCard"
+                                     ReadyChanged="@(ready => _Ready[datacenter.Id] = ready)"/>
+                @if (_Backups)
+                {
+                    @foreach (var server in BackupServers)
+                    {
+                        <OperationTargetCard Target="@(new OperationTarget(server, T("Sauvegardes"), EndpointKind.Pbs, Passkey: PasskeyPlan.ForTool(ToolIds.GuestDelete, kind: EndpointKind.Pbs)))"
+                                             ReadyChanged="@(ready => _Ready[server.Id] = ready)"/>
+                    }
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-danger" disabled="@(_Busy || !Ready || _Access.IsViewingAs)" @onclick="RunAsync"><i class="bi bi-trash" aria-hidden="true"></i> @(AnyRunning ? T("Arrêter puis supprimer") : Title)</button>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private DatacenterRef? _Datacenter;
+    private IReadOnlyList<GuestTarget> _Targets = [];
+    private GuestDeletePlanDto? _Plan;
+    private ErrorDetail? _Error;
+    private readonly Dictionary<string, bool> _Ready = new(StringComparer.Ordinal);
+    private bool _Backups;
+    private bool _StopFirst = true;
+    private bool _ForceStop;
+
+    /// <summary>"Deletion: wait for the clean shutdown" setting (30 s by default): said in the window.</summary>
+    private long _GraceSeconds = Entities.Settings.OperationsSettings.DeleteGracefulWaitSeconds.Default is { } d && long.TryParse(d, out var seconds) ? seconds : 30;
+    private bool _Open;
+    private bool _Busy;
+
+    /// <summary>Job launched: the page reads again (and leaves the page of a deleted VM).</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private string Title => _Plan is { Guests.Count: > 1 } plan ? T("Supprimer {0} VM", plan.Guests.Count) : T("Supprimer {0}", _Plan?.Guests.FirstOrDefault()?.Name);
+
+    private string Scope => _Plan is { Guests.Count: > 1 } plan ? Words.N(plan.Guests.Count, T("VM"), T("VM@@pluriel")) : _Plan?.Guests.FirstOrDefault()?.Name ?? "";
+
+    /// <summary>To retype: the VM name, or the number of VMs.</summary>
+    private string Expected => _Plan is { Guests.Count: > 0 } plan ? GuestDeleteRules.ConfirmText([.. plan.Guests.Select(g => g.Name)]) : "";
+
+    private string? Refused => _Plan?.Guests.Select(g => g.Refusal).FirstOrDefault(r => r is not null);
+
+    private IReadOnlyList<GuestDeleteGroupDto> BackupGroups => _Plan?.Guests.SelectMany(g => g.Backups).ToList() ?? [];
+
+    /// <summary>Non-PBS backups (NAS, directory) of the VMs, deleted with them if the box is ticked.</summary>
+    private int FileBackupCount => _Plan?.Guests.Sum(g => g.FileBackups.Count) ?? 0;
+
+    private string? BackupsProblem => _Plan?.Guests.Select(g => g.BackupsProblem).FirstOrDefault(p => p is not null);
+
+    private IReadOnlyList<DatacenterRef> BackupServers =>
+        [.. BackupGroups.DistinctBy(b => b.ServerId).Select(b => new DatacenterRef(b.ServerId, b.ServerName, b.ServerProtection))];
+
+    /// <summary>A running VM: "Stop then delete" (box ticked by default).</summary>
+    private bool AnyRunning => _Plan?.Guests.Any(g => g.Running) == true;
+
+    /// <summary>Ready: datacenter armed and name retyped, running VMs stopped first, and each PBS armed if its backups go too.</summary>
+    private bool Ready => _Datacenter is { } dc && Refused is null && _Ready.GetValueOrDefault(dc.Id) && (!AnyRunning || _StopFirst)
+                          && (!_Backups || BackupServers.All(s => _Ready.GetValueOrDefault(s.Id)));
+
+    public async Task ShowAsync(DatacenterRef datacenter, IReadOnlyList<GuestTarget> targets)
+    {
+        _Busy = false;
+        (_Datacenter, _Targets, _Plan, _Error, _Backups, _Busy, _Open, _StopFirst, _ForceStop) = (datacenter, targets, null, null, false, false, true, true, false);
+        _Ready.Clear();
+        _GraceSeconds = await _Settings.GetIntegerAsync(Entities.Settings.OperationsSettings.DeleteGracefulWaitSeconds);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var response = await _Api.GetGuestDeletePlanAsync(targets);
+        if (!_Open || !ReferenceEquals(targets, _Targets))
+            return;
+        (_Plan, _Error) = (response.Data, response.Error);
+        StateHasChanged();
+    }
+
+    private async Task ResetReadyAsync()
+    {
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Plan is null)
+            return;
+        _Busy = true;
+        // The VMs shown (no. and name): the server refuses if another one has taken over a no. since the opening.
+        var request = new GuestDeleteRequest { Targets = [.. _Plan.Guests.Select(g => new GuestTarget { DatacenterId = g.DatacenterId, VmId = g.VmId, Name = g.Name })], Confirm = _TargetCard?.Typed ?? "", Backups = _Backups,
+            SeenBackups = _Backups ? GuestDeleteRules.BackupKeys(_Plan.Guests) : [], StopFirst = AnyRunning && _StopFirst, ForceStop = AnyRunning && _StopFirst && _ForceStop };
+        // Label "Supprimer — eval-x": the toast names the VM ("Deletion of eval-x launched").
+        var label = _Plan is { Guests: [var only] } ? T("Supprimer — {0}", only.Name) : Title;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.DeleteGuestsAsync(request), label, null, error => _Error = error);
+        _Busy = false;
+        if (job is null)
+            return;
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed() => (_Open, _Plan) = (false, null);
+}

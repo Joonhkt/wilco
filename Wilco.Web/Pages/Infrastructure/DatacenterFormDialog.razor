@@ -1,0 +1,642 @@
+@inject IJSRuntime _Js
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+@inject IConfiguration _Config
+@using Entities.Settings
+
+<dialog @ref="_DialogRef" class="form-dialog" data-esc-text="@T("Échap encore pour abandonner la saisie")">
+    <header class="dialog-header">
+        <h3><i class="bi @(IsPbs ? "bi-archive" : "bi-buildings")"></i> @(_Existing is null ? (IsPbs ? T("Nouveau serveur PBS") : T("Nouveau datacenter")) : T("Modifier « {0} »", _Existing.Name))</h3>
+        <button type="button" class="dialog-close-btn" @onclick="CloseAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
+    </header>
+    <div class="dialog-content">
+        @{
+            RenderFragment form = @<text>
+        <div class="form-grid">
+            @if (Show(0))
+            {
+            <div class="@(IsEditPve ? "full-width" : "")">
+                <label class="form-label" for="dc-name">@T("Nom")</label>
+                <input id="dc-name" class="form-control" @bind="_Name" placeholder="@(IsPbs ? T("PBS Paris") : T("Paris DC1"))"/>
+            </div>
+            }
+            @if (IsEditPve)
+            {
+                <div class="full-width dc-folded">
+                    <span>@T("Connexion : URL, jeton, certificat TLS, protection")</span>
+                    <button type="button" class="btn btn-link btn-sm" aria-expanded="@_ConnectionOpen" @onclick="() => _ConnectionOpen = !_ConnectionOpen">
+                        @(_ConnectionOpen ? T("Masquer") : T("Afficher"))
+                    </button>
+                </div>
+            }
+            @if (Show(0) && ShowConnection)
+            {
+            <div>
+                <label class="form-label" for="dc-url">@T("URL de l'API")</label>
+                <input id="dc-url" class="form-control" @bind="_ApiUrl" placeholder="@(IsPbs ? "https://pbs1.example.local:8007" : "https://pve1.example.local:8006")"/>
+                <div class="form-text">@(IsPbs ? T("Le serveur Proxmox Backup Server (port 8007 par défaut).") : T("Un nœud du cluster (ou une VIP / un répartiteur devant les nœuds)."))</div>
+            </div>
+            <div class="full-width">
+                <span class="form-label">@T("URL de secours") <span class="text-muted">@T("(facultatif)")</span></span>
+                @for (var i = 0; i < _Fallbacks.Count; i++)
+                {
+                    var index = i;
+                    <div class="input-group fallback-url">
+                        <span class="input-group-text" title="@T("Ordre d'essai après l'URL principale")">@(index + 1)</span>
+                        <input class="form-control" @bind="_Fallbacks[index]" aria-label="@(T("URL de secours {0}", index + 1))"
+                               placeholder="@(IsPbs ? "https://10.0.1.20:8007" : $"https://pve{index + 2}.example.local:8006")"/>
+                        <button type="button" class="btn btn-outline-secondary btn-icon" @onclick="() => _Fallbacks.RemoveAt(index)" title="@T("Retirer cette URL")" aria-label="@T("Retirer cette URL")">
+                            <i class="bi bi-x-lg"></i>
+                        </button>
+                    </div>
+                }
+                @if (_Fallbacks.Count < ProxmoxValidator.MaxFallbackUrls)
+                {
+                    <button type="button" class="btn btn-link btn-sm px-0" @onclick="() => _Fallbacks.Add(string.Empty)">
+                        @T("Ajouter une URL de secours")
+                    </button>
+                }
+                <div class="form-text">
+                    @if (IsPbs)
+                    {
+                        <span>@T("Autre adresse du même serveur (autre réseau), essayée si l'URL principale ne répond pas.")</span>
+                    }
+                    else
+                    {
+                        <span>
+                            @T("Autres nœuds du cluster, essayés dans l'ordre si l'URL principale ne répond pas (nœud redémarré, en panne) ; retour automatique à la principale. Sans URL de secours, {app} perd le cluster dès que ce nœud redémarre.")
+                        </span>
+                    }
+                </div>
+            </div>
+            }
+            @if (Show(0) && !IsEditPve)
+            {
+            <div class="full-width">
+                <label class="form-label" for="dc-desc">@T("Description")</label>
+                <input id="dc-desc" class="form-control" @bind="_Description" placeholder="@T("Salle, usage, contact")"/>
+            </div>
+            }
+            @if (Show(1) && ShowConnection && TokenAuto)
+            {
+            @* "wilco creates the token": primary; "I'll do it myself" keeps the previous screen. *@
+            <div class="full-width">
+                <div class="dc-auto">
+                    <div class="dc-auto-head">
+                        <strong><i class="bi bi-magic" aria-hidden="true"></i> @T("{app} crée le jeton")</strong>
+                        <span class="form-text">@T("Avec le compte root, une seule fois : utilisateur, rôle, droits et jeton, comme les commandes.")</span>
+                    </div>
+                    @if (_CertToCheck is { } observed)
+                    {
+                        <div class="alert alert-warning mb-0 tls-step">
+                            <div>
+                                <strong><i class="bi bi-shield-lock" aria-hidden="true"></i> @T("Certificat auto-signé")</strong>
+                                @T("Vérifiez l'empreinte dans Proxmox (Nœud › Système › Certificats) ; le mot de passe n'est pas encore parti.")
+                            </div>
+                            <code class="tls-fingerprint">@observed</code>
+                            <button type="button" class="btn btn-primary btn-sm btn-cmd" @onclick="() => AcceptFingerprintAsync(observed)" disabled="@_Busy">
+                                <i class="bi bi-pin-angle" aria-hidden="true"></i> @T("C'est la bonne empreinte")
+                            </button>
+                        </div>
+                    }
+                    @if (_Bootstrap is { Status: TokenBootstrapStatus.Created } created)
+                    {
+                        <div class="alert alert-success mb-0" role="status">
+                            <i class="bi bi-check-circle" aria-hidden="true"></i> <strong>@T("Jeton {0} créé.", created.TokenId)</strong>
+                            <ul class="dc-auto-steps">
+                                @foreach (var step in created.Steps)
+                                {
+                                    <li>@step</li>
+                                }
+                                <li>@T("Secret gardé par {app}, jamais affiché")</li>
+                            </ul>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="dc-auto-fields">
+                            <div>
+                                <label class="form-label" for="dc-root-account">@T("Compte")</label>
+                                <input id="dc-root-account" class="form-control" @bind="_RootAccount" autocomplete="off" spellcheck="false"/>
+                            </div>
+                            <div>
+                                <label class="form-label" for="dc-root-password">@T("Mot de passe")</label>
+                                <input id="dc-root-password" class="form-control" type="password" @bind="_RootPassword" @bind:event="oninput" autocomplete="new-password"/>
+                            </div>
+                        </div>
+                        @if (_NeedOtp)
+                        {
+                            <div>
+                                <label class="form-label" for="dc-root-otp">@T("Code à usage unique")</label>
+                                <input id="dc-root-otp" class="form-control dc-auto-otp" @bind="_RootOtp" @bind:event="oninput" inputmode="numeric" autocomplete="one-time-code" maxlength="8"/>
+                                <div class="form-text">@T("Ce compte a un second facteur : le code de l'application d'authentification.")</div>
+                            </div>
+                        }
+                        <div>
+                            <span class="form-label">@T("Accès")</span>
+                            <div class="dc-seg dc-auto-seg" role="radiogroup" aria-label="@T("Accès")">
+                                @foreach (var (access, label) in AccessChoices)
+                                {
+                                    <button type="button" role="radio" aria-checked="@(_TokenAccess == access)" class="@(_TokenAccess == access ? "active" : "")"
+                                            @onclick="() => _TokenAccess = access">@label</button>
+                                }
+                            </div>
+                        </div>
+                        <div>
+                            <label class="form-label" for="dc-auto-token">@T("Jeton créé")</label>
+                            <input id="dc-auto-token" class="form-control font-mono" @bind="_TokenId" placeholder="@AppIdentity.ProposedTokenId(false)" autocomplete="off" spellcheck="false"/>
+                        </div>
+                        @if (_Bootstrap is { Status: TokenBootstrapStatus.RoleNotFromApp } role)
+                        {
+                            <div class="alert alert-warning mb-0">
+                                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                                @T("Le rôle {0} existe déjà avec d'autres privilèges : rien n'a été changé, il n'est ni repris ni modifié.", role.ConflictingRole ?? "")
+                                @if (role.SuggestedRole is { } suggestedRole)
+                                {
+                                    <button type="button" class="btn btn-primary btn-sm btn-cmd ms-2" @onclick="() => UseSuggestedRoleAsync(suggestedRole)" disabled="@_Busy">
+                                        <i class="bi bi-key" aria-hidden="true"></i> @T("Créer avec le rôle {0}", suggestedRole)
+                                    </button>
+                                }
+                            </div>
+                        }
+                        @if (_Bootstrap is { Status: TokenBootstrapStatus.TokenExists or TokenBootstrapStatus.UserNotFromApp or TokenBootstrapStatus.UserOtherAccess } exists)
+                        {
+                            <div class="alert alert-warning mb-0">
+                                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                                @if (exists.Status == TokenBootstrapStatus.UserNotFromApp)
+                                {
+                                    @T("L'utilisateur {0} existe déjà sans avoir été créé par {app} : rien n'a été changé, ses droits iraient au jeton.",
+                                        TokenCommands.UserOf(exists.TokenId))
+                                }
+                                else if (exists.Status == TokenBootstrapStatus.UserOtherAccess)
+                                {
+                                    @T("L'utilisateur {0} a déjà d'autres droits que l'accès choisi : rien n'a été changé, le jeton en hériterait.", TokenCommands.UserOf(exists.TokenId))
+                                }
+                                else
+                                {
+                                    @T("Le jeton {0} existe déjà : rien n'a été changé.", exists.TokenId)
+                                }
+                                @if (exists.SuggestedTokenId is { } suggested)
+                                {
+                                    <button type="button" class="btn btn-primary btn-sm btn-cmd ms-2" @onclick="() => UseSuggestedAsync(suggested)" disabled="@_Busy">
+                                        <i class="bi bi-key" aria-hidden="true"></i> @T("Créer {0}", suggested)
+                                    </button>
+                                }
+                            </div>
+                        }
+                        <div class="dc-auto-foot">
+                            <span class="form-text"><i class="bi bi-lock" aria-hidden="true"></i> @T("Mot de passe utilisé une fois : jamais enregistré, ni journalisé.")</span>
+                            <button type="button" class="btn btn-primary btn-cmd" @onclick="CreateTokenAsync" disabled="@_Busy">
+                                @if (_Busy)
+                                {
+                                    <LoadingSpinner Inline/>
+                                }
+                                else
+                                {
+                                    <i class="bi bi-key" aria-hidden="true"></i>
+                                }
+                                @T("Créer le jeton")
+                            </button>
+                        </div>
+                    }
+                </div>
+                @if (_Bootstrap is not { Status: TokenBootstrapStatus.Created })
+                {
+                    <button type="button" class="btn btn-link btn-sm px-0 mt-2" @onclick="UseManualToken" disabled="@_Busy">
+                        <i class="bi bi-terminal" aria-hidden="true"></i> @T("Le faire moi-même (commandes à coller sur un nœud)")
+                    </button>
+                }
+            </div>
+            }
+            @if (Show(1) && ShowConnection && !TokenAuto)
+            {
+            @if (IsWizard && !IsPbs)
+            {
+            <div class="full-width">
+                <DatacenterTokenHelp TokenId="@_TokenId" TokenIdChanged="@(id => _TokenId = id)"/>
+                <button type="button" class="btn btn-link btn-sm px-0 mt-1" @onclick="() => _TokenManual = false">
+                    <i class="bi bi-magic" aria-hidden="true"></i> @T("Laisser {app} créer le jeton avec le compte root")
+                </button>
+            </div>
+            }
+            <div>
+                <label class="form-label" for="dc-token">@T("Identifiant du jeton")</label>
+                <input id="dc-token" class="form-control" @bind="_TokenId" placeholder="@AppIdentity.ProposedTokenId(IsPbs)" autocomplete="off"/>
+                @if (ProxmoxValidator.TokenId(_TokenId) is null && !(IsWizard && !IsPbs))
+                {
+                    <div class="form-text">
+                        <a href="@($"/infrastructure?tab=token&{(IsPbs ? "pbs" : "pve")}={Uri.EscapeDataString(_TokenId.Trim())}")" target="_blank" rel="noopener">
+                            <i class="bi bi-key"></i> @T("Commandes de création et de droits de ce jeton")
+                        </a>
+                    </div>
+                }
+            </div>
+            <div>
+                <label class="form-label" for="dc-secret">@T("Secret du jeton")</label>
+                <div class="input-group">
+                    <input id="dc-secret" class="form-control" type="@(_ShowSecret ? "text" : "password")" data-secret @bind="_TokenSecret" @bind:event="oninput"
+                           autocomplete="new-password" aria-describedby="dc-secret-help"
+                           placeholder="@(_Existing?.HasTokenSecret == true && !DestinationChanged ? T("•••••••• (laisser vide pour conserver)") : "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")"/>
+                    <button type="button" class="btn btn-outline-secondary btn-icon" @onclick="() => _ShowSecret = !_ShowSecret" title="@T("Afficher / masquer")" aria-label="@T("Afficher / masquer")">
+                        <i class="bi @(_ShowSecret ? "bi-eye-slash" : "bi-eye")"></i>
+                    </button>
+                </div>
+                @if (DestinationChanged)
+                {
+                    <div id="dc-secret-help" class="form-text @(string.IsNullOrWhiteSpace(_TokenSecret) ? "text-warning" : "")">
+                        <i class="bi bi-shield-exclamation"></i> @T("Adresse ou politique TLS modifiée : ressaisissez le secret (il ne part jamais vers une nouvelle adresse).")
+                    </div>
+                }
+                else if (_Existing?.HasTokenSecret == true)
+                {
+                    <div id="dc-secret-help" class="form-text">@T("Vide : le secret enregistré est conservé, tant que l'adresse et la politique TLS ne changent pas.")</div>
+                }
+            </div>
+            }
+
+            @if (Show(2) && ShowConnection)
+            {
+            <div class="full-width">
+                <span class="form-label">@T("Certificat TLS")</span>
+                <div class="radio-cards">
+                    <label class="radio-card @(_Tls == TlsChoice.Ca ? "selected" : "")">
+                        <span class="radio-card-head">
+                            <input type="radio" class="form-check-input" name="tls" checked="@(_Tls == TlsChoice.Ca)" @onchange="() => _Tls = TlsChoice.Ca"/>
+                            <strong><i class="bi bi-patch-check"></i> @(IsPbs ? T("Épingler une CA") : T("CA du cluster"))</strong>
+                        </span>
+                        <span>
+                            @(IsPbs
+                                ? T("CA interne qui a signé le certificat du serveur : un certificat renouvelé reste accepté.")
+                                : T("Recommandé : tout nœud du cluster est accepté, même après le renouvellement de son certificat."))
+                        </span>
+                    </label>
+                    <label class="radio-card @(_Tls == TlsChoice.Pin ? "selected" : "")">
+                        <span class="radio-card-head">
+                            <input type="radio" class="form-check-input" name="tls" checked="@(_Tls == TlsChoice.Pin)" @onchange="() => _Tls = TlsChoice.Pin"/>
+                            <strong><i class="bi bi-pin-angle"></i> @T("Épingler l'empreinte")</strong>
+                        </span>
+                        <span>
+                            @(IsPbs
+                                ? T("Recommandé pour le certificat auto-signé de PBS : seul ce certificat est accepté.")
+                                : T("Seul ce certificat est accepté : un seul nœud, à réépingler à chaque renouvellement."))
+                        </span>
+                    </label>
+                    <label class="radio-card @(_Tls == TlsChoice.Verify ? "selected" : "")">
+                        <span class="radio-card-head">
+                            <input type="radio" class="form-check-input" name="tls" checked="@(_Tls == TlsChoice.Verify)" @onchange="() => _Tls = TlsChoice.Verify"/>
+                            <strong><i class="bi bi-shield-check"></i> @T("Vérifier")</strong>
+                        </span>
+                        <span>@T("Certificat signé par une autorité reconnue par le conteneur.")</span>
+                    </label>
+                    <label class="radio-card warning @(_Tls == TlsChoice.None ? "selected" : "")">
+                        <span class="radio-card-head">
+                            <input type="radio" class="form-check-input" name="tls" checked="@(_Tls == TlsChoice.None)" @onchange="() => _Tls = TlsChoice.None"/>
+                            <strong><i class="bi bi-shield-exclamation"></i> @T("Ne pas vérifier")</strong>
+                        </span>
+                        <span>@T("Tout certificat accepté : à réserver à un lab isolé.")</span>
+                    </label>
+                </div>
+                @if (_Tls == TlsChoice.Ca)
+                {
+                    <textarea class="form-control mt-2 font-mono tls-ca-pem" rows="5" spellcheck="false" aria-label="@T("Certificat de la CA (PEM)")"
+                              @bind="_CaPem" @bind:after="DescribeCa" placeholder="@CaPlaceholder"></textarea>
+                    <div class="form-text">
+                        @if (IsPbs)
+                        {
+                            <span>@T("Le certificat de la CA interne, au format PEM : le certificat seul, jamais sa clé.")</span>
+                        }
+                        else
+                        {
+                            <span>
+                                @T("Sur un nœud :") <code>cat /etc/pve/pve-root-ca.pem</code> @T("(la même sur tous les nœuds), à coller en entier. Le certificat seul, jamais la clé.")
+                            </span>
+                        }
+                    </div>
+                    @if (_CaInfo.Count > 0)
+                    {
+                        <div class="tls-ca-info">
+                            @foreach (var ca in _CaInfo)
+                            {
+                                <span title="@T("SHA-256 {0}", ca.Fingerprint)">
+                                    <i class="bi bi-patch-check-fill"></i> @T("{0} — valable jusqu'au {1}", ca.Subject, ca.NotAfter.ToLocalTime().ToString("d", CultureInfo.CurrentCulture))
+                                </span>
+                            }
+                        </div>
+                    }
+                    else if (_CaError is not null)
+                    {
+                        <div class="form-text text-danger"><i class="bi bi-exclamation-circle"></i> @_CaError</div>
+                    }
+                }
+                @if (_Tls == TlsChoice.Pin && !IsPbs && FallbackCount > 0)
+                {
+                    <div class="alert alert-warning mt-2">
+                        <i class="bi bi-exclamation-triangle"></i>
+                        @T("Une empreinte ne vaut que pour un nœud : les URL de secours seront refusées. Épinglez plutôt la CA du cluster.")
+                    </div>
+                }
+                @if (_Tls == TlsChoice.Pin)
+                {
+                    <input class="form-control mt-2 font-mono" @bind="_Fingerprint" placeholder="@(IsPbs ? T("AA:BB:CC:... (SHA-256, Tableau de bord > Afficher l'empreinte dans PBS)") : T("AA:BB:CC:... (SHA-256, Nœud > Système > Certificats dans Proxmox)"))"/>
+                    @if (_Test?.ObservedFingerprint is { } observed && !string.Equals(observed, ProxmoxValidator.NormalizeFingerprint(_Fingerprint), StringComparison.OrdinalIgnoreCase))
+                    {
+                        var advice = CertificateRules.PinAdvice(FirstPin, _Test.PubliclyTrusted);
+                        @if (advice is TlsPinAdvice.VerifyThenPin or TlsPinAdvice.VerifyThenReplace)
+                        {
+                            @* Let's Encrypt or equivalent: renewed every 1 to 3 months, a pinned fingerprint would break every time. *@
+                            <div class="alert alert-warning mt-2 tls-step">
+                                <div>
+                                    <strong>
+                                        <i class="bi bi-patch-check"></i>
+                                        @(advice == TlsPinAdvice.VerifyThenReplace ? T("L'empreinte présentée ne correspond pas à celle épinglée.") : T("Certificat reconnu par une autorité publique."))
+                                    </strong>
+                                    @T("Renouvelé tout seul (Let's Encrypt ou équivalent) : choisissez « Vérifier », une empreinte casserait à chaque renouvellement.")
+                                </div>
+                                <code class="tls-fingerprint">@observed</code>
+                                <div class="tls-step-actions">
+                                    <button type="button" class="btn btn-primary btn-sm btn-cmd" @onclick="VerifyAndRetestAsync" disabled="@_Busy">
+                                        <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Passer en « Vérifier » et retester")
+                                    </button>
+                                    <button type="button" class="btn btn-secondary btn-sm btn-cmd" @onclick="() => PinAndRetestAsync(observed)" disabled="@_Busy">
+                                        <i class="bi bi-pin-angle" aria-hidden="true"></i> @(advice == TlsPinAdvice.VerifyThenPin ? T("Épingler et retester") : T("Remplacer et retester"))
+                                    </button>
+                                </div>
+                            </div>
+                        }
+                        else if (advice == TlsPinAdvice.Pin)
+                        {
+                            <div class="alert alert-warning mt-2 tls-step">
+                                <div>
+                                    <strong><i class="bi bi-shield-lock"></i> @T("Certificat auto-signé : c'est normal pour {0}.", (IsPbs ? T("un PBS") : T("Proxmox")))</strong>
+                                    @T("Vérifiez que l'empreinte ci-dessous est bien celle affichée dans {0}, puis épinglez-la : seul ce certificat sera ensuite accepté.", (IsPbs ? T("PBS (Tableau de bord › Afficher l'empreinte)") : T("Proxmox (Nœud › Système › Certificats, pve-ssl.pem)")))
+                                </div>
+                                <code class="tls-fingerprint">@observed</code>
+                                <button type="button" class="btn btn-primary btn-sm btn-cmd" @onclick="() => PinAndRetestAsync(observed)" disabled="@_Busy">
+                                    <i class="bi bi-pin-angle" aria-hidden="true"></i> @T("Épingler et retester")
+                                </button>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="alert alert-danger mt-2 tls-step">
+                                <div>
+                                    <strong><i class="bi bi-shield-exclamation"></i> @T("L'empreinte présentée ne correspond pas à celle épinglée.")</strong>
+                                    @T("Le certificat a peut-être été renouvelé, ou la connexion est interceptée : vérifiez dans l'interface avant de la remplacer.")
+                                </div>
+                                <code class="tls-fingerprint">@observed</code>
+                                <button type="button" class="btn btn-outline-danger btn-sm btn-cmd" @onclick="() => PinAndRetestAsync(observed)" disabled="@_Busy">
+                                    <i class="bi bi-pin-angle" aria-hidden="true"></i> @T("Remplacer et retester")
+                                </button>
+                            </div>
+                        }
+                    }
+                }
+            </div>
+            }
+
+            @if (Show(3) && ShowConnection)
+            {
+            <div class="full-width">
+                <span class="form-label">@T("Protection")</span>
+                <div class="radio-cards">
+                    <label class="radio-card @(_Protection == DatacenterProtection.Production ? "selected" : "")">
+                        <span class="radio-card-head">
+                            <input type="radio" class="form-check-input" name="protection" checked="@(_Protection == DatacenterProtection.Production)" @onchange="() => _Protection = DatacenterProtection.Production"/>
+                            <strong><ProtectionBadge Protection="DatacenterProtection.Production"/></strong>
+                        </span>
+                        <span>@T("Lecture seule par défaut : chaque opérateur l'arme pour {0} avant d'agir (tracé dans l'audit ; durée : paramètre « Durée de l'armement »).", Words.N(_ArmingMinutes, T("minute"), T("minutes")))</span>
+                    </label>
+                    <label class="radio-card @(_Protection == DatacenterProtection.Test ? "selected" : "")">
+                        <span class="radio-card-head">
+                            <input type="radio" class="form-check-input" name="protection" checked="@(_Protection == DatacenterProtection.Test)" @onchange="() => _Protection = DatacenterProtection.Test"/>
+                            <strong><ProtectionBadge Protection="DatacenterProtection.Test"/></strong>
+                        </span>
+                        <span>@T("Lab / recette : armé d'office, les actions ne demandent qu'une confirmation.")</span>
+                    </label>
+                </div>
+            </div>
+            }
+
+            @if (IsEditPve)
+            {
+                <div class="full-width dc-folded">
+                    <span>@T("Sauvegarde par défaut, description")</span>
+                    <button type="button" class="btn btn-link btn-sm" aria-expanded="@_MoreOpen" @onclick="() => _MoreOpen = !_MoreOpen">
+                        @(_MoreOpen ? T("Masquer") : T("Afficher"))
+                    </button>
+                </div>
+            }
+            @if (IsEditPve && _MoreOpen)
+            {
+                <div class="full-width">
+                    <label class="form-label" for="dc-desc">@T("Description")</label>
+                    <input id="dc-desc" class="form-control" @bind="_Description" placeholder="@T("Salle, usage, contact")"/>
+                </div>
+                <div class="full-width">
+                    <span class="form-label">@T("Sauvegarde par défaut")</span>
+                    @if (_Existing is null)
+                    {
+                        <div class="form-text">
+                            @T("Le stockage de sauvegarde par défaut (un PBS de préférence) se choisit une fois le datacenter enregistré ; sinon : le seul PBS du nœud, ou le premier stockage.")
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="backup-defaults">
+                            <div>
+                                <label class="form-label small" for="dc-bk-storage">@T("Stockage")</label>
+                                <SingleSelect TValue="string" Icon="bi-device-hdd" Id="dc-bk-storage" Options="BackupStorageOptions" @bind-Value="_BackupStorage"
+                                              Disabled="@(_BackupStorages is null && _BackupStoragesError is null)"/>
+                            </div>
+                            <div>
+                                <label class="form-label small" for="dc-bk-mode">@T("Mode")</label>
+                                <SingleSelect TValue="string" Icon="bi-play-circle" Id="dc-bk-mode" Options="_BackupModeOptions" @bind-Value="_BackupMode"/>
+                            </div>
+                            <div>
+                                <label class="form-label small" for="dc-bk-compress">@T("Compression")</label>
+                                <SingleSelect TValue="string" Icon="bi-file-zip" Id="dc-bk-compress" Options="_BackupCompressionOptions" @bind-Value="_BackupCompression"/>
+                            </div>
+                        </div>
+                        @if (_BackupStoragesError is not null)
+                        {
+                            <div class="form-text text-danger"><i class="bi bi-exclamation-circle"></i> @T("Stockages du datacenter illisibles : {0}", _BackupStoragesError.Message)</div>
+                        }
+                        else if (_BackupStorages is { } list && list.FirstOrDefault(s => s.Storage == _BackupStorage) is { MissingOn.Count: > 0 } partial)
+                        {
+                            <div class="form-text text-warning">
+                                <i class="bi bi-exclamation-triangle"></i> @T("« {0} » manque sur {1} : les VM de ces nœuds se verront proposer le seul stockage PBS de leur nœud, sinon le premier.", partial.Storage, ObjectList.Values(partial.MissingOn))
+                            </div>
+                        }
+                        <div class="form-text">
+                            @T("Proposée dans les fenêtres de sauvegarde si le stockage est sur le nœud de la VM, et appliquée par l'API faute de choix. Compression : stockage fichier seulement (PBS compresse lui-même).")
+                        </div>
+                    }
+                </div>
+            }
+            @if (IsEditPve)
+            {
+                <div class="full-width dc-folded">
+                    <span>@T("Seuils de RAM des nœuds")</span>
+                    <button type="button" class="btn btn-link btn-sm" aria-expanded="@_RamOpen" @onclick="() => _RamOpen = !_RamOpen">
+                        @(_RamOpen ? T("Masquer") : T("Afficher"))
+                    </button>
+                </div>
+            }
+            @if (IsEditPve && _RamOpen)
+            {
+                @* Single RAM threshold, at the very bottom and collapsed: Health warns and turns critical here; migration and
+                   rebalancing stop at the warning, maintenance goes up to the ceiling from Settings, never beyond the critical level. *@
+                var (ramWarning, ramCritical) = RamThresholdRules.Resolve(RamThresholds(), (int)_GlobalRamWarning, (int)_GlobalRamCritical);
+                var ramCeiling = RamThresholdRules.MaintenanceCeiling((ramWarning, ramCritical), (int)_RamCeiling);
+                <div class="full-width dc-ram">
+                    <div class="dc-ram-head">
+                        <div class="dc-seg" role="radiogroup" aria-label="@T("Seuils de RAM des nœuds")">
+                            <button type="button" role="radio" aria-checked="@(!_OwnRam)" class="@(_OwnRam ? "" : "active")" @onclick="UseGlobalRam">@T("ceux des Paramètres")</button>
+                            <button type="button" role="radio" aria-checked="@_OwnRam" class="@(_OwnRam ? "active" : "")" @onclick="UseOwnRam">@T("propres à {0}", RamOwner)</button>
+                        </div>
+                    </div>
+                    <div class="dc-ram-values">
+                        <label for="dc-ram-warn">@T("Avertir à")</label>
+                        @if (_OwnRam)
+                        {
+                            <input id="dc-ram-warn" type="number" class="form-control dc-ram-input" min="@RamThresholdRules.MinPercent" max="@RamThresholdRules.MaxPercent"
+                                   @bind="_RamWarning" @bind:event="oninput"/>
+                        }
+                        else
+                        {
+                            <input id="dc-ram-warn" type="number" class="form-control dc-ram-input" value="@ramWarning" disabled/>
+                        }
+                        <span>%</span>
+                        <label for="dc-ram-crit">@T("Critique à")</label>
+                        @if (_OwnRam)
+                        {
+                            <input id="dc-ram-crit" type="number" class="form-control dc-ram-input" min="@RamThresholdRules.MinPercent" max="@RamThresholdRules.MaxPercent"
+                                   @bind="_RamCritical" @bind:event="oninput"/>
+                        }
+                        else
+                        {
+                            <input id="dc-ram-crit" type="number" class="form-control dc-ram-input" value="@ramCritical" disabled/>
+                        }
+                        <span>%</span>
+                    </div>
+                    <div class="dc-ram-bar" role="img" aria-label="@(T("RAM : avertir à {0} %, critique à {1} %", ramWarning, ramCritical))">
+                        <span class="usage-ok" style="left:0;width:@Pct(ramWarning)"></span>
+                        <span class="usage-warning" style="left:@Pct(ramWarning);width:@Pct(Math.Max(0, ramCritical - ramWarning))"></span>
+                        <span class="usage-critical" style="left:@Pct(ramCritical);width:@Pct(Math.Max(0, 100 - ramCritical))"></span>
+                    </div>
+                    <div class="dc-ram-legend"><span>0 %</span><span>@T("avertir {0} %", ramWarning)</span><span>@T("critique {0} %", ramCritical)</span><span>100 %</span></div>
+                    @if (RamError is { } ramError)
+                    {
+                        <small class="text-danger" role="alert">@ramError</small>
+                    }
+                    <div class="form-text">
+                        @T("La Santé avertit et alerte à ces seuils ; une migration ou un rééquilibrage ne place jamais au-delà de « avertir » ; une maintenance peut aller jusqu'à {0} % (plafond des Paramètres, jamais au-delà du critique), en le disant.", ramCeiling)
+                    </div>
+                </div>
+            }
+        </div>
+
+        @* Refusal, error and test result: below a long form, scrolled into view after each click in the footer (RevealFeedbackAsync). *@
+        <div id="@FeedbackId"></div>
+        @if (_ValidationError is not null)
+        {
+            <div class="alert alert-danger mt-3"><i class="bi bi-exclamation-circle"></i> @_ValidationError</div>
+        }
+        <ApiErrorAlert Error="_SaveError" CssClass="mt-3"/>
+        @if (_Test is { } test && Show(2))
+        {
+            @if (test.Success)
+            {
+                <div class="alert @(test.Warnings.Count > 0 ? "alert-warning" : "alert-success") mt-3">
+                    <i class="bi @(test.Warnings.Count > 0 ? "bi-exclamation-triangle" : "bi-check-circle")"></i>
+                    @if (IsPbs)
+                    {
+                        <span>
+                            @T("Connexion réussie{0} : Proxmox Backup Server {1} · {2}", (test.Warnings.Count > 0 ? T(", mais incomplète") : ""), test.Version, Words.N(test.DatastoreCount ?? 0, T("datastore visible"), T("datastores visibles")))
+                        </span>
+                        @foreach (var warning in test.Warnings.Where(w => w != test.PbsAccess?.PermissionsError
+                                                                          && w != PbsPrivileges.Summary(test.PbsAccess?.TokenId ?? "", test.PbsAccess?.Checks ?? [])))
+                        {
+                            <div class="mt-1">@warning</div>
+                        }
+                    }
+                    else
+                    {
+                        <span>
+                            @T("Connexion réussie : Proxmox VE {0}, {1}{2} {3}", test.Version, Words.N(test.NodeCount, T("nœud"), T("nœuds")), (test.ClusterName is null ? T(" (nœud isolé)") : T(", cluster {0}", test.ClusterName)), (test.Quorate == false ? T(" — quorum perdu !") : ""))
+                        </span>
+                    }
+                    @if (test.EntryPoints.Count(e => !e.Success) is > 0 and var down)
+                    {
+                        <span>@(" " + T("— {0} URL d'entrée sur {1} ne répond pas (détail ci-dessous).", down, test.EntryPoints.Count))</span>
+                    }
+                </div>
+                @if (IsPbs && test.PbsAccess is { } access)
+                {
+                    <Wilco.Pages.Pbs.PbsAccessPanel Access="access" HideOptional/>
+                }
+            }
+            else if (!(_Tls == TlsChoice.Pin && CertificateOnlyFailure))
+            {
+                <ApiErrorAlert Error="@(new ErrorDetail { Code = "CONNECTION_FAILED", Message = test.ErrorMessage ?? T("Échec"), TechnicalDetails = test.TechnicalDetails })"
+                               CssClass="mt-3"/>
+            }
+            @if (test.EntryPoints.Count > 1)
+            {
+                <ul class="entry-test-list">
+                    @for (var i = 0; i < test.EntryPoints.Count; i++)
+                    {
+                        var entry = test.EntryPoints[i];
+                        <li class="@(entry.Success ? "entry-test-ok" : "entry-test-ko")">
+                            <i class="bi @(entry.Success ? "bi-check-circle-fill" : "bi-x-circle-fill")"></i>
+                            <span class="entry-point-role">@(i == 0 ? T("principale") : T("secours {0}", i))</span>
+                            <code>@entry.Url</code>
+                            <span>@(entry.Success ? T("répond") : entry.ErrorMessage)</span>
+                        </li>
+                    }
+                </ul>
+            }
+        }
+            </text>;
+        }
+        @if (IsWizard)
+        {
+            <CascadingValue Value="_FooterSlot" IsFixed="true">
+                <SetupWizard Steps="_WizardSteps" Current="_Step" Busy="_Busy" FinishLabel="@T("Enregistrer")" OnPrevious="Previous" OnNext="NextAsync"
+                             OnFinish="SaveAsync">@form</SetupWizard>
+            </CascadingValue>
+        }
+        else
+        {
+            @form
+        }
+    </div>
+    @if (IsWizard)
+    {
+    <footer class="dialog-footer">
+        <SectionOutlet SectionId="_FooterSlot"/>
+        <button type="button" class="btn btn-secondary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+    </footer>
+    }
+    else
+    {
+    <footer class="dialog-footer">
+        <button type="button" class="btn btn-outline-secondary btn-cmd me-auto" @onclick="TestAsync" disabled="@_Busy">
+            <i class="bi bi-wifi" aria-hidden="true"></i> @T("Tester la connexion")
+        </button>
+        <button type="button" class="btn btn-secondary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+        <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@_Busy">
+            @if (_Busy)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else
+            {
+                <i class="bi bi-check-lg" aria-hidden="true"></i>
+            }
+            @T("Enregistrer")
+        </button>
+    </footer>
+    }
+</dialog>

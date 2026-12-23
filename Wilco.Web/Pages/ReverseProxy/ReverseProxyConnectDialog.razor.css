@@ -1,0 +1,8 @@
+/* "Connect" window of a reverse proxy. */
+.rpa-state { display: flex; gap: 0.5rem; margin: 0; font-size: 0.8125rem; }
+.rpa-state-ok { color: var(--success-text); }
+.rpa-state-ko { color: var(--danger-text); }
+.rpc-choice { display: inline-flex; gap: 0.25rem; margin: 0.75rem 0; padding: 0.2rem; border: 1px solid var(--border-color); border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.rpc-choice > button { padding: 0.4rem 1rem; border: none; border-radius: var(--radius-pill); background: transparent; color: var(--text-primary); font: inherit; font-weight: 600; cursor: pointer; }
+.rpc-choice > button.active { background: var(--selected-bg); color: var(--primary-text); }
+.rpc-choice > button:disabled { cursor: not-allowed; opacity: 0.5; }

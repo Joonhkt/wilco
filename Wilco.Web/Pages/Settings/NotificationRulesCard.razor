@@ -1,0 +1,377 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Settings › Notifications: default thresholds at the top, then a table, one row per event:
+    threshold (grey: the default one; blue: specific to the row, the cross goes back to the default), Health, weekly report, "As soon as it
+    happens" (centered checkbox) and "To": the systems chosen among those configured in Integrations, then one badge per outgoing
+    webhook. A click on a column header checks it entirely.
+*@
+<section class="nr-card" aria-label="Notifications">
+    @* These rules are the administrators'; what each person receives (bell, mail, Teams, webhook) is set in their account and, by default, in their role. *@
+    <p class="nr-caption">
+        <i class="bi bi-info-circle" aria-hidden="true"></i>
+        <span>@T("Ici : les canaux des administrateurs (mail commun, Teams du service, webhooks). Ce que chaque personne reçoit se règle dans Mon compte et, par défaut, dans Droits › Rôles.")</span>
+        <a href="/account#notifications" class="btn btn-secondary btn-sm"><i class="bi bi-bell" aria-hidden="true"></i> @T("Mes notifications")</a>
+    </p>
+    <div class="nr-head">
+        <span class="nr-spacer"></span>
+        @if (_Pending > 0)
+        {
+            <button type="button" class="nr-pending" title="@T("Événements en cours : envoyés, en attente de leur seuil, coupés")" @onclick="ShowPendingAsync">
+                <i class="bi bi-bell" aria-hidden="true"></i> @T("En cours")<span class="title-count">@_Pending</span>
+            </button>
+        }
+        @* Without a configured system, the banner under the header says it once. *@
+        @if (_Data is { } data && AnyReady(data))
+        {
+            <span class="nr-sub">
+                <span>@T("Systèmes configurés :")</span>
+                @foreach (var system in data.Configured)
+                {
+                    <span class="nr-sys on">@SystemName(system)</span>
+                }
+                @foreach (var hook in data.Webhooks.Where(w => w.Ready))
+                {
+                    <span class="nr-sys on" title="@T("Webhook sortant")">@hook.Name</span>
+                }
+            </span>
+            <a href="/integrations" class="btn btn-secondary btn-sm"><i class="bi bi-gear" aria-hidden="true"></i> @T("Configurer les systèmes")</a>
+        }
+        <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Busy || !Dirty)" @onclick="ResetAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+        <button type="button" class="btn btn-primary btn-sm" disabled="@(_Busy || !Dirty || Refusal is not null)" @onclick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+    </div>
+
+    @if (_Data is not { } loaded)
+    {
+        <LoadingSpinner Inline/>
+    }
+    else
+    {
+        <div class="nr-defaults">
+            <b>@T("Seuils par défaut")</b>
+            @foreach (var (kind, label, unit) in _Kinds)
+            {
+                <label class="nr-default">
+                    <span>@label</span>
+                    <span class="nr-default-input">
+                        <button type="button" class="nr-step" aria-label="@T("Moins")" title="@T("Moins")" @onclick="() => SetDefault(kind, (DefaultOf(kind) - 1).ToString(CultureInfo.InvariantCulture))">−</button>
+                        <input class="nr-number" inputmode="numeric" value="@DefaultOf(kind)" size="@Math.Max(2, DefaultOf(kind).ToString(CultureInfo.InvariantCulture).Length)" aria-label="@label"
+                               @onchange="e => SetDefault(kind, e.Value?.ToString())"/>
+                        <button type="button" class="nr-step" aria-label="@T("Plus")" title="@T("Plus")" @onclick="() => SetDefault(kind, (DefaultOf(kind) + 1).ToString(CultureInfo.InvariantCulture))">+</button>
+                        <small>@unit</small>
+                    </span>
+                </label>
+            }
+            <span class="nr-sub nr-defaults-hint">@T("Chaque ligne prend le seuil de son genre (en gris) ; une valeur en bleu le remplace pour cette ligne.")</span>
+        </div>
+
+        @if (Refusal is { } refusal)
+        {
+            <span class="nr-refusal" role="alert">@refusal</span>
+        }
+
+        @if (!AnyReady(loaded))
+        {
+            <div class="nr-banner" role="note">
+                <i class="bi bi-info-circle" aria-hidden="true"></i>
+                <span>@T("Aucun système d'envoi configuré (messagerie, Teams, Odoo). Les choix sont gardés et partiront dès qu'un système le sera.")</span>
+                <a href="/integrations" class="btn btn-secondary btn-sm"><i class="bi bi-gear" aria-hidden="true"></i> @T("Configurer")</a>
+            </div>
+        }
+
+        <div class="nr-table-box">
+            <table class="nr-table">
+                <thead>
+                <tr>
+                    <th class="nr-l">@T("Événement")</th>
+                    <th>@T("Seuil")</th>
+                    <th><button type="button" class="nr-colh" @onclick="() => ToggleColumn(Column.Health)"><b>@T("Santé")</b><span>@T("alerte sur la page")</span></button></th>
+                    <th><button type="button" class="nr-colh" @onclick="() => ToggleColumn(Column.Report)"><b>@T("Rapport")</b><span>@T("de la semaine")</span></button></th>
+                    <th><button type="button" class="nr-colh" @onclick="() => ToggleColumn(Column.Immediate)"><b>@T("Dès qu'il arrive")</b><span>@T("envoi immédiat")</span></button></th>
+                    <th class="nr-l"><span class="nr-colh nr-colh-l"><b>@T("Vers")</b><span>@T("systèmes configurés")</span></span></th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var group in loaded.Events.GroupBy(e => e.Group))
+                {
+                    <tr class="nr-group"><td colspan="6">@group.Key</td></tr>
+                    @foreach (var def in group)
+                    {
+                        var rule = _Rules[def.Id];
+                        <tr>
+                            <td class="nr-l">
+                                @def.Label
+                                @if (def.Note is { } note)
+                                {
+                                    <span class="nr-note">@note</span>
+                                }
+                            </td>
+                            <td>
+                                @if (def.Threshold == NotificationThresholdKind.None)
+                                {
+                                    <span class="nr-none">—</span>
+                                }
+                                else
+                                {
+                                    @* Same width with or without a specific value: unit always there, space for the cross kept. *@
+                                    <span class="nr-thr @(rule.Threshold is null ? "" : "own")">
+                                        <input type="number" min="1" aria-label="@T("Seuil de {0}", def.Label)" value="@rule.Threshold"
+                                               placeholder="@DefaultOf(def.Threshold)" title="@NotificationCatalog.ThresholdText(def.Threshold, DefaultOf(def.Threshold))"
+                                               @onchange="e => SetThreshold(def, e.Value?.ToString())"/>
+                                        <small>@Unit(def.Threshold)</small>
+                                        <button type="button" class="nr-reset" aria-label="@T("Revenir au seuil par défaut")" title="@T("Revenir au seuil par défaut")"
+                                                disabled="@(rule.Threshold is null)" @onclick="() => SetThreshold(def, null)"><i class="bi bi-x" aria-hidden="true"></i></button>
+                                    </span>
+                                }
+                            </td>
+                            <td>
+                                @if (def.HealthApplicable)
+                                {
+                                    <input type="checkbox" class="form-check-input" checked="@rule.Health" aria-label="@T("Santé : {0}", def.Label)"
+                                           @onchange="e => Set(def, rule with { Health = e.Value is true })"/>
+                                }
+                                else
+                                {
+                                    <span class="nr-na" title="@T("Sans objet pour la Santé")"></span>
+                                }
+                            </td>
+                            <td>
+                                @if (def.ReportApplicable)
+                                {
+                                    <input type="checkbox" class="form-check-input" checked="@rule.Report" aria-label="@T("Rapport : {0}", def.Label)"
+                                           @onchange="e => Set(def, rule with { Report = e.Value is true })"/>
+                                }
+                                else
+                                {
+                                    <span class="nr-na" title="@T("Sans objet pour le rapport")"></span>
+                                }
+                            </td>
+                            <td>
+                                <input type="checkbox" class="form-check-input" checked="@rule.Immediate" aria-label="@T("Dès qu'il arrive : {0}", def.Label)"
+                                       @onchange="e => Set(def, rule with { Immediate = e.Value is true })"/>
+                            </td>
+                            <td class="nr-l">
+                                @if (rule.Immediate)
+                                {
+                                    <span class="nr-to">
+                                        @foreach (var system in loaded.Configured.Count == 0 ? _AllSystems : loaded.Configured)
+                                        {
+                                            var on = rule.Systems.Contains(system);
+                                            <button type="button" class="nr-sys @(on ? "on" : "off")" aria-pressed="@(on ? "true" : "false")"
+                                                    @onclick="() => ToggleSystem(def, system)">@SystemName(system)</button>
+                                        }
+                                        @foreach (var hook in loaded.Webhooks)
+                                        {
+                                            var on = rule.Webhooks.Contains(hook.Id);
+                                            <button type="button" class="nr-sys @(on ? "on" : "off")" aria-pressed="@(on ? "true" : "false")"
+                                                    title="@(hook.Ready ? T("Webhook sortant") : T("Webhook sortant désactivé : le choix est gardé"))"
+                                                    @onclick="() => ToggleWebhook(def, hook.Id)">@hook.Name</button>
+                                        }
+                                    </span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                }
+                </tbody>
+            </table>
+        </div>
+        @if (_Rules.TryGetValue(NotificationCatalog.BackupFailed, out var failedRule) && _Rules.TryGetValue(NotificationCatalog.BackupEach, out var summaryRule)
+             && NotificationCatalog.BackupFailureAndSummaryShareRecipients(failedRule, summaryRule))
+        {
+            <span class="nr-warning" role="note"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("« Passage en échec » et « Chaque passage (bilan) » partent vers les mêmes systèmes : un échec préviendra deux fois les mêmes personnes.")</span>
+        }
+        <span class="nr-sub">@T("Un seul envoi par événement, pas de répétition tant qu'il dure. Un clic sur l'en-tête d'une colonne la coche en entier.")</span>
+    }
+</section>
+
+<NotificationPendingDialog @ref="_PendingDialog"/>
+
+@code {
+    /// <summary>Systems offered when none is configured yet: the choice is kept for the day it is.</summary>
+    private static readonly IntegrationType[] _AllSystems = [IntegrationType.Smtp, IntegrationType.Teams, IntegrationType.Odoo];
+
+    private enum Column
+    {
+        Health,
+        Report,
+        Immediate
+    }
+
+    private static (NotificationThresholdKind Kind, string Label, string Unit)[] _Kinds =>
+    [
+        (NotificationThresholdKind.Duration, T("durée avant d'alerter"), "min"), (NotificationThresholdKind.Fill, T("remplissage"), "%"),
+        (NotificationThresholdKind.Deadline, T("échéance"), T("j")), (NotificationThresholdKind.Count, T("répétitions"), T("fois"))
+    ];
+
+    private NotificationRulesDto? _Data;
+    private Dictionary<string, NotificationRuleDto> _Rules = new(StringComparer.Ordinal);
+    private NotificationDefaultsDto _Defaults = new(1, 80, 30, 5);
+    private bool _Busy;
+    private NotificationPendingDialog? _PendingDialog;
+    private int _Pending;
+
+    private bool Dirty => _Data is { } d && (d.Defaults != _Defaults || d.Rules.Any(r => !Same(r, _Rules[r.EventId])));
+
+    private string? Refusal => _Data?.Events.Select(e => NotificationCatalog.ThresholdRefusal(e.Threshold, _Rules[e.Id].Threshold) is { } r ? T("{0} : {1}", e.Label, r) : null)
+        .FirstOrDefault(r => r is not null);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        // "In progress" badge: the number of events the engine sees; the window re-reads them on opening.
+        var pending = await _Api.GetNotificationPendingAsync();
+        _Pending = pending is { Success: true, Data: { } d } ? d.Items.Count : 0;
+    }
+
+    private async Task ShowPendingAsync()
+    {
+        if (_PendingDialog is not null)
+            await _PendingDialog.ShowAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetNotificationRulesAsync();
+        if (response is { Success: true, Data: { } data })
+            Apply(data);
+        else
+            _Toasts.ShowError(response.Error, T("Règles des notifications illisibles."));
+    }
+
+    private void Apply(NotificationRulesDto data)
+    {
+        _Data = data;
+        _Rules = data.Rules.ToDictionary(r => r.EventId, StringComparer.Ordinal);
+        _Defaults = data.Defaults;
+    }
+
+    private Task ResetAsync()
+    {
+        if (_Data is not null)
+            Apply(_Data);
+        return Task.CompletedTask;
+    }
+
+    private static bool Same(NotificationRuleDto a, NotificationRuleDto b) =>
+        a.Health == b.Health && a.Report == b.Report && a.Immediate == b.Immediate && a.Threshold == b.Threshold && a.Systems.Order().SequenceEqual(b.Systems.Order())
+        && a.Webhooks.Order(StringComparer.Ordinal).SequenceEqual(b.Webhooks.Order(StringComparer.Ordinal));
+
+    /// <summary>A configured system or a ready webhook: without them, the banner says so once.</summary>
+    private static bool AnyReady(NotificationRulesDto data) => data.Configured.Count > 0 || data.Webhooks.Any(w => w.Ready);
+
+    private void ToggleWebhook(NotificationEventDef def, string id)
+    {
+        var rule = _Rules[def.Id];
+        _Rules[def.Id] = rule with { Webhooks = rule.Webhooks.Contains(id) ? [.. rule.Webhooks.Where(w => w != id)] : [.. rule.Webhooks, id] };
+    }
+
+    private void Set(NotificationEventDef def, NotificationRuleDto rule) => _Rules[def.Id] = rule;
+
+    private void SetThreshold(NotificationEventDef def, string? value) =>
+        _Rules[def.Id] = _Rules[def.Id] with { Threshold = int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var v) ? v : null };
+
+    private void ToggleSystem(NotificationEventDef def, IntegrationType system)
+    {
+        var rule = _Rules[def.Id];
+        _Rules[def.Id] = rule with { Systems = rule.Systems.Contains(system) ? [.. rule.Systems.Where(s => s != system)] : [.. rule.Systems, system] };
+    }
+
+    /// <summary>A click on the header checks the whole column, or unchecks it if it was already entirely checked.</summary>
+    private void ToggleColumn(Column column)
+    {
+        if (_Data is null)
+            return;
+        var defs = _Data.Events.Where(e => column switch { Column.Health => e.HealthApplicable, Column.Report => e.ReportApplicable, _ => true }).ToList();
+        var all = defs.All(e => column switch { Column.Health => _Rules[e.Id].Health, Column.Report => _Rules[e.Id].Report, _ => _Rules[e.Id].Immediate });
+        foreach (var def in defs)
+        {
+            var rule = _Rules[def.Id];
+            _Rules[def.Id] = column switch
+            {
+                Column.Health => rule with { Health = !all },
+                Column.Report => rule with { Report = !all },
+                _ => rule with { Immediate = !all }
+            };
+        }
+    }
+
+    private int DefaultOf(NotificationThresholdKind kind) => kind switch
+    {
+        NotificationThresholdKind.Duration => _Defaults.DurationMinutes,
+        NotificationThresholdKind.Fill => _Defaults.FillPercent,
+        NotificationThresholdKind.Deadline => _Defaults.DeadlineDays,
+        _ => _Defaults.Count
+    };
+
+    private void SetDefault(NotificationThresholdKind kind, string? value)
+    {
+        if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var v) || v < 1)
+            return;
+        _Defaults = kind switch
+        {
+            NotificationThresholdKind.Duration => _Defaults with { DurationMinutes = v },
+            NotificationThresholdKind.Fill => _Defaults with { FillPercent = Math.Min(v, 100) },
+            NotificationThresholdKind.Deadline => _Defaults with { DeadlineDays = v },
+            _ => _Defaults with { Count = v }
+        };
+    }
+
+    private static string Unit(NotificationThresholdKind kind) => kind switch
+    {
+        NotificationThresholdKind.Duration => "min",
+        NotificationThresholdKind.Fill => "%",
+        NotificationThresholdKind.Deadline => T("j"),
+        _ => T("fois")
+    };
+
+    private static string SystemName(IntegrationType type) => type switch
+    {
+        IntegrationType.Smtp => T("Messagerie"),
+        IntegrationType.Teams => "Teams",
+        IntegrationType.Odoo => T("Ticket Odoo"),
+        _ => type.ToString()
+    };
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Data is null)
+            return;
+        _Busy = true;
+        // Default thresholds: settings, saved as such (audited); then the rows.
+        foreach (var (setting, before, after) in new[]
+                 {
+                     (NotificationsSettings.DefaultDurationMinutes, _Data.Defaults.DurationMinutes, _Defaults.DurationMinutes),
+                     (NotificationsSettings.DefaultFillPercent, _Data.Defaults.FillPercent, _Defaults.FillPercent),
+                     (NotificationsSettings.DefaultDeadlineDays, _Data.Defaults.DeadlineDays, _Defaults.DeadlineDays),
+                     (NotificationsSettings.DefaultCount, _Data.Defaults.Count, _Defaults.Count)
+                 }.Where(x => x.Item2 != x.Item3))
+        {
+            var saved = await _Api.SaveSettingAsync(setting.Key, after.ToString(CultureInfo.InvariantCulture));
+            if (!saved.Success)
+            {
+                _Busy = false;
+                _Toasts.ShowError(saved.Error, T("Seuil par défaut non enregistré."));
+                return;
+            }
+
+            // Already saved: the screen keeps it even if the final save fails afterwards.
+            _Data = _Data with { Defaults = NotificationCatalog.WithDefault(_Data.Defaults, setting.Key, after) };
+        }
+
+        var response = await _Api.SaveNotificationRulesAsync(new NotificationRulesUpdate { Rules = [.. _Rules.Values] });
+        _Busy = false;
+        if (response is { Success: true, Data: { } data })
+        {
+            Apply(data);
+            _Toasts.ShowSuccess(T("Notifications enregistrées."));
+        }
+        else
+            _Toasts.ShowError(response.Error, T("Notifications non enregistrées."));
+    }
+}

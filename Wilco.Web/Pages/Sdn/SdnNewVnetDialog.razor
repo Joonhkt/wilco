@@ -1,0 +1,709 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject HubService _Hub
+
+@*
+    "New VNet": a single window in three steps, Zone (existing, or new on a bridge already
+    present on all nodes: the host network is never touched), VNet (number, suggested name, alias), mandatory Subnet
+    (network suggested from the neighbors, gateway, DHCP in Simple zone only); then the target and arming, "Create and apply to
+    all nodes" (a job), followed here until it ends, like Relocate. Rules: SdnRules (the API checks everything again).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="snv" Title="@Title" CloseButton="false" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Open)
+        {
+            <StepPills Steps="@PillLabels" Current="@(_Job is null ? _Step : 3)"/>
+            @if (_Job is not null)
+            {
+                @Progress()
+            }
+            else if (_Step == 0)
+            {
+                @ZoneStep()
+            }
+            else if (_Step == 1)
+            {
+                @VnetStep()
+            }
+            else
+            {
+                @SubnetStep()
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Job is not null)
+        {
+            <a class="btn btn-secondary" href="@JobRules.PagePath(_Job.Id)"><i class="bi bi-journal-text" aria-hidden="true"></i> @T("Voir l'opération")</a>
+            <button type="button" class="btn btn-primary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+        }
+        else if (_Step == 0)
+        {
+            <ArmingCloseButton OnClick="CloseAsync" Label="@T("Fermer")"/>
+            <button type="button" class="btn btn-primary" disabled="@(SdnRules.ZoneError(Page, Request) is not null)" @onclick="() => GoTo(1)">
+                @T("Suivant") <i class="bi bi-arrow-right" aria-hidden="true"></i>
+            </button>
+        }
+        else
+        {
+            @if (!_ExistingVnet)
+            {
+                <button type="button" class="btn btn-secondary" @onclick="() => GoTo(_Step - 1)"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Précédent")</button>
+            }
+            else
+            {
+                <ArmingCloseButton OnClick="CloseAsync" Label="@T("Fermer")"/>
+            }
+            @if (_Step == 1)
+            {
+                <DisabledReason Reason="@FirstVnetError" Above="true">
+                    <button type="button" class="btn btn-primary" disabled="@SdnRules.VnetErrors(Page, Request).Any" @onclick="() => GoTo(2)">
+                        @T("Suivant") <i class="bi bi-arrow-right" aria-hidden="true"></i>
+                    </button>
+                </DisabledReason>
+            }
+            else
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(SdnRules.NewVnetRefusals(Page, Request).Count > 0 || !AlsoReady)" OnClick="RunAsync">
+                    <i class="bi bi-diagram-3" aria-hidden="true"></i> @(Chosen.Count > 0 ? T("Créer et appliquer sur {0} datacenters", Chosen.Count + 1) : T("Créer et appliquer à tous les nœuds"))
+                </ArmedSubmit>
+            }
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+    private int _Step;
+    private JobDto? _Job;
+
+    /// <summary>"Add a subnet" to an existing VNet: step 3 only.</summary>
+    private bool _ExistingVnet;
+
+    /// <summary>Chosen existing zone; empty: new zone.</summary>
+    private string _Zone = "";
+
+    private string _NewName = "";
+    private string _NewType = "vlan";
+    private string? _NewBridge;
+    private string? _NewPeers;
+    private int? _Tag;
+    private string _Vnet = "";
+    private string? _Alias;
+    private string _Cidr = "";
+    private string? _Gateway;
+    private bool _Dhcp;
+    private string? _DhcpStart;
+    private string? _DhcpEnd;
+
+    // Suggested values: replaced as long as the person has not changed them.
+    private string _AutoNewName = "";
+    private int? _AutoTag;
+    private string _AutoVnet = "";
+    private string _AutoCidr = "";
+    private string? _AutoGateway;
+
+    [Parameter, EditorRequired]
+    public SdnPageDto Page { get; set; } = null!;
+
+    /// <summary>Job started: the page follows it and re-reads itself when it ends.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private string Title => _ExistingVnet ? T("Ajouter un sous-réseau à {0}", _Vnet) : T("Nouveau VNet");
+
+    /// <summary>Request as typed; in a simple zone, the number is removed (<see cref="Request" />).</summary>
+    private SdnNewVnetRequest Typed => new()
+    {
+        Zone = _Zone.Length == 0 ? null : _Zone,
+        NewZone = _Zone.Length == 0 && !_ExistingVnet
+            ? new SdnZoneRequest
+            {
+                Name = _NewName.Trim(), Type = _NewType, Bridge = SdnRules.UsesBridge(_NewType) ? _NewBridge : null,
+                Peers = _NewType == "vxlan" ? _NewPeers : null, Dhcp = _NewType == "simple" && _Dhcp
+            }
+            : null,
+        Vnet = _Vnet.Trim(), ExistingVnet = _ExistingVnet, Tag = _Tag,
+        Alias = TextRules.NullIfBlank(_Alias), Cidr = _Cidr.Trim(),
+        Gateway = TextRules.NullIfBlank(_Gateway),
+        DhcpStart = _Dhcp ? _DhcpStart?.Trim() : null, DhcpEnd = _Dhcp ? _DhcpEnd?.Trim() : null
+    };
+
+    private SdnNewVnetRequest Request => SdnRules.Effective(Page, Typed);
+
+    /// <summary>Zone of the VNet (existing, or the one to create).</summary>
+    private SdnZoneDto? ZoneOf => SdnRules.TargetZone(Page, Typed);
+
+    private IReadOnlyList<string> PillLabels =>
+    [
+        _Step > 0 || _Job is not null ? T("Zone {0}", ZoneOf?.Name ?? _NewName) : T("Zone"),
+        _Step > 1 || _Job is not null ? $"VNet {_Vnet.Trim()}" : "VNet",
+        T("Sous-réseau")
+    ];
+
+    private IEnumerable<SdnZoneDto> Zones => Page.Zones.Where(z => z.Change != SdnChange.Deleted);
+
+    /// <summary>
+    ///     Opens the window: at the Zone step, or at the VNet step in <paramref name="zone" /> ("New VNet here" of a zone), or at the
+    ///     Subnet step of an existing VNet (<paramref name="vnet" />: "Add a subnet").
+    /// </summary>
+    public async Task ShowAsync(string? zone = null, string? vnet = null)
+    {
+        (_Open, _Ready, _Busy, _Error, _Job) = (true, false, false, null, null);
+        (_NewType, _NewPeers, _Alias, _Dhcp) = ("vlan", null, null, false);
+        (_Tag, _Vnet, _Cidr, _Gateway, _AutoTag, _AutoVnet, _AutoCidr, _AutoGateway) = (null, "", "", null, null, "", "", null);
+        _NewName = _AutoNewName = SdnRules.FreeZoneName(Page.Zones.Select(z => z.Name), _NewType);
+        _NewBridge = SdnRules.ProposedBridge(Page);
+        var existing = vnet is null ? null : Page.Vnets.FirstOrDefault(v => v.Name == vnet);
+        _ExistingVnet = existing is not null;
+        if (existing is not null)
+        {
+            (_Zone, _Vnet, _Tag, _Alias) = (existing.Zone, existing.Name, existing.Tag, existing.Alias);
+            _Step = 2;
+            ProposeSubnet();
+        }
+        else if (zone is not null && Zones.Any(z => z.Name == zone))
+        {
+            _Zone = zone;
+            _Step = 1;
+            ProposeVnet();
+        }
+        else
+        {
+            // By default the first usable zone (VLAN first), otherwise a new zone.
+            var usable = Zones.Where(z => SdnRules.ZoneUnusable(Page, z) is null).ToList();
+            _Zone = (usable.FirstOrDefault(z => z.Type == "vlan") ?? usable.FirstOrDefault())?.Name ?? "";
+            _Step = 0;
+        }
+
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        _Also = [];
+        if (!_ExistingVnet)
+            await LoadAlsoAsync();
+    }
+
+    private void GoTo(int step)
+    {
+        if (step == 1)
+            ProposeVnet();
+        else if (step == 2)
+            ProposeSubnet();
+        (_Step, _Error) = (Math.Clamp(step, 0, 2), null);
+    }
+
+    /// <summary>Number and name suggested for the chosen zone (kept if they were changed).</summary>
+    private void ProposeVnet()
+    {
+        var zone = ZoneOf;
+        int? tag = zone?.Type == "simple" ? null : SdnRules.ProposedTag(Page, zone);
+        if (_Tag == _AutoTag)
+            _Tag = _AutoTag = tag;
+        ProposeName();
+    }
+
+    private void ProposeName()
+    {
+        var name = SdnRules.ProposedVnet(Page, _Tag ?? SdnRules.ProposedTag(Page, null));
+        if (_Vnet == _AutoVnet)
+            _Vnet = _AutoVnet = name;
+    }
+
+    /// <summary>Suggested network, gateway and DHCP range (kept if they were changed).</summary>
+    private void ProposeSubnet()
+    {
+        if (_Cidr == _AutoCidr)
+            _Cidr = _AutoCidr = SdnRules.ProposedSubnet(Page, Number)?.Cidr ?? "";
+        ProposeGateway();
+    }
+
+    private void ProposeGateway()
+    {
+        if (_Gateway == _AutoGateway)
+            _Gateway = _AutoGateway = SdnRules.FirstHost(_Cidr);
+        if (SdnRules.DhcpExample(_Cidr) is { } range && (!_Dhcp || string.IsNullOrWhiteSpace(_DhcpStart)))
+            (_DhcpStart, _DhcpEnd) = range;
+    }
+
+    /// <summary>Number that gives the third number of the suggested network: the VLAN, otherwise that of the VNet name (vnet50 → 50).</summary>
+    private int? Number => _Tag is >= 1 and <= 254 ? _Tag
+        : int.TryParse(new string(_Vnet.Trim().SkipWhile(c => !char.IsAsciiDigit(c)).ToArray()), CultureInfo.InvariantCulture, out var n) ? n : null;
+
+    private void ChooseZone(string zone)
+    {
+        _Zone = zone;
+        _Error = null;
+    }
+
+    private void ChooseType(string type)
+    {
+        if (_NewName == _AutoNewName)
+            _NewName = _AutoNewName = SdnRules.FreeZoneName(Page.Zones.Select(z => z.Name), type);
+        _NewType = type;
+    }
+
+    /// <summary>First error of the VNet step (number first, as soon as typed): the reason for the greyed Next button.</summary>
+    private string? FirstVnetError => SdnRules.VnetErrors(Page, Request) is var errors ? errors.Tag ?? errors.Name ?? errors.Alias : null;
+
+    private void OnTagInput(ChangeEventArgs e)
+    {
+        _Tag = int.TryParse(e.Value?.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var tag) ? tag : null;
+        ProposeName();
+    }
+
+    private void OnCidrInput(ChangeEventArgs e)
+    {
+        _Cidr = e.Value?.ToString() ?? "";
+        ProposeGateway();
+    }
+
+    /// <summary>Line of an existing zone: type, bridge (or what prevents it) or peers, its VNets.</summary>
+    private string ZoneLine(SdnZoneDto zone, string? unusable)
+    {
+        var vnets = Page.Vnets.Where(v => v.Zone == zone.Name && v.Change != SdnChange.Deleted).Select(v => v.Name).ToList();
+        var where = zone.Type switch
+        {
+            _ when unusable is not null => T("pont {0}", unusable),
+            "simple" => T("sans pont, réseau interne aux nœuds"),
+            _ when zone.Bridge is { } bridge => T("pont {0}", bridge),
+            _ when zone.Peers is { } peers => T("pairs {0}", peers),
+            _ => null
+        };
+        return string.Join(" · ", new[] { SdnPage.ZoneType(zone.Type), where, vnets.Count > 0 ? Words.List(vnets) : null }.OfType<string>());
+    }
+
+    private RenderFragment ZoneStep() => __builder =>
+    {
+        var common = SdnRules.CommonBridges(Page.Nodes);
+        var error = SdnRules.ZoneError(Page, Request);
+        <label class="form-label">@T("Zone")</label>
+        <div class="snv-zones" role="radiogroup" aria-label="@T("Zone")">
+            @foreach (var zone in Zones)
+            {
+                var unusable = SdnRules.ZoneUnusable(Page, zone);
+                var count = Page.Vnets.Count(v => v.Zone == zone.Name && v.Change != SdnChange.Deleted);
+                <label class="radio-card @(_Zone == zone.Name ? "selected" : "") @(unusable is null ? "" : "snv-off")" title="@unusable">
+                    <input type="radio" class="form-check-input" name="snv-zone" checked="@(_Zone == zone.Name)" disabled="@(unusable is not null)"
+                           @onchange="() => ChooseZone(zone.Name)"/>
+                    <span class="snv-zone-txt"><strong>@zone.Name</strong><small>@ZoneLine(zone, unusable)</small></span>
+                    <span class="snv-zone-n">@Words.N(count, "VNet", "VNets")</span>
+                </label>
+            }
+            <label class="radio-card @(_Zone.Length == 0 ? "selected" : "")">
+                <input type="radio" class="form-check-input" name="snv-zone" checked="@(_Zone.Length == 0)" @onchange="() => ChooseZone(string.Empty)"/>
+                <span class="snv-zone-txt"><strong><i class="bi bi-plus-lg" aria-hidden="true"></i> @T("Nouvelle zone")</strong><small>@T("Sur un pont présent sur tous les nœuds")</small></span>
+            </label>
+        </div>
+        @if (_Zone.Length == 0)
+        {
+            <div class="snv-new">
+                <label class="form-label" for="snv-zname">@T("Nom")</label>
+                <input id="snv-zname" class="form-control" @bind="_NewName" @bind:event="oninput" maxlength="8" autocomplete="off"/>
+                <div class="form-text">@(_NewName == _AutoNewName ? T("Proposé ; 8 caractères au plus") : T("8 caractères au plus"))</div>
+                <label class="form-label">@T("Type")</label>
+                <div class="vmx-seg" role="group" aria-label="@T("Type")">
+                    @foreach (var type in SdnValidator.CreatableZoneTypes.OrderBy(t => t == "vlan" ? 0 : t == "simple" ? 1 : 2))
+                    {
+                        <button type="button" class="@(_NewType == type ? "active" : "")" aria-pressed="@(_NewType == type ? "true" : "false")"
+                                @onclick="() => ChooseType(type)">@SdnPage.ZoneType(type)</button>
+                    }
+                </div>
+                @if (SdnRules.UsesBridge(_NewType))
+                {
+                    <label class="form-label">@T("Pont")</label>
+                    @if (common.Count == 0)
+                    {
+                        <div class="alert alert-warning snv-stop">
+                            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                            <div>
+                                <strong>@T("Aucun pont présent sur les {0}.", Words.N(Page.Nodes.Count, T("nœud"), T("nœuds")))</strong>
+                                <ul>
+                                    @foreach (var missing in SdnRules.MissingBridges(SdnRules.AllBridges(Page.Nodes), Page.Nodes))
+                                    {
+                                        <li>@missing</li>
+                                    }
+                                </ul>
+                                <div>@T("Aucun pont n'est créé ici : ajoutez-le dans Proxmox sur chaque nœud, puis Relire.")</div>
+                            </div>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="snv-bridges" role="radiogroup" aria-label="@T("Pont")">
+                            @foreach (var bridge in common)
+                            {
+                                var owner = Zones.FirstOrDefault(z => SdnRules.UsesBridge(z.Type) && z.Bridge == bridge);
+                                <label class="radio-card @(_NewBridge == bridge ? "selected" : "")">
+                                    <span class="radio-card-head">
+                                        <input type="radio" class="form-check-input" name="snv-bridge" checked="@(_NewBridge == bridge)" @onchange="() => _NewBridge = bridge"/>
+                                        <strong>@bridge</strong>
+                                    </span>
+                                    <small>@T("sur les {0}", Words.N(Page.Nodes.Count, T("nœud"), T("nœuds")))@(owner is null ? "" : " · " + T("déjà la zone {0}", owner.Name))</small>
+                                </label>
+                            }
+                        </div>
+                    }
+                    <p class="snv-hostnote"><i class="bi bi-info-circle" aria-hidden="true"></i><span>@T("Ponts lus sur les nœuds. Le réseau des nœuds n'est jamais modifié : aucun pont n'est créé.")</span></p>
+                }
+                else if (_NewType == "vxlan")
+                {
+                    <label class="form-label" for="snv-peers">@T("Pairs")</label>
+                    <input id="snv-peers" class="form-control" @bind="_NewPeers" @bind:event="oninput" placeholder="10.0.100.11, 10.0.100.12" autocomplete="off"/>
+                    <div class="form-text">@T("Adresses IP des nœuds, séparées par des virgules")</div>
+                }
+                else
+                {
+                    <p class="snv-hostnote"><i class="bi bi-info-circle" aria-hidden="true"></i><span>@T("Sans pont : réseau interne aux nœuds, DHCP possible.")</span></p>
+                }
+            </div>
+        }
+        @if (error is not null && (_Zone.Length > 0 || common.Count > 0 || !SdnRules.UsesBridge(_NewType)))
+        {
+            <p class="snv-invalid">@error</p>
+        }
+    };
+
+    private RenderFragment Recall(string title, string detail) => __builder =>
+    {
+        <div class="vmx-recall snv-recall">
+            <i class="bi bi-diagram-3" aria-hidden="true"></i>
+            <span><strong>@title</strong><small>@detail</small></span>
+            @if (!_ExistingVnet)
+            {
+                <button type="button" class="btn btn-link snv-change" @onclick="() => GoTo(0)">@T("Changer")</button>
+            }
+        </div>
+    };
+
+    /// <summary>Reminder of the zone: its type, its bridge and the numbers already taken (VLAN zone).</summary>
+    private string ZoneDetail(SdnZoneDto? zone)
+    {
+        if (zone is null)
+            return "";
+        if (zone.Type == "simple")
+            return T("Zone Simple, sans VLAN");
+        var taken = SdnRules.TakenTags(Page, zone);
+        var on = zone.Bridge is { } bridge ? T("{0} sur le pont {1}", SdnPage.ZoneType(zone.Type), bridge) : SdnPage.ZoneType(zone.Type);
+        return taken.Count > 0 ? $"{on} · {T("VLAN pris : {0}", ObjectList.Values(taken))}" : on;
+    }
+
+    private RenderFragment VnetStep() => __builder =>
+    {
+        var zone = ZoneOf;
+        var errors = SdnRules.VnetErrors(Page, Request);
+        @Recall(T("Zone {0}", zone?.Name), ZoneDetail(zone))
+        <div class="snv-fields">
+            @if (zone?.Type != "simple")
+            {
+                var vxlan = zone?.Type is "vxlan" or "evpn";
+                <label class="form-label" for="snv-tag">@(vxlan ? T("Numéro VXLAN") : "VLAN")</label>
+                <input id="snv-tag" class="form-control @(errors.Tag is null ? "" : "is-invalid")" type="number" min="1" max="@(vxlan ? SdnValidator.VxlanMax : SdnValidator.VlanMax)"
+                       value="@_Tag" @oninput="OnTagInput"/>
+                <div class="form-text @(errors.Tag is null ? "" : "snv-err")">
+                    @(errors.Tag ?? (vxlan ? T("De 1 à {0}", SdnValidator.VxlanMax) : zone?.Bridge is { } bridge ? T("De 1 à 4094 ; libre sur {0}", bridge) : T("De 1 à {0}", SdnValidator.VlanMax)))
+                </div>
+            }
+            <label class="form-label" for="snv-vname">@T("Nom du VNet")</label>
+            <input id="snv-vname" class="form-control @(errors.Name is null ? "" : "is-invalid")" @bind="_Vnet" maxlength="8" autocomplete="off"/>
+            <div class="form-text @(errors.Name is null ? "" : "snv-err")">@(errors.Name ?? (_Vnet == _AutoVnet ? T("Proposé ; 8 caractères au plus") : T("8 caractères au plus")))</div>
+            <label class="form-label" for="snv-alias">@T("Alias") <small class="text-muted">@T("facultatif")</small></label>
+            <input id="snv-alias" class="form-control @(errors.Alias is null ? "" : "is-invalid")" @bind="_Alias" maxlength="64" autocomplete="off"/>
+            @if (errors.Alias is { } alias)
+            {
+                <div class="form-text snv-err">@alias</div>
+            }
+        </div>
+        @if (!_ExistingVnet && _Also.Count > 0)
+        {
+            @* Also on: same name, same VLAN in another datacenter; greyed out with its reason. *@
+            <label class="form-label snv-also-label">@T("Aussi sur") <small class="text-muted">@T("facultatif")</small></label>
+            <div class="snv-zones" role="group" aria-label="@T("Aussi sur")">
+                @foreach (var also in _Also)
+                {
+                    var refusal = AlsoRefusal(also);
+                    <label class="radio-card @(also.Chosen && refusal is null ? "selected" : "") @(refusal is null ? "" : "snv-off")" title="@refusal">
+                        <input type="checkbox" class="form-check-input" checked="@(also.Chosen && refusal is null)" disabled="@(refusal is not null)"
+                               @onchange="e => ChooseAlso(also, e.Value is true)"/>
+                        <span class="snv-zone-txt">
+                            <strong>@also.Datacenter.Name</strong>
+                            <small>@(refusal ?? AlsoLine())</small>
+                        </span>
+                        <span class="snv-zone-n">@ProtectionName(also.Datacenter.Protection)</span>
+                    </label>
+                }
+            </div>
+            <div class="form-text">@T("Même nom, même VLAN ; un sous-réseau par datacenter à l'étape suivante.")</div>
+        }
+    };
+
+    private RenderFragment SubnetStep() => __builder =>
+    {
+        var zone = ZoneOf;
+        var errors = SdnRules.SubnetErrors(Page, Request);
+        var proposal = SdnRules.ProposedSubnet(Page, Number);
+        var dhcpBlock = !SdnRules.DhcpPossible(zone)
+            ? T("Pas de DHCP dans une zone {0} : Proxmox ne le sert que dans une zone Simple.", SdnPage.ZoneType(zone?.Type ?? "vlan"))
+            : zone is { Dhcp: false } && (Request.NewZone is null || _ExistingVnet) ? string.Format(CultureInfo.CurrentCulture, Messages.Sdn_DhcpZoneOff, zone.Name) : null;
+        var vnetText = zone?.Type is "vlan" or "qinq" && _Tag is { } tag ? T("VLAN {0} sur {1}", tag, zone.Bridge) : zone?.Type == "simple" ? T("Zone Simple, sans VLAN") : SdnPage.ZoneType(zone?.Type ?? "");
+        @Recall($"{zone?.Name} › {_Vnet.Trim()}", string.IsNullOrWhiteSpace(_Alias) ? vnetText : $"{vnetText} · {T("alias {0}", _Alias.Trim())}")
+        <div class="snv-pair">
+            <div>
+                <label class="form-label" for="snv-cidr">@T("Réseau")</label>
+                <input id="snv-cidr" class="form-control @(errors.Cidr is null ? "" : "is-invalid")" value="@_Cidr" @oninput="OnCidrInput" placeholder="10.0.140.0/24" autocomplete="off"/>
+                <div class="form-text @(errors.Cidr is null ? "" : "snv-err")">
+                    @(errors.Cidr ?? (proposal is { From.Count: > 0 } && _Cidr.Trim() == proposal.Cidr ? T("Proposé d'après {0}", Words.List(proposal.From)) : T("Libre : ne chevauche aucun sous-réseau du datacenter")))
+                </div>
+            </div>
+            <div>
+                <label class="form-label" for="snv-gw">@T("Passerelle")</label>
+                <input id="snv-gw" class="form-control @(errors.Gateway is null ? "" : "is-invalid")" @bind="_Gateway" autocomplete="off"/>
+                <div class="form-text @(errors.Gateway is null ? "" : "snv-err")">@(errors.Gateway ?? (_Gateway?.Trim() == SdnRules.FirstHost(_Cidr) ? T("Proposée : la première adresse") : ""))</div>
+            </div>
+        </div>
+        @foreach (var also in Chosen)
+        {
+            var alsoRequest = AlsoRequest(also);
+            var alsoError = SdnAlsoOnRules.SubnetRefusal(also.Page!, alsoRequest);
+            <div class="snv-pair snv-also">
+                <div>
+                    <label class="form-label">@T("Réseau")<span class="title-count">@also.Datacenter.Name</span></label>
+                    <input class="form-control @(alsoError is null ? "" : "is-invalid")" value="@also.Cidr" aria-label="@T("Réseau sur {0}", also.Datacenter.Name)"
+                           @oninput="e => SetAlsoCidr(also, e.Value)" autocomplete="off"/>
+                </div>
+                <div>
+                    <label class="form-label">@T("Passerelle")</label>
+                    <input class="form-control" @bind="also.Gateway" @bind:event="oninput" aria-label="@T("Passerelle sur {0}", also.Datacenter.Name)" autocomplete="off"/>
+                </div>
+            </div>
+            <div class="form-text @(alsoError is null ? "" : "snv-err")">@(alsoError ?? T("Proposé d'après les voisins de {0} ; passerelle : la première adresse", also.Datacenter.Name))</div>
+        }
+        <div class="snv-dhcp @(dhcpBlock is null ? "" : "snv-off")">
+            <label class="snv-check">
+                <input type="checkbox" class="form-check-input" checked="@(_Dhcp && dhcpBlock is null)" disabled="@(dhcpBlock is not null)"
+                       @onchange="e => _Dhcp = e.Value is true"/> @T("DHCP : Proxmox distribue les adresses")
+            </label>
+            @if (dhcpBlock is not null)
+            {
+                <div class="form-text">@dhcpBlock</div>
+            }
+            else if (_Dhcp)
+            {
+                <div class="snv-pair">
+                    <input class="form-control" aria-label="@T("Début de la plage DHCP")" @bind="_DhcpStart" @bind:event="oninput" placeholder="@T("début")"/>
+                    <input class="form-control" aria-label="@T("Fin de la plage DHCP")" @bind="_DhcpEnd" @bind:event="oninput" placeholder="@T("fin")"/>
+                </div>
+                @if (errors.Dhcp is { } dhcp)
+                {
+                    <div class="form-text snv-err">@dhcp</div>
+                }
+            }
+        </div>
+        <ul class="snv-plan">
+            @if (!_ExistingVnet)
+            {
+                <li>@T("Zone") <strong>@zone?.Name</strong><small>@(Request.NewZone is null ? T("existante") : zone?.Bridge is { } bridge ? T("nouvelle, sur {0}", bridge) : T("nouvelle"))</small></li>
+                <li>VNet <strong>@_Vnet.Trim()</strong>@(zone?.Type is "vlan" or "qinq" ? $" (VLAN {_Tag})" : "")@(string.IsNullOrWhiteSpace(_Alias) ? "" : ", " + T("alias {0}", _Alias.Trim()))</li>
+            }
+            <li>
+                @T("Sous-réseau") <strong>@_Cidr.Trim()</strong>@(string.IsNullOrWhiteSpace(_Gateway) ? "" : T(", passerelle {0}", _Gateway.Trim()))@(Request.DhcpStart is { } start && dhcpBlock is null ? ", " + T("DHCP {0} à {1}", start, Request.DhcpEnd) : "")
+            </li>
+            <li>@T("Appliqué sur {0}, chacun contrôlé", Words.N(Page.Nodes.Count, T("nœud"), T("nœuds")))</li>
+            @foreach (var also in Chosen)
+            {
+                <li><strong>@also.Datacenter.Name</strong>@T(" : ")@T("{0} dans {1}, {2}, appliqué sur {3}", _Vnet.Trim(), zone?.Name ?? _NewName, also.Cidr.Trim(), Words.N(also.Page!.Nodes.Count, T("nœud"), T("nœuds")))</li>
+            }
+        </ul>
+        @if (SdnRules.UnreachableNodes(Page.Nodes) is { Count: > 0 } unreachable)
+        {
+            <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><div>@string.Join(Words.Semicolon, unreachable)</div></div>
+        }
+        @* Refusal inside the window, with its details (a toast went behind the open window). *@
+        <ApiErrorAlert Error="_Error"/>
+        <OperationTargetCard Target="@(new OperationTarget(Page.Datacenter, "SDN", Passkey: PasskeyPlan.ForAudits([AuditActions.Sdn], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        @* One target per datacenter: each one armed if it is in production. *@
+        @foreach (var also in Chosen)
+        {
+            <OperationTargetCard @key="also.Datacenter.Id" Target="@(new OperationTarget(also.Datacenter, "SDN", Passkey: PasskeyPlan.ForAudits([AuditActions.Sdn], count: 1)))" ReadyChanged="@(ready => also.Ready = ready)"/>
+        }
+    };
+
+    /// <summary>Follow-up of the job in the window: each step checked off, then "ready on the N nodes" or what stopped it.</summary>
+    private RenderFragment Progress() => __builder =>
+    {
+        var job = _Job!;
+        var failed = job.Steps.FirstOrDefault(s => s.State is JobState.Error or JobState.Interrupted or JobState.Cancelled);
+        @if (job.State == JobState.Ok || (job.IsFinished && failed is null))
+        {
+            <div class="snv-done">
+                <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+                <span>
+                    <strong>@T("{0} est prêt sur {1}", _Vnet.Trim(), Words.N(Page.Nodes.Count, T("nœud"), T("nœuds")))</strong>
+                    <small>@T("Une VM s'y branche en choisissant le réseau {0}.", _Vnet.Trim())</small>
+                </span>
+            </div>
+        }
+        else if (job.IsFinished)
+        {
+            <div class="alert alert-danger"><i class="bi bi-x-octagon" aria-hidden="true"></i><div><strong>@T("Arrêté : {0}", failed?.Label)</strong> @failed?.Message</div></div>
+        }
+        @if (_Also.Any(a => a.Job is not null || a.Error is not null))
+        {
+            <div class="snv-also-head"><strong>@Page.Datacenter.Name</strong></div>
+        }
+        <ul class="snv-plan snv-steps">
+            @foreach (var step in job.Steps)
+            {
+                <li>
+                    @switch (step.State)
+                    {
+                        case JobState.Ok or JobState.Warning:
+                            <i class="bi bi-check-circle-fill snv-ok" aria-hidden="true"></i>
+                            break;
+                        case JobState.Running:
+                            <LoadingSpinner Inline="true"/>
+                            break;
+                        case JobState.Error or JobState.Interrupted or JobState.Cancelled:
+                            <i class="bi bi-x-circle-fill snv-bad" aria-hidden="true"></i>
+                            break;
+                        default:
+                            <i class="bi bi-circle snv-wait" aria-hidden="true"></i>
+                            break;
+                    }
+                    @step.Label
+                    @if (step is { StartedAt: { } started, EndedAt: { } ended })
+                    {
+                        <small>@T("{0} s", Math.Max(0, (int)Math.Round((ended - started).TotalSeconds)))</small>
+                    }
+                </li>
+            }
+        </ul>
+        @foreach (var also in _Also.Where(a => a.Job is not null || a.Error is not null))
+        {
+            <div class="snv-also-head"><strong>@also.Datacenter.Name</strong></div>
+            @if (also.Error is not null)
+            {
+                <ApiErrorAlert Error="also.Error"/>
+            }
+            else
+            {
+                <JobStepLines Job="also.Job"/>
+            }
+        }
+        @if (!job.IsFinished)
+        {
+            <p class="snv-note">@T("Vous pouvez fermer : le suivi continue dans Tâches.")</p>
+        }
+    };
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _Error) = (true, null);
+        var id = Page.Datacenter.Id;
+        var request = Request;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.CreateSdnVnetAsync(id, request), Title, null, error => _Error = error);
+        _Busy = false;
+        if (job is null)
+            return;
+        _Job = job;
+        await OnLaunched.InvokeAsync(job);
+        // Also on: the same request in each other chosen datacenter, with its subnet; one job each, followed here.
+        foreach (var also in Chosen)
+        {
+            var other = await _Api.CreateSdnVnetAsync(also.Datacenter.Id, AlsoRequest(also));
+            (also.Job, also.Error) = (other.Data, other.Data is null ? other.Error ?? ErrorDetail.FromMessage("?") : null);
+        }
+    }
+
+    /// <summary>Other datacenter of "Also on": its SDN page, checked or not, its subnet, its arming, its job.</summary>
+    private sealed class AlsoOn(DatacenterRef datacenter)
+    {
+        public DatacenterRef Datacenter { get; } = datacenter;
+        public SdnPageDto? Page { get; set; }
+
+        /// <summary>Reason why reading its SDN failed (null: read, or being read).</summary>
+        public string? ReadError { get; set; }
+        public bool Chosen { get; set; }
+        public string Cidr { get; set; } = "";
+        public string? Gateway { get; set; }
+        public string AutoCidr { get; set; } = "";
+        public bool Ready { get; set; }
+        public JobDto? Job { get; set; }
+        public ErrorDetail? Error { get; set; }
+    }
+
+    private List<AlsoOn> _Also = [];
+
+    private List<AlsoOn> Chosen => [.. _Also.Where(a => a.Chosen && AlsoRefusal(a) is null)];
+
+    /// <summary>Each chosen datacenter: valid subnet, armed (or a test one).</summary>
+    private bool AlsoReady => Chosen.All(a => a.Ready && SdnAlsoOnRules.SubnetRefusal(a.Page!, AlsoRequest(a)) is null && a.Cidr.Trim().Length > 0);
+
+    private string? AlsoRefusal(AlsoOn also) =>
+        also.Page is not { } page ? also.ReadError is { } error ? T("SDN illisible : {0}", error.TrimEnd('.')) : T("Lecture du SDN")
+        : !_Access.CanOnDatacenter(Capabilities.NodesMaintenance, also.Datacenter.Id) ? T("Selon vos droits")
+        : SdnAlsoOnRules.Refusal(page, Request);
+
+    private string AlsoLine() =>
+        ZoneOf is { } zone && _Tag is { } tag && zone.Bridge is { } bridge ? T("VLAN {0} libre · zone {1} sur {2}", tag, zone.Name, bridge) : T("Même VNet, son propre sous-réseau");
+
+    private static string ProtectionName(DatacenterProtection protection) => protection == DatacenterProtection.Production ? T("PRODUCTION") : T("TEST");
+
+    private SdnNewVnetRequest AlsoRequest(AlsoOn also) => SdnAlsoOnRules.For(Request, also.Cidr, also.Gateway);
+
+    private void ChooseAlso(AlsoOn also, bool chosen)
+    {
+        also.Chosen = chosen;
+        if (chosen && also.Page is { } page && also.Cidr == also.AutoCidr)
+        {
+            (also.Cidr, also.Gateway) = SdnAlsoOnRules.Proposed(page, Number);
+            also.AutoCidr = also.Cidr;
+        }
+    }
+
+    private static void SetAlsoCidr(AlsoOn also, object? value)
+    {
+        var gatewayWasProposed = also.Gateway == SdnRules.FirstHost(also.Cidr);
+        also.Cidr = value?.ToString() ?? "";
+        if (gatewayWasProposed)
+            also.Gateway = SdnRules.FirstHost(also.Cidr);
+    }
+
+    /// <summary>The other datacenters and their SDN page, read once on opening (Also on).</summary>
+    private async Task LoadAlsoAsync()
+    {
+        var datacenters = (await _Api.GetDatacentersAsync()).Data ?? [];
+        _Also = [.. datacenters.Where(d => d.Id != Page.Datacenter.Id).Select(d => new AlsoOn(new DatacenterRef(d.Id, d.Name, d.Protection)))];
+        StateHasChanged();
+        foreach (var also in _Also)
+        {
+            var sdn = await _Api.GetSdnAsync(also.Datacenter.Id);
+            (also.Page, also.ReadError) = (sdn.Data, sdn.Success ? null : sdn.Error?.Message ?? T("Lecture impossible"));
+            StateHasChanged();
+        }
+    }
+
+    protected override void OnInitialized() => _Hub.JobUpdated += OnJobUpdated;
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+
+    private void OnJobUpdated(JobDto job) => _ = InvokeAsync(() =>
+    {
+        if (_Job?.Id != job.Id)
+            return;
+        _Job = job;
+        StateHasChanged();
+    });
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed() => (_Open, _Job, _Also) = (false, null, []);
+}

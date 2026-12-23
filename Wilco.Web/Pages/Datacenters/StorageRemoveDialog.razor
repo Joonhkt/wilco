@@ -1,0 +1,138 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Remove from Proxmox" (menu of a line of the Storage tab), a single window. The key sentence at the top: the
+    data is not deleted, only the declaration disappears. Refused as long as a VM has a disk or an ISO on it (VM list).
+    Never empty; "Checking usage" with the indicator while the usage is being read.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="sad" Title="@T("Retirer le stockage {0} de Proxmox", _Storage)" OnClose="() => _Removal = null">
+    <ChildContent>
+        @if (_Removal is { } removal)
+        {
+            @if (removal.Uses.Count == 0)
+            {
+                <div class="srd-ok">
+                    <strong>@T("Aucune VM ni conteneur ne l'utilise : seule la déclaration est retirée, les données restent")</strong>
+                    <p>@T("Les fichiers restent sur {0}. Seule la déclaration du stockage est retirée de Proxmox, sur {1}.", removal.Target ?? removal.Id, Words.N(removal.NodeCount, T("nœud"), T("nœuds")))</p>
+                    <p>@T("On peut le rajouter plus tard avec les mêmes réglages : tout réapparaît.")</p>
+                </div>
+                <span class="form-label">@T("Ce qui ne sera plus visible dans Proxmox")</span>
+                <ul class="srd-list">
+                    <li><span>@Words.N(removal.IsoCount, "ISO", "ISO")</span><span>@DisplayFormat.Bytes(removal.IsoBytes)</span></li>
+                    <li><span>@Words.N(removal.BackupCount, T("sauvegarde"), T("sauvegardes"))</span><span>@DisplayFormat.Bytes(removal.BackupBytes)</span></li>
+                    <li><span>@T("Aucun disque de VM")</span></li>
+                </ul>
+                @if (removal.IsoSetting)
+                {
+                    <p class="srd-hint">@T("Le réglage « ISO : stockage » pointe ici : il repasse en automatique.")</p>
+                }
+                @if (StorageEditRules.BackupJobsWarning(removal.BackupJobs) is { } jobs)
+                {
+                    <div class="alert alert-warning"><ObjectLines Text="@jobs"/></div>
+                }
+            }
+            else
+            {
+                <div class="srd-refused">
+                    <strong>@T("{0} utilisent {1}", Words.N(removal.Uses.Count, T("VM ou conteneur"), T("VM ou conteneurs")), removal.Id)</strong>
+                    <p>@T("Proxmox casserait ces VM. Retrait refusé.")</p>
+                </div>
+                <ul class="srd-list">
+                    @foreach (var use in removal.Uses.Take(10))
+                    {
+                        <li>
+                            <span>@use.Name</span>
+                            <span class="font-mono">@ObjectList.Values(use.Disks.Concat(use.Drives.Select(d => T("lecteur {0}", d))))</span>
+                        </li>
+                    }
+                    @if (removal.Uses.Count > 10)
+                    {
+                        <li><span>@(removal.Uses.Count - 10 == 1 ? T("1 autre (visible dans la fiche de sa VM)") : T("{0} autres (visibles dans la fiche de chaque VM)", removal.Uses.Count - 10))</span></li>
+                    }
+                </ul>
+                <p class="srd-hint">@T("Déplacer ces disques vers un autre stockage (fiche VM, « Déplacer le disque ») ou éjecter les ISO, puis revenir ici.")</p>
+            }
+            @if (_Error is { } error)
+            {
+                <p class="srd-error">@error</p>
+            }
+            @if (removal.Uses.Count == 0)
+            {
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("stockage {0}", removal.Id), Passkey: PasskeyPlan.ForAudit(AuditActions.StorageRemove)))"
+                                     ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+        else if (_Error is { } loadError)
+        {
+            <p class="srd-error">@loadError</p>
+        }
+        else
+        {
+            <LoadingSpinner ShowMessage="true" Message="@T("Vérification de l'usage")"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Removal is { } current)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(current.Uses.Count > 0)" Tone="ActionTone.Red" OnClick="RunAsync">
+                <i class="bi bi-x-circle" aria-hidden="true"></i> @T("Retirer de Proxmox")
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private StorageRemovalDto? _Removal;
+    private string _Storage = "";
+    private string? _Error;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Removed: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnRemoved { get; set; }
+
+    public async Task ShowAsync(string storage)
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_Storage, _Removal, _Error, _Busy, _Ready) = (storage, null, null, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var response = await _Api.GetStorageRemovalAsync(Datacenter.Id, storage);
+        if (ct.IsCancellationRequested)
+            return;
+        _Removal = response.Data;
+        _Error = response.Data is null ? response.Error?.Message ?? T("Stockage illisible.") : null;
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        _Error = null;
+        var done = await _Runner.RunInFormAsync(() => _Api.RemoveStorageAsync(Datacenter.Id, _Storage), T("Retirer le stockage {0}", _Storage),
+            T("Stockage {0} retiré de Proxmox.", _Storage), error => _Error = error?.Message);
+        _Busy = false;
+        if (done is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnRemoved.InvokeAsync();
+    }
+}

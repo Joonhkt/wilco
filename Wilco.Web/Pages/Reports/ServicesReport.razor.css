@@ -1,0 +1,213 @@
+.svr { display: flex; flex-direction: column; gap: 1rem; }
+
+.svr-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; }
+.svr-pills { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: var(--radius-pill); background: var(--bg-card); }
+.svr-pills-plain { gap: 0.375rem; padding: 0; background: none; }
+.svr-pill {
+    height: 34px;
+    padding: 0 1rem;
+    border: none;
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+    cursor: pointer;
+}
+.svr-pills:not(.svr-pills-plain) .svr-pill { background: transparent; }
+.svr-pill:hover { background: var(--bg-hover); }
+.svr-pill.active { background: var(--primary-light); color: var(--pill-active-text, var(--primary)); font-weight: 600; }
+.svr-search { width: 300px; max-width: 100%; margin-left: auto; }
+
+.svr-progress { display: flex; align-items: center; gap: 0.75rem; }
+.svr-track { display: flex; flex: 1; height: 6px; border-radius: var(--radius-pill); background: var(--border-color); overflow: hidden; }
+.svr-fill { display: block; height: 100%; border-radius: var(--radius-pill); background: var(--primary); transition: width 0.4s ease; }
+.svr-progress-text { font-size: 0.8125rem; color: var(--text-muted); white-space: nowrap; }
+
+/* Tiles: coverage, then the filters (to check, exposed, new). */
+.svr-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0.75rem; }
+.svr-tile {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 72px;
+    padding: 0.875rem 1rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    text-align: left;
+}
+.svr-tile-button { cursor: pointer; }
+.svr-tile-button:hover { background: var(--bg-hover); }
+.svr-tile-button.active { border-color: var(--primary); }
+.svr-tile-ico {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: var(--tile-disc-size);
+    height: var(--tile-disc-size);
+    border-radius: 50%;
+    font-size: var(--tile-icon-size);
+}
+.svr-tile-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.svr-tile-text strong { font-size: var(--tile-figure-size); font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.svr-tile-text > span { color: var(--text-muted); font-size: 0.75rem; }
+.svr-tile-bar { flex: none; height: 5px; margin-top: 0.375rem; }
+
+/* Period for new and gone services: a column of small round buttons (like the RAM in New VM) to the right of the "new" tile; inline in the filters of the view by VM. */
+.svr-tile-stack { display: flex; align-items: stretch; min-width: 0; border-radius: var(--radius-16); background: var(--bg-card); }
+.svr-tile-stack > .svr-tile { flex: 1; min-width: 0; }
+.svr-tile-stack > .svr-period { flex: none; flex-direction: column; justify-content: center; padding: 0.5rem 0.75rem 0.5rem 0; }
+.svr-tile-stack > .svr-period .svr-chips { flex-direction: column; }
+.svr-period { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; }
+.svr-chips { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.svr-chip { padding: 0.15rem 0.6rem; border: 0; border-radius: var(--radius-pill); background: var(--bg-secondary); color: var(--text-secondary); font: inherit; font-size: 0.75rem; font-weight: 600; cursor: pointer; }
+.svr-chip:hover { background: var(--bg-hover); }
+.svr-chip.on { background: var(--primary-light); color: var(--primary-dark); }
+.svr-chip:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.svr-tile-stack > .svr-period .svr-period-note { max-width: 7rem; }
+.svr-period-note { color: var(--text-muted); font-size: 0.75rem; }
+.svr-period-error { color: var(--danger); }
+
+.svr-tone-warn { background: var(--warning-bg); color: var(--warning-text); }
+.svr-tone-ok { background: var(--success-bg); color: var(--success-text); }
+.svr-tone-bad { background: var(--danger-bg); color: var(--danger-text); }
+.svr-tone-new { background: var(--primary-light); color: var(--pill-active-text, var(--primary)); }
+strong.svr-tone-warn, strong.svr-tone-ok, strong.svr-tone-bad, strong.svr-tone-new { background: none; }
+
+/* View by service. */
+.svr-families { display: flex; flex-wrap: wrap; gap: 1rem; }
+.svr-card { flex: 1 1 100%; min-width: 0; padding: 0.375rem 0 0.5rem; border-radius: var(--radius-18); background: var(--bg-card); }
+.svr-card-title { display: flex; align-items: center; gap: 0.625rem; margin: 0; padding: 0.75rem 1.125rem; font-size: 0.9375rem; font-weight: 600; }
+.svr-fam-ico { display: flex; align-items: center; justify-content: center; width: 1.875rem; height: 1.875rem; font-size: 1.062rem; border-radius: 50%; }
+.svr-count { color: var(--text-muted); font-size: 0.75rem; font-weight: 500; }
+.svr-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem 1rem;
+    padding: 0.625rem 1.125rem;
+    border-top: 1px solid var(--border-light);
+}
+
+/* Category view: one VM per small square, each port as a clickable badge; to check in yellow. */
+.svr-squares { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; padding: 0 1.125rem 0.75rem; }
+.svr-sq {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+}
+.svr-sq-warn { border-color: var(--warning); background: color-mix(in srgb, var(--warning-bg) 45%, var(--bg-card)); }
+.svr-sq-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.svr-sq-name { overflow: hidden; min-width: 0; color: var(--text-primary); font-weight: 600; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+.svr-sq-name:hover { color: var(--primary); text-decoration: none; }
+.svr-sq-ok { flex: none; color: var(--success); font-size: 0.8125rem; }
+.svr-sq-sub { color: var(--text-muted); font-size: 0.75rem; }
+.svr-ports { display: flex; flex-wrap: wrap; gap: 6px; }
+
+::deep .svr-port {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 10px;
+    border: none;
+    border-radius: var(--radius-pill);
+    background: var(--primary-light);
+    color: var(--primary);
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+}
+::deep .svr-port i { font-size: 0.75rem; }
+::deep .svr-port:hover { background: color-mix(in srgb, var(--primary) 18%, var(--bg-card)); color: var(--primary); text-decoration: none; }
+::deep .svr-port-warn, ::deep .svr-port-warn:hover { background: var(--warning-bg); color: var(--warning-text); }
+::deep .svr-port-bad, ::deep .svr-port-bad:hover { background: var(--danger-bg); color: var(--danger-text); }
+
+/* List view: VM, address, services, reachable. */
+.svr-table-wrap { position: relative; overflow-x: auto; padding: 0 1.125rem 0.5rem; }
+.svr-table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; }
+.svr-table th { padding: 8px 10px 8px 0; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; text-align: left; white-space: nowrap; }
+.svr-table td { padding: 10px 10px 10px 0; border-top: 1px solid var(--border-light); vertical-align: middle; }
+.svr-table td:first-child { white-space: nowrap; }
+/* List: the VM written once across all the rows of its services, at the top of its cell; a sharper line between two VMs. */
+.svr-table td.svr-list-vm { vertical-align: top; }
+.svr-table tr.svr-group-first td { border-top-color: var(--border-color); }
+.svr-tr-warn td { background: color-mix(in srgb, var(--warning-bg) 45%, var(--bg-card)); }
+
+.svr-badge { padding: 3px 10px; border-radius: var(--radius-pill); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.svr-badge-warn { background: var(--warning-bg); color: var(--warning-text); }
+.svr-badge-bad { background: var(--danger-bg); color: var(--danger-text); }
+.svr-badge-new { background: var(--primary-light); color: var(--pill-active-text, var(--primary)); }
+
+/* View by VM. */
+.svr-dc { margin: 0.25rem 0.125rem 0; font-size: 0.9375rem; font-weight: 600; }
+.svr-dot { color: var(--primary); }
+.svr-vms { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 0.75rem; }
+.svr-vm-name { color: var(--text-primary); font-weight: 600; text-decoration: none; }
+.svr-vm-name:hover { color: var(--primary); text-decoration: none; }
+
+::deep .svr-svc {
+    display: inline-flex;
+    align-items: center;
+    height: 30px;
+    padding: 0 11px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+}
+::deep .svr-svc:hover { border-color: currentColor; text-decoration: none; }
+::deep .svr-svc-warn { border-color: var(--warning); }
+
+.svr-unread-name { flex: 0 1 220px; }
+.svr-unread-why { flex: 1 1 260px; color: var(--text-muted); }
+.svr-unread-link { font-weight: 600; text-decoration: none; }
+.svr-note { margin: 0 0.125rem; color: var(--text-muted); font-size: 0.75rem; }
+
+.svr-why { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.75rem 1rem; border-radius: var(--radius-12); background: var(--info-bg); color: var(--info-text); font-size: 0.8125rem; }
+.svr-why a { margin-left: auto; font-weight: 600; text-decoration: none; }
+
+@media (max-width: 640px) {
+    .svr-search { width: 100%; margin-left: 0; }
+    .svr-vms { grid-template-columns: 1fr; }
+}
+
+/* "List" display: one row per service, sortable columns. */
+.svr-list .svr-table-wrap { padding-top: 0.5rem; }
+.svr-sort {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+.svr-th-sort { cursor: pointer; user-select: none; }
+.svr-th-sort:hover { background: var(--bg-hover); }
+.svr-th-sort:hover .svr-sort,
+.svr-sort.active { color: var(--text-primary); }
+.svr-sort i { font-size: 0.75rem; }
+.svr-list-node { display: block; color: var(--text-muted); font-size: 0.75rem; }
+::deep .svr-list-open { padding: 0; border: none; background: none; color: var(--primary); font-size: 0.8125rem; cursor: pointer; text-decoration: none; }
+
+/* Versions and vulnerabilities: engine and version under the VM, severity badge to the right of the name. */
+.svr-sq-risk { display: inline-flex; margin-left: auto; }
+.svr-sq-engine { overflow: hidden; color: var(--text-secondary); font-size: 0.75rem; text-overflow: ellipsis; white-space: nowrap; }
+/* Run the detection, in the reports header: the Read again square (refresh-btn) widened to fit its label. */
+.svr-head-btn { width: auto; padding: 0 0.9rem; font-size: 0.8125rem; }
+
+.svr-list-tools { display: flex; justify-content: flex-end; margin-bottom: 0.4rem; }

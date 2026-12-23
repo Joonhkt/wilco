@@ -1,0 +1,89 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+
+@*
+    "SMART of sda": verdict, attributes (value, "to watch" state) or text of an NVMe; read-only, no
+    test run. Opened by the "SMART" button of a line of the Disks tab.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("SMART de {0}", _Short)" CssClass="smart-dialog" CloseLabel="@T("Fermer")">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Smart is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Smart is { } smart)
+        {
+            <p class="smart-head">
+                <span class="smart-verdict @(smart.Health is "PASSED" or "OK" ? "smart-ok" : "smart-bad")">@(smart.Health ?? T("inconnu"))</span>
+                @if (smart.Watch > 0)
+                {
+                    <span class="text-warning fw-semibold">@(smart.Watch == 1 ? T("1 attribut à surveiller") : T("{0} attributs à surveiller", smart.Watch))</span>
+                }
+            </p>
+            <p class="text-muted small">@T("{0} · {1} · lecture seule", smart.Disk, _Model)</p>
+            @if (smart.Attributes.Count > 0)
+            {
+                <table class="px-table smart-table">
+                    <thead><tr><th>@T("Attribut")</th><th>@T("Valeur")</th><th>@T("Brute")</th><th>@T("État")</th></tr></thead>
+                    <tbody>
+                        @foreach (var item in smart.Attributes)
+                        {
+                            <tr class="@(item.Watch ? "smart-watch" : "")">
+                                <td>@item.Name</td>
+                                <td>@item.Value</td>
+                                <td class="font-mono">@item.Raw</td>
+                                <td>@(item.Watch ? T("à surveiller") : T("ok"))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            else if (smart.Text is { Length: > 0 } text)
+            {
+                <pre class="smart-text">@text</pre>
+            }
+            <p class="text-muted small mt-2 mb-0">@T("Lecture de l'état du disque : aucune écriture, aucun test lancé.")</p>
+        }
+    </ChildContent>
+</DetailDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private DetailDialog? _Dialog;
+    private NodeSmartDto? _Smart;
+    private ErrorDetail? _Error;
+    private string _Disk = "";
+    private string _Short = "";
+    private string _Model = "";
+
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    public async Task ShowAsync(string disk, string? model)
+    {
+        var ct = _Reads.Renew();
+        (_Disk, _Short, _Model, _Smart, _Error) = (disk, disk.Replace("/dev/", "", StringComparison.Ordinal), model ?? "", null, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        await ReadAsync(ct);
+    }
+
+    private Task LoadAsync() => ReadAsync(_Reads.Renew());
+
+    private async Task ReadAsync(CancellationToken ct)
+    {
+        var response = await _Api.GetNodeSmartAsync(DatacenterId, Node, _Disk);
+        if (ct.IsCancellationRequested)
+            return;
+        (_Smart, _Error) = response.Success ? (response.Data, (ErrorDetail?)null) : ((NodeSmartDto?)null, response.Error);
+        StateHasChanged();
+    }
+}

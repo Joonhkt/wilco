@@ -1,0 +1,72 @@
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _Settings
+@using Entities.Settings
+
+@*
+    Trash: the icon placed at the top of the pages of objects that go through the trash (walls, firewall profiles, schedules, themes, probes), the
+    same everywhere. It opens /trash filtered on the type; N = what the person
+    sees of this type in the trash. Hidden without the right to delete this type (which gives the right to view and restore) or if the trash cannot be read.
+    Watch: a value of the page (number of rows…); when it changes, the number is reread (a deletion has just happened).
+*@
+@if (_Loaded && TrashRules.RolesOf(Kind) is { } roles)
+{
+    <AuthorizeView Roles="@roles">
+        <a class="btn btn-outline-secondary btn-sm btn-icon trash-link @(_Count > 0 ? "trash-link-n" : "")" href="@AppLinks.Trash(Kind)" title="@Tip" aria-label="@Label">
+            <i class="bi @CommandIcons.Trash" aria-hidden="true"></i>@if (_Count > 0) { <span class="trash-link-count">@_Count</span> }
+        </a>
+    </AuthorizeView>
+}
+
+@code {
+    /// <summary>A type of <see cref="TrashKinds" />.</summary>
+    [Parameter, EditorRequired]
+    public string Kind { get; set; } = "";
+
+    /// <summary>When this value changes, the number is reread.</summary>
+    [Parameter]
+    public object? Watch { get; set; }
+
+    private bool _Loaded;
+    private bool _Ready;
+    private int _Count;
+    private int _Days = 30;
+    private object? _SeenWatch;
+
+    private string Label => T("Corbeille ({0})", _Count);
+
+    private string Tip => T("Corbeille : {0}, restaurables {1}", Counted, Words.N(_Days, T("jour"), T("jours")));
+
+    private string Counted => Kind switch
+    {
+        TrashKinds.Wall => Words.Format(_Count, T("{0} mur supprimé"), T("{0} murs supprimés")),
+        TrashKinds.FirewallProfile => Words.Format(_Count, T("{0} profil supprimé"), T("{0} profils supprimés")),
+        TrashKinds.ActionSchedule => Words.Format(_Count, T("{0} programmation supprimée"), T("{0} programmations supprimées")),
+        TrashKinds.Theme => Words.Format(_Count, T("{0} thème supprimé"), T("{0} thèmes supprimés")),
+        TrashKinds.Probe => Words.Format(_Count, T("{0} sonde supprimée"), T("{0} sondes supprimées")),
+        _ => Words.Format(_Count, T("{0} élément supprimé"), T("{0} éléments supprimés"))
+    };
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _Ready = true;
+            _SeenWatch = Watch;
+            await LoadAsync();
+        }
+        else if (_Ready && !Equals(_SeenWatch, Watch))
+        {
+            _SeenWatch = Watch;
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetTrashAsync();
+        _Loaded = response.Success;
+        _Count = response.Data?.Count(item => item.Kind == Kind) ?? 0;
+        _Days = (int)await _Settings.GetIntegerAsync(TrashSettings.RetentionDays);
+        StateHasChanged();
+    }
+}

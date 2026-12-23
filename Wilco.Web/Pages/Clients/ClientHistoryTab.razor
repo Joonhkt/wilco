@@ -1,0 +1,132 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Client history, most recent first: audit log (registry sheet, operations launched from the page, operations
+    on its VMs, refusals), Proxmox tasks of its VMs, Semaphore tasks of its environment (if Semaphore is set up). A task launched from
+    here only appears once. "Copy" copies the displayed lines, for a ticket.
+*@
+@if (_History is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner Inline/>
+    }
+    else
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    }
+}
+else
+{
+    var shown = Shown(_History);
+    <div class="filters-bar" data-row-fit="filters">
+        <MultiSelect TValue="ClientHistorySource" Label="@T("Source")" AllLabel="@T("Toutes les sources")" Icon="bi-funnel" Options="SourceOptions(_History)"
+                     @bind-Selected="_Sources"/>
+        <CopyButton GetText="() => ClipboardText.ClientHistory(Shown(_History))" CssClass="btn-sm ms-auto" Title="@T("Copier les lignes affichées, pour un ticket")"/>
+        <CsvExportButton FileName="@($"historique-{Code}")" Build="BuildCsv"/>
+        <div data-rf-keep><RefreshButton OnClick="LoadAsync" /></div>
+    </div>
+    @* "Semaphore is not set up": said once at the top of the page (ClientDetail). *@
+    @if (_History.Semaphore != ClientConnectorState.NotConfigured && _History.SemaphoreMessage is { } semaphoreError)
+    {
+        <p class="text-warning small"><i class="bi bi-plug"></i> @semaphoreError</p>
+    }
+    @if (_History.ProxmoxError is { } proxmoxError)
+    {
+        <p class="text-warning small"><i class="bi bi-exclamation-triangle"></i> @T("Tâches Proxmox illisibles : {0}", proxmoxError)</p>
+    }
+
+    @if (shown.Count == 0)
+    {
+        <div class="empty-state"><i class="bi bi-clock-history"></i><p>@T("Aucune ligne.")</p></div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-sm align-middle client-history">
+                <thead>
+                <tr>
+                    <th>@T("Date")</th>
+                    <th class="ch-source"><span class="visually-hidden">@T("Source")</span></th>
+                    <th>@T("Quoi")</th>
+                    <th>@T("Détail")</th>
+                    <th class="ch-who">@T("Par")</th>
+                    <th>@T("Statut")</th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var entry in shown)
+                {
+                    <tr>
+                        <td class="ch-when">@DisplayFormat.DateTime(entry.At)</td>
+                        <td class="ch-source" title="@ClipboardText.HistorySource(entry.Source)"><i class="bi @SourceIcon(entry.Source)" aria-label="@ClipboardText.HistorySource(entry.Source)"></i></td>
+                        <td class="ch-what">@entry.Title</td>
+                        <td class="ch-detail" title="@entry.Hint">@entry.Detail</td>
+                        <td class="ch-who">@entry.User</td>
+                        <td class="ch-status">
+                            @switch (entry.Success)
+                            {
+                                case true when entry.Warning:
+                                    <span class="badge badge-warning" title="@entry.Status"><i class="bi bi-exclamation-triangle"></i> @T("À surveiller")</span>
+                                    break;
+                                case true:
+                                    <span class="badge badge-success" title="@entry.Status"><i class="bi bi-check-circle"></i> @T("Réussie")</span>
+                                    break;
+                                case false:
+                                    <span class="badge badge-danger" title="@entry.Status"><i class="bi bi-x-circle"></i> @T("Échec")</span>
+                                    break;
+                                default:
+                                    <span class="badge badge-info" title="@entry.Status"><i class="bi bi-hourglass-split"></i> @T("En cours")</span>
+                                    break;
+                            }
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+@code {
+    private ClientHistoryDto? _History;
+    private ErrorDetail? _Error;
+    private IReadOnlySet<ClientHistorySource> _Sources = new HashSet<ClientHistorySource>();
+
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = "";
+
+    protected override async Task OnParametersSetAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var response = await _Api.GetClientHistoryAsync(Code);
+        _Error = response.Error;
+        _History = response.Data;
+    }
+
+    private IReadOnlyList<ClientHistoryEntryDto> Shown(ClientHistoryDto history) =>
+        _Sources.Count == 0 ? history.Entries : [.. history.Entries.Where(e => _Sources.Contains(e.Source))];
+
+    private string BuildCsv() => _History is null ? "" : CsvExport.Build(Shown(_History),
+    [
+        new CsvColumn<ClientHistoryEntryDto>(T("Date"), e => e.At), new(T("Source"), e => ClipboardText.HistorySource(e.Source)), new(T("Quoi"), e => e.Title),
+        new(T("Détail"), e => e.Detail), new(T("Par"), e => e.User), new(T("Statut"), e => ClipboardText.HistoryStatus(e)), new("UPID", e => e.Upid)
+    ]);
+
+    private static IReadOnlyList<SelectOption<ClientHistorySource>> SourceOptions(ClientHistoryDto history) =>
+    [
+        .. Enum.GetValues<ClientHistorySource>().Select(s => new SelectOption<ClientHistorySource>(s, ClipboardText.HistorySource(s))
+        {
+            Count = history.Entries.Count(e => e.Source == s), Icon = SourceIcon(s)
+        })
+    ];
+
+    private static string SourceIcon(ClientHistorySource source) => source switch
+    {
+        ClientHistorySource.Proxmox => "bi-hdd-rack",
+        ClientHistorySource.Semaphore => "bi-play-circle",
+        _ => "bi-journal-text"
+    };
+}

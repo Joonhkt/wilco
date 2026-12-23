@@ -1,0 +1,16 @@
+/* "CRUSH rules" tab: rule in plain words under its name, pools one per line, actions and reason; one rule per block on a phone. */
+.crt-actions { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }
+.crt-rules td { vertical-align: top; }
+.crt-name > span, .crt-pools > span { display: block; }
+.crt-describe { color: var(--text-muted); font-size: 0.8125rem; }
+.crt-icons { display: inline-flex; gap: 0.25rem; }
+.crt-reason { display: block; max-width: 16rem; color: var(--text-muted); font-size: 0.8125rem; white-space: normal; }
+
+@media (max-width: 576px) {
+    .crt-rules thead { display: none; }
+    .crt-rules, .crt-rules tbody { display: block; width: 100%; }
+    .crt-rules tr { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid var(--border-color); }
+    .crt-rules td { display: block; padding: 0; border: 0; }
+    .crt-rules td.crt-name, .crt-rules td.crt-pools, .crt-rules td.crt-tools { flex: 0 0 100%; }
+    .crt-reason { white-space: normal; }
+}

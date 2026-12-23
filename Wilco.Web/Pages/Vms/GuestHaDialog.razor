@@ -1,0 +1,251 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "High availability" window of a VM page, opened by the HA card of the summary: current state at the top, 1. requested state
+    as squares, 2. group (nodes where it can restart), comment; Remove from HA, Apply. Outside HA: "Add to HA", without Remove.
+    Every change goes through GuestActionRunner (confirmation, arming).
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Haute disponibilité · {0}", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="ha-status @(Guest.HaManaged ? "on" : "off")">
+            <i class="bi @(Guest.HaManaged ? "bi-shield-fill-check" : "bi-shield") ha-status-icon" aria-hidden="true"></i>
+            <span class="ha-status-text">
+                @if (Guest.HaManaged)
+                {
+                    <strong title="@T("État Proxmox : {0}", Guest.HaState)">@T("Sous HA · {0}", GuestFacts.HaWord(Guest.HaState))</strong>
+                    @if (GuestFacts.HaRestartsOnFailure(Guest.HaState))
+                    {
+                        <span>@T("si {0} tombe, Proxmox la redémarre sur un autre nœud{1}", Guest.Summary.Node, (Guest.HaGroup is null ? "" : T(" du groupe")))</span>
+                    }
+                    else
+                    {
+                        @* Requested state stopped: HA restarts nothing. *@
+                        <span>@T("si {0} tombe, Proxmox ne la relance pas : l'état demandé est « {1} »", Guest.Summary.Node, GuestFacts.HaWord(Guest.HaState))</span>
+                    }
+                }
+                else
+                {
+                    <strong>@T("Hors HA")</strong>
+                    <span>@T("si {0} tombe, elle reste arrêtée jusqu'à une intervention ; sous HA, Proxmox la redémarre ailleurs", Guest.Summary.Node)</span>
+                }
+            </span>
+        </div>
+
+        <div class="ha-step">
+            <span class="ha-step-title">@T("1. État demandé")</span>
+            <div class="ha-squares" role="radiogroup" aria-label="@T("État demandé")">
+                @foreach (var (state, raw, label, hint) in _States)
+                {
+                    <label class="ha-square @(_State == state ? "chosen" : "")" title="@T("État Proxmox : {0}", raw)">
+                        <span class="ha-square-head">
+                            <input type="radio" name="ha-state" checked="@(_State == state)" @onchange="() => _State = state"/>
+                            <strong>@label</strong>
+                        </span>
+                        <span class="ha-square-hint">@hint</span>
+                    </label>
+                }
+            </div>
+        </div>
+
+        <div class="ha-step">
+            <span class="ha-step-title">@T("2. Groupe") <span class="ha-step-sub">@T("(nœuds où elle peut redémarrer)")</span></span>
+            <div class="ha-squares ha-squares-wide" role="radiogroup" aria-label="@T("Groupe HA")">
+                @foreach (var group in Groups)
+                {
+                    <label class="ha-square @(_Group == group.Name ? "chosen" : "")">
+                        <span class="ha-square-head">
+                            <input type="radio" name="ha-group" checked="@(_Group == group.Name)" @onchange="() => _Group = group.Name"/>
+                            <strong>@group.Name</strong>
+                        </span>
+                        <span class="ha-square-hint">@(group.Nodes.Count > 0 ? ObjectList.Values(group.Nodes) : T("nœuds du groupe"))</span>
+                    </label>
+                }
+                <label class="ha-square @(_Group == "" ? "chosen" : "")">
+                    <span class="ha-square-head">
+                        <input type="radio" name="ha-group" checked="@(_Group == "")" @onchange="@(() => _Group = "")"/>
+                        <strong>@T("aucun groupe")</strong>
+                    </span>
+                    <span class="ha-square-hint">@T("n'importe quel nœud du cluster")</span>
+                </label>
+            </div>
+        </div>
+
+        <div class="ha-step ha-tries">
+            <label class="ha-step-title" for="ha-restart">@T("En panne, relancer sur place")
+                <input id="ha-restart" type="number" class="form-control" min="0" max="@ProxmoxValidator.MaxHaTries" @bind="_MaxRestart"/>
+                <small>@T("fois, puis déplacer")</small>
+            </label>
+            <label class="ha-step-title" for="ha-relocate">@T("Déplacer vers un autre nœud")
+                <input id="ha-relocate" type="number" class="form-control" min="0" max="@ProxmoxValidator.MaxHaTries" @bind="_MaxRelocate"/>
+                <small>@T("fois au plus")</small>
+            </label>
+        </div>
+
+        <div class="ha-step">
+            <label class="ha-step-title" for="ha-comment">@T("Commentaire")</label>
+            <input id="ha-comment" class="form-control" @bind="_Comment" maxlength="@ProxmoxValidator.MaxDescriptionLength"/>
+        </div>
+        <FormError Message="@_ValidationError"/>
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.PasskeyAny(Guest.Summary, AuditActions.HaAdd, AuditActions.HaUpdate, AuditActions.HaRemove))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        @if (Guest.HaManaged)
+        {
+            <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : null)" Above="true" CssClass="vm-dialog-start">
+                <button type="button" class="btn btn-outline-danger btn-cmd vm-dialog-start" disabled="@(_Sending || _Access.IsViewingAs || Locked || !_Ready)" @onclick="RemoveAsync">
+                    <i class="bi bi-shield-x" aria-hidden="true"></i> @T("Retirer de HA")
+                </button>
+            </DisabledReason>
+        }
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : null)" Above="true" CssClass="vm-dialog-primary">
+            <ArmedSubmit Ready="_Ready" Blocked="@(Locked)" CssClass="vm-dialog-primary" OnClick="ApplyAsync">
+                <i class="bi @(Guest.HaManaged ? "bi-check2-circle" : CommandIcons.HaApply)" aria-hidden="true"></i> @(Guest.HaManaged ? T("Appliquer") : T("Ajouter à HA"))
+            </ArmedSubmit>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private static (HaRequestedState State, string Raw, string Label, string Hint)[] _States =>
+    [
+        (HaRequestedState.Started, "started", T("Démarrée"), T("HA la maintient démarrée")),
+        (HaRequestedState.Stopped, "stopped", T("Arrêtée"), T("HA la maintient arrêtée")),
+        (HaRequestedState.Ignored, "ignored", T("Ignorée"), T("HA ne s'en occupe plus (temporaire)")),
+        (HaRequestedState.Disabled, "disabled", T("Désactivée"), T("arrêtée, sans relocalisation"))
+    ];
+
+    /// <summary>The French word for the HA state ("Démarrée"); the raw Proxmox state stays in a tooltip.</summary>
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private HaRequestedState _State = HaRequestedState.Started;
+    private string _Group = "";
+    private string _Comment = "";
+    private int _MaxRestart = 1;
+    private int _MaxRelocate = 1;
+    private IReadOnlyList<HaGroupDto> _Groups = [];
+    private string? _ValidationError;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Change written: what the page expects from Proxmox before showing the new state (raised before <see cref="OnChanged" />).</summary>
+    [Parameter]
+    public EventCallback<HaExpectation> OnApplied { get; set; }
+
+    /// <summary>VM locked by a task in progress (blue banner of the page): all commands are greyed out.</summary>
+    [Parameter]
+    public bool Locked { get; set; }
+
+    /// <summary>Proposed groups: those of the datacenter, and the VM's current group even if Proxmox no longer lists it (PVE 9).</summary>
+    private IReadOnlyList<HaGroupDto> Groups =>
+        Guest.HaGroup is { Length: > 0 } current && _Groups.All(g => g.Name != current) ? [.. _Groups, new HaGroupDto(current, [])] : _Groups;
+
+    /// <summary>Opens the window, initialized with the current HA state of the VM.</summary>
+    public async Task ShowAsync()
+    {
+        _ActionError = null;
+        _Sending = false;
+        // A stopped VM enters HA in the "stopped" state, so as not to start it by surprise.
+        _State = Guest.HaState switch
+        {
+            "stopped" => HaRequestedState.Stopped,
+            "ignored" => HaRequestedState.Ignored,
+            "disabled" => HaRequestedState.Disabled,
+            "started" => HaRequestedState.Started,
+            _ => Guest.Summary.IsRunning ? HaRequestedState.Started : HaRequestedState.Stopped
+        };
+        _Group = Guest.HaGroup ?? "";
+        _Comment = Guest.HaComment ?? "";
+        (_MaxRestart, _MaxRelocate) = (Guest.HaMaxRestart ?? 1, Guest.HaMaxRelocate ?? 1);
+        _ValidationError = null;
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        var groups = await _Api.GetHaGroupsAsync(Datacenter.Id, Guest.Summary.VmId);
+        _Groups = groups is { Success: true, Data: { } list } ? list : [];
+        StateHasChanged();
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task ApplyAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var g = Guest.Summary;
+            // Group unchanged: null (left as is).
+            var group = _Group == (Guest.HaGroup ?? "") ? null : _Group;
+            // Restarts and relocations unchanged (1 = Proxmox default): null, nothing written.
+            var request = new HaRequest
+            {
+                State = _State, Comment = _Comment, Group = group,
+                MaxRestart = _MaxRestart == (Guest.HaMaxRestart ?? 1) ? null : _MaxRestart,
+                MaxRelocate = _MaxRelocate == (Guest.HaMaxRelocate ?? 1) ? null : _MaxRelocate
+            };
+            _ValidationError = ProxmoxValidator.Description(request.Comment) ?? ProxmoxValidator.HaGroup(request.Group)
+                               ?? ProxmoxValidator.HaTries(request.MaxRestart) ?? ProxmoxValidator.HaTries(request.MaxRelocate);
+            if (_ValidationError is not null)
+                return;
+            _ActionError = null;
+            var result = await _Runner.RunInFormAsync(
+                () => _Api.SetHaAsync(Datacenter.Id, g.VmId, request),
+                T("Haute disponibilité — {0}", g.Name), onError: error => _ActionError = error);
+            await DoneAsync(result, HaConfirmation.ForSet(request, DateTimeOffset.UtcNow));
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task RemoveAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var g = Guest.Summary;
+            _ActionError = null;
+            var result = await _Runner.RunInFormAsync(
+                () => _Api.RemoveHaAsync(Datacenter.Id, g.VmId),
+                T("Haute disponibilité — {0}", g.Name), onError: error => _ActionError = error);
+            await DoneAsync(result, HaConfirmation.ForRemove(DateTimeOffset.UtcNow));
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task DoneAsync(OperationResult? result, HaExpectation expected)
+    {
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnApplied.InvokeAsync(expected);
+        await OnChanged.InvokeAsync();
+    }
+}

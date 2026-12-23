@@ -1,0 +1,156 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Add a rule" to the firewall of a VM (Firewall tab): a single window, the rule then the target and arming at the bottom
+    (OperationTargetCard), without a confirmation on top. Rule validated here as in the API (FirewallValidator), added at the top.
+    "Edit" reopens the same window, prefilled: the rule keeps its position and its Active state.
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Editing is null ? T("Ajouter une règle") : T("Modifier la règle {0}", _Editing.Pos + 1))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="gfw-form">
+            <label class="form-label" for="gfw-type">@T("Sens")</label>
+            <SingleSelect TValue="string" Id="gfw-type" Options="TypeOptions" @bind-Value="_Type"/>
+            <label class="form-label" for="gfw-action">@T("Action")</label>
+            <SingleSelect TValue="string" Id="gfw-action" Options="ActionOptions" @bind-Value="_Action"/>
+            <label class="form-label" for="gfw-macro">@T("Service (macro)")</label>
+            <input id="gfw-macro" class="form-control" @bind="_Macro" placeholder="@T("SSH, HTTPS")" list="gfw-macros"/>
+            <datalist id="gfw-macros">
+                @foreach (var macro in Macros)
+                {
+                    <option value="@macro"></option>
+                }
+            </datalist>
+            <label class="form-label" for="gfw-proto">@T("Protocole et port")</label>
+            <div class="d-flex gap-2">
+                <SingleSelect TValue="string" Id="gfw-proto" AriaLabel="@T("Protocole")" Options="ProtoOptions" @bind-Value="_Proto"/>
+                <input class="form-control @(PortError is not null ? "is-invalid" : "")" @bind="_Dport" @bind:event="oninput" placeholder="443" aria-label="@T("Port")"/>
+            </div>
+            @* Port checked while typing like the source: 99999 refused before "Add". *@
+            <div class="gfw-msg"><FormError Message="@PortError"/></div>
+            <label class="form-label" for="gfw-source">@T("Source")</label>
+            <input id="gfw-source" class="form-control" @bind="_Source" @bind:event="oninput" placeholder="@T("172.21.0.0/16, vide : tous")"/>
+            @* Message line reserved (fixed height): the source error does not add a cell to the grid, "Note" and its field do not move. *@
+            <div class="gfw-msg"><FormError Message="@SourceError"/></div>
+            @if (_Editing is { Dest: { Length: > 0 } dest })
+            {
+                @* Destination not editable here: kept as is on saving. *@
+                <p class="text-muted small mb-0">@T("Destination : {0} (conservée)", dest)</p>
+            }
+            <label class="form-label" for="gfw-comment">@T("Note")</label>
+            <input id="gfw-comment" class="form-control" @bind="_Comment"/>
+        </div>
+        <FormError Message="@_Invalid"/>
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Firewall))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(SourceError is not null || PortError is not null)" CssClass="vm-dialog-primary" OnClick="SaveAsync">
+            <i class="bi @(_Editing is null ? "bi-shield-plus" : "bi-check-lg")" aria-hidden="true"></i> @(_Editing is null ? T("Ajouter") : T("Enregistrer"))
+        </ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private bool _Busy;
+    private string? _Invalid;
+    private FirewallRuleDto? _Editing;
+    private string? _Digest;
+    // Security group rule (set in Proxmox): shown as is, otherwise the lists displayed "in" and "accept".
+    private IReadOnlyList<SelectOption<string>> TypeOptions =>
+        [new("in", T("entrée")), new("out", T("sortie")), .. _Editing?.Type == "group" ? [new SelectOption<string>("group", T("groupe de sécurité"))] : Array.Empty<SelectOption<string>>()];
+
+    private IReadOnlyList<SelectOption<string>> ActionOptions =>
+        [new("ACCEPT", T("accepter")), new("DROP", T("refuser")), new("REJECT", T("rejeter")), .. _Editing is { Type: "group" } group ? [new SelectOption<string>(group.Action, group.Action)] : Array.Empty<SelectOption<string>>()];
+
+    private IReadOnlyList<SelectOption<string>> ProtoOptions => [new("", T("aucun")), new("tcp", T("tcp")), new("udp", T("udp")), new("icmp", T("icmp"))];
+
+    private string _Type = "in";
+    private string _Action = "ACCEPT";
+    private string _Macro = "";
+    private string _Proto = "";
+    private string _Dport = "";
+    private string _Source = "";
+    private string _Comment = "";
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Rule added or edited: the tab is read again.</summary>
+    [Parameter]
+    public EventCallback OnAdded { get; set; }
+
+    /// <summary>Macros read on this Proxmox (proposed list and input check).</summary>
+    [Parameter]
+    public IReadOnlyList<string> Macros { get; set; } = FirewallMacros.Names;
+
+    /// <summary>Aliases of the VM and of the datacenter (source check); null: not read, Proxmox decides.</summary>
+    [Parameter]
+    public IReadOnlyList<string>? Aliases { get; set; }
+
+    /// <summary>IPSets of the VM and of the datacenter ("+name" checked while typing); null: unreadable.</summary>
+    [Parameter]
+    public IReadOnlyList<string>? IpSets { get; set; }
+
+    /// <summary>Opens the window empty (added at the top) or prefilled with <paramref name="rule" /> (edit; <paramref name="digest" />: version read).</summary>
+    public async Task ShowAsync(FirewallRuleDto? rule = null, string? digest = null)
+    {
+        _ActionError = null;
+        _Busy = false;
+        (_Editing, _Digest, _Invalid, _Busy) = (rule, digest, null, false);
+        (_Type, _Action, _Macro, _Proto, _Dport, _Source, _Comment) = rule is null
+            ? ("in", "ACCEPT", "", "", "", "", "")
+            : (rule.Type, rule.Action, rule.Macro ?? "", rule.Proto ?? "", rule.Dport ?? "", rule.Source ?? "", rule.Comment ?? "");
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    /// <summary>Source checked while typing (10.0.102.300 refused), "Add" greyed out while it is refused.</summary>
+    private string? SourceError => FirewallValidator.Endpoint(_Source, source: true, Aliases, IpSets);
+
+    /// <summary>Port checked while typing (99999, port without tcp or udp protocol), "Add" greyed out while it is refused.</summary>
+    private string? PortError => FirewallValidator.Ports(_Dport, _Proto);
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        var editing = _Editing;
+        // Editing keeps what the window does not show (Active, destination, interface); adding creates an active rule.
+        var request = new FirewallRuleRequest
+        {
+            Type = _Type, Action = _Action, Enabled = editing?.Enabled ?? true, Macro = TextRules.NullIfBlank(_Macro), Proto = TextRules.NullIfBlank(_Proto), Dport = TextRules.NullIfBlank(_Dport),
+            Source = TextRules.NullIfBlank(_Source), Dest = editing?.Dest, Iface = editing?.Iface, Comment = TextRules.NullIfBlank(_Comment), Digest = editing is null ? null : _Digest
+        };
+        // Same validation as the API (which does it again): nothing is sent while the rule is invalid.
+        _Invalid = FirewallValidator.Rule(request, Macros, Aliases, IpSets);
+        if (_Invalid is not null)
+            return;
+        _Busy = true;
+        _ActionError = null;
+        var result = editing is null
+            ? await _Runner.RunInFormAsync(() => _Api.AddGuestFirewallRuleAsync(Datacenter.Id, Guest.Summary.VmId, request), T("Règle de pare-feu — {0}", Guest.Summary.Name),
+                onError: error => _ActionError = error)
+            : await _Runner.RunInFormAsync(() => _Api.UpdateGuestFirewallRuleAsync(Datacenter.Id, Guest.Summary.VmId, editing.Pos, request),
+                T("Règle {0} modifiée — {1}", editing.Pos + 1, Guest.Summary.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnAdded.InvokeAsync();
+    }
+}

@@ -1,0 +1,58 @@
+/* Live detail window: where (grey), tools on the right (5 / 15 / 60 min window, pause), one card per chart in two columns. */
+.live-dialog-where { font-size: 0.8125rem; font-weight: 400; color: var(--text-muted); }
+
+.live-dialog-tools { display: inline-flex; align-items: center; gap: 0.5rem; margin-left: auto; }
+
+.live-window {
+    display: inline-flex;
+    padding: 0.2rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-secondary);
+}
+
+.live-window-btn {
+    padding: 0.2rem 0.65rem;
+    border: none;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.live-window-btn.active { background: var(--bg-card); color: var(--primary); font-weight: 600; box-shadow: var(--shadow-sm); }
+
+.live-pause[aria-pressed="true"] { color: var(--pill-active-text, var(--primary)); }
+
+.live-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+
+.live-chart {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    padding: 0.75rem 0.875rem 0.5rem;
+    border-radius: var(--radius-10);
+    background: var(--bg-secondary);
+}
+
+.live-chart-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.5rem; }
+.live-chart-value { font-size: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+.live-chart-value small { margin-left: 0.1rem; font-size: 0.75rem; font-weight: 500; color: var(--text-muted); }
+.live-chart-title { font-size: 0.75rem; color: var(--text-muted); }
+
+.live-legend { display: inline-flex; flex-wrap: wrap; gap: 0.75rem; margin-left: auto; font-size: 0.75rem; color: var(--text-secondary); }
+.live-legend span { display: inline-flex; align-items: center; gap: 0.3rem; }
+.live-swatch { display: inline-block; width: 10px; height: 3px; border-radius: 2px; background: var(--series-1); }
+.live-swatch-second { background: var(--series-2); }
+
+.live-axis { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--text-muted); }
+
+.live-dialog-note { margin: 0.75rem 0 0; font-size: 0.8125rem; color: var(--text-muted); }
+.live-dialog-note .bi { color: var(--danger); }
+
+@media (max-width: 600px) {
+    .live-charts { grid-template-columns: minmax(0, 1fr); }
+    .live-dialog-tools { margin-left: 0; }
+}

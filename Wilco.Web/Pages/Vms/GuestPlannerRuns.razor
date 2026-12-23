@@ -1,0 +1,53 @@
+@inject IProxmoxApiClient _Api
+
+@* Planner in the Tasks of a VM: its next runs and the last ones, according to the schedules that target it. Nothing displayed without a schedule. *@
+@if (_Upcoming.Count + _Done.Count > 0)
+{
+    <section class="vm-planner" aria-label="@T("Actions programmées")">
+        <h3 class="vm-planner-title">@T("Actions programmées")</h3>
+        <ul class="vm-planner-list">
+            @foreach (var item in _Upcoming.Concat(_Done))
+            {
+                var (icon, tone, state) = StateOf(item);
+                <li class="vm-planner-row">
+                    <i class="bi @icon vm-planner-state vm-planner-@tone" title="@state" aria-label="@state"></i>
+                    <a class="vm-planner-name" href="@AppLinks.ActionPlannerEdit(item.ScheduleId)">@item.Title</a>
+                    <span class="vm-planner-steps">@string.Join(" → ", item.Steps.Select(ActionScheduleRules.Label))</span>
+                    <span class="vm-planner-state-text">@state</span>
+                    <span class="vm-planner-date">@DisplayFormat.DateTime(item.At)</span>
+                </li>
+            }
+        </ul>
+    </section>
+}
+
+@code {
+    private const int Shown = 5;
+    private const int WindowDays = 30;
+    private IReadOnlyList<ActionAgendaItemDto> _Upcoming = [];
+    private IReadOnlyList<ActionAgendaItemDto> _Done = [];
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var response = await _Api.GetActionAgendaAsync(now.AddDays(-WindowDays), now.AddDays(WindowDays), Guest.Datacenter.Id, Guest.Summary.VmId);
+        if (response is not { Success: true, Data: { } items })
+            return;
+        // The upcoming runs (the nearest first), then the last actual runs (the most recent first).
+        _Upcoming = [.. items.Where(i => i.Outcome is null && i.At >= now).OrderBy(i => i.At).Take(Shown)];
+        _Done = [.. items.Where(i => i.Outcome is not null).OrderByDescending(i => i.At).Take(Shown)];
+    }
+
+    private static (string Icon, string Tone, string Label) StateOf(ActionAgendaItemDto item) => ActionScheduleRules.PassageState(item) switch
+    {
+        ActionPassageState.Planned => ("bi-calendar-event", "planned", T("Prévue")),
+        ActionPassageState.Refused => ("bi-slash-circle-fill", "warning", T("Refusée")),
+        ActionPassageState.Failed => ("bi-x-circle-fill", "error", T("Échec")),
+        ActionPassageState.Warning => ("bi-exclamation-triangle-fill", "warning", T("Avertissement")),
+        ActionPassageState.Succeeded => ("bi-check-circle-fill", "ok", T("Réussi")),
+        _ => ("bi-arrow-repeat", "running", T("En cours"))
+    };
+}

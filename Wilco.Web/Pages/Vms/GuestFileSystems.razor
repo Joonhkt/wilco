@@ -1,0 +1,109 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Real space of the VM: each file system seen by the guest agent ("/", "/var", "C:\"), used out of
+    total, as a bar from 0 to 100% (orange, red according to the thresholds of the page). Nothing without an agent, with the VM stopped or LXC.
+*@
+@if (_Volumes is { Count: > 0 } volumes)
+{
+    var ordered = GuestResourceLists.FileSystems(volumes);
+    var (shown, hidden) = GuestResourceLists.Split(ordered);
+    <section class="gfs" aria-label="@T("Espace réel")" title="@T("vu par l'agent")">
+        <h3 class="gfs-title">
+            @T("Espace réel")<span class="title-count">@Words.N(volumes.Count, T("volume"), T("volumes"))</span>
+            <small>@T("{0} sur {1}", DisplayFormat.Bytes(volumes.Sum(v => v.UsedBytes)), DisplayFormat.Bytes(volumes.Sum(v => v.TotalBytes)))</small>
+        </h3>
+        @foreach (var volume in shown)
+        {
+            @Row(volume)
+        }
+        @if (hidden > 0)
+        {
+            <div class="gfs-more">
+                <span>+ @Words.N(hidden, T("autre"), T("autres")) ·</span>
+                <button type="button" class="btn btn-link btn-sm gfs-all" @onclick="() => _PanelOpen = true">@T("Tout voir")</button>
+            </div>
+        }
+    </section>
+    <SidePanel Title="@(T("Espace réel") + " · " + Words.N(volumes.Count, T("volume"), T("volumes")))" @bind-Open="_PanelOpen">
+        <div class="gfs gfs-panel">
+            @foreach (var volume in ordered)
+            {
+                @Row(volume)
+            }
+        </div>
+    </SidePanel>
+}
+
+@code {
+    private bool _PanelOpen;
+
+    private RenderFragment Row(GuestFileSystemDto volume) => __builder =>
+    {
+        var level = GuestSheetRules.Usage(volume.Percent / 100, Warning, Critical);
+        <div class="gfs-row" title="@(T("{0} ({1}) : {2} sur {3}", volume.Mount, volume.Type, DisplayFormat.Bytes(volume.UsedBytes), DisplayFormat.Bytes(volume.TotalBytes)))">
+            <b class="gfs-mount">@volume.Mount</b>
+            <span class="gfs-track"><span class="gfs-fill @Tone(level)" style="width:@Pct(volume.Percent)"></span></span>
+            <span class="gfs-value @TextTone(level)">@DisplayFormat.Bytes(volume.UsedBytes) / @DisplayFormat.Bytes(volume.TotalBytes)</span>
+        </div>;
+    };
+
+    private IReadOnlyList<GuestFileSystemDto>? _Volumes;
+    private string? _ReadFor;
+    private object? _ReadToken;
+
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public int VmId { get; set; }
+
+    /// <summary>Running VM, with agent: otherwise nothing is read.</summary>
+    [Parameter]
+    public bool Readable { get; set; }
+
+    /// <summary>Usage thresholds of the page, in % (Settings › VM page).</summary>
+    [Parameter]
+    public double Warning { get; set; } = 70;
+
+    [Parameter]
+    public double Critical { get; set; } = 90;
+
+    /// <summary>The reading of the VM by the page: a new reading (refresh, action) also reads the real space again.</summary>
+    [Parameter]
+    public object? Refreshed { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = $"{DatacenterId}/{VmId}/{Readable}";
+        if (!PanelRules.NeedsRead(_ReadFor, key, _ReadToken, Refreshed))
+            return;
+        // Other VM or other reading state: the old list goes right away; a plain refresh keeps the display during the new reading.
+        if (key != _ReadFor)
+            _Volumes = null;
+        _ReadFor = key;
+        _ReadToken = Refreshed;
+        var volumes = Readable ? (await _Api.GetGuestFileSystemsAsync(DatacenterId, VmId)).Data : null;
+        // Other VM or other state during the reading: its volumes are never applied under the next one.
+        if (_ReadFor != key)
+            return;
+        _Volumes = volumes;
+        _PanelOpen = PanelRules.KeepOpen(_PanelOpen, _Volumes?.Count ?? 0);
+    }
+
+    private static string Pct(double value) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{value:0.#}%");
+
+    private static string Tone(HealthSeverity? level) => level switch
+    {
+        HealthSeverity.Critical => "gfs-critical",
+        HealthSeverity.Warning => "gfs-warning",
+        _ => ""
+    };
+
+    private static string TextTone(HealthSeverity? level) => level switch
+    {
+        HealthSeverity.Critical => "gfs-critical-text",
+        HealthSeverity.Warning => "gfs-warning-text",
+        _ => ""
+    };
+}

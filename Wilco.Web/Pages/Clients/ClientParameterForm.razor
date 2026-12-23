@@ -1,0 +1,119 @@
+@*
+    Parameters requested by a catalogue operation (excluding variables provided by the application: client code and company name, code
+    typed again, reason): text, whole number, list, secret. Used when launching from the page, in the catalogue preview and in the
+    deployment wizard. The lists are SingleSelect, outside any <label>; with ChoiceTiles, a short list is chosen as tiles.
+    Labels, help texts and choices written in Semaphore go through T() (rendered in English): translated if known, as is otherwise.
+*@
+@if (_Asked.Count == 0)
+{
+    @if (ShowEmpty)
+    {
+        <p class="text-muted small mb-0">@T("Aucun paramètre à saisir.")</p>
+    }
+}
+else
+{
+    <div class="client-params">
+        @foreach (var p in _Asked)
+        {
+            var id = $"{IdPrefix}-{p.Name}";
+            <div class="client-param">
+                @if (ChoiceTiles && ClientDeployView.UsesTiles(p))
+                {
+                    var selected = Get(p.Name);
+                    <span class="form-label" id="@($"{id}-label")">@T(p.Label)@(p.Required ? " *" : "")</span>
+                    <div class="choice-tiles" role="radiogroup" aria-labelledby="@($"{id}-label")">
+                        @foreach (var choice in p.Choices)
+                        {
+                            var tile = ClientDeployView.Tile(choice with { Label = T(choice.Label) });
+                            var on = string.Equals(selected, choice.Value, StringComparison.Ordinal);
+                            <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="choice-tile @(on ? "choice-tile-on" : "")"
+                                    title="@tile.Tooltip" disabled="@Disabled" @onclick="() => SetAsync(p.Name, choice.Value)">
+                                <span class="choice-tile-title">@tile.Title</span>
+                                @if (tile.Detail is { } detail)
+                                {
+                                    <span class="choice-tile-detail">@detail</span>
+                                }
+                            </button>
+                        }
+                    </div>
+                }
+                else if (p.Type == ClientParameterType.Choice)
+                {
+                    <span class="form-label">@T(p.Label)@(p.Required ? " *" : "")</span>
+                    <SingleSelect Icon="bi-list-ul" TValue="string" AriaLabel="@T(p.Label)" Placeholder="@T("Choisir")" Disabled="Disabled" Value="@Get(p.Name)"
+                                  ValueChanged="v => SetAsync(p.Name, v)"
+                                  Options="@([.. p.Choices.Select(c => new SelectOption<string>(c.Value, T(c.Label)) { Hint = c.Value == c.Label ? null : c.Value })])"/>
+                }
+                else
+                {
+                    <label class="form-label" for="@id">@T(p.Label)@(p.Required ? " *" : "")</label>
+                    <input id="@id" class="form-control @(p.Type == ClientParameterType.Integer ? "font-num" : "")" disabled="@Disabled" autocomplete="off"
+                           type="@(p.Type == ClientParameterType.Secret ? "password" : "text")" inputmode="@(p.Type == ClientParameterType.Integer ? "numeric" : null)"
+                           value="@Get(p.Name)" @oninput="e => SetAsync(p.Name, e.Value?.ToString())"/>
+                }
+                @if (!string.IsNullOrWhiteSpace(p.Help))
+                {
+                    <div class="form-text">@T(p.Help)</div>
+                }
+                @if (p.Type == ClientParameterType.Secret)
+                {
+                    <div class="form-text"><i class="bi bi-shield-lock"></i> @T("Transmis à la tâche, jamais gardé ni tracé.")</div>
+                }
+            </div>
+        }
+    </div>
+}
+@if (ShowProvided && _Provided.Count > 0)
+{
+    <p class="text-muted small mt-2 mb-0">
+        <i class="bi bi-magic"></i> @T("Fournis par l'application : {0}", ObjectList.Values(_Provided.Select(p => p.Name)))
+    </p>
+}
+
+@code {
+    private IReadOnlyList<ClientOperationParameter> _Asked = [];
+    private IReadOnlyList<ClientOperationParameter> _Provided = [];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<ClientOperationParameter> Parameters { get; set; } = [];
+
+    /// <summary>Entered values, by parameter name (modified in place).</summary>
+    [Parameter, EditorRequired]
+    public Dictionary<string, string?> Values { get; set; } = [];
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    /// <summary>Prefix of the field ids (two forms on the same page).</summary>
+    [Parameter]
+    public string IdPrefix { get; set; } = "op";
+
+    /// <summary>Recalls the variables filled by the application (catalogue preview).</summary>
+    [Parameter]
+    public bool ShowProvided { get; set; }
+
+    [Parameter]
+    public bool ShowEmpty { get; set; } = true;
+
+    /// <summary>Short lists (2 to 4 choices, like size S, M, L) as tiles rather than a drop-down list (New client wizard).</summary>
+    [Parameter]
+    public bool ChoiceTiles { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        _Asked = ClientOperationRules.Asked(Parameters);
+        _Provided = [.. Parameters.Where(p => ClientOperationRules.IsProvided(p.Name))];
+    }
+
+    private string Get(string name) => Values.TryGetValue(name, out var value) ? value ?? "" : "";
+
+    private async Task SetAsync(string name, string? value)
+    {
+        Values[name] = value;
+        await OnChanged.InvokeAsync();
+    }
+}

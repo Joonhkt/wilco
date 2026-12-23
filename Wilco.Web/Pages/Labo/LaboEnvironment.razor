@@ -1,0 +1,914 @@
+@page "/lab/environments/{Id}"
+@attribute [Authorize(Roles = UserRoles.UseLabo)]
+@implements IDisposable
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _PublicSettings
+@inject AccessState _Access
+@inject GuestActionRunner _Runner
+@inject HubService _Hub
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+@inject IDialogService _Dialogs
+@inject NavigationManager _Navigation
+@inject UiState _Ui
+
+<PageTitle>@(_Env?.Name ?? T("Environnement")) - @AppIdentity.Name</PageTitle>
+
+@*
+    An environment: connect first (SSH command to copy, or RDP and password for Windows), then
+    go back (clean state, personal snapshots) and the lifetime; stop, restart, delete at the bottom, the detail of the machines
+    (number, node, load) in one click.
+*@
+@* Environment not found: retrying would change nothing. *@
+@if (_Error?.Code != ApiErrorCodes.NotFound)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="@EventCallback.Factory.Create(this, LoadAsync)"/>
+}
+
+@if (_Env is null || _Accueil is null)
+{
+    @* Environment opened right away: the header first, the spinner below. *@
+    var notFound = _Error?.Code == ApiErrorCodes.NotFound;
+    <SheetShellHeader Name="@(notFound ? T("Environnement introuvable") : T("Environnement"))" Icon="bi-boxes" Label="@T("Environnement")" BackHref="/lab" BackLabel="@T("Mon labo")"/>
+    @if (notFound)
+    {
+        @* Not the raw identifier: a clear title and the way back. *@
+        <p class="text-muted">@T("Cet environnement n'existe pas ou a été supprimé.")</p>
+        <a class="btn btn-outline-secondary" href="/lab"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour à Mon labo")</a>
+    }
+    else if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    var env = _Env;
+    var settings = _Accueil.Settings;
+    var (css, label) = LaboUi.State(env);
+    if (Stopping(env))
+        (css, label) = ("badge-info", T("arrêt en cours"));
+    // An operation is only started on a ready environment, without a running job, and never in "view as" (read only).
+    var ready = env.State == LaboState.Ready && !Locked;
+    var now = DateTimeOffset.UtcNow;
+    var canStart = LaboReturnPoints.CanStart(env.Vms);
+    var canStop = LaboReturnPoints.CanStop(env.Vms);
+    var vmCount = env.Vms.Count;
+    var freeSlots = Math.Max(0, _MaxSnapshots - env.PersonalSnapshots.Count);
+    <div class="env-page">
+        <header class="env-head">
+            <h1 class="env-title">@env.Name<span class="labo-dot" aria-hidden="true">.</span></h1>
+            <span class="badge @css">@label</span>
+            <span class="env-sub" title="@T("Déployé par {0}, créé le {1}", env.OwnerName, Full(env.CreatedAt))">
+                @env.ModelName · @LaboUi.Memory(env.MemoryMb)@(env.VlanTag is { } vlan ? $" · VLAN {vlan}" : "")@(env.AppVersion is { } version ? $" · {version}" : "")<ChannelPill Version="@env.AppVersion"/>
+            </span>
+            <span class="env-spacer"></span>
+            <LaboArmingStatus Datacenter="_Accueil.Datacenter" RefreshKey="env"/>
+            <RefreshButton OnClick="LoadAsync" />
+        </header>
+        @* Note of the environment: below the name, editable in place; saved when leaving the field. *@
+        <div class="env-note">
+            <i class="bi bi-sticky" aria-hidden="true"></i>
+            <input class="env-note-input" value="@env.Note" maxlength="@LaboValidator.NoteMaxLength" placeholder="@T("Ajouter une note : pourquoi, ticket")"
+                   aria-label="@T("Note de l'environnement")" autocomplete="off" disabled="@_Access.IsViewingAs" @onchange="e => SetNoteAsync(e.Value as string)"/>
+        </div>
+
+        @if (_Job is { } job && (!job.IsFinished || job.Failed > 0))
+        {
+            <section class="card-section labo-job-card">
+                <h2 class="section-title">
+                    @if (!job.IsFinished)
+                    {
+                        <LoadingSpinner Inline/>
+                    }
+                    else
+                    {
+                        <JobStateBadge State="job.State" Failed="job.Failed"/>
+                    }
+                    <span>@job.Title</span>
+                    <span class="text-muted small ms-auto" title="@(job.IsFinished ? T("Étapes réussies sur le total") : T("Étapes terminées sur le total"))">@(job.IsFinished ? job.Succeeded : job.Done) / @job.StepTotal@(job.IsFinished && job.Failed > 0 ? T(" réussies") : "")</span>
+                    <CopyButton @key="job.Id" GetText="JobText" Label="@T("Copier le journal")" Title="@T("Copier le détail de l'opération, pour un ticket")" CssClass="btn-sm"/>
+                    @* Operation page: reserved for profiles that read jobs (the API refuses it to lab-only profiles). *@
+                    <AuthorizeView Roles="@UserRoles.ReadInventory">
+                        <a class="btn btn-link btn-sm" href="@JobRules.PagePath(job.Id)" title="@T("Page de l'opération : étapes, journaux")">@T("Voir l'opération") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+                    </AuthorizeView>
+                </h2>
+                @if (job.IsFinished)
+                {
+                    @* Failure: the banner says what to do, the log remains one click away. *@
+                    <details class="labo-job-details">
+                        <summary>@T("Détails")</summary>
+                        @Steps(job)
+                    </details>
+                }
+                else
+                {
+                    @Steps(job)
+                }
+            </section>
+        }
+        @if (env.LastError is { } error)
+        {
+            <div class="labo-banner labo-banner-danger"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> <span><ObjectLines Text="@error"/></span></div>
+        }
+        @if (env.Notice is { } notice)
+        {
+            <div class="labo-banner labo-banner-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <span><ObjectLines Text="@notice"/></span></div>
+        }
+
+        @* Connecting: one line per running VM; when off, the only button is Start. *@
+        @if (env.State is LaboState.Ready or LaboState.Expired)
+        {
+            <section class="env-connect" aria-labelledby="env-connect-title">
+                <h2 id="env-connect-title" class="env-connect-title">@T("Se connecter")<span class="labo-dot" aria-hidden="true">.</span></h2>
+                @if (env.Vms.Any(v => GuestStatuses.IsRunning(v.Status)))
+                {
+                    @foreach (var vm in env.Vms.Where(v => GuestStatuses.IsRunning(v.Status)))
+                    {
+                        @Connect(env, vm)
+                    }
+                    @if (LaboRules.AnsibleInventory(env.Vms.Where(v => GuestStatuses.IsRunning(v.Status)).Select(v => (v.Name, v.Ip, v.SshUser))) is { } inventory)
+                    {
+                        <CopyButton Text="@inventory" Label="@T("Inventaire Ansible")" Title="@T("Copier l'inventaire Ansible des VM Linux allumées")" CssClass="btn-sm"/>
+                    }
+                    @if (env.Vms.Any(v => v.SshUser is not null) && _Accueil.TeamKeys.Count + _Accueil.MyKeys.Count > 0)
+                    {
+                        <p class="env-connect-note"><ObjectLines Text="@T("clés : {0}", ObjectList.Below(_Accueil.TeamKeys.Concat(_Accueil.MyKeys.Select(k => k.Name))))"/></p>
+                    }
+                    @* A VM shut down by hand while others are running: the same Start button (it only powers on those that are off). *@
+                    @if (canStart)
+                    {
+                        @StartButton(env, ready, canStart, vmCount)
+                    }
+                }
+                else
+                {
+                    @StartButton(env, ready, canStart, vmCount)
+                }
+            </section>
+        }
+
+        <div class="env-grid">
+            @* Going back: clean state, personal snapshots, new snapshot; "keep the current state" replaces the clean state. *@
+            <section class="env-card" aria-labelledby="env-back-title">
+                <h2 id="env-back-title" class="env-h2">@T("Revenir en arrière")<span class="labo-dot" aria-hidden="true">.</span></h2>
+                <ol class="env-points">
+                    <li>
+                        <span class="env-point-dot env-point-clean" aria-hidden="true"></span>
+                        <span class="env-point-text"><strong>@T("État propre")</strong><span>@(env.CleanAt is null ? T("pas encore pris") : T("pris le {0}", Short(env.CleanAt)))</span></span>
+                        <button class="btn btn-outline-secondary btn-sm btn-cmd" disabled="@(!ready || env.CleanAt is null)" @onclick="ResetAsync"
+                                title="@(vmCount == 1 ? T("La VM revient au {0} ; vos snapshots restent", Short(env.CleanAt)) : T("Les {0} VM reviennent au {1} ; vos snapshots restent", vmCount, Short(env.CleanAt)))"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Revenir")</button>
+                    </li>
+                    @foreach (var snapshot in env.PersonalSnapshots)
+                    {
+                        var name = snapshot.Name;
+                        <li>
+                            <span class="env-point-dot" aria-hidden="true"></span>
+                            <span class="env-point-text"><strong title="@name">@name</strong><span>@(snapshot.Created is { } at ? T("pris le {0}", Short(at)) : T("mon snapshot"))</span></span>
+                            <button class="btn btn-cmd btn-outline-secondary btn-sm" disabled="@(!ready)" @onclick="() => RestoreAsync(name)"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Revenir")</button>
+                            <button class="btn btn-link btn-sm act-red btn-icon" disabled="@Locked" @onclick="() => DeleteSnapshotAsync(name)"
+                                    title="@T("Supprimer")" aria-label="@T("Supprimer le snapshot {0}", name)"><i class="bi bi-trash"></i></button>
+                        </li>
+                    }
+                    <li class="env-point-new">
+                        @if (freeSlots > 0)
+                        {
+                            <input class="form-control form-control-sm @(SnapshotNameError is null ? "" : "is-invalid")" @bind="_SnapshotName" @bind:event="oninput" @bind:after="ClearFormError" data-own-enter @onkeydown="async e => { if (IsEnter(e) && !_Sending && ready && SnapshotNameError is null) await CreateSnapshotAsync(); }" placeholder="@T("nom du snapshot")" aria-label="@T("Nom du snapshot")" maxlength="@LaboValidator.SnapshotNameMaxLength"
+                                   aria-invalid="@(SnapshotNameError is null ? "false" : "true")"/>
+                            <button class="btn btn-secondary btn-sm" disabled="@(_Sending || !ready || SnapshotNameError is not null)" @onclick="CreateSnapshotAsync"
+                                    title="@(settings.SnapshotWithRam ? T("Nouveau snapshot ({0} sur {1}, avec la RAM)", env.PersonalSnapshots.Count + 1, _MaxSnapshots) : T("Nouveau snapshot ({0} sur {1})", env.PersonalSnapshots.Count + 1, _MaxSnapshots))"><i class="bi bi-camera" aria-hidden="true"></i> @T("Prendre un snapshot")</button>
+                        }
+                        else
+                        {
+                            <span class="env-point-full">@(T("{0} au plus : supprimez-en un pour en prendre un autre", Words.N(_MaxSnapshots, T("snapshot"), T("snapshots"))))</span>
+                        }
+                        <button class="btn btn-outline-secondary btn-sm env-promote" disabled="@(!ready)" @onclick="PromoteAsync" title="@T("L'état actuel devient le nouvel état propre")"><i class="bi @CommandIcons.KeepState" aria-hidden="true"></i> @T("Faire de l'état actuel l'état propre")</button>
+                    </li>
+                </ol>
+                @* Invalid snapshot name: said as it is typed, button grayed out. *@
+                <FormError Message="@(_FormError ?? SnapshotNameError)"/>
+            </section>
+
+            @* Lifetime: days left, dates, Extend (or the request to administrators), evening shutdown and nightly clean state. *@
+            <section class="env-card env-life" id="duree-de-vie" aria-labelledby="env-life-title">
+                <h2 id="env-life-title" class="env-h2">@T("Durée de vie")<span class="labo-dot" aria-hidden="true">.</span></h2>
+                <div class="env-life-days @(LaboUi.ExpiresSoon(env, settings, now) ? "soon" : "")">
+                    <strong>@LaboUi.DaysLeftText(env, now)</strong>
+                    <span>@LaboLifetime.DatesPhrase(env.State, Date(env.ExpiresAt), Date(env.DeleteAt))</span>
+                </div>
+                @if (env is { ExtensionsLeft: 0, LastRequest.State: LaboExtensionState.Pending })
+                {
+                    <span class="text-muted small">@T("Demande de prolongation envoyée aux administrateurs.")</span>
+                }
+                else if (CanExtend && LaboUi.CapReachedReason(env, _Accueil!.ExtensionCapDays, now) is { } capReached)
+                {
+                    <span class="text-muted small env-extend-cap">@capReached</span>
+                }
+                else if (CanExtend)
+                {
+                    @* Duration of your choice: +1 d, +3 d, +7 d or the configured duration; each click counts as one extension. *@
+                    <div class="env-extend" role="group" aria-label="@T("Prolonger")">
+                        <span class="env-extend-label">@T("Prolonger")</span>
+                        @foreach (var days in LaboLifetime.ExtensionChoices(settings.ExtensionDays))
+                        {
+                            <button class="btn btn-sm btn-secondary" disabled="@(Locked || env.State == LaboState.Deleting)" @onclick="() => ExtendAsync(days)"
+                                    title="@ExtendTitle(env, days, now)">
+                                <i class="bi bi-clock-history" aria-hidden="true"></i> @T("+{0} j", days)
+                            </button>
+                        }
+                    </div>
+                }
+                @if (env.LastRequest is { } request)
+                {
+                    var (requestCss, requestLabel) = LaboUi.Request(request.State);
+                    <div class="labo-request">
+                        <span class="badge @requestCss">@requestLabel</span>
+                        <span>
+                            @T("Demande du {0} par {1} : « {2} »", DisplayFormat.DateMinutes(request.CreatedAt), request.RequesterName, request.Reason)
+                            @if (request.TicketReference is { } ticket)
+                            {
+                                @($" {T("· ticket")} ")
+                                @if (request.TicketUrl is { } url)
+                                {
+                                    <a href="@url" target="_blank" rel="noopener">@T("n° {0}", ticket)</a>
+                                }
+                                else
+                                {
+                                    <span>@T("n° {0}", ticket)</span>
+                                }
+                            }
+                            @if (request.DecidedAt is { } decided)
+                            {
+                                <span class="d-block text-muted small">
+                                    @T("{0} le {1} par {2}", requestLabel, DisplayFormat.Date(decided), request.DecidedBy)@(string.IsNullOrEmpty(request.Response) ? "" : T(" : « {0} »", request.Response))
+                                </span>
+                            }
+                        </span>
+                    </div>
+                }
+                @if (CanAskIt(env, now) && env.State != LaboState.Deleting && env.LastRequest is not { State: LaboExtensionState.Pending } && !_Access.IsViewingAs)
+                {
+                    <div class="labo-request-form">
+                        <label class="form-label">@(env.ExtensionsLeft > 0 ? T("Durée maximale atteinte : demander aux administrateurs") : T("Plus de prolongation en libre-service : demander aux administrateurs"))
+                            <textarea class="form-control form-control-sm" rows="2" maxlength="1000" @bind="_Reason" @bind:event="oninput"
+                                      placeholder="@T("Pourquoi le garder encore ? (recette client jusqu'au 15, tests de charge en cours)")"></textarea>
+                        </label>
+                        <FormError Message="@_ReasonError"/>
+                        <button class="btn btn-primary btn-sm btn-cmd" disabled="@_Requesting" @onclick="RequestExtensionAsync"><i class="bi bi-envelope" aria-hidden="true"></i> @T("Demander une prolongation aux administrateurs")</button>
+                    </div>
+                }
+                <label class="env-check" title="@T("Extinction automatique chaque soir, week-end compris")">
+                    <input type="checkbox" class="form-check-input" @key="_OptionsKey" checked="@env.AutoShutdown" disabled="@(_Access.IsViewingAs || _SettingOptions)"
+                           @onchange="e => SetOptionsAsync(e.Value is true, env.NightlyReset)"/> @T("éteint chaque soir à {0}", Hour(settings.ShutdownHour))
+                </label>
+                @if (env.CanSkipShutdown && env.State is LaboState.Ready)
+                {
+                    @* Skips tonight's shutdown only, without unchecking anything; it resumes tomorrow. *@
+                    @if (env.ShutdownSkipped)
+                    {
+                        <span class="env-connect-note">@T("Pas d'extinction ce soir, elle reprend demain.")</span>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_Access.IsViewingAs"
+                                title="@T("Saute l'extinction de ce soir seulement, elle reprend demain")" @onclick="SkipShutdownAsync">
+                            <i class="bi bi-moon" aria-hidden="true"></i> @T("Pas ce soir")
+                        </button>
+                    }
+                }
+                <label class="env-check" title="@T("Retour à l'état propre chaque nuit, VM éteintes ensuite")">
+                    <input type="checkbox" class="form-check-input" @key="_OptionsKey" checked="@env.NightlyReset" disabled="@(_Access.IsViewingAs || _SettingOptions)"
+                           @onchange="e => SetOptionsAsync(env.AutoShutdown, e.Value is true)"/> @T("état propre chaque nuit à {0}", Hour(settings.NightlyResetHour))
+                </label>
+                @if (env.NightlyReset)
+                {
+                    <p class="env-check-note">@T("Chaque nuit, le travail de la journée est effacé : les VM reviennent à l'état propre, puis s'éteignent.")</p>
+                }
+            </section>
+        </div>
+
+        <div class="env-actions">
+            @if (env.State == LaboState.Ready)
+            {
+                <DisabledReason Reason="@(ready && canStop ? null : PowerTitle(env, ready, canStop, T("Éteindre {0}", LaboUi.TheVms(vmCount)), vmCount == 1 ? T("La VM est déjà arrêtée") : T("Les {0} VM sont déjà arrêtées", vmCount)))">
+                    <button class="btn btn-cmd act-red" disabled="@(_Sending || !ready || !canStop)" @onclick="() => PowerAsync(LaboPowerAction.Shutdown)" title="@(T("Éteindre {0}", LaboUi.TheVms(vmCount)))"><i class="bi bi-stop-fill" aria-hidden="true"></i> @T("Éteindre")</button>
+                </DisabledReason>
+                <DisabledReason Reason="@(ready && canStop ? null : PowerTitle(env, ready, canStop, vmCount == 1 ? T("Redémarrer la VM") : T("Redémarrer les VM en marche"), vmCount == 1 ? T("La VM est arrêtée") : T("Les {0} VM sont arrêtées", vmCount)))">
+                    <button class="btn btn-cmd act-yellow" disabled="@(_Sending || !ready || !canStop)" @onclick="() => PowerAsync(LaboPowerAction.Reboot)" title="@(vmCount == 1 ? T("Redémarrer la VM") : T("Redémarrer les VM en marche"))"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Redémarrer")</button>
+                </DisabledReason>
+            }
+            <span class="env-spacer"></span>
+            <button class="btn btn-link env-details-link" aria-expanded="@(_ShowDetails ? "true" : "false")" @onclick="() => _ShowDetails = !_ShowDetails">
+                @(_ShowDetails ? T("Masquer les détails") : T("Détails des machines"))
+            </button>
+            <button class="btn btn-outline-danger" disabled="@(_Sending || Locked || env.State == LaboState.Deleting)" @onclick="DeleteAsync"
+                    title="@T("Supprimer maintenant l'environnement : VM et disques, définitif")"><i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")</button>
+        </div>
+
+        @if (_ShowDetails)
+        {
+            @* Machines: one row per VM (state, role, VMID, node, address, CPU and RAM). *@
+            <section class="env-card env-machines" aria-label="@T("Machines")">
+                @foreach (var vm in env.Vms)
+                {
+                    var running = GuestStatuses.IsRunning(vm.Status);
+                    <div class="env-vm">
+                        <span class="env-vm-icon">
+                            <i class="bi @(vm.SshUser is not null ? "bi-terminal-fill" : "bi-windows")" aria-hidden="true"></i>
+                            <span class="env-vm-status status-dot @LaboUi.StatusDot(vm.Status)" role="img" aria-label="@LaboUi.StatusLabel(vm.Status)" title="@LaboUi.StatusLabel(vm.Status)"></span>
+                        </span>
+                        <span class="env-vm-name" title="@T("Déployée par {0}", vm.DeployedBy)">
+                            <strong>@vm.Name</strong>
+                            @* Proxmox node and VM number: for lab admins only, Support and the owner see the role. *@
+                            <span class="env-vm-meta">@if (_IsAdmin)
+                                {
+                                    @vm.Role<text> · @vm.VmId · </text><span class="text-nowrap">@(vm.Node ?? "—")</span>
+                                }
+                                else
+                                {
+                                    @vm.Role
+                                }</span>
+                        </span>
+                        <span class="env-vm-ip">
+                            @if (vm.Ip is { } ip)
+                            {
+                                <code>@ip</code><CopyButton Text="@ip" Compact Title="@T("Copier l'adresse")"/>
+                            }
+                            else
+                            {
+                                <span class="text-muted small" title="@T("Connue une fois la VM allumée et démarrée (agent QEMU)")">@(running ? T("en attente") : "—")</span>
+                            }
+                        </span>
+                        <span class="env-vm-load" title="CPU @(running ? DisplayFormat.Percent(vm.CpuUsage) : "—") · RAM @DisplayFormat.Bytes(vm.MemUsed) / @DisplayFormat.Bytes(vm.MemTotal)">
+                            <UsageBar Fraction="running ? vm.CpuUsage : 0" Peak="vm.CpuPeak"/>
+                            <UsageBar Fraction="DisplayFormat.Ratio(vm.MemUsed, vm.MemTotal)" Peak="vm.MemPeak"/>
+                        </span>
+                    </div>
+                }
+            </section>
+        }
+    </div>
+}
+
+@code {
+    [Parameter]
+    public string Id { get; set; } = "";
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    private string? _LoadedId;
+    private LaboEnvironmentDto? _Env;
+    private AccueilLaboDto? _Accueil;
+    private JobDto? _Job;
+    private ErrorDetail? _Error;
+    private string? _SnapshotName;
+    private string? _FormError;
+
+    // Shutdown requested by this page: the page says "shutting down" (and not "running") while VMs are running, for 5 minutes at most.
+    private DateTimeOffset? _StoppingUntil;
+
+    private bool Stopping(LaboEnvironmentDto env) =>
+        _StoppingUntil > DateTimeOffset.UtcNow && env.State == LaboState.Ready && env.Vms.Any(v => GuestStatuses.IsRunning(v.Status));
+
+    private void ClearFormError() => _FormError = null;
+
+    /// <summary>Snapshot name message as it is typed; nothing while the field is empty.</summary>
+    private string? SnapshotNameError => string.IsNullOrWhiteSpace(_SnapshotName) ? null
+        : LaboValidator.SnapshotName(_SnapshotName.Trim()) ?? LaboValidator.SnapshotNameTaken(_SnapshotName.Trim(), _Env?.PersonalSnapshots.Select(x => x.Name) ?? []);
+    private string _Reason = "";
+    private string? _ReasonError;
+    private bool _Requesting;
+    private bool _IsAdmin;
+    private bool _ShowDetails;
+    private readonly Dictionary<int, LaboCredentialsDto> _Credentials = [];
+    private EffectiveAccessDto? _Me;
+
+    /// <summary>Personal snapshots per environment (public setting, its default while it has not been read).</summary>
+    private int _MaxSnapshots = (int)SettingRules.DefaultInteger(LaboSettings.MaxPersonalSnapshots);
+
+    // The password is only shown to the owner: neither to an admin, nor in "view as" (the API refuses it too).
+    private bool IsOwner => _Me is { ViewAs: false } me && me.PrincipalId == _Env?.OwnerId;
+
+    /// <summary>RDP sessions being opened (button grayed out for the duration of the call).</summary>
+    private readonly HashSet<int> _OpeningRdp = [];
+
+    /// <summary>Guacamole links whose new tab was blocked by the browser: displayed below the buttons, to be clicked.</summary>
+    private readonly Dictionary<int, LaboGuacamoleLinkDto> _RdpLinks = [];
+
+    // "RDP" (Guacamole): on the owner's VMs only (in "view as", those of the person viewed, grayed out); an admin does not have it.
+    private bool ShowsRdp => _Me is { } me && me.PrincipalId == _Env?.OwnerId;
+
+    /// <summary>Reason that grays out "RDP" (same rule as the API), null if it is available.</summary>
+    private string? RdpReason(LaboVmDto vm)
+    {
+        if (_Env is not { } env || _Accueil is not { } accueil)
+            return null;
+        if (!LaboLifetime.AllowsConnection(env.State))
+            return Messages.Error_Labo_Expired;
+        if (LaboGuacamole.Block(ShowsRdp, _Access.IsViewingAs, accueil.GuacamoleConfigured, accueil.Settings, vm.Status, vm.Ip) is { } block)
+            return LaboGuacamole.Reason(block, env.OwnerName);
+        return env.State is not (LaboState.Ready or LaboState.Expired) || Busy ? Messages.Error_Labo_Busy : null;
+    }
+
+    private bool Busy => _Job is { IsFinished: false } || _Env?.State is LaboState.Creating or LaboState.Deleting;
+
+    /// <summary>Buttons of an operation: grayed out during a job, and in "view as" (read only).</summary>
+    private bool Locked => Busy || _Access.IsViewingAs;
+
+    // Extend: while a self-service extension is left; an admin, always (the API checks it again).
+    private bool CanExtend => _Env is { } env && (env.ExtensionsLeft > 0 || (_IsAdmin && !_Access.IsViewingAs));
+
+    // Ask the administrators: self-service exhausted or maximum duration of the profile reached, except for an admin who extends on their own.
+    private bool CanAskIt(LaboEnvironmentDto env, DateTimeOffset now) =>
+        LaboLifetime.CanAskIt(env.ExtensionsLeft, LaboUi.CapReachedReason(env, _Accueil!.ExtensionCapDays, now) is not null) && !(_IsAdmin && !_Access.IsViewingAs);
+
+    private OperationTarget Target => new(_Accueil!.Datacenter!, T("environnement « {0} » ({1})", _Env!.Name, Words.N(_Env.Vms.Count, T("VM"), T("VM@@pluriel"))), Labo: true);
+
+    // Dates of the tooltips and cards, in local time.
+    private static string Short(DateTimeOffset? at) => at?.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.CurrentCulture) ?? "—";
+
+    private static string Date(DateTimeOffset at) => DisplayFormat.Date(at);
+
+    private static string Full(DateTimeOffset? at) => at?.ToLocalTime().ToString("dd/MM/yyyy HH:mm", CultureInfo.CurrentCulture) ?? "—";
+
+    /// <summary>"20:00": time of an automation.</summary>
+    private static string Hour(int hour) => hour.ToString("00", CultureInfo.InvariantCulture) + ":00";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.JobUpdated += OnJobUpdated;
+        _Hub.TaskUpdated += OnTaskUpdated;
+        _Hub.InventoryChanged += OnInventoryChanged;
+        // Prerendering (F5, typed address): the page and the spinner right away, the readings once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        var accueil = await _Api.GetAccueilLaboAsync();
+        _Accueil = accueil.Data;
+        _Me = await _Access.EnsureLoadedAsync();
+        if (_AuthenticationState is not null)
+            _IsAdmin = _Access.Ui((await _AuthenticationState).User).InAny(UserRoles.ManageLabo);
+        _MaxSnapshots = (int)await _PublicSettings.GetIntegerAsync(LaboSettings.MaxPersonalSnapshots);
+    }
+
+    /// <summary>
+    ///     Environment of the address, read again when it changes (Ctrl+K palette, link to another environment: the page is reused): without
+    ///     this the page still showed the previous one, and its buttons acted on the new one.
+    /// </summary>
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive)
+            return;
+        if (_LoadedId == Id)
+            return;
+        _LoadedId = Id;
+        (_Env, _Job, _Error, _SnapshotName, _FormError, _Reason, _ReasonError, _ShowDetails) = (null, null, null, null, null, "", null, false);
+        _StoppingUntil = null;
+        _Credentials.Clear();
+        _RdpLinks.Clear();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var id = Id;
+        var response = await _Api.GetLaboEnvironmentAsync(id);
+        // Response sent before switching to another environment: the page is already the new one's.
+        if (id != Id)
+            return;
+        _Error = response.Error;
+        // Lab home unreadable on opening (rights, network): read again here, and its reason shown with "Retry" (otherwise the spinner would turn forever).
+        if (_Accueil is null)
+        {
+            var accueil = await _Api.GetAccueilLaboAsync();
+            if (id != Id)
+                return;
+            _Accueil = accueil.Data;
+            _Error ??= accueil.Error;
+        }
+
+        // A new reading that fails (network, timeout, server) keeps the page displayed, the error is added above; only an absence or a refusal removes it.
+        _Env = response.Data is { } fresh ? LaboRules.KeepAddresses(_Env, fresh) : LaboRules.KeepsEnvironmentOnError(response.Error?.Code) ? _Env : null;
+        if (_Env is not null && response.Data is not null)
+        {
+            _Ui.SetLaboEnvironment(Id, _Env.Name, _Me is not { } me || me.PrincipalId == _Env.OwnerId);
+            var job = (await _Api.GetLaboJobAsync(Id)).Data;
+            if (id != Id)
+                return;
+            _Job = job;
+        }
+    }
+
+    // Computed on click: a running job advances through SignalR.
+    private string JobText() => _Job is null ? "" : ClipboardText.Job(_Job, JobDetailDialog.ToolName(_Job.Tool), JobStateBadge.Text, DateTimeOffset.UtcNow);
+
+    private RenderFragment StartButton(LaboEnvironmentDto env, bool ready, bool canStart, int vmCount) => __builder =>
+    {
+        <DisabledReason Reason="@(ready && canStart ? null : PowerTitle(env, ready, canStart, T("Démarrer {0}", LaboUi.TheVms(vmCount)), vmCount == 1 ? T("La VM est déjà en marche") : T("Les {0} VM sont déjà en marche", vmCount)))">
+            <button class="btn btn-cmd btn-lg env-start act-green" disabled="@(_Sending || !ready || !canStart)" @onclick="() => PowerAsync(LaboPowerAction.Start)"
+                    title="@(T("Démarrer {0}", LaboUi.TheVms(vmCount)))">
+                <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Démarrer")
+            </button>
+        </DisabledReason>
+    };
+
+    private async Task<bool> RunAsync(ConfirmDialogRequest? confirm, Func<Task<ApiResponse<LaboEnvironmentDto>>> call, string label, string? icon = null,
+        bool started = false)
+    {
+        var result = await _Runner.RunLaboAsync(confirm, Target, call, label, icon, started);
+        if (result is null)
+            return false;
+        // The response to an action does not read the snapshots again: the displayed list stays until the new reading, without a 3 s gap.
+        _Env = LaboRules.KeepAddresses(_Env, result.PersonalSnapshots.Count == 0 && _Env is { PersonalSnapshots.Count: > 0 } before && before.Id == result.Id
+            ? result with { PersonalSnapshots = before.PersonalSnapshots }
+            : result);
+        _Job = result.JobId is null ? null : (await _Api.GetLaboJobAsync(Id)).Data;
+        if (result.JobId is null)
+            await LoadAsync();
+        return true;
+    }
+
+    /// <summary>
+    ///     Connecting to a running VM: Linux, the SSH command to copy; Windows, its address, its account and its password (to the
+    ///     owner, recorded) and RDP (in the browser if the lab offers it, otherwise the .rdp file).
+    /// </summary>
+    private RenderFragment Connect(LaboEnvironmentDto env, LaboVmDto vm) => __builder =>
+    {
+        <div class="env-connect-line">
+            @if (env.Vms.Count > 1)
+            {
+                <span class="env-connect-name" title="@vm.Role">@vm.Name</span>
+            }
+            @if (vm.SshUser is { } user)
+            {
+                @if (LaboRules.SshCommand(user, vm.Ip) is { } command)
+                {
+                    <code class="env-connect-code">@command</code>
+                    <CopyButton Text="@command" Compact Title="@T("Copier la commande SSH")" CssClass="env-ssh-copy"/>
+                }
+                else
+                {
+                    <span class="env-connect-wait">@T("adresse en attente (agent QEMU)")</span>
+                }
+            }
+            else
+            {
+                <code class="env-connect-code">@(vm.Ip ?? T("adresse en attente"))</code>
+                @if (vm.HasCredentials && IsOwner)
+                {
+                    <button class="btn btn-secondary" disabled="@(!LaboLifetime.AllowsConnection(env.State))" @onclick="() => ToggleCredentialsAsync(vm)" aria-pressed="@(_Credentials.ContainsKey(vm.VmId) ? "true" : "false")"
+                            title="@(LaboLifetime.AllowsConnection(env.State) ? T("Compte et mot de passe (vous seul ; chaque affichage est tracé)") : Messages.Error_Labo_Expired)"><i class="bi bi-key" aria-hidden="true"></i> @T("Mot de passe")</button>
+                }
+                @if (ShowsRdp && _Accueil!.Settings.GuacamoleEnabled)
+                {
+                    var reason = RdpReason(vm);
+                    <button class="btn btn-primary" disabled="@(_Sending || reason is not null || _OpeningRdp.Contains(vm.VmId))" @onclick="() => OpenRdpAsync(vm)"
+                            title="@(reason ?? T("Ouvrir la VM dans Guacamole, dans un nouvel onglet, compte et mot de passe déjà remplis"))"><i class="bi bi-display" aria-hidden="true"></i> @T("Ouvrir en RDP")</button>
+                }
+                else
+                {
+                    <button class="btn btn-primary" disabled="@(!LaboLifetime.AllowsConnection(env.State))" @onclick="() => DownloadRdpAsync(vm)"
+                            title="@(LaboLifetime.AllowsConnection(env.State) ? T("Fichier .rdp : connexion directe, le poste doit voir le réseau du labo") : Messages.Error_Labo_Expired)"><i class="bi bi-download" aria-hidden="true"></i> @T("Fichier .rdp")</button>
+                }
+            }
+            @* Console: Proxmox's, in a window; the "Console" right is granted by hand per datacenter. *@
+            @if (_Accueil?.Datacenter is { } labDc)
+            {
+                // Right on the VM itself (or its pool, its datacenter), as the API checks it: not on another VM of the datacenter.
+                var canConsole = _Access.CanOnGuest(Capabilities.VmConsole, labDc.Id, vm.VmId, _Accueil.Settings.Pool);
+                <DisabledReason Reason="@(canConsole ? null : T("Droit « Console » à demander à un administrateur"))" CssClass="why-end">
+                    <button class="btn btn-secondary" disabled="@(!canConsole)" @onclick="() => OpenConsoleAsync(labDc.Id, vm)"><i class="bi bi-display" aria-hidden="true"></i> @T("Console")</button>
+                </DisabledReason>
+            }
+        </div>
+        @if (_Credentials.TryGetValue(vm.VmId, out var credentials))
+        {
+            var account = LaboNetwork.LocalAccount(credentials.User);
+            <div class="env-connect-extra">
+                <span><code>@account</code><CopyButton Text="@account" Compact Title="@T("Copier le compte")"/></span>
+                <span><code>@credentials.Password</code><CopyButton Text="@credentials.Password" Compact Title="@T("Copier le mot de passe")"/></span>
+            </div>
+        }
+        @if (_RdpLinks.TryGetValue(vm.VmId, out var rdpLink))
+        {
+            <div class="env-connect-extra">
+                <a href="@rdpLink.Url" target="_blank" rel="noopener">@T("Ouvrir {0} dans Guacamole", vm.Name)</a>
+                <span>@T("(nouvel onglet bloqué par le navigateur ; compte Guacamole « {0} »)", rdpLink.Account)</span>
+            </div>
+        }
+    };
+
+    /// <summary>Steps of the job: state, label, message if any.</summary>
+    private static RenderFragment Steps(JobDto job) => __builder =>
+    {
+        <ol class="labo-steps">
+            @foreach (var step in job.Steps)
+            {
+                <li class="labo-step labo-step-@step.State.ToString().ToLowerInvariant()">
+                    <JobStateBadge State="step.State"/> <span>@step.Label</span>
+                    @if (!string.IsNullOrWhiteSpace(step.Message))
+                    {
+                        <span class="labo-step-message">@step.Message</span>
+                    }
+                </li>
+            }
+        </ol>
+    };
+
+    /// <summary>Tooltip of a power button: what it does, or why it is grayed out (environment not ready, operation in progress, state of the VMs).</summary>
+    private string PowerTitle(LaboEnvironmentDto env, bool ready, bool possible, string action, string already) =>
+        ready ? possible ? action : already
+        : env.State != LaboState.Ready ? T("Impossible : environnement « {0} »", LaboUi.State(env).Label)
+        : _Access.IsViewingAs ? T("« Voir comme » : lecture seule")
+        : T("Impossible pendant l'opération en cours");
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task PowerAsync(LaboPowerAction action)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var env = _Env!;
+            var icon = CommandIcons.LaboPower(action);
+            // Shut down and Restart are confirmed; Start remains direct. "Task started" toast: Proxmox finishes.
+            var confirm = action switch
+            {
+                LaboPowerAction.Shutdown => new ConfirmDialogRequest(T("Éteindre {0} ?", env.Name),
+                    env.Vms.Count == 1 ? T("La VM s'éteint proprement ; ce qui n'est pas enregistré dedans est perdu.") : T("Les VM s'éteignent proprement ; ce qui n'est pas enregistré dedans est perdu."),
+                    T("Éteindre"), Icon: icon),
+                LaboPowerAction.Reboot => new ConfirmDialogRequest(T("Redémarrer {0} ?", env.Name),
+                    env.Vms.Count == 1 ? T("La VM redémarre ; les sessions ouvertes sont coupées.") : T("Les VM en marche redémarrent ; les sessions ouvertes sont coupées."),
+                    T("Redémarrer"), Icon: icon),
+                _ => null
+            };
+            var done = await RunAsync(confirm, () => _Api.LaboPowerAsync(Id, action), action switch
+            {
+                LaboPowerAction.Start => T("Démarrer {0}", env.Name),
+                LaboPowerAction.Shutdown => T("Éteindre {0}", env.Name),
+                _ => T("Redémarrer {0}", env.Name)
+            }, icon, started: true);
+            if (done && action == LaboPowerAction.Shutdown)
+                _StoppingUntil = DateTimeOffset.UtcNow.AddMinutes(5);
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private Task ResetAsync() =>
+        RunAsync(new ConfirmDialogRequest(T("Revenir à l'état propre de {0} ?", _Env!.Name),
+                _Env.Vms.Count == 1
+                    ? T("La VM revient à son état propre du {0:dd/MM HH:mm} : tout ce qui a changé depuis est perdu. Les snapshots perso restent.", _Env.CleanAt?.ToLocalTime())
+                    : T("Les {0} VM reviennent à leur état propre du {1:dd/MM HH:mm} : tout ce qui a changé depuis est perdu. Les snapshots perso restent.", _Env.Vms.Count, _Env.CleanAt?.ToLocalTime()),
+                T("Revenir à l'état propre"), Danger: true, Icon: CommandIcons.CleanState),
+            () => _Api.LaboResetAsync(Id), T("État propre de {0}", _Env.Name));
+
+    private Task PromoteAsync() =>
+        RunAsync(new ConfirmDialogRequest(T("Garder l'état actuel de {0} comme état propre ?", _Env!.Name),
+                _Accueil!.Settings.SnapshotWithRam
+                    ? T("L'ancien état propre est remplacé par l'état actuel des VM (avec la RAM des VM allumées) : un retour à l'état propre reviendra désormais ici.")
+                    : T("L'ancien état propre est remplacé par l'état actuel des VM : un retour à l'état propre reviendra désormais ici."), T("Garder l'état actuel"), Icon: CommandIcons.KeepState),
+            () => _Api.LaboPromoteAsync(Id), T("Nouvel état propre de {0}", _Env.Name));
+
+    private static bool IsEnter(KeyboardEventArgs e) => e.Key == "Enter";
+
+    private async Task CreateSnapshotAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var name = _SnapshotName?.Trim();
+            _FormError = LaboValidator.SnapshotName(name) ?? LaboValidator.SnapshotNameTaken(name, _Env?.PersonalSnapshots.Select(x => x.Name) ?? []);
+            if (_FormError is not null)
+                return;
+            if (await RunAsync(null, () => _Api.LaboCreateSnapshotAsync(Id, name!), T("Snapshot « {0} »", name), CommandIcons.Snapshot))
+                _SnapshotName = null;
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private Task RestoreAsync(string name) =>
+        RunAsync(new ConfirmDialogRequest(T("Revenir au snapshot « {0} » ?", name), _Env?.Vms.Count == 1 ? T("La VM revient à ce snapshot : ce qui a changé depuis est perdu.") : T("Les VM reviennent à ce snapshot : ce qui a changé depuis est perdu."), T("Revenir"), Danger: true,
+                Icon: CommandIcons.Rollback),
+            () => _Api.LaboRestoreSnapshotAsync(Id, name), T("Snapshot « {0} »", name));
+
+    private Task DeleteSnapshotAsync(string name) =>
+        RunAsync(new ConfirmDialogRequest(T("Supprimer le snapshot « {0} » ?", name), T("Le snapshot disparaît de toutes les VM de l'environnement."), T("Supprimer"), Danger: true,
+                Icon: CommandIcons.Delete),
+            () => _Api.LaboDeleteSnapshotAsync(Id, name), T("Supprimer le snapshot « {0} »", name));
+
+    /// <summary>Tooltip of a "+N d" button: the date the API will actually set, and the ceiling if it shortens it.</summary>
+    private string ExtendTitle(LaboEnvironmentDto env, int days, DateTimeOffset now)
+    {
+        var cap = _Accueil!.ExtensionCapDays;
+        if (LaboUi.Promised(env, days, cap, now) is not { } promised)
+            return string.Format(CultureInfo.CurrentCulture, Messages.Labo_Error_MaxDaysReached, cap ?? 0);
+        var title = T("Nouvelle expiration le {0} ({1})", Date(promised), LaboUi.ExtensionsLeft(env, _Accueil.Settings));
+        return LaboUi.CapNote(env, days, cap, now) is { Length: > 0 } note ? title + " " + note : title;
+    }
+
+    private Task ExtendAsync(int days)
+    {
+        var env = _Env!;
+        var settings = _Accueil!.Settings;
+        return RunAsync(new ConfirmDialogRequest(T("Prolonger {0} de {1} ?", env.Name, LaboUi.Days(days)),
+                LaboUi.ExtendNote(env, days, _Accueil.ExtensionCapDays, settings.GraceDays, DateTimeOffset.UtcNow) + " " +
+                (env.ExtensionsLeft > 0
+                    ? T("Il restera {0} en libre-service ; au-delà, une prolongation se demande aux administrateurs.", Words.N(env.ExtensionsLeft - 1, T("prolongation"), T("prolongations")))
+                    : T("Prolongation hors libre-service, faite par un administrateur.")) +
+                (LaboUi.AdminCapNote(_IsAdmin && !_Access.IsViewingAs, _Accueil.ExtensionCapDays) is { Length: > 0 } adminCap ? " " + adminCap : ""), T("Prolonger"), Icon: CommandIcons.Extend),
+            () => _Api.LaboExtendAsync(Id, days), T("Prolonger {0}", env.Name));
+    }
+
+    private async Task RequestExtensionAsync()
+    {
+        _ReasonError = LaboValidator.ExtensionReason(_Reason);
+        if (_ReasonError is not null)
+            return;
+        if (!await _Dialogs.ConfirmAsync(T("Demander une prolongation de {0} aux administrateurs ?", _Env!.Name),
+                T("La demande part aux destinataires de la messagerie (mail, ticket Odoo et Teams selon les intégrations réglées). Un administrateur l'accorde ou la refuse ; vous êtes prévenu {0}.",
+                    _Access.Current is { MailToVerify: false } ? T("par mail") : T("dans votre cloche")),
+                T("Envoyer la demande"), icon: CommandIcons.RequestExtension))
+            return;
+        _Requesting = true;
+        var response = await _Api.RequestLaboExtensionAsync(Id, new LaboExtensionRequestCreate { Reason = _Reason.Trim() });
+        _Requesting = false;
+        if (response.Data is { } request)
+        {
+            _Reason = "";
+            _Toasts.ShowSuccess(request.TicketReference is { } ticket ? T("Demande envoyée aux administrateurs (ticket n° {0})", ticket) : T("Demande envoyée aux administrateurs"));
+            await LoadAsync();
+        }
+        else
+            _ReasonError = response.Error?.Message;
+    }
+
+    private Task SkipShutdownAsync() => RunAsync(null, () => _Api.LaboSkipShutdownAsync(Id), T("Pas ce soir"));
+
+    private Task SetNoteAsync(string? note) =>
+        (note?.Trim() ?? "") == (_Env?.Note ?? "") ? Task.CompletedTask
+        : RunAsync(null, () => _Api.LaboSetNoteAsync(Id, new LaboNoteRequest { Note = note?.Trim() }), T("Note"));
+
+    /// <summary>Options being sent: both boxes stay grayed out (a second send would be silently dropped).</summary>
+    private bool _SettingOptions;
+
+    /// <summary>Changes when the send fails: the boxes are redrawn with the page's values, not the ones the browser checked.</summary>
+    private int _OptionsKey;
+
+    private async Task SetOptionsAsync(bool autoShutdown, bool nightlyReset)
+    {
+        _SettingOptions = true;
+        try
+        {
+            if (!await RunAsync(null, () => _Api.LaboSetOptionsAsync(Id, new LaboOptionsRequest { AutoShutdown = autoShutdown, NightlyReset = nightlyReset }), T("Options")))
+                _OptionsKey++;
+        }
+        finally
+        {
+            _SettingOptions = false;
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (await RunAsync(new ConfirmDialogRequest(T("Supprimer l'environnement « {0} » ?", _Env!.Name),
+                        _Env.Vms.Count == 1 ? T("Sa VM et ses disques sont supprimés de Proxmox. C'est définitif.") : T("Ses {0} VM et leurs disques sont supprimés de Proxmox. C'est définitif.", _Env.Vms.Count), T("Supprimer"), Danger: true,
+                        Icon: CommandIcons.Delete, HeavyTargetName: _Env.Name),
+                    () => _Api.DeleteLaboEnvironmentAsync(Id), T("Suppression de {0}", _Env.Name)))
+                _Navigation.NavigateTo("/lab");
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task ToggleCredentialsAsync(LaboVmDto vm)
+    {
+        if (_Credentials.Remove(vm.VmId))
+            return;
+        var response = await _Api.GetLaboCredentialsAsync(Id, vm.VmId);
+        if (response.Data is { } credentials)
+            _Credentials[vm.VmId] = credentials;
+        else
+            _Toasts.ShowError(response.Error, T("Identifiants de {0}", vm.Name));
+    }
+
+    /// <summary>
+    ///     RDP in the browser: the API creates or updates the VM's Guacamole connection and grants your Guacamole account read access to it,
+    ///     then the session opens in a new tab (link displayed if the browser blocks the tab).
+    /// </summary>
+    private async Task OpenRdpAsync(LaboVmDto vm)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (!_OpeningRdp.Add(vm.VmId))
+                return;
+            _RdpLinks.Remove(vm.VmId);
+            var response = await _Api.OpenLaboGuacamoleAsync(Id, vm.VmId);
+            _OpeningRdp.Remove(vm.VmId);
+            if (response.Data is not { } link)
+            {
+                _Toasts.ShowError(response.Error, T("RDP de {0} dans le navigateur", vm.Name));
+                return;
+            }
+
+            if (await _Js.InvokeAsync<bool>("openInNewTab", link.Url))
+                _Toasts.ShowSuccess(T("{0} s'ouvre dans Guacamole (compte « {1} »)", vm.Name, link.Account));
+            else
+                _RdpLinks[vm.VmId] = link;
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>VM console in a separate window (like the inventory), otherwise in the tab.</summary>
+    private async Task OpenConsoleAsync(string datacenterId, LaboVmDto vm)
+    {
+        var url = $"/vm-console/{Uri.EscapeDataString(datacenterId)}/{vm.VmId.ToString(CultureInfo.InvariantCulture)}";
+        if (!await _Js.InvokeAsync<bool>("consoleWindow.open", url, $"console-{datacenterId}-{vm.VmId.ToString(CultureInfo.InvariantCulture)}"))
+            _Navigation.NavigateTo(url);
+    }
+
+    private async Task DownloadRdpAsync(LaboVmDto vm)
+    {
+        var response = await _Api.GetLaboRdpAsync(Id, vm.VmId);
+        if (response.Data is { } content)
+            await _Js.InvokeVoidAsync("downloadFileFromBytes", vm.Name + ".rdp", "application/x-rdp", Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(content)));
+        else
+            _Toasts.ShowError(response.Error, T("Fichier .rdp de {0}", vm.Name));
+    }
+
+    private void OnJobUpdated(JobDto job) => _ = InvokeAsync(async () =>
+    {
+        if (_Job?.Id != job.Id && _Env?.JobId != job.Id)
+            return;
+        _Job = job;
+        if (job.IsFinished)
+            await LoadAsync();
+        StateHasChanged();
+    });
+
+    /// <summary>
+    ///     Proxmox task of a VM of the environment that finishes (Start, Stop, Restart have no job): the environment is read again, so
+    ///     that the state, the buttons and the IP follow without reloading the page.
+    /// </summary>
+    private void OnTaskUpdated(TaskDto task)
+    {
+        if (!task.IsFinished || _Env is not { } env || !env.Vms.Any(v => v.VmId.ToString(CultureInfo.InvariantCulture) == task.TargetId))
+            return;
+        _StoppingUntil = null;
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    /// <summary>
+    ///     Second reading of the lab inventory after a task ends: the powered-off VM only appears a little after its shutdown ends;
+    ///     without it, the page stayed "running" until reload.
+    /// </summary>
+    private void OnInventoryChanged(string datacenterId)
+    {
+        if (_Env is null || _Accueil?.Datacenter?.Id != datacenterId)
+            return;
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        _Hub.JobUpdated -= OnJobUpdated;
+        _Hub.TaskUpdated -= OnTaskUpdated;
+        _Hub.InventoryChanged -= OnInventoryChanged;
+    }
+}

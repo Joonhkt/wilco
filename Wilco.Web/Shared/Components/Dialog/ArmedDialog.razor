@@ -1,0 +1,103 @@
+@implements IDisposable
+@inject IJSRuntime _Js
+
+@*
+    Armed form window (Ceph, SDN, PBS, VM deletion…): form-dialog shell, title and cross, content, then the footer with
+    "Close" or "Cancel" depending on the arming (ArmingCloseButton) and the window buttons (Footer, often an ArmedSubmit). Its targets
+    (OperationTargetCard) and its footer share an arming scope (ArmingRegion); the footer CSS of proxmox.css hides the action in read-only
+    and prefixes it with "Confirm:" when a code is requested. Any closing (cross, button, Escape) calls OnClose.
+    An action lasting more than 2 s (ArmedSubmit, Busy) shows the large loading indicator in the body (DialogBusyOverlay).
+*@
+<dialog @ref="_DialogRef" class="form-dialog @CssClass" data-esc-text="@T("Échap encore pour abandonner la saisie")" data-esc-lock="@(CloseCross ? null : "1")" @onclose="OnClose">
+    <CascadingValue Value="_BusyScope" IsFixed="true">
+    <ArmingRegion>
+    <header class="dialog-header @HeaderClass">
+        <h3>@if (TitleContent is not null)
+            {
+                @TitleContent
+            }
+            else
+            {
+                @if (TitleIcon is not null)
+                {
+                    <i class="bi @TitleIcon" aria-hidden="true"></i>@(" ")
+                }
+                @Title
+            }</h3>
+        @if (CloseCross)
+        {
+            <button type="button" class="dialog-close-btn" @onclick="CloseAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
+        }
+    </header>
+    <div class="dialog-content">
+        @ChildContent
+        <DialogBusyOverlay Scope="_BusyScope"/>
+    </div>
+    <footer class="dialog-footer">
+        @FooterStart
+        @if (CloseButton)
+        {
+            <ArmingCloseButton OnClick="CloseAsync" Label="@CloseLabel"/>
+        }
+        @Footer
+    </footer>
+    </ArmingRegion>
+    </CascadingValue>
+</dialog>
+
+@code {
+    private ElementReference _DialogRef;
+    private readonly DialogBusyScope _BusyScope = new();
+
+    public void Dispose() => _BusyScope.Dispose();
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>Bootstrap Icons icon before the title (<c>bi-exclamation-triangle</c>…), optional.</summary>
+    [Parameter]
+    public string? TitleIcon { get; set; }
+
+    /// <summary>Composed title (name and detail in grey), instead of Title and TitleIcon.</summary>
+    [Parameter]
+    public RenderFragment? TitleContent { get; set; }
+
+    /// <summary>Header classes (<c>dialog-header-danger</c> for an action that erases).</summary>
+    [Parameter]
+    public string? HeaderClass { get; set; }
+
+    /// <summary>Window classes (own width: <c>dialog.form-dialog.xxx</c> rule of proxmox.css).</summary>
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>Footer buttons before "Cancel" (Delete).</summary>
+    [Parameter]
+    public RenderFragment? FooterStart { get; set; }
+
+    /// <summary>Footer buttons after "Cancel": the action.</summary>
+    [Parameter]
+    public RenderFragment? Footer { get; set; }
+
+    /// <summary>The header cross; no when the window shows what cannot be read again (key shown only once) and only closes with its button.</summary>
+    [Parameter]
+    public bool CloseCross { get; set; } = true;
+
+    /// <summary>"Cancel" (or CloseLabel) at the start of the footer; no for a wizard that sets its own buttons per step.</summary>
+    [Parameter]
+    public bool CloseButton { get; set; } = true;
+
+    /// <summary>Label of the close button once armed ("Close" for a viewing window).</summary>
+    [Parameter]
+    public string CloseLabel { get; set; } = T("Annuler");
+
+    /// <summary>Any closing: cross, button, Escape or CloseAsync (native "close" event).</summary>
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    public async Task ShowAsync() => await _Js.TryVoidAsync("dialogHelper.showModal", _DialogRef);
+
+    public async Task CloseAsync() => await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+}

@@ -1,0 +1,28 @@
+@* Screen slot filled by a module's component (ModuleComponents); nothing if there is none. *@
+@if (_Type is not null)
+{
+    <DynamicComponent Type="_Type" Parameters="_Parameters"/>
+}
+
+@code {
+    private Type? _Type;
+    private Dictionary<string, object> _Parameters = [];
+
+    /// <summary>Emplacement (<see cref="Entities.Modules.ModuleSlots" />).</summary>
+    [Parameter, EditorRequired]
+    public string Slot { get; set; } = "";
+
+    /// <summary>Identifier declared by the module (tab, widget type, tile).</summary>
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = "";
+
+    /// <summary>Values offered by the screen; the component only receives those it declares.</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, object?>? Values { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        _Type = ModuleComponents.Find(Slot, Id);
+        _Parameters = _Type is null ? [] : ModuleComponents.Accepted(_Type, Values);
+    }
+}

@@ -1,0 +1,133 @@
+@page "/datacenters/{Id}/stats"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+@inject RouteResolver _Routes
+@inject UiState _Ui
+@implements IDisposable
+@using static Wilco.Pages.Stats.StatsCards
+
+<PageTitle>@T("{0} - {app}", T("{0} · Statistiques", Title))</PageTitle>
+
+@*
+    Stats page of a datacenter (the ↗ arrow of every tile leads to the full page): same cards and same layout
+    as a host page, CPU and RAM with one curve per node (Proxmox has no cluster history: rrddata of each node, reading
+    shared with the tiles' panel, ClusterRrd). A limited account only sees the nodes the datacenter page shows it.
+*@
+<StatsBoard Name="@Title" Wide="true" BackHref="@AppLinks.Datacenter(Id)" Cards="_Cards" Times="_Timeline.Times" Xs="_Timeline.Xs" Ticks="_Timeline.Ticks"
+            Timeframe="@_Timeframe" OnTimeframe="Select" View="@View" Card="@BigCard" Solo="@StatsRules.IsSolo(Solo)" Highlight="@StatsRules.Metric(Metric, [.. _Cards.Select(c => c.Slot)])"
+            ReadAt="_ReadAt" Step="_Timeline.Step" Error="_Error" OnRetry="LoadAsync" Loading="_Loading" Message="@_Message">
+    <Chips>
+        @foreach (var node in _Unread)
+        {
+            <span class="sheet-chip sheet-chip-off">@T("{0} : pas de mesures", node)</span>
+        }
+    </Chips>
+</StatsBoard>
+
+@code {
+    private IReadOnlyList<StatsCard> _Cards = [];
+    private StatsTimeline _Timeline = StatsTimeline.Empty;
+    private IReadOnlyList<string> _Nodes = [];
+    private IReadOnlyList<string> _Unread = [];
+    private string _Timeframe = StatsRules.DefaultTimeframe;
+    private string? _LoadedKey;
+    private string? _Name;
+    private readonly CtsSlot _Reads = new();
+    private DateTimeOffset? _ReadAt;
+    private ErrorDetail? _Error;
+    private bool _Loading = true;
+    private string? _Message;
+
+    [Parameter]
+    public string Id { get; set; } = "";
+
+    private string Title => ClusterRrd.DisplayName(_Name, _Ui.DatacenterName(Id));
+
+    /// <summary>Address by name ("/datacenters/labo/stats") like the page: the datacenter is found before any loading; the identifier always works.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        Id = await _Routes.DatacenterIdAsync(Id);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    /// <summary>Metric opened from the page ("?m=cpu").</summary>
+    [SupplyParameterFromQuery(Name = "m")]
+    public string? Metric { get; set; }
+
+    /// <summary>Layout of the large view ("?v=full", "split", "panel").</summary>
+    [SupplyParameterFromQuery(Name = "v")]
+    public string? View { get; set; }
+
+    /// <summary>Card opened large ("?c=cpu").</summary>
+    [SupplyParameterFromQuery(Name = "c")]
+    public string? BigCard { get; set; }
+
+    /// <summary>Dedicated page of a single metric ("?m=cpu&amp;seule=1").</summary>
+    [SupplyParameterFromQuery(Name = StatsRules.SoloParameter)]
+    public string? Solo { get; set; }
+
+    /// <summary>Period of the page's block ("?t=week").</summary>
+    [SupplyParameterFromQuery(Name = "t")]
+    public string? Range { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _Timeframe = StatsRules.Timeframe(Range);
+        var key = $"{Id}/{_Timeframe}";
+        if (key == _LoadedKey || !RendererInfo.IsInteractive)
+            return;
+        // Another datacenter in the same page: its nodes are re-read, never those of the previous one.
+        if (!_LoadedKey?.StartsWith(Id + "/", StringComparison.Ordinal) ?? false)
+            (_Nodes, _Cards, _Name, _Unread, _Message, _Timeline) = ([], [], null, [], null, StatsTimeline.Empty);
+        _LoadedKey = key;
+        await LoadAsync();
+    }
+
+    public void Dispose() => _Reads.Dispose();
+
+    // The chosen period goes into the address: a copied link reopens the same view.
+    private void Select(string timeframe) => _Navigation.NavigateTo(
+        _Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["t"] = timeframe == StatsRules.DefaultTimeframe ? null : timeframe }), replace: true);
+
+    private async Task LoadAsync()
+    {
+        var ct = _Reads.Renew();
+        var timeframe = _Timeframe;
+        _Loading = true;
+        _Error = null;
+        try
+        {
+            if (_Nodes.Count == 0)
+            {
+                var overview = await _Api.GetDatacenterOverviewAsync(Id, ct);
+                if (ct.IsCancellationRequested)
+                    return;
+                if (overview.Data is not { } data)
+                {
+                    _Loading = false;
+                    _Error = overview.Error;
+                    return;
+                }
+
+                (_Name, _Nodes) = (data.Datacenter.Name, ClusterRrd.NodeNames(data.Nodes));
+                // Breadcrumb: the datacenter name, also when the address is opened directly (F5).
+                _Ui.SetDatacenterName(data.Datacenter.Id, data.Datacenter.Name);
+            }
+
+            var read = await ClusterRrd.ReadAsync(_Api, Id, _Nodes, timeframe, ct);
+            if (ct.IsCancellationRequested)
+                return;
+            _Loading = false;
+            (_Cards, _Timeline, _Unread, _Message) = (read.Cards, read.Timeline, read.Unread, read.Message);
+            _Error = read.Error;
+            if (read.Cards.Count > 0)
+                _ReadAt = DateTimeOffset.Now;
+        }
+        catch (OperationCanceledException)
+        {
+            // Reading replaced by the next one, or page left.
+        }
+    }
+}

@@ -1,0 +1,227 @@
+@page "/clients/partners/{Code}"
+@attribute [Authorize(Roles = UserRoles.ManageClientsRegistry)]
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject NavigationManager _Nav
+
+@*
+    Partner page: figures at the top (clients, servers, Production, Test, Staging), its clients (servers,
+    environments, health, "Remove"), its own servers; "Attach a client" and "Edit". Nothing touches Proxmox.
+*@
+<PageTitle>@T("{0} - {app}", _Detail?.Partner.Name ?? Code)</PageTitle>
+
+@if (_Error is not null && _Error.Code == ApiErrorCodes.NotFound)
+{
+    <NotFoundScreen/>
+}
+else if (_Detail is null)
+{
+    @* Page opened right away: the header known from the address, the page loads underneath with its spinner. *@
+    <section class="cs-head" aria-label="@T("Identité du partenaire")">
+        <div class="cs-identity">
+            <span class="cs-identity-icon" aria-hidden="true"><i class="bi bi-people"></i></span>
+            <div class="cs-identity-text">
+                <h1>@Code<span class="cs-dot">.</span></h1>
+            </div>
+        </div>
+    </section>
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    var d = _Detail;
+    var readOnly = _Access.IsViewingAs;
+    <section class="cs-head" aria-label="@T("Identité du partenaire")">
+        <div class="cs-identity">
+            <span class="cs-identity-icon" aria-hidden="true"><i class="bi bi-people"></i></span>
+            <div class="cs-identity-text">
+                <h1>@d.Partner.Name<span class="cs-dot">.</span></h1>
+                <div class="cs-identity-meta"><span>@d.Partner.Code</span><span class="pd-badge">@T("Partenaire")</span></div>
+            </div>
+            <div class="cs-identity-actions">
+                <button class="btn btn-primary" disabled="@readOnly" @onclick="() => _Attach.ShowAsync(d.Partner)"><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Rattacher un client")</button>
+                <button class="btn btn-cmd act-blue" disabled="@readOnly" @onclick="() => _Form.ShowAsync(d.Partner)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                <button class="btn btn-outline-danger" disabled="@readOnly" @onclick="() => DeleteAsync(d)"><i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")</button>
+            </div>
+        </div>
+    </section>
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    <section class="pd-tiles" data-row-fit="kpi" aria-label="@T("Chiffres clés")">
+        <StatCard Icon="bi-buildings" Value="@N(d.Clients.Count)" Label="@T("Clients")" Href="#pd-clients" CssClass="pd-tile"/>
+        <StatCard Icon="bi-pc-display" Value="@N(d.TotalServers)" Label="@T("Serveurs")" Href="#pd-clients" CssClass="pd-tile"/>
+        @foreach (var env in ClientPartnerRules.Environments)
+        {
+            <StatCard Icon="@(env == ServerEnvironment.Production ? "bi-lightning-charge" : env == ServerEnvironment.Test ? "bi-clipboard-check" : "bi-layers")"
+                      Value="@N(d.ByEnvironment.GetValueOrDefault(env))" Label="@ClientSummaryTab.EnvironmentLabel(env)" Href="#pd-clients" CssClass="pd-tile"/>
+        }
+    </section>
+
+    <section class="card-section" id="pd-clients" aria-label="@T("Ses clients")">
+        <div class="pd-section-head">
+            <h2>@T("Ses clients")<span class="cs-dot">.</span></h2>
+            @if (d.Clients.Count > 0)
+            {
+                <CsvExportButton FileName="@($"partenaire-{d.Partner.Code}-clients")" Build="() => ClientsCsv(d)"/>
+            }
+        </div>
+        @if (d.Clients.Count == 0)
+        {
+            <p class="cs-muted">@T("Aucun client : « Rattacher un client » en ajoute.")</p>
+        }
+        else
+        {
+            <table class="table">
+                <thead><tr><th>@T("Client")</th><th>@T("Serveurs")</th><th>@T("Environnements")</th><th>@T("Santé")</th><th><span class="visually-hidden">@T("Actions")</span></th></tr></thead>
+                <tbody>
+                @foreach (var client in d.Clients)
+                {
+                    <tr>
+                        <td><a class="cr-name" href="@AppLinks.Client(client.Code)">@client.Name</a> <code class="cr-code">@client.Code</code></td>
+                        <td>@(client.Unknown ? "—" : client.Servers.ToString(CultureInfo.CurrentCulture))</td>
+                        <td>
+                            @foreach (var env in client.Environments)
+                            {
+                                <span class="cs-env-pill">@ClientSummaryTab.EnvironmentLabel(env)</span>
+                            }
+                        </td>
+                        <td class="@HealthCss(client)">@HealthLabel(client)</td>
+                        <td class="text-end"><button class="btn btn-sm btn-outline-danger" disabled="@readOnly" @onclick="() => _Detach.ShowAsync(d.Partner, client)"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Retirer")</button></td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        }
+    </section>
+
+    <section class="card-section" aria-label="@T("Ses serveurs propres")">
+        <div class="pd-section-head">
+            <h2>@T("Ses serveurs propres")<span class="cs-dot">.</span></h2>
+            @if (d.Servers.Count > 0)
+            {
+                <CsvExportButton FileName="@($"partenaire-{d.Partner.Code}-serveurs")" Build="() => ServersCsv(d)"/>
+            }
+        </div>
+        @if (d.Servers.Count == 0)
+        {
+            <p class="cs-muted">@(d.Partner.Pool is null ? T("Aucun pool choisi : « Modifier » le règle.") : T("Aucune VM dans le pool « {0} ».", d.Partner.Pool))</p>
+        }
+        else
+        {
+            <ul class="pd-servers">
+                @foreach (var server in d.Servers)
+                {
+                    <li>
+                        <i class="bi bi-pc-display" aria-hidden="true"></i>
+                        <strong>@server.Name</strong>
+                        <span class="cs-muted">@d.Partner.Name</span>
+                        @if (server.Environment is { } env)
+                        {
+                            <span class="cs-env-pill">@ClientSummaryTab.EnvironmentLabel(env)</span>
+                        }
+                        <span class="pd-state">@GuestFacts.StatusLabel(server.Status)</span>
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+    <PartnerAttachDialog @ref="_Attach" OnSaved="LoadAsync"/>
+    <PartnerDetachDialog @ref="_Detach" OnSaved="LoadAsync"/>
+    <PartnerFormDialog @ref="_Form" Datacenters="_Datacenters" OnSaved="_ => LoadAsync()"/>
+}
+
+@code {
+    /// <summary>Health of a partner's client, on screen as in the export: unreadable, "—" with no VM read, all good, or the number of points to
+    /// look at.</summary>
+    private static string HealthLabel(PartnerClientDto client) =>
+        client.Unknown ? T("illisible") : client.Servers == 0 ? "—" : client.Alerts == 0 ? T("Tout va bien") : T("{0} à voir", client.Alerts);
+
+    /// <summary>Unreadable datacenter: never the green of "All good" (nothing was read).</summary>
+    private static string HealthCss(PartnerClientDto client) => client.Unknown || client.Servers == 0 ? "text-muted" : client.Alerts == 0 ? "pd-ok" : "pd-warn";
+
+    private static string ClientsCsv(PartnerDetailDto d) => CsvExport.Build(d.Clients,
+    [
+        new CsvColumn<PartnerClientDto>(T("Client"), c => c.Name), new(T("Code"), c => c.Code), new(T("Serveurs"), c => c.Unknown ? "" : c.Servers),
+        new(T("Environnements"), c => ObjectList.Values(c.Environments.Select(ClientSummaryTab.EnvironmentLabel))),
+        new(T("Santé"), HealthLabel)
+    ]);
+
+    private string ServersCsv(PartnerDetailDto d) => CsvExport.Build(d.Servers,
+    [
+        new CsvColumn<PartnerServerDto>(T("Serveur"), s => s.Name), new(T("ID de la VM"), s => s.VmId), new(T("Partenaire"), _ => d.Partner.Name),
+        new(T("Environnement"), s => s.Environment is { } env ? ClientSummaryTab.EnvironmentLabel(env) : ""), new(T("État"), s => GuestFacts.StatusLabel(s.Status))
+    ]);
+
+    private static string N(int value) => value.ToString(CultureInfo.CurrentCulture);
+
+    private PartnerDetailDto? _Detail;
+    private ErrorDetail? _Error;
+    private IReadOnlyList<DatacenterRef> _Datacenters = [];
+    private PartnerAttachDialog _Attach = null!;
+    private PartnerDetachDialog _Detach = null!;
+    private PartnerFormDialog _Form = null!;
+
+    [Parameter]
+    public string Code { get; set; } = "";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        // Read again only on arriving on a partner (no longer on every parent render); another partner never shows the previous one.
+        if (_ShownCode == Code && _Detail is not null)
+            return;
+        if (_ShownCode != Code)
+            (_Detail, _Error) = (null, null);
+        _ShownCode = Code;
+        await LoadAsync();
+        _Datacenters = (await _Api.GetClientRegistryDatacentersAsync()).Data ?? [];
+    }
+
+    // Destructive action: only with no client (otherwise we say how many and lead to the list to remove them), name typed again; the API
+    // checks again (clients, linked directory group, name) and audits.
+    private async Task DeleteAsync(PartnerDetailDto d)
+    {
+        var name = d.Partner.Name;
+        if (d.Clients.Count > 0)
+        {
+            if (await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Supprimer {0}", name),
+                    ClientPartnerRules.DeleteBlock(name, d.Clients.Count, 0) ?? "", T("Voir ses clients"), Icon: "bi-buildings")))
+                _Nav.NavigateTo(AppLinks.Partner(d.Partner.Code) + "#pd-clients");
+            return;
+        }
+
+        if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Supprimer {0}", name),
+                T("Le partenaire disparaît du registre et du portail ; ses serveurs ne changent pas sur Proxmox."), T("Supprimer"), Danger: true,
+                HeavyTargetName: d.Partner.Code)))
+            return;
+        var response = await _Api.DeletePartnerAsync(d.Partner.Code, _Dialogs.Typed);
+        if (!response.Success)
+        {
+            _Error = response.Error;
+            return;
+        }
+
+        _Toasts.ShowSuccess(T("{0} supprimé.", name), T("Partenaire"));
+        _Nav.NavigateTo(AppLinks.PartnersRegistry);
+    }
+
+    private string? _ShownCode;
+
+    private async Task LoadAsync()
+    {
+        var code = Code;
+        var response = await _Api.GetPartnerAsync(code);
+        if (code != Code)
+            return;
+        _Error = response.Error;
+        _Detail = response.Data ?? _Detail;
+    }
+}

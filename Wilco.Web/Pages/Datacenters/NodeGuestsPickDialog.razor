@@ -1,0 +1,177 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Start VMs", "Reboot VMs", "Stop VMs", "Migrate VMs" (Bulk actions of the host page):
+    the node's VMs to check, a single window. Power: the target and arming at the bottom, the button in the color
+    of the action (ActionTones) starts the bulk action. Migrate: "Continue" passes the checked VMs to the bulk migration window.
+*@
+<ArmedDialog @ref="_Dialog" TitleIcon="@(_Action is { } icon ? CommandIcons.Power(icon) : "bi-arrow-left-right")" Title="@T("{0} des VM", Verb)" OnClose="() => _Open = false">
+    <ChildContent>
+        @if (_Open)
+        {
+            @if (_Guests.Count == 0)
+            {
+                <p class="text-muted">@T("Aucune VM à {0} sur ce nœud.", Verb.ToLowerInvariant())</p>
+            }
+            else
+            {
+                <label class="ngp-all">
+                    <input type="checkbox" class="form-check-input" checked="@(_Checked.Count == _Guests.Count)" @onchange="ToggleAll"/>
+                    @T("Tout cocher") <span class="text-muted small">(@_Guests.Count)</span>
+                </label>
+                <ul class="ngp-list">
+                    @foreach (var guest in _Guests)
+                    {
+                        <li>
+                            <label>
+                                <input type="checkbox" class="form-check-input" checked="@_Checked.Contains(guest.VmId)" @onchange="() => Toggle(guest.VmId)"/>
+                                <strong>@guest.Name</strong>
+                                <span class="text-muted small">@guest.VmId · @(guest.Status switch { "paused" => T("en pause"), "stopped" => T("arrêtée"), _ => T("en marche") })</span>
+                            </label>
+                        </li>
+                    }
+                </ul>
+                @if (_Action is not null && _Checked.Count > 0)
+                {
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, Words.N(_Checked.Count, T("VM"), T("VM@@pluriel")), Passkey: PasskeyPlan.ForTool(ToolIds.BulkPower)))"
+                                         ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Action is { } action)
+        {
+            <button type="button" class="btn btn-cmd @ActionTones.ConfirmButton(ActionTones.Of(action))"
+                    disabled="@(_Busy || !_Ready || _Checked.Count == 0 || _Access.IsViewingAs)" @onclick="RunAsync">
+                <i class="bi @CommandIcons.Power(action)" aria-hidden="true"></i> @Verb @Words.N(_Checked.Count, T("VM"), T("VM@@pluriel"))
+            </button>
+        }
+        else
+        {
+            <button type="button" class="btn btn-primary" disabled="@(_Checked.Count == 0)" @onclick="ContinueAsync"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Continuer")</button>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private PowerAction? _Action;
+    private IReadOnlyList<GuestSummary> _Guests = [];
+    private readonly HashSet<int> _Checked = [];
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Bulk action started: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnLaunched { get; set; }
+
+    /// <summary>"Migrate VMs": the checked VMs, for the bulk migration window.</summary>
+    [Parameter]
+    public EventCallback<IReadOnlyList<GuestSummary>> OnMigrate { get; set; }
+
+    private string Verb => _Action switch
+    {
+        PowerAction.Start => T("Démarrer"),
+        PowerAction.Reboot => T("Redémarrer"),
+        PowerAction.Shutdown => T("Éteindre"),
+        _ => T("Migrer")
+    };
+
+    /// <summary>
+    ///     Opens the window: <paramref name="action" /> null to migrate; nothing is checked by default, except on "Back" from the migration
+    ///     (<paramref name="checkedIds" />: the VMs already chosen).
+    /// </summary>
+    public async Task ShowAsync(PowerAction? action, IReadOnlyList<GuestSummary> guests, IEnumerable<int>? checkedIds = null)
+    {
+        _Busy = false;
+        (_Action, _Guests, _Ready, _Busy, _Open) = (action, guests, false, false, true);
+        _Checked.Clear();
+        if (checkedIds is not null)
+            _Checked.UnionWith(checkedIds.Where(id => guests.Any(g => g.VmId == id)));
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+    }
+
+    private async Task Toggle(int vmId)
+    {
+        if (!_Checked.Remove(vmId))
+            _Checked.Add(vmId);
+        await ResetTargetAsync();
+    }
+
+    private async Task ToggleAll()
+    {
+        if (_Checked.Count == _Guests.Count)
+            _Checked.Clear();
+        else
+            _Checked.UnionWith(_Guests.Select(g => g.VmId));
+        await ResetTargetAsync();
+    }
+
+    // The target card appears at the first checked VM: it reads the arming again at that moment.
+    private async Task ResetTargetAsync()
+    {
+        StateHasChanged();
+        await Task.Yield();
+        if (_TargetCard is not null && !_Ready)
+            await _TargetCard.ResetAsync();
+    }
+
+    private IReadOnlyList<GuestSummary> Checked => [.. _Guests.Where(g => _Checked.Contains(g.VmId))];
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Action is not { } action || _Checked.Count == 0)
+            return;
+        _Busy = true;
+        var guests = Checked;
+        var label = $"{Verb} {Words.N(guests.Count, T("VM"), T("VM@@pluriel"))}";
+        // Start: a job that follows the Proxmox start order (groups in order, pauses), like "Start the N stopped VMs".
+        if (action == PowerAction.Start)
+        {
+            var started = await _Runner.RunJobsInFormAsync([(label, guests.Count, () => _Api.BulkPowerJobAsync(new BulkPowerRequest
+            {
+                Action = action, Targets = [.. guests.Select(g => new GuestTarget { DatacenterId = g.DatacenterId, VmId = g.VmId, Name = g.Name })]
+            }))], label);
+            _Busy = false;
+            if (started is null)
+                return;
+            await CloseAsync();
+            if (started.Value.Succeeded > 0)
+                await OnLaunched.InvokeAsync();
+            return;
+        }
+
+        var result = await _Runner.RunBulkInFormAsync(() => _Api.BulkPowerAsync(new BulkPowerRequest
+            {
+                Action = action, Targets = [.. guests.Select(g => new GuestTarget { DatacenterId = g.DatacenterId, VmId = g.VmId, Name = g.Name })]
+            }),
+            label, item => guests.FirstOrDefault(g => g.VmId == item.VmId)?.Name ?? item.VmId.ToString(CultureInfo.InvariantCulture));
+        _Busy = false;
+        if (result is null)
+            return;
+        await CloseAsync();
+        if (result.Succeeded > 0)
+            await OnLaunched.InvokeAsync();
+    }
+
+    private async Task ContinueAsync()
+    {
+        var guests = Checked;
+        await CloseAsync();
+        await OnMigrate.InvokeAsync(guests);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+}

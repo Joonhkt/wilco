@@ -1,0 +1,36 @@
+@inject IJSRuntime _Js
+@* Validation message under a form (nothing if empty); scrolled into view when it appears (a window's body scrolls, the button stays visible). *@
+@if (!string.IsNullOrEmpty(Message))
+{
+    <div class="form-error" role="alert" @ref="_Element"><i class="bi bi-exclamation-circle"></i> @Message</div>
+}
+
+@code {
+    private ElementReference _Element;
+    private string? _Shown;
+
+    [Parameter]
+    public string? Message { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var message = string.IsNullOrEmpty(Message) ? null : Message;
+        if (message == _Shown)
+            return;
+        _Shown = message;
+        if (message is null)
+            return;
+        try
+        {
+            await _Js.TryVoidAsync("formHelper.revealError", _Element);
+        }
+        catch (JSException)
+        {
+            // Comfort scrolling: without it, the message is still shown.
+        }
+        catch (Exception e) when (e is InvalidOperationException or JSDisconnectedException)
+        {
+            // Static render or closed circuit: nothing to scroll.
+        }
+    }
+}

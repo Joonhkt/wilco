@@ -1,0 +1,367 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Graphical view of a proxy: entry (Internet or internal network) → proxy card → its sites as lanes → destination
+    server. The sites of one application are gathered into one lane ("+ 3 sites"), expandable; beyond the threshold set in Settings, collapsed
+    by default and the flow scrolls. Hover: the path of the site; click: the path stays blue and the detail opens at the bottom.
+*@
+
+@{
+    var proxy = Reading.Proxy;
+    var read = Reading.State == ReverseProxyReadState.Read;
+    var large = ReverseProxyView.IsLarge(Reading, CollapseAbove);
+    var lit = _Selected is not null && Lanes.Any(l => l.Key == _Selected);
+}
+<section class="px-section rpf" aria-label="@proxy.Name">
+    <div class="rpf-flow @(large ? "rpf-flow-large" : "") @(lit ? "rpf-lit" : "")">
+        <span class="rpf-col-title rpf-c1">@T("Entrée")</span>
+        <span class="rpf-col-title rpf-c3">@T("Proxy")</span>
+        <div class="rpf-c5 rpf-lane-grid rpf-col-titles">
+            <span class="rpf-col-title">@T("Site")</span>
+            @if (read && Reading.Sites.Count > 0)
+            {
+                <span class="rpf-col-title rpf-col-server">@T("Serveur")</span>
+            }
+        </div>
+
+        <div class="rpf-entry rpf-c1">
+            <span class="rpf-entry-icon"><i class="bi @(ReverseProxyView.IsPublic(Reading) ? "bi-globe2" : "bi-building")" aria-hidden="true"></i></span>
+            <span class="rpf-entry-text">
+                <strong>@(ReverseProxyView.IsPublic(Reading) ? T("Internet") : T("Réseau interne"))</strong>
+                <small>@T("ports {0}", ObjectList.Values(Reading.OpenPorts.Count > 0 ? Reading.OpenPorts : ReverseProxySites.WebPorts))</small>
+            </span>
+        </div>
+        <span class="rpf-arrow rpf-c2 rpf-arrow-in" aria-hidden="true"></span>
+
+        <div class="rpf-proxy rpf-c3 @(read ? "" : "rpf-proxy-bad") @(read && Reading.Sites.Count > 0 ? "rpf-proxy-out" : "")">
+            <div class="rpf-proxy-head">
+                <i class="bi bi-hdd-stack" aria-hidden="true"></i>
+                <strong class="rpf-proxy-name">@proxy.Name</strong>
+                @if (proxy.Note is { Length: > 0 } note)
+                {
+                    <span class="rpf-chip rpf-chip-note"><i class="bi @(ReverseProxyView.IsPublic(Reading) ? "bi-globe2" : "bi-building")" aria-hidden="true"></i> @note</span>
+                }
+            </div>
+            <div class="rpf-proxy-sub"><code>@ReverseProxySites.Host(proxy.Address)</code> · @(proxy.Kind == ReverseProxyKind.Traefik ? "Traefik" : "HAProxy")</div>
+            <div class="rpf-chips">
+                @foreach (var domain in Reading.Domains)
+                {
+                    <span class="rpf-chip rpf-chip-domain"><i class="bi bi-globe" aria-hidden="true"></i> @domain</span>
+                }
+                @if (Reading.LetsEncrypt)
+                {
+                    <span class="rpf-chip rpf-chip-ok"><i class="bi bi-patch-check" aria-hidden="true"></i> Let's Encrypt</span>
+                }
+            </div>
+            @if (read)
+            {
+                <div class="rpf-chips">
+                    <span class="rpf-chip rpf-chip-ok"><i class="bi bi-check-circle" aria-hidden="true"></i> @(proxy.Kind == ReverseProxyKind.Traefik ? T("lu par son API") : T("lu par SSH"))</span>
+                </div>
+            }
+            @if (Reading.ApiOpen)
+            {
+                <div class="rpf-alert rpf-alert-warn" role="status">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <span>
+                        <strong>@T("API {0} ouverte sans mot de passe", ReverseProxySites.ApiPort(proxy.Address) is { } port ? $":{port}" : "")</strong>
+                        <a class="rpf-alert-link" href="/help/reverse-proxy#api-ouverte" target="_blank" rel="noopener"
+                           title="@T("L'API et le tableau de bord de Traefik répondent à tout le réseau : à fermer. Cliquez pour la marche à suivre")">@T("Marche à suivre")</a>
+                    </span>
+                </div>
+            }
+            @if (!read)
+            {
+                <div class="rpf-alert rpf-alert-bad" role="status">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <span>
+                        <strong>@T("configuration illisible")</strong>
+                        @if (Reading.Error is { Length: > 0 } error)
+                        {
+                            <span class="rpf-alert-text">@error</span>
+                        }
+                    </span>
+                </div>
+            }
+            @if (read && CanEdit)
+            {
+                @* One more site, written by wilco in its own file. *@
+                <button type="button" class="btn btn-primary btn-sm rpf-access" @onclick="() => OnSite.InvokeAsync((proxy.Id, ReverseProxySiteChange.Add, null))">
+                    <i class="bi bi-globe" aria-hidden="true"></i> @T("Ajouter un site")
+                </button>
+            }
+            @if (CanManage || CanEdit)
+            {
+                @* Level in plain words and "Connect": read-only, or read and write, put in place by the QEMU agent or pasted. *@
+                <span class="rpf-level @(read ? "rpf-level-ok" : "rpf-level-ko")" role="status" title="@(_Writes == false ? _WhyNot : null)">
+                    <i class="bi @(read ? "bi-check-circle-fill" : "bi-exclamation-triangle-fill")" aria-hidden="true"></i>
+                    @(!read ? T("Non lu") : _Writes == true ? T("Lu et écrit") : T("Lu"))
+                </span>
+                <button type="button" class="btn @(read ? "btn-outline-secondary" : "btn-primary") btn-sm rpf-access" @onclick="() => OnConnect.InvokeAsync(Reading)">
+                    <i class="bi bi-plug" aria-hidden="true"></i> @T("Connecter")
+                </button>
+            }
+        </div>
+
+        <div class="rpf-c5 rpf-lanes-box">
+            @if (!read)
+            {
+                <div class="rpf-unknown">
+                    <strong>@T("Sites inconnus tant que la configuration est illisible")</strong>
+                    @if (Reading.OpenPorts.Count > 0 && proxy.Kind == ReverseProxyKind.HaProxy)
+                    {
+                        <span>@T("Sans accès, {app} ne voit que les ports ouverts :")</span>
+                        <span class="rpf-chips">
+                            @foreach (var port in Reading.OpenPorts)
+                            {
+                                <span class="rpf-chip rpf-chip-ok">@T("{0} ouvert", port)</span>
+                            }
+                        </span>
+                    }
+                </div>
+            }
+            else if (Reading.Sites.Count == 0)
+            {
+                <div class="rpf-unknown"><span>@T("Aucun site dans sa configuration.")</span></div>
+            }
+            else if (VisibleSites.Count == 0)
+            {
+                <div class="rpf-unknown"><span>@T("Aucun site ne correspond à la recherche.")</span></div>
+            }
+            else
+            {
+                <div class="rpf-lanes">
+                    @foreach (var (site, rows) in VisibleSites)
+                    {
+                        var head = rows[0];
+                        var total = 1 + site.Members.Count;
+                        if (total > 1 && IsOpen(site))
+                        {
+                            <div class="rpf-group" @key="@("g|" + head.Key)">
+                                <div class="rpf-group-head">
+                                    <i class="bi bi-link-45deg" aria-hidden="true"></i>
+                                    <span>@site.Application · @Words.N(total, "site", "sites")</span>
+                                    @if (!Searching)
+                                    {
+                                        <button type="button" class="rpf-group-btn" @onclick="() => Toggle(site)" aria-expanded="true">
+                                            <i class="bi bi-chevron-up" aria-hidden="true"></i> @T("Replier")
+                                        </button>
+                                    }
+                                </div>
+                                @foreach (var row in rows)
+                                {
+                                    @Lane(row, null)
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            @Lane(head, total > 1 ? site : null)
+                        }
+                    }
+                </div>
+            }
+        </div>
+    </div>
+
+    @if (Lanes.FirstOrDefault(l => l.Key == _Selected) is { } chosen)
+    {
+        var url = ReverseProxySites.SiteUrl(chosen.Host, chosen.Tls != ReverseProxyTls.None);
+        <div class="rpf-detail" role="region" aria-label="@T("Détail du site")">
+            <span class="rpf-detail-item"><small>@T("Site")</small><strong>@HostLabel(chosen.Host)</strong></span>
+            <span class="rpf-detail-item"><small>@T("Serveur")</small><code>@TargetLabel(chosen)</code></span>
+            <span class="rpf-detail-item">
+                <small>@T("VM")</small>
+                @if (chosen.Vm is { } vm)
+                {
+                    <a href="@AppLinks.Guest(vm.DatacenterId, vm.VmId)">@vm.Name</a>
+                }
+                else
+                {
+                    <span class="text-muted">@T("VM non trouvée")</span>
+                }
+            </span>
+            <span class="rpf-detail-item"><small>@T("Certificat")</small><strong>@TlsLabel(chosen.Tls)</strong></span>
+            <span class="rpf-detail-item"><small>@T("Application")</small><strong>@chosen.Application</strong></span>
+            <span class="rpf-detail-actions">
+                @if (chosen.Vm is { } sheet)
+                {
+                    <a class="btn btn-outline-secondary btn-sm" href="@AppLinks.Guest(sheet.DatacenterId, sheet.VmId)"><i class="bi bi-display" aria-hidden="true"></i> @T("Fiche de la VM")</a>
+                }
+                @if (url is not null)
+                {
+                    <a class="rpf-detail-open" href="@url" target="_blank" rel="noopener noreferrer"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir le site")</a>
+                }
+            </span>
+        </div>
+    }
+</section>
+
+@code {
+    private readonly HashSet<string> _Toggled = new(StringComparer.Ordinal);
+    private string? _Selected;
+
+    /// <summary>Reading of the proxy.</summary>
+    [Parameter]
+    [EditorRequired]
+    public ReverseProxyReadingDto Reading { get; set; } = null!;
+
+    /// <summary>Threshold from Settings: beyond it, groups collapsed by default and a scrolling flow.</summary>
+    [Parameter]
+    public int CollapseAbove { get; set; } = 12;
+
+    /// <summary>Page search: only the matching sites remain, their group expanded.</summary>
+    [Parameter]
+    public string? Search { get; set; }
+
+    /// <summary>The page's "Expand all".</summary>
+    [Parameter]
+    public bool ExpandAll { get; set; }
+
+    [Parameter]
+    public bool CanManage { get; set; }
+
+    /// <summary>Administrator: "Add a site" and the "⋯" of each site.</summary>
+    [Parameter]
+    public bool CanEdit { get; set; }
+
+    /// <summary>Add, edit or remove a site: the page opens the window.</summary>
+    [Parameter]
+    public EventCallback<(string ProxyId, ReverseProxySiteChange Change, ReverseProxyLine? Line)> OnSite { get; set; }
+
+    /// <summary>"Connect" for the proxy (read-only, or read and write): the page opens its window.</summary>
+    [Parameter]
+    public EventCallback<ReverseProxyReadingDto> OnConnect { get; set; }
+
+    private bool? _Writes;
+    private string? _WhyNot;
+    private DateTimeOffset? _LevelOf;
+
+    /// <summary>"Read and written": the write account tried (nothing written) once per reading, for those who can write.</summary>
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!CanEdit || Reading.State != ReverseProxyReadState.Read || _LevelOf == Reading.ReadAt)
+            return;
+        _LevelOf = Reading.ReadAt;
+        var options = await _Api.GetReverseProxySiteOptionsAsync(Reading.Proxy.Id, null);
+        (_Writes, _WhyNot) = (options?.Data?.Writable, options?.Data?.WhyNot ?? options?.Error?.Message);
+    }
+
+    private bool Searching => !string.IsNullOrWhiteSpace(Search);
+
+    private IReadOnlyList<ReverseProxyLine> Lanes { get; set; } = [];
+
+    /// <summary>Sites (application group) and their rows that match the search, the leading site first.</summary>
+    private IReadOnlyList<(ReverseProxySiteDto Site, IReadOnlyList<ReverseProxyLine> Rows)> VisibleSites { get; set; } = [];
+
+    protected override void OnParametersSet()
+    {
+        Lanes = ReverseProxyView.Rows(Reading);
+        VisibleSites =
+        [
+            .. Reading.Sites.Select(site => (site, (IReadOnlyList<ReverseProxyLine>)[.. Lanes.Where(l => ReferenceEquals(l.Group, site) && ReverseProxyView.Matches(l, Search))]))
+                .Where(g => g.Item2.Count > 0)
+        ];
+        if (_Selected is not null && Lanes.All(l => l.Key != _Selected))
+            _Selected = null;
+    }
+
+    /// <summary>Group expanded: by the search, "Expand all", or a click (collapsed by default beyond the threshold only).</summary>
+    private bool IsOpen(ReverseProxySiteDto site)
+    {
+        if (Searching || ExpandAll)
+            return true;
+        var toggled = _Toggled.Contains(site.Host);
+        return ReverseProxyView.IsLarge(Reading, CollapseAbove) ? toggled : !toggled;
+    }
+
+    private void Toggle(ReverseProxySiteDto site)
+    {
+        if (!_Toggled.Remove(site.Host))
+            _Toggled.Add(site.Host);
+    }
+
+    private void Select(ReverseProxyLine row) => _Selected = _Selected == row.Key ? null : row.Key;
+
+    private RenderFragment Lane(ReverseProxyLine row, ReverseProxySiteDto? folded) => __builder =>
+    {
+        var selected = row.Key == _Selected;
+        <div class="rpf-lane rpf-lane-grid @(selected ? "rpf-on" : "")" @key="row.Key" role="button" tabindex="0" aria-pressed="@(selected ? "true" : "false")"
+             @onclick="() => Select(row)" data-own-enter @onkeydown="e => OnLaneKey(e, row)" title="@LaneTitle(row)">
+            <div class="rpf-site">
+                <span class="rpf-site-icon"><i class="bi bi-link-45deg" aria-hidden="true"></i></span>
+                <span class="rpf-site-text">
+                    <strong>@HostLabel(row.Host)</strong>
+                    <span class="rpf-site-app">
+                        <small>@row.Application</small>
+                    @if (row.WilcoSite is not null)
+                    {
+                        <span class="rpf-own" title="@T("Écrit par {app} dans son propre fichier du proxy")"><i class="bi bi-magic" aria-hidden="true"></i> @T("par {app}")</span>
+                    }
+                    @if (folded is not null)
+                    {
+                        <button type="button" class="rpf-more" @onclick="() => Toggle(folded)" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true" aria-expanded="false"
+                                title="@string.Join("\n", folded.OtherHosts)">
+                            @T("+ {0}", Words.N(folded.Members.Count, "site", "sites")) <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                        </button>
+                    }
+                    </span>
+                </span>
+                @if (row.Tls == ReverseProxyTls.None)
+                {
+                    <i class="bi bi-unlock rpf-lock rpf-lock-off" title="@T("Sans TLS")" aria-label="@T("Sans TLS")"></i>
+                }
+                else
+                {
+                    <i class="bi bi-lock rpf-lock" title="@TlsLabel(row.Tls)" aria-label="@TlsLabel(row.Tls)"></i>
+                }
+                @if (CanEdit && row.Host.Length > 0)
+                {
+                    <ReverseProxySiteMenu Host="@row.Host" Owned="row.WilcoSite is not null"
+                                          OnEdit="() => OnSite.InvokeAsync((row.ProxyId, ReverseProxySiteChange.Edit, row))"
+                                          OnRemove="() => OnSite.InvokeAsync((row.ProxyId, ReverseProxySiteChange.Remove, row))"/>
+                }
+            </div>
+            <span class="rpf-arrow" aria-hidden="true"></span>
+            <div class="rpf-server">
+                <code>@TargetLabel(row)</code>
+                @if (row.Vm is { } vm)
+                {
+                    <a class="rpf-vm" href="@AppLinks.Guest(vm.DatacenterId, vm.VmId)" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true" title="@T("Fiche de {0}", vm.Name)">
+                        <i class="bi bi-display" aria-hidden="true"></i> @vm.Name
+                    </a>
+                }
+                else
+                {
+                    <small class="text-muted">@(row.Targets.Count == 0 ? T("aucun serveur") : T("VM non trouvée"))</small>
+                }
+            </div>
+        </div>
+    };
+
+    private void OnLaneKey(KeyboardEventArgs e, ReverseProxyLine row)
+    {
+        if (e.Key is "Enter" or " ")
+            Select(row);
+        else if (e.Key == "Escape")
+            _Selected = null;
+    }
+
+    internal static string HostLabel(string host) => host.Length == 0 ? T("Tout autre nom") : host;
+
+    internal static string TargetLabel(ReverseProxyLine row) => row.Targets.Count switch
+    {
+        0 => T("aucun serveur"),
+        1 => row.Targets[0],
+        var n => $"{row.Targets[0]} + {n - 1}"
+    };
+
+    internal static string TlsLabel(ReverseProxyTls tls) => tls switch
+    {
+        ReverseProxyTls.LetsEncrypt => "Let's Encrypt",
+        ReverseProxyTls.Https => "HTTPS",
+        _ => T("Sans TLS")
+    };
+
+    private static string? LaneTitle(ReverseProxyLine row) => row.Targets.Count > 1 ? ObjectList.Lines(row.Targets) : null;
+}

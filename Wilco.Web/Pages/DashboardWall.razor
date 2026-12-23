@@ -1,0 +1,76 @@
+@page "/wall"
+@page "/wall/{Name}"
+@layout WallLayout
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@using Wilco.Shared.Components.Walls
+
+<PageTitle>@T("Écran mural - {app}")</PageTitle>
+
+@*
+    Wall screen: "/wall" is the main wall, "/wall/{nom}" another one. The wall states its blocks,
+    their place, their thresholds and its refresh; WallBoard displays them and reads the wall again at each reading (a setting shows up
+    there
+    without reloading the page).
+*@
+@* Title for screen readers, before the spinner: the wall itself has no header. *@
+<h1 class="visually-hidden">@T("Écran mural")</h1>
+@if (_Wall is not null)
+{
+    <WallBoard Wall="_Wall" OnReload="ReloadAsync"/>
+    @if (_CanEdit)
+    {
+        @* "Edit": discreet, top right, shown when the mouse moves and hidden after 3 s (wall-edit.js); same right as the editor. *@
+        <a class="wall-edit" data-wall-edit href="/reports/walls/@_Wall.Name" title="@T("Modifier cet écran mural")" aria-label="@T("Modifier cet écran mural")" data-tone="none">
+            <i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")
+        </a>
+    }
+}
+else if (_Error is not null)
+{
+    <p class="wall-error">@T("Lecture impossible : {0}", _Error.Message)</p>
+}
+else
+{
+    <LoadingSpinner/>
+}
+
+@code {
+    private WallDto? _Wall;
+    private bool _CanEdit;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+    private ErrorDetail? _Error;
+
+    /// <summary>Wall name (address /wall/{nom}); absent: the main wall.</summary>
+    [Parameter]
+    public string? Name { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        var user = _AuthenticationState is null ? new System.Security.Claims.ClaimsPrincipal() : (await _AuthenticationState).User;
+        _CanEdit = _Access.Ui(user).InAny(UserRoles.ManageDashboards) && !_Access.IsViewingAs;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Prerender (F5, typed address): the page and its spinner right away, the read once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        _Wall = null;
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        var response = await _Api.GetWallAsync(Name ?? WallDefaults.MainName);
+        if (response.Data is { } wall)
+            (_Wall, _Error) = (wall, null);
+        else if (_Wall is null)
+            _Error = response.Error;
+        StateHasChanged();
+    }
+}

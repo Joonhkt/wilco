@@ -1,0 +1,189 @@
+﻿@inject ContextMenuService _Menu
+@inject IProxmoxApiClient _Api
+
+@*
+    Storage tab of a datacenter page: each storage once (a shared one has only one line), scope, content, usage and
+    state; "Add a storage" (StorageAddDialog) in the table bar, "Edit" and "Remove from Proxmox" on right-click of a
+    line, for those who have node maintenance. The same actions as buttons at the end of each line
+    (StorageRowActions: pencil, Enable or Disable, ⋯); a click on the name opens "Edit".
+*@
+@if (CanAdd)
+{
+    <StorageAddDialog @ref="_StorageAdd" Datacenter="@DatacenterRef" ClusterNodes="@([.. Overview.Nodes.Select(n => n.Name).Order(StringComparer.Ordinal)])"
+                      ExistingIds="@([.. Rows.Select(r => r.Storage)])"
+                      OnLaunched="_ => OnChanged.InvokeAsync()"/>
+    <StorageEditDialog @ref="_StorageEdit" Datacenter="@DatacenterRef" OnSaved="() => OnChanged.InvokeAsync()"/>
+    <StorageRemoveDialog @ref="_StorageRemove" Datacenter="@DatacenterRef" OnRemoved="() => OnChanged.InvokeAsync()"/>
+    <StoragePurgeDialog @ref="_StoragePurge" Datacenter="@DatacenterRef" OnLaunched="_ => OnChanged.InvokeAsync()"/>
+}
+<SortableTable TItem="StorageSummary" ExportFileName="stockages" Items="Rows" DefaultSortColumn="Stockage_0" ColumnCount="@(CanAdd ? 7 : 6)"
+               ContainerCssClass="px-table-auto" OnRowContextMenu="@(r => ShowMenu(r.Mouse, r.Item))">
+    <EmptyTemplate>
+        <p class="text-muted small m-0">@T("Aucun stockage")</p>
+    </EmptyTemplate>
+    <Toolbar>
+        @* The add button in the table bar, with the CSV: a single row. *@
+        @if (CanAdd)
+        {
+            <button type="button" class="btn btn-primary btn-cmd dcd-add" @onclick="() => _StorageAdd?.ShowAsync() ?? Task.CompletedTask"
+                    title="@T("SMB, NFS, répertoire, iSCSI, PBS, Ceph, LVM ou ZFS, accès vérifié sur chaque nœud")">
+                <i class="bi bi-hdd-network" aria-hidden="true"></i> @T("Ajouter un stockage")
+            </button>
+        }
+    </Toolbar>
+    <HeaderTemplate Context="sort">
+        @sort.Header("Stockage", s => s.Storage)
+        @sort.Header("Type", s => s.Type)
+        @sort.Header("Portée", s => s.Shared, null, s => s.Shared ? T("partagé") : $"local ({s.Node})")
+        @sort.Header("Contenu", null, null, s => s.Content)
+        @sort.Header("Utilisation", s => DisplayFormat.Ratio(s.Used, s.Total), "min-width:180px", s => $"{DisplayFormat.Bytes(s.Used)} / {DisplayFormat.Bytes(s.Total)}")
+        @sort.Header("État", s => s.Active, null, s => s.Active ? T("actif") : T("inactif"))
+        @if (CanAdd)
+        {
+            <th class="col-actions"><span class="visually-hidden">@T("Actions")</span></th>
+        }
+    </HeaderTemplate>
+    <RowTemplate Context="storage">
+        <td class="fw-semibold">
+            <span class="dcd-cell-link">
+                @if (CanAdd)
+                {
+                    <button type="button" class="btn btn-link btn-sm p-0 fw-semibold" title="@T("Modifier {0}", storage.Storage)"
+                            @onclick="() => _StorageEdit?.ShowAsync(storage.Storage) ?? Task.CompletedTask">@storage.Storage</button>
+                }
+                else
+                {
+                    <span>@storage.Storage</span>
+                }
+                @if (WebLinks.HasUi(Overview.Datacenter) && !IsDisabled(storage))
+                {
+                    <a class="px-weblink" href="@WebLinks.Storage(Overview.Datacenter, storage.Node, storage.Storage)" target="_blank" rel="noopener"
+                       title="@T("Stockage dans l'interface Proxmox")">
+                        <i class="bi bi-box-arrow-up-right"></i>
+                    </a>
+                }
+            </span>
+        </td>
+        <td>@storage.Type</td>
+        <td>
+            @if (storage.Shared)
+            {
+                <span>@T("partagé")</span>
+            }
+            else if (IsDisabled(storage))
+            {
+                <span>@(storage.Node.Length > 0 ? T("local ({0})", storage.Node) : T("local"))</span>
+            }
+            else
+            {
+                <span>@T("local (")<a href="@AppLinks.Node(Overview.Datacenter.Id, storage.Node, "storage")" title="@T("Stockages de ce nœud")">@storage.Node</a>)</span>
+            }
+        </td>
+        <td class="text-muted small">@storage.Content.Replace(",", ", ", StringComparison.Ordinal)</td>
+        <td>
+            @* Inactive storage (nothing read, 0 / 0): "—", like the node page. *@
+            @if (storage.Active && storage.Total > 0)
+            {
+                <UsageBar Fraction="DisplayFormat.Ratio(storage.Used, storage.Total)" Peak="storage.UsedPeak" Label="@(storage.Used > 0 ? DatacenterPlanRules.UsedOfTotal(storage.Used, storage.Total) : $"{T("vide")} / {DisplayFormat.Bytes(storage.Total)}")"/>
+            }
+            else
+            {
+                <span class="text-muted">—</span>
+            }
+        </td>
+        <td>
+            @if (storage.Active)
+            {
+                <GuestStatus Status="running" Label="@T("actif")"/>
+            }
+            else if (IsDisabled(storage))
+            {
+                @* Disabled in Proxmox (absent from its list): shown so it can be re-enabled with "Edit" or removed. *@
+                <GuestStatus Status="stopped" Label="@T("désactivé")" Hint="@T("Désactivé : Proxmox ne le monte plus. Bouton Activer, au bout de la ligne, pour le réactiver.")"/>
+            }
+            else
+            {
+                @* "inactive" tells the targeted server and share on hover, and leads to the datacenter's Health point. *@
+                <a class="text-reset" href="@AppLinks.Health(Overview.Datacenter.Id)">
+                    <GuestStatus Status="offline" Label="@T("inactif")"
+                                 Hint="@(storage.Target is { } target ? T("Inactif : serveur et partage {0}. Ouvrir Santé.", target) : T("Inactif. Ouvrir Santé."))"/>
+                </a>
+            }
+        </td>
+        @if (CanAdd)
+        {
+            var disabled = IsDisabled(storage);
+            <td class="text-end">
+                <StorageRowActions Name="@storage.Storage" Disabled="disabled" CanPurge="CanPurge(storage)"
+                                   OnEdit="() => _StorageEdit?.ShowAsync(storage.Storage) ?? Task.CompletedTask"
+                                   OnToggle="() => _StorageEdit?.ShowAsync(storage.Storage, enable: disabled) ?? Task.CompletedTask"
+                                   OnPurge="() => _StoragePurge?.ShowAsync(storage.Storage) ?? Task.CompletedTask"
+                                   OnRemove="() => _StorageRemove?.ShowAsync(storage.Storage) ?? Task.CompletedTask"/>
+            </td>
+        }
+    </RowTemplate>
+</SortableTable>
+
+@code {
+    private StorageAddDialog? _StorageAdd;
+    private StorageEditDialog? _StorageEdit;
+    private StorageRemoveDialog? _StorageRemove;
+    private StoragePurgeDialog? _StoragePurge;
+
+    /// <summary>Disabled storages (read separately: Proxmox removes them from its list), for those who can edit them.</summary>
+    private IReadOnlyList<StorageSummary> _Disabled = [];
+
+    private DatacenterOverviewDto? _LoadedFor;
+
+    private List<StorageSummary> Rows =>
+        [.. Distinct(Overview.Storages), .. _Disabled.Where(d => Overview.Storages.All(s => s.Storage != d.Storage))];
+
+    private bool IsDisabled(StorageSummary storage) => _Disabled.Contains(storage);
+
+    /// <summary>The page read again (after an action): the disabled storages too.</summary>
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!CanAdd || ReferenceEquals(_LoadedFor, Overview))
+            return;
+        _LoadedFor = Overview;
+        var response = await _Api.GetDisabledStoragesAsync(Overview.Datacenter.Id);
+        _Disabled = response is { Success: true, Data: { } disabled } ? disabled : [];
+    }
+
+    private DatacenterRef DatacenterRef => new(Overview.Datacenter.Id, Overview.Datacenter.Name, Overview.Datacenter.Protection);
+
+    /// <summary>Right-click of a line: "Edit" and "Remove from Proxmox" (node maintenance), then the storage links.</summary>
+    private void ShowMenu(MouseEventArgs mouse, StorageSummary storage)
+    {
+        var ui = WebLinks.HasUi(Overview.Datacenter) ? WebLinks.Ui(Overview.Datacenter) : null;
+        // Disabled: no node or Proxmox page to open (it is mounted nowhere there), only Edit and Remove.
+        var disabled = IsDisabled(storage);
+        var menu = ContextMenuRules.Storage(Overview.Datacenter.Id, storage.Node, storage.Storage, disabled ? null : ui, _ => !disabled, CanAdd, CanPurge(storage));
+        _Menu.ShowSelection(mouse, menu, item => item.Command switch
+        {
+            ContextMenuRules.StorageEditCommand => _StorageEdit?.ShowAsync(storage.Storage) ?? Task.CompletedTask,
+            ContextMenuRules.StorageRemoveCommand => _StorageRemove?.ShowAsync(storage.Storage) ?? Task.CompletedTask,
+            ContextMenuRules.StoragePurgeCommand => _StoragePurge?.ShowAsync(storage.Storage) ?? Task.CompletedTask,
+            _ => Task.CompletedTask
+        });
+    }
+
+    /// <summary>"Prune by the rule": an active storage that takes backups (the rule itself is read in the preview).</summary>
+    private bool CanPurge(StorageSummary storage) =>
+        !IsDisabled(storage) && storage.Active && storage.Content.Split(',').Contains("backup", StringComparer.Ordinal);
+
+    [Parameter, EditorRequired]
+    public DatacenterOverviewDto Overview { get; set; } = null!;
+
+    /// <summary>"Add a storage": node maintenance on this datacenter, as the API checks it.</summary>
+    [Parameter]
+    public bool CanAdd { get; set; }
+
+    /// <summary>An addition is started: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>A shared storage appears once per node: a single line is enough.</summary>
+    private static List<StorageSummary> Distinct(IEnumerable<StorageSummary> storages) =>
+        storages.GroupBy(s => s.Shared ? s.Storage : $"{s.Node}/{s.Storage}", StringComparer.Ordinal).Select(g => g.First()).ToList();
+}

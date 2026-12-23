@@ -1,0 +1,286 @@
+/* Lab › My lab: a quota line, one card per environment (connect in one click), lab pool collapsed.
+   Colors: theme.css / skin.css tokens only (light and dark). */
+
+/* ------------------------------------------------------------------ Quota line */
+
+.labo-quota-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.5rem;
+    margin-bottom: 1.25rem;
+    padding: 0.8rem 1.25rem;
+    border-radius: var(--radius-14);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.labo-quota-line strong { font-weight: 600; }
+
+.labo-quota-ram { display: inline-flex; align-items: center; gap: 0.6rem; }
+
+.labo-quota-bar { position: relative; display: inline-block; width: 140px; height: 8px; border-radius: var(--radius-4); background: var(--bar-track); overflow: hidden; }
+
+.labo-quota-bar > span { position: absolute; top: 0; bottom: 0; left: 0; border-radius: var(--radius-4); background: var(--primary); }
+
+.labo-quota-bar > span.full { background: var(--warning); }
+
+.labo-quota-muted { color: var(--text-muted); }
+
+/* ------------------------------------------------------------------ Environment cards */
+
+.labo-cards { margin-bottom: 1.5rem; }
+
+.labo-card {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-width: 0;
+    padding: 1.35rem;
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.labo-card-head { display: flex; align-items: center; gap: 0.75rem; }
+
+.labo-card-title { flex: 1 1 auto; min-width: 0; }
+
+.labo-card-title h2 {
+    margin: 0;
+    font-size: 1.2rem;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.labo-card-title h2 a { color: var(--text-primary); text-decoration: none; }
+.labo-card-title h2 a:hover { color: var(--primary-text); }
+
+.labo-card-sub { font-size: 0.8rem; color: var(--text-muted); }
+
+/* State badge: 44 px circle, green dot (running), gray square (off), icon otherwise. */
+.labo-look {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: 50%;
+    background: var(--badge-neutral-bg);
+    color: var(--text-muted);
+    font-size: 1.281rem;
+}
+
+.labo-look-dot { width: 14px; height: 14px; border-radius: 50%; background: var(--success); }
+
+.labo-look-running { background: var(--success-bg); }
+.labo-look-partial { background: var(--warning-bg); }
+.labo-look-partial .labo-look-dot { background: var(--warning); }
+.labo-look-stopped .labo-look-dot { width: 13px; height: 13px; border-radius: 3px; background: var(--text-muted); }
+.labo-look-creating { background: var(--primary-light); color: var(--pill-active-text, var(--primary)); }
+.labo-look-failed { background: var(--danger-bg); color: var(--danger-text); }
+.labo-look-expired { background: var(--btn-warning-bg); color: var(--btn-warning-text); }
+
+/* "shared" badge of the pool. */
+.labo-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.25rem 0.625rem;
+    border-radius: var(--radius-pill);
+    background: var(--badge-neutral-bg);
+    color: var(--text-primary);
+    font-size: 0.8rem;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.labo-chip i { color: var(--primary); font-size: 0.8125rem; }
+
+/* Progress of an operation: "3 / 7", step, one segment per step (track visible for the steps to come). */
+.labo-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    padding: 1rem;
+    border-radius: var(--radius-12);
+    background: var(--primary-light);
+}
+
+.labo-progress-head { display: flex; align-items: baseline; gap: 0.5rem; }
+
+.labo-progress-count { white-space: nowrap; font-size: 1.75rem; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; color: var(--primary-text); }
+.labo-progress-count small { font-size: 0.95rem; }
+.labo-progress-time { margin-left: 0.5rem; color: var(--text-muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.labo-progress-step { font-size: 0.8125rem; font-weight: 600; color: var(--text-primary); }
+
+.labo-progress-bar { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 4px; }
+
+.labo-seg { height: 6px; border-radius: 3px; background: var(--bar-track); }
+.labo-seg-done { background: var(--primary); }
+.labo-seg-running { background: color-mix(in srgb, var(--primary) 50%, transparent); animation: status-pulse 1.5s infinite; }
+@media (prefers-reduced-motion: reduce) { .labo-seg-running { animation: none; } }
+.labo-seg-failed { background: var(--danger); }
+
+.labo-alert { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.8125rem; }
+.labo-alert-danger { color: var(--danger-text); }
+.labo-alert-warning { color: var(--warning-text); }
+
+/* Connecting: one line per running VM, on a secondary background; SSH command (or address) then the buttons. */
+.labo-connect { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+
+.labo-connect-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.4rem 0.4rem 0.4rem 0.9rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+}
+
+.labo-connect-name { flex: 0 0 auto; font-size: 0.8rem; font-weight: 600; }
+
+.labo-connect-code {
+    flex: 1 1 150px;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-primary);
+    font-size: 0.85rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.labo-connect-wait { flex: 1 1 auto; padding: 0.35rem 0; font-size: 0.8rem; color: var(--text-muted); }
+
+/* Copy the SSH command: round icon like the inventory console. */
+.labo-connect-line ::deep .labo-ssh-copy {
+    justify-content: center;
+    min-width: 32px;
+    height: 32px;
+    border-radius: var(--radius-pill);
+    color: var(--primary-text);
+    font-size: 1rem;
+}
+
+/* On hovering the line (or on keyboard focus) on a screen with a pointer, always visible otherwise; a failure stays displayed. */
+@media (hover: hover) {
+    .labo-connect-line ::deep .labo-ssh-copy:not(.copy-btn-failed) {
+        opacity: 0;
+        transition: opacity 0.15s ease;
+    }
+
+    .labo-connect-line:hover ::deep .labo-ssh-copy,
+    .labo-connect-line ::deep .labo-ssh-copy:focus-visible { opacity: 1; }
+}
+
+.labo-vm-dot { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; background: var(--warning); }
+.labo-vm-dot.on { background: var(--success); }
+.labo-vm-dot.off { border-radius: 2px; background: var(--text-muted); }
+
+.labo-vm-link { margin: 0.25rem 0 0 0.9rem; font-size: 0.8125rem; }
+.labo-vm-link span { color: var(--text-muted); }
+
+/* Card expiring soon: orange side stripe; expiry as a badge (orange when it gets close). */
+.labo-card-soon { box-shadow: var(--shadow-card), inset 0 0 0 2px var(--warning); }
+
+.labo-expiry {
+    padding: 0.3rem 0.7rem;
+    border-radius: var(--radius-pill);
+    background: var(--badge-neutral-bg);
+    color: var(--text-primary);
+    font-size: 0.8rem;
+    white-space: nowrap;
+}
+
+.labo-expiry.soon { background: var(--btn-warning-bg); color: var(--btn-warning-text); font-weight: 600; }
+
+.labo-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: auto; }
+
+.labo-grow { flex: 1 1 auto; }
+
+/* "All lab VMs": the pool (and the capacity for an admin) expands in one click. */
+.labo-more { margin-bottom: 1rem; }
+
+.labo-more-link { padding: 0; font-weight: 600; }
+
+/* ------------------------------------------------------------------ Lab pool */
+
+.labo-pool { display: flex; flex-direction: column; gap: 0.875rem; border-radius: var(--radius-16); }
+
+.labo-pool-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+
+/* With VMs, the title and the pills are in the table bar: the CSV export at the end of the same line. */
+.labo-pool ::deep .table-toolbar { justify-content: flex-start; gap: 0.75rem; margin-bottom: 0.875rem; }
+
+.labo-pool-title { flex: 1 1 auto; margin: 0; font-size: 1.15rem; font-weight: 600; }
+
+.labo-pool-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.25rem;
+    height: 2.25rem; font-size: 1.062rem;
+    border-radius: 50%;
+    background: var(--primary-light);
+    color: var(--primary);
+}
+
+/* Pill filter: active one on a light orange background, weight 600, never underlined. */
+.labo-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: var(--radius-pill);
+    background: var(--btn-secondary-bg);
+}
+
+.labo-pill {
+    height: 2rem;
+    padding: 0 0.875rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.labo-pill:hover { color: var(--text-primary); }
+
+.labo-pill.active {
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.labo-pool-name { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 600; }
+
+.labo-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--badge-neutral-bg);
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.labo-avatar.mine { background: var(--primary-fill); color: var(--on-primary); }
+.labo-by { display: inline-flex; align-items: center; gap: 0.4rem; }
+
+/* Note of the environment, below the name. */
+.labo-card-note {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}

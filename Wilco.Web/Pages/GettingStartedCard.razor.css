@@ -1,0 +1,8 @@
+.gs-card { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1rem; padding: 0.9rem 1rem; border: 1px solid var(--border-color); border-radius: var(--radius-12); background: var(--bg-card); }
+.gs-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.gs-head h2 { margin: 0; font-size: 1rem; font-weight: 600; }
+.gs-list { margin: 0; padding: 0; list-style: none; }
+.gs-list li { display: flex; align-items: center; gap: 0.7rem; padding: 0.55rem 0.7rem; border-radius: var(--radius-8); background: var(--bg-secondary); }
+.gs-list li > i { font-size: 1.438rem; color: var(--primary-text); flex-shrink: 0; }
+.gs-list li > span { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.gs-list small { font-size: 0.8rem; color: var(--text-muted); }

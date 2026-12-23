@@ -1,0 +1,5 @@
+/* Import and ACME windows of the Certificates page. */
+.crt-form { display: flex; flex-direction: column; gap: .75rem; }
+.crt-form .form-label { display: flex; flex-direction: column; gap: .25rem; }
+.crt-format { display: flex; gap: .5rem; }
+.crt-hint { margin: 0; font-size: .85rem; opacity: .8; }

@@ -1,0 +1,5 @@
+﻿/* "Ceph healthy" bar: the full width of its line (JobStepBar), its % right after, the label below. */
+.crb { display: flex; width: 100%; flex-direction: column; gap: 0.25rem; min-width: 0; }
+.crb-line { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+.crb-num { flex: none; min-width: 3rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.crb-label { color: var(--text-muted); font-size: 0.8125rem; }

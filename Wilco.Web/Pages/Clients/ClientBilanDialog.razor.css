@@ -1,0 +1,10 @@
+.bilan-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 0.75rem; }
+.bilan-actions { display: flex; gap: 0.5rem; }
+.bilan-block { margin-bottom: 0.9rem; }
+.bilan-block h3 { font-size: 0.95rem; font-weight: 600; margin: 0 0 0.35rem; color: var(--text); }
+.bilan-block p { margin: 0; }
+.bilan-block ul { margin: 0; padding-left: 1.1rem; }
+.bilan-facts { margin: 0; }
+.bilan-facts > div { display: flex; justify-content: space-between; gap: 1rem; padding: 0.15rem 0; }
+.bilan-facts dt { font-weight: 400; color: var(--text-muted); }
+.bilan-facts dd { margin: 0; font-variant-numeric: tabular-nums; }

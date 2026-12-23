@@ -1,0 +1,11 @@
+/* Thumbnail of a tile style (My account). */
+.utt { display: block; flex: none; }
+.utt-rail { fill: none; stroke: var(--border-color); }
+.utt-avg { fill: none; stroke: var(--success); stroke-linecap: round; }
+.utt-max { fill: none; stroke: var(--warning); stroke-dasharray: 2.4 2; }
+.utt-tick { stroke: var(--text-secondary); stroke-width: 1.4; stroke-linecap: round; }
+.utt-disc { fill: var(--bg-card); }
+.utt-area { fill: var(--tile-band-ok); }
+.utt-pt { fill: var(--success); stroke: var(--bg-card); stroke-width: 1; }
+.utt-bar { fill: var(--tile-bar-ok); }
+.utt-num { fill: var(--text-muted); }

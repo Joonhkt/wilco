@@ -1,0 +1,205 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    "Set up Active Directory": server over LDAPS (or StartTLS), optional fallback, read account,
+    search base, what is typed to sign in. "Test" reaches the directory; a refused certificate says who issued it, and this
+    authority can be trusted with one click. Saving waits for a successful test. The password goes to the API, never shown again.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Régler Active Directory")" CssClass="unsaved-guard dd-dialog">
+    <TitleExtra><span class="channel-pill channel-pill-beta">@T("Bêta")</span></TitleExtra>
+    <ChildContent>
+        <div class="dd-form">
+            <label class="form-label">@T("Serveur")
+                <input class="form-control font-mono" @bind="_Server" @bind:after="Changed" placeholder="ldaps://dc1.example.local:636" autocomplete="off"/>
+            </label>
+            <label class="form-label">@T("Serveur de secours") <span class="text-muted">@T("facultatif")</span>
+                <input class="form-control font-mono" @bind="_BackupServer" @bind:after="Changed" placeholder="ldaps://dc2.example.local:636" autocomplete="off"/>
+            </label>
+            <label class="form-label">@T("Compte de lecture")
+                <input class="form-control" @bind="_BindUser" @bind:after="Changed" placeholder="svc-wilco@example.local" autocomplete="off"/>
+            </label>
+            <label class="form-label">@T("Mot de passe")
+                <input class="form-control" type="password" @bind="_Password" @bind:after="Changed" autocomplete="new-password"
+                       placeholder="@(_HasPassword ? T("Mot de passe enregistré (vide : le garder)") : "")"/>
+                <span class="dd-hint">@T("Chiffré, jamais réaffiché.")</span>
+            </label>
+            <label class="form-label dd-wide">@T("Base de recherche")
+                <input class="form-control font-mono" @bind="_BaseDn" @bind:after="Changed" placeholder="DC=example,DC=local" autocomplete="off"/>
+                <span class="dd-hint">@T("Où chercher les personnes et les groupes.")</span>
+            </label>
+            <div class="form-label dd-wide">
+                <span>@T("On se connecte avec")</span>
+                <span class="dd-pills" role="radiogroup" aria-label="@T("On se connecte avec")">
+                    <button type="button" role="radio" aria-checked="@(_LoginWith == DirectoryLoginField.Username ? "true" : "false")"
+                            class="dd-pill @(_LoginWith == DirectoryLoginField.Username ? "on" : "")" @onclick="() => Choose(DirectoryLoginField.Username)">@T("Nom d'utilisateur")</button>
+                    <button type="button" role="radio" aria-checked="@(_LoginWith == DirectoryLoginField.Mail ? "true" : "false")"
+                            class="dd-pill @(_LoginWith == DirectoryLoginField.Mail ? "on" : "")" @onclick="() => Choose(DirectoryLoginField.Mail)">@T("Adresse mail")</button>
+                </span>
+                <span class="dd-hint">@(_LoginWith == DirectoryLoginField.Username ? T("Par exemple jdupont, sans le domaine.") : T("Par exemple jean.dupont@example.com."))</span>
+            </div>
+            <label class="form-label dd-wide">@T("Filtre") <span class="text-muted">@T("facultatif")</span>
+                <input class="form-control font-mono" @bind="_Filter" @bind:after="Changed" placeholder="(memberOf=CN=Infra,OU=Groupes,DC=example,DC=local)" autocomplete="off"/>
+                <span class="dd-hint">@T("Seules les personnes qui y répondent peuvent se connecter.")</span>
+            </label>
+        </div>
+        @if (_Test is { } test)
+        {
+            <p class="dd-result @(test.Ok ? "ok" : "bad")" role="status">
+                <i class="bi @(test.Ok ? "bi-check-circle-fill" : "bi-exclamation-circle-fill")" aria-hidden="true"></i>@test.Message
+            </p>
+            @if (!test.Ok && test.UntrustedCertificatePem is { } pem)
+            {
+                <button type="button" class="btn btn-secondary dd-trust" disabled="@_Busy" @onclick="() => TrustAsync(pem)">
+                    <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Faire confiance à {0}", test.UntrustedIssuer)
+                    @if (test.UntrustedNotAfter is { } until)
+                    {
+                        <small>@T("valable jusqu'au {0}", until.ToLocalTime().ToString("d", CultureInfo.CurrentCulture))</small>
+                    }
+                </button>
+            }
+        }
+        <FormError Message="@_Error"/>
+    </ChildContent>
+    <Footer>
+        @if (_Configured)
+        {
+            @* Removal confirmed in place (a single window per action): a second click on "Confirm removal". *@
+            <button type="button" class="btn btn-link act-red dialog-footer-start" disabled="@_Busy" @onclick="DeleteAsync">
+                @(_ConfirmDelete ? T("Confirmer le retrait de l'annuaire") : T("Retirer l'annuaire"))
+            </button>
+        }
+        <button type="button" class="btn btn-secondary btn-cmd" disabled="@_Busy" @onclick="TestAsync">
+            @if (_Testing)
+            {
+                @* A silent address makes one wait for the delay of the setting: sign of life during that time. *@
+                <LoadingSpinner Inline="true"/>@T("Test en cours")
+            }
+            else
+            {
+                <i class="bi bi-send-check" aria-hidden="true"></i>@T("Tester")
+            }
+        </button>
+        <button type="button" class="btn btn-primary" disabled="@(_Busy || _Test is not { Ok: true })" @onclick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private bool _Configured;
+    private bool _Testing;
+    private bool _HasPassword;
+    private bool _Busy;
+    private string? _Error;
+    private DirectoryTestResultDto? _Test;
+    private string _Server = "";
+    private string _BackupServer = "";
+    private string _BindUser = "";
+    private string _Password = "";
+    private string _BaseDn = "";
+    private DirectoryLoginField _LoginWith;
+    private string _Filter = "";
+    private string? _TrustPem;
+    private bool _ConfirmDelete;
+
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    public async Task OpenAsync(DirectorySettingsDto? directory)
+    {
+        (_Configured, _HasPassword, _Error, _Test, _Password, _TrustPem, _ConfirmDelete) =
+            (directory is { Configured: true }, directory?.HasPassword == true, null, null, "", null, false);
+        (_Server, _BackupServer, _BindUser, _BaseDn, _LoginWith, _Filter) = directory is { Configured: true } d
+            ? (d.Server, d.BackupServer ?? "", d.BindUser, d.BaseDn, d.LoginWith, d.UserFilter ?? "")
+            : ("", "", "", "", DirectoryLoginField.Username, "");
+        StateHasChanged();
+        await Task.Yield();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private void Choose(DirectoryLoginField field)
+    {
+        _LoginWith = field;
+        Changed();
+    }
+
+    private void Changed() => (_Test, _Error) = (null, null);
+
+    private async Task TestAsync()
+    {
+        var request = Request();
+        if (SignInValidator.Directory(request, _HasPassword) is { } error)
+        {
+            _Error = error;
+            return;
+        }
+
+        (_Busy, _Testing, _Error, _Test) = (true, true, null, null);
+        var response = await _Api.TestDirectoryAsync(request);
+        (_Busy, _Testing) = (false, false);
+        if (response.Success)
+            _Test = response.Data;
+        else
+            _Error = response.Error?.Message ?? T("Test impossible.");
+    }
+
+    private async Task TrustAsync(string pem)
+    {
+        _TrustPem = pem;
+        await TestAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _Error) = (true, null);
+        var response = await _Api.SetDirectoryAsync(Request());
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Error = response.Error?.Message ?? T("Annuaire non enregistré.");
+            return;
+        }
+
+        _Toasts.ShowSuccess(T("Annuaire enregistré : ses comptes se connectent avec le formulaire de la page de connexion."));
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (!_ConfirmDelete)
+        {
+            (_ConfirmDelete, _Error) = (true, T("Les comptes de l'annuaire ne pourront plus se connecter. Leurs droits sont gardés."));
+            return;
+        }
+
+        _ConfirmDelete = false;
+        var response = await _Api.DeleteDirectoryAsync();
+        if (!response.Success)
+        {
+            _Toasts.ShowError(response.Error, T("Annuaire non retiré."));
+            return;
+        }
+
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+
+    private DirectorySettingsRequest Request() => new()
+    {
+        Server = _Server.Trim(),
+        BackupServer = TextRules.NullIfBlank(_BackupServer),
+        BindUser = _BindUser.Trim(),
+        Password = string.IsNullOrEmpty(_Password) ? null : _Password,
+        BaseDn = _BaseDn.Trim(),
+        LoginWith = _LoginWith,
+        UserFilter = TextRules.NullIfBlank(_Filter),
+        TrustCertificatePem = _TrustPem
+    };
+}

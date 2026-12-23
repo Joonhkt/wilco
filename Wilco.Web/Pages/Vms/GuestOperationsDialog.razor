@@ -1,0 +1,115 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    VM page, "…" › Operations: the last numbered operations of the VM, a single window; a
+    click on a row opens its detail on the right (OperationDetailPane: catalog labels, task duration, shortened UPID, outcome of a
+    failure), the window widens, the ✕ of the detail closes it. "See all" opens Tasks filtered on the VMID of the VM.
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Opérations de {0}", Guest.Summary.Name))" CssClass="@($"vm-dialog vm-ops-dialog {(_Selected is null ? "" : "vm-ops-wide")}")">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Items is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Items is { Count: 0 })
+        {
+            <p class="text-muted">@T("Aucune opération numérotée sur cette VM pour l'instant.")</p>
+        }
+        else if (_Items is not null)
+        {
+            <div class="vm-ops @(_Selected is null ? "" : "vm-ops-detail")">
+                <table class="table table-sm table-hover mb-0">
+                    <thead>
+                    <tr>
+                        <th>@T("N°")</th>
+                        <th>@T("Opération")</th>
+                        <th>@T("Par")</th>
+                        <th>@T("Quand")</th>
+                        <th>@T("État")</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var entry in _Items)
+                    {
+                        <tr @key="entry.Id" class="vm-ops-row @(entry.Id == _Selected?.Id ? "active" : "")" @onclick="() => _Selected = entry">
+                            @* Short form under 760 px (the full no. would push the rest), the full one on hover and copied in one click. *@
+                            <td>
+                                <span class="op-no-full"><OperationNo Number="@entry.OperationNumber"/></span>
+                                <span class="op-no-short"><OperationNo Number="@entry.OperationNumber" Short="true"/></span>
+                            </td>
+                            <td>@Operation(entry)</td>
+                            <td title="@entry.UserEmail">@PersonNames.Display(entry.UserEmail)</td>
+                            <td title="@DisplayFormat.DateTime(entry.Timestamp)">@OperationCatalog.Ago(entry.Timestamp, DateTimeOffset.UtcNow, TimeZoneInfo.Local)</td>
+                            <td><TaskStateBadge State="StateOf(entry)" ExitStatus="@entry.TaskStatus" Outcome="true"/></td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+                @if (_Selected is { } op)
+                {
+                    <OperationDetailPane Entry="op" TargetName="@Guest.Summary.Name" OnClose="() => _Selected = null" ShowLog="ShowLog" BeforeApply="CloseAsync"/>
+                }
+            </div>
+            <p class="vm-ops-foot">
+                @(_Items.Count == 1 ? T("La dernière.") : T("Les {0} dernières.", _Items.Count))
+                <a href="@AllHref">@T("Tout voir")</a>
+            </p>
+        }
+    </ChildContent>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private IReadOnlyList<AuditEntryDto>? _Items;
+    private AuditEntryDto? _Selected;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Log of the Proxmox task of an operation (log window of the page).</summary>
+    [Parameter]
+    public EventCallback<TaskDto> ShowLog { get; set; }
+
+    /// <summary>Proxmox tasks filtered on the VM, by its exact VMID (never "compta2" in "compta21").</summary>
+    private string AllHref =>
+        $"/tasks?tab=proxmox&dc={AppLinks.Dc(Datacenter.Id)}&vmid={Guest.Summary.VmId.ToString(CultureInfo.InvariantCulture)}";
+
+    public async Task ShowAsync()
+    {
+        (_Items, _Selected, _Error) = (null, null, null);
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        await LoadAsync();
+    }
+
+    /// <summary>Closes the window (before the confirmation of a solution proposed by the AI: a single window).</summary>
+    private Task CloseAsync() => _Dialog?.CloseAsync() ?? Task.CompletedTask;
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetGuestOperationsAsync(Datacenter.Id, Guest.Summary.VmId);
+        _Items = response.Success ? response.Data ?? [] : null;
+        _Error = response.Success ? null : response.Error;
+        StateHasChanged();
+    }
+
+    /// <summary>The action of the entry ("Reboot"); the log label for an action without a common label.</summary>
+    private static string Operation(AuditEntryDto entry) =>
+        AuditDisplay.IsProtectionRemoval(entry.Action, entry.Details) ? Messages.ActionPlanner_Step_Unprotect :
+        OperationCodes.ForAudit(entry.Action, entry.EntityType) is { } code && OperationCatalog.FunctionLabel(code) is { } label
+            ? OperationCatalog.Capitalized(label)
+            : AuditDisplay.ActionLabel(entry.Action);
+
+    private static TaskState StateOf(AuditEntryDto entry) => AuditDisplay.Status(entry) switch
+    {
+        AuditEntryStatus.Running => TaskState.Running,
+        AuditEntryStatus.Warning or AuditEntryStatus.Interrupted => TaskState.Warning,
+        AuditEntryStatus.Error => TaskState.Error,
+        _ => TaskState.Ok
+    };
+}

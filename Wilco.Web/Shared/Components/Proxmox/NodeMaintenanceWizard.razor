@@ -1,0 +1,1412 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject GuestActionRunner _Runner
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+@using static Entities.Services.MaintenanceWizardLabelRules
+
+@*
+    "Node maintenance" wizard, in two states; the "The whole cluster" choice shows instead
+    the servers in processing order, the update mode and "Run" (one job runs the maintenance of each, one after another).
+    1. Choice: the title alone, then a card where two large squares linked by the line fill in one after the other: Datacenter, then
+       Server (disabled without a datacenter), each with its list below (the server with its hints: running VMs, RAM, VMs to bring back).
+    2. Actions: the datacenter and the server move into the title as clickable pills (back to the choice), the presets on the right;
+       the timeline of actions (Check, always, then each one to tick in one click; Restart "or" Shut down on a fork, the branch
+       to the ticked choice lit), their settings; then "To decide" (one line per choice, "Nothing to decide"
+       in green), "Where the VMs go" (the flow, then the VMs grouped by fate), "The operation" (the steps as a timeline, the verdict, the
+       checks as pills, "Confirm" and "Run"). All choice buttons are those of the VM page (ActionChoice).
+    The preview is computed by the API; the launch creates a single job (confirmation, datacenter recalled, arming offered).
+*@
+<div class="mw">
+    @if (Datacenters is not { Count: 0 })
+    {
+        <WizardStepper Current="StepNow" Note="@StepNote" OnSelect="BackToStep"/>
+    }
+    @if (Choosing)
+    {
+        <section class="mw-choice" aria-label="@T("Choix")">
+            <h1 class="mw-title" title="@TitleHint">@Heading<span class="title-accent">.</span></h1>
+        </section>
+
+        <section class="mw-card mw-pick" aria-label="@T("Datacenter et serveur")">
+            <p class="mw-pick-lead">@ChoiceLead</p>
+            @if (Datacenters is { Count: 0 })
+            {
+                <p class="text-muted mb-0">
+                    @if (PartialOnly)
+                    {
+                        <span>@T("Vous ne voyez qu'une partie de vos datacenters (page Droits) : la maintenance porte sur un datacenter entier ou sur vos nœuds.")</span>
+                    }
+                    else
+                    {
+                        <span>@T("Aucun datacenter.")</span>
+                        <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                            @T("Ajoutez-en un dans") <a href="/infrastructure">@T("Administration › Datacenters et PBS")</a>.
+                        </AuthorizeView>
+                    }
+                </p>
+            }
+            else
+            {
+                <div class="mw-pick-row">
+                    <span class="mw-pick-track" aria-hidden="true"></span>
+                    <div class="mw-pick-col">
+                        <button type="button" class="mw-square-btn @(Datacenter is null ? "" : "mw-square-on")" aria-expanded="@(OpenList == PickList.Datacenter ? "true" : "false")"
+                                title="@(Datacenter is null ? T("Datacenter : cliquer pour le choisir") : T("Datacenter : cliquer pour en choisir un autre"))"
+                                @onclick="() => ToggleList(PickList.Datacenter)">
+                            <span class="mw-square"><i class="bi bi-buildings-fill" aria-hidden="true"></i></span>
+                            <b>@(Datacenter?.Name ?? T("Choisir le datacenter"))</b>
+                            <span class="mw-sub">datacenter</span>
+                        </button>
+                        @if (OpenList == PickList.Datacenter)
+                        {
+                            @if (Datacenters is null)
+                            {
+                                <LoadingSpinner Inline/>
+                            }
+                            else
+                            {
+                                <ul class="mw-pick-list" aria-label="Datacenters">
+                                    @foreach (var dc in Datacenters)
+                                    {
+                                        <li>
+                                            <button type="button" class="mw-pick-item" aria-pressed="@(dc.Id == Datacenter?.Id ? "true" : "false")" @onclick="() => ChooseDatacenterAsync(dc.Id)">
+                                                <span class="mw-pick-icon"><i class="bi bi-buildings-fill" aria-hidden="true"></i></span>
+                                                <span class="mw-pick-text">
+                                                    <b>@dc.Name</b>
+                                                    <span>@DatacenterHint(dc)</span>
+                                                </span>
+                                            </button>
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                        }
+                    </div>
+                    <div class="mw-pick-col">
+                        <button type="button" class="mw-square-btn @(HasNode ? "mw-square-on" : "")" disabled="@(Datacenter is null)"
+                                aria-expanded="@(OpenList == PickList.Node ? "true" : "false")"
+                                title="@(Datacenter is null ? T("Serveur : choisissez d'abord le datacenter") : T("Serveur : cliquer pour le choisir"))"
+                                @onclick="() => ToggleList(PickList.Node)">
+                            <span class="mw-square"><i class="bi bi-hdd-rack-fill" aria-hidden="true"></i></span>
+                            <b>@(IsCluster ? T("Tout le cluster") : HasNode ? Node : T("Choisir le serveur"))</b>
+                            <span class="mw-sub">@T("nœud")</span>
+                        </button>
+                        @if (OpenList == PickList.Node && Datacenter is not null)
+                        {
+                            @if (Nodes is null)
+                            {
+                                <LoadingSpinner Inline/>
+                            }
+                            else if (Nodes.Count == 0)
+                            {
+                                <p class="mw-pick-empty">@T("Aucun serveur.")</p>
+                            }
+                            else
+                            {
+                                <ul class="mw-pick-list" aria-label="@T("Serveurs de {0}", Datacenter.Name)">
+                                    @* "The whole cluster" only with maintenance of the whole datacenter. *@
+                                    @if (Nodes.Count > 1 && Steps is null && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Datacenter!.Id))
+                                    {
+                                        <li>
+                                            <button type="button" class="mw-pick-item" aria-pressed="@(IsCluster ? "true" : "false")" @onclick="() => ChooseNodeAsync(MaintenancePlanner.ClusterChoice)">
+                                                <span class="mw-pick-icon"><i class="bi bi-diagram-3-fill" aria-hidden="true"></i></span>
+                                                <span class="mw-pick-text">
+                                                    <b>@T("Tout le cluster")</b>
+                                                    <span>@T("mise à jour des {0}, l'un après l'autre", Words.N(Nodes.Count, T("serveur"), T("serveurs")))</span>
+                                                </span>
+                                            </button>
+                                        </li>
+                                    }
+                                    @foreach (var node in Nodes)
+                                    {
+                                        <li>
+                                            <button type="button" class="mw-pick-item" aria-pressed="@(node.Node == Node ? "true" : "false")" @onclick="() => ChooseNodeAsync(node.Node)">
+                                                <span class="mw-pick-icon"><i class="bi bi-hdd-rack-fill" aria-hidden="true"></i></span>
+                                                <span class="mw-pick-text">
+                                                    <b>@node.Node</b>
+                                                    <span>@ToolChoiceHints.Maintenance(node, DateTimeOffset.Now)</span>
+                                                </span>
+                                            </button>
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                        }
+                    </div>
+                </div>
+                <p class="mw-pick-note">@T("Une fois les deux choisis, ils passent dans le titre et les actions s’affichent.")</p>
+            }
+        </section>
+    }
+    else if (IsCluster)
+    {
+        <section class="mw-choice" aria-label="@T("Choix")">
+            <h1 class="mw-title" title="@TitleHint">@Heading<span class="title-accent">.</span></h1>
+            <button type="button" class="mw-crumb" title="@T("Datacenter : cliquer pour revenir au choix")" @onclick="() => BackToChoice(PickList.Datacenter)">
+                <span class="mw-crumb-icon"><i class="bi bi-buildings-fill" aria-hidden="true"></i></span>@Datacenter!.Name
+            </button>
+            <span class="mw-crumb-sep" aria-hidden="true">›</span>
+            <button type="button" class="mw-crumb" title="@T("Serveur : cliquer pour revenir au choix")" @onclick="() => BackToChoice(PickList.Node)">
+                <span class="mw-crumb-icon"><i class="bi bi-diagram-3-fill" aria-hidden="true"></i></span>@T("Tout le cluster")
+            </button>
+            <button type="button" class="btn btn-sm btn-secondary mw-change" @onclick="() => BackToChoice(PickList.Node)"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Changer de serveur")</button>
+        </section>
+        <section class="mw-card cu-card" aria-label="@T("Serveurs du cluster")">
+            @if (_Cluster is null)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else
+            {
+                @* Numbered processing order: by name, the HA master last (it changes node only once); draggable (arrows on
+                   phones), the migration plan is recomputed at once. *@
+                var ordered = ClusterOrdered(_Cluster);
+                @* "Zone by zone": the order is that of the plan's groups, it is not changed server by server. *@
+                var movable = ordered.Count > 1 && !ByZoneChosen;
+                @if (PlanZones.Count > 0)
+                {
+                    @* "Zone by zone": one title per zone above its servers (name, count, together or the reason for the fallback), in processing order. *@
+                    <div class="cu-zones">
+                    @foreach (var zone in PlanZones)
+                    {
+                        var members = ordered.Where(n => zone.Nodes.Contains(n.Node, StringComparer.Ordinal)).ToList();
+                        if (members.Count == 0)
+                            continue;
+                        <div class="cu-zone-block">
+                        @if (zone.Nodes.Count > 1 || zone.Name != zone.Nodes[0])
+                        {
+                            <div class="cu-order" role="group" aria-label="@zone.Name">
+                                <b><i class="bi bi-diagram-3" aria-hidden="true"></i> @zone.Name</b>
+                                <span class="cu-node-sub">@(members.Count == 1 ? T("1 serveur") : T("{0} serveurs", members.Count))</span>
+                                @if (zone.Together)
+                                {
+                                    <span class="cu-hint-order" title="@T("Ces serveurs redémarrent ensemble")">@T("ensemble")</span>
+                                }
+                                else if (zone.Nodes.Count > 1)
+                                {
+                                    <span class="cu-warnline" title="@(zone.Detail ?? zone.Reason)">@(zone.Reason is { } reason ? T("nœud par nœud : {0}", reason) : T("nœud par nœud"))</span>
+                                }
+                            </div>
+                        }
+                        <ol class="cu-nodes">
+                            @foreach (var node in members)
+                            {
+                                @NodeCard(node, ordered.IndexOf(node) + 1, ordered.Count, movable)
+                            }
+                        </ol>
+                        </div>
+                    }
+                    </div>
+                    @if (ordered.Where(n => !PlanZones.Any(z => z.Nodes.Contains(n.Node, StringComparer.Ordinal))).ToList() is { Count: > 0 } rest)
+                    {
+                        <ol class="cu-nodes">
+                            @foreach (var node in rest)
+                            {
+                                @NodeCard(node, ordered.IndexOf(node) + 1, ordered.Count, movable)
+                            }
+                        </ol>
+                    }
+                }
+                else
+                {
+                    <ol class="cu-nodes">
+                        @foreach (var (node, rank) in ordered.Select((n, i) => (n, i + 1)))
+                        {
+                            @NodeCard(node, rank, ordered.Count, movable)
+                        }
+                    </ol>
+                }
+                @if (movable)
+                {
+                    <div class="cu-order">
+                        @if (_ClusterOrder is not null)
+                        {
+                            <span class="cu-changed"><i class="bi bi-arrow-down-up" aria-hidden="true"></i> @T("Ordre changé")</span>
+                            <button type="button" class="btn btn-sm btn-secondary" disabled="@_PlanLoading" @onclick="ResetOrderAsync" title="@T("Par nom, le maître HA en dernier")">
+                                <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Ordre proposé")
+                            </button>
+                            @if (_Cluster.HaMaster is { } master && ordered[^1].Node != master)
+                            {
+                                <span class="cu-warnline"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("{0}, maître HA, n'est plus en dernier : le rôle de maître changera deux fois", master)</span>
+                            }
+                        }
+                        else
+                        {
+                            <span class="cu-hint-order cu-hint-drag"><i class="bi bi-grip-vertical" aria-hidden="true"></i> @T("Glisser un serveur pour changer l'ordre ; le plan est recalculé aussitôt")</span>
+                            <span class="cu-hint-order cu-hint-arrows"><i class="bi bi-arrow-down-up" aria-hidden="true"></i> @T("Flèches pour changer l'ordre ; le plan est recalculé aussitôt")</span>
+                        }
+                    </div>
+                }
+                @* The prominent action, above the other settings; "Read again" stays on the title line. *@
+                <div class="mw-action">
+                    <div class="mw-action-head">
+                        <span class="mw-action-title">@T("Action sur chaque serveur")</span>
+                        <RefreshButton OnClick="LoadClusterAsync" Loading="@(_ClusterLoading)" />
+                    </div>
+                    <div class="mw-action-seg" role="radiogroup" aria-label="@T("Action sur chaque serveur")">
+                        @foreach (var (action, icon, label, sub) in _ClusterActions)
+                        {
+                            <button type="button" role="radio" class="mw-action-btn @(_ClusterAction == action ? "on" : "")" aria-checked="@(_ClusterAction == action ? "true" : "false")" title="@(sub is null ? label : $"{label} : {sub}")"
+                                    disabled="@_ClusterLoading" @onclick="() => SetClusterActionAsync(action)">
+                                <i class="bi @icon" aria-hidden="true"></i>
+                                <span class="mw-action-text">
+                                    <span>@label</span>
+                                    @if (sub is not null)
+                                    {
+                                        <small class="mw-action-sub">@sub</small>
+                                    }
+                                </span>
+                            </button>
+                        }
+                    </div>
+                    <p class="mw-action-hint">@ClusterActionHint(_ClusterAction)</p>
+                </div>
+                <div class="mw-options" data-row-fit="filters" data-rf-label="@T("Options")">
+                    @if (_ClusterAction == ClusterMaintenanceAction.Update)
+                    {
+                        <span class="mw-chip" title="@OptionsTip(T("Comment les paquets sont mis à jour"), ClusterModeOptions(_Cluster))">
+                            <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
+                            <span class="mw-chip-label">@T("Mise à jour par")</span>
+                            <SingleSelect TValue="MaintenanceUpdateMode?" Filter="true" AriaLabel="Mode de mise à jour" Options="ClusterModeOptions(_Cluster)" Value="_ClusterMode"
+                                          ValueChanged="SetClusterModeAsync"/>
+                        </span>
+                    }
+                    <span class="mw-chip" title="@OptionsTip(T("Snapshot sur un disque local : Proxmox refuse la migration à chaud"), _SnapshotOptions)">
+                        <i class="bi bi-camera" aria-hidden="true"></i>
+                        <span class="mw-chip-label">@T("Snapshots qui bloquent")</span>
+                        <SingleSelect TValue="bool" Filter="true" AriaLabel="Snapshots qui bloquent une migration" Options="_SnapshotOptions" Value="_DeleteSnapshots"
+                                      ValueChanged="SetClusterSnapshotsAsync"/>
+                    </span>
+                    <span class="mw-chip" title="@OptionsTip(T("VM en marche qui ne peuvent pas quitter leur serveur (disque local, périphérique PCI/USB)"), _ClusterNonMigratableOptions)">
+                        <i class="bi bi-signpost-split" aria-hidden="true"></i>
+                        <span class="mw-chip-label">@T("Si une VM bloque")</span>
+                        <SingleSelect TValue="MaintenanceNonMigratable" Filter="true" AriaLabel="VM qui ne peuvent pas partir" Options="_ClusterNonMigratableOptions"
+                                      Value="_ClusterNonMigratable" ValueChanged="SetClusterNonMigratableAsync"/>
+                    </span>
+                    @if (ByZoneOffered)
+                    {
+                        @* "Zone by zone": two-state button, lit as long as the option is chosen; the plan is recomputed at once. *@
+                        <span class="mw-chip" title="@T("Les serveurs d'une même zone Ceph redémarrent ensemble ; sinon nœud par nœud, raison dite avant de lancer")">
+                            <span class="mw-seg" role="group" aria-label="@T("Zone par zone")">
+                                <button type="button" class="btn @(_ClusterByZone ? "on" : "")" aria-pressed="@(_ClusterByZone ? "true" : "false")" disabled="@_PlanLoading"
+                                        @onclick="ToggleByZoneAsync"><i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Zone par zone")</button>
+                            </span>
+                        </span>
+                    }
+                    else if (ByZone && _ClusterAction != ClusterMaintenanceAction.MoveOnly)
+                    {
+                        @* Arrived through "Maintenance by zone" (Tools › Ceph) on a cluster where the option does not exist: the reason, never silent. *@
+                        <span class="mw-chip" role="status">
+                            <i class="bi bi-diagram-3" aria-hidden="true"></i>
+                            <span class="mw-chip-label">@T("Zone par zone : aucune zone Ceph n'a plusieurs serveurs à traiter, un serveur après l'autre")</span>
+                        </span>
+                    }
+                </div>
+                @if (_MigrationPlan is { LocalDiskGuests.Count: > 0 } localPlan)
+                {
+                    @* VM on a local disk, choice per VM (default according to the threshold in Settings), before launching. *@
+                    <div class="mw-local" role="group" aria-label="@T("VM sur disque local")">
+                        <div class="mw-local-head">
+                            <button type="button" class="mw-fold" aria-expanded="@(LocalOpen(localPlan.LocalDiskGuests.Count) ? "true" : "false")" @onclick="() => _LocalOpen = !LocalOpen(localPlan.LocalDiskGuests.Count)"><i class="bi @(LocalOpen(localPlan.LocalDiskGuests.Count) ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> <strong>@T("VM sur disque local ({0})", localPlan.LocalDiskGuests.Count)</strong></button>
+                            <span class="text-muted small">@(_ClusterAction == ClusterMaintenanceAction.MoveOnly ? T("Migrer copie les disques : plus long, sans coupure. Sinon la VM reste sur place, allumée.") : T("Migrer copie les disques : plus long, sans coupure."))</span>
+                            <span class="mw-local-all">
+                                <button type="button" class="btn btn-sm btn-secondary" disabled="@_PlanLoading"
+                                        @onclick="() => SetAllLocalDisksAsync(localPlan, MaintenanceLocalDisks.Migrate)"><i class="bi bi-arrow-left-right"></i> @T("Tout migrer")</button>
+                                <button type="button" class="btn btn-sm btn-secondary" disabled="@_PlanLoading"
+                                        @onclick="() => SetAllLocalDisksAsync(localPlan, MaintenanceLocalDisks.Shutdown)"><i class="bi @(_ClusterAction == ClusterMaintenanceAction.MoveOnly ? "bi-pause-fill" : "bi-stop-fill")"></i> @(_ClusterAction == ClusterMaintenanceAction.MoveOnly ? T("Tout laisser sur place") : T("Tout éteindre"))</button>
+                            </span>
+                        </div>
+                        @if (_Preview is { LocalDiskMaxParallelism: > 1 } parallel)
+                        {
+                            <div class="mw-local-parallel">
+                                <span title="@T("Baisse d'un cran à chaque échec, jusqu'à 1")">@T("En parallèle")</span>
+                                <span class="mw-seg" role="group" aria-label="@T("Migrations à disques locaux en parallèle")">
+                                    @for (var n = 1; n <= parallel.LocalDiskMaxParallelism; n++)
+                                    {
+                                        var count = n;
+                                        <button type="button" class="btn mw-seg-n @(_LocalParallelism == count ? "on" : "")" disabled="@_PlanLoading"
+                                                aria-pressed="@(_LocalParallelism == count ? "true" : "false")"
+                                                title="@T("Baisse d'un cran à chaque échec, jusqu'à 1")"
+                                                @onclick="() => SetLocalParallelismAsync(count)">@count</button>
+                                    }
+                                </span>
+                            </div>
+                        }
+                        @foreach (var guest in LocalOpen(localPlan.LocalDiskGuests.Count) ? localPlan.LocalDiskGuests : [])
+                        {
+                            <div class="mw-local-row">
+                                <span class="mw-local-name"><GuestPeek @key="guest.VmId" DatacenterId="@_Cluster.Datacenter.Id" VmId="@guest.VmId" Name="@guest.Name">@guest.Name (@guest.VmId)</GuestPeek></span>
+                                <span class="text-muted small">@guest.Node</span>
+                                <span class="text-muted small">@T("plus gros {0}, total {1}", DisplayFormat.Bytes(guest.Largest), DisplayFormat.Bytes(guest.Total))</span>
+                                @if (guest.DiskTargets.Count > 0)
+                                {
+                                    @* Stopped VM without storage of the same type: Migrate (disk onto a shared storage, Ceph preselected if there is definitely room, to be chosen) or Leave. *@
+                                    var moves = guest.Choice == MaintenanceLocalDisks.MoveDisk;
+                                    <span class="mw-choices">
+                                        <ActionChoice Label="@T("Migrer")" Icon="bi-arrow-left-right" Tone="ActionTone.Violet" Hint="@T("le disque part sur un stockage partagé")" On="moves"
+                                                      Disabled="@(_PlanLoading || (!moves && !guest.DiskTargets.Any(t => t.Safe)))" OnClick="() => SetLocalDiskAsync(guest.VmId, MaintenanceLocalDisks.MoveDisk)"/>
+                                        <ActionChoice Label="@T("Laisser")" Icon="bi-pause-fill" Tone="ActionTone.Grey" Hint="@T("sur le nœud")" On="!moves" Disabled="_PlanLoading"
+                                                      OnClick="() => SetLocalDiskAsync(guest.VmId, MaintenanceLocalDisks.Shutdown)"/>
+                                    </span>
+                                    @if (moves)
+                                    {
+                                        <SingleSelect TValue="string" AriaLabel="@T("Disque de la VM")" Options="DiskTargetOptions(guest)" Disabled="_PlanLoading"
+                                                      Value="@(guest.MoveStorage ?? "")" ValueChanged="storage => SetDiskTargetAsync(guest.VmId, storage)"/>
+                                    }
+                                    @if (guest.ReplacedStorage is { } replaced)
+                                    {
+                                        <span class="text-warning small">@T("{0} n'a plus la place", replaced)</span>
+                                    }
+                                }
+                                else
+                                {
+                                <span class="mw-choices">
+                                    <ActionChoice Label="@T("Migrer")" Icon="bi-arrow-left-right" Tone="ActionTone.Violet" Hint="@T("avec ses disques, sans coupure")" Disabled="_PlanLoading"
+                                                  On="@(guest.Choice == MaintenanceLocalDisks.Migrate)" OnClick="() => SetLocalDiskAsync(guest.VmId, MaintenanceLocalDisks.Migrate)"/>
+                                    @if (_ClusterAction == ClusterMaintenanceAction.MoveOnly)
+                                    {
+                                        <ActionChoice Label="@T("Laisser")" Icon="bi-pause-fill" Tone="ActionTone.Grey" Hint="@T("Reste sur place")" Disabled="_PlanLoading"
+                                                      On="@(guest.Choice == MaintenanceLocalDisks.Shutdown)" OnClick="() => SetLocalDiskAsync(guest.VmId, MaintenanceLocalDisks.Shutdown)"/>
+                                    }
+                                    else
+                                    {
+                                        <ActionChoice Label="@T("Éteindre")" Icon="bi-power" Tone="ActionTone.Red" Hint="@T("pendant la maintenance, rallumée au retour")" Disabled="_PlanLoading"
+                                                      On="@(guest.Choice == MaintenanceLocalDisks.Shutdown)" OnClick="() => SetLocalDiskAsync(guest.VmId, MaintenanceLocalDisks.Shutdown)"/>
+                                    }
+                                </span>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+                @if (_MigrationPlan is { ArrivalChoices.Count: > 0 } arrivalPlan)
+                {
+                    @* Local disks: the destination storage is chosen per target node, empty at first; never a Ceph by default. *@
+                    <section class="mw-card mw-arrival" aria-label="@T("Stockage d'arrivée")">
+                        <p class="mw-arrival-lead">@T("Disques locaux : choisissez leur stockage d'arrivée.")</p>
+                        @foreach (var choice in arrivalPlan.ArrivalChoices)
+                        {
+                            <div class="mw-arrival-row">
+                                <span class="mw-arrival-node">@choice.Node <small>@(choice.VmIds.Count == 1 ? T("1 VM") : T("{0} VM", choice.VmIds.Count))</small></span>
+                                <SingleSelect TValue="string" Options="StorageSquare.ArrivalOptions(choice)" Value="@(_ClusterArrivals.GetValueOrDefault(choice.Node) ?? "")"
+                                              ValueChanged="v => SetClusterArrival(choice.Node, v)" AriaLabel="@T("Stockage d'arrivée sur {0}", choice.Node)"
+                                              Placeholder="@(choice.Storages.Count == 0 ? T("Aucun stockage avec la place sur ce nœud") : T("Choisir un stockage"))"/>
+                            </div>
+                        }
+                    </section>
+                }
+                @if (_MigrationPlan is { StoppedGuests.Count: > 0 } stoppedPlan)
+                {
+                    @* Stopped VMs and containers: migrate (default) or leave on the node; the global choice sets all the lines. *@
+                    <div class="mw-local" role="group" aria-label="@T("VM éteintes")">
+                        <div class="mw-local-head">
+                            <button type="button" class="mw-fold" aria-expanded="@(StoppedOpen(stoppedPlan.StoppedGuests.Count) ? "true" : "false")" @onclick="() => _StoppedOpen = !StoppedOpen(stoppedPlan.StoppedGuests.Count)"><i class="bi @(StoppedOpen(stoppedPlan.StoppedGuests.Count) ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> <strong>@T("VM éteintes ({0})", stoppedPlan.StoppedGuests.Count)</strong></button>
+                            <span class="text-muted small">@T("Migrer les déplace sans RAM. Laisser les garde sur leur serveur.")</span>
+                            @{ var stoppedAll = MaintenanceStoppedRules.Summary(stoppedPlan.StoppedGuests.Select(g => g.VmId), _ClusterStoppedStay); }
+                            <span class="mw-local-all">
+                                <span class="small">@T("Faut-il migrer les VM éteintes des hôtes ?")</span>
+                                <span class="mw-choices">
+                                    <ActionChoice Label="@T("Migrer")" Icon="bi-arrow-left-right" Tone="ActionTone.Violet" Hint="@T("toutes, sans RAM")" Disabled="_PlanLoading"
+                                                  On="@(stoppedAll == StoppedGuestsChoice.Migrate)" OnClick="() => SetAllStoppedAsync(stoppedPlan, StoppedGuestsChoice.Migrate)"/>
+                                    <ActionChoice Label="@T("Laisser")" Icon="bi-pause-fill" Tone="ActionTone.Grey" Hint="@T("toutes, sur leur serveur")" Disabled="_PlanLoading"
+                                                  On="@(stoppedAll == StoppedGuestsChoice.Stay)" OnClick="() => SetAllStoppedAsync(stoppedPlan, StoppedGuestsChoice.Stay)"/>
+                                </span>
+                            </span>
+                        </div>
+                        @foreach (var guest in StoppedOpen(stoppedPlan.StoppedGuests.Count) ? stoppedPlan.StoppedGuests : [])
+                        {
+                            <div class="mw-local-row">
+                                <span class="mw-local-name"><GuestPeek @key="guest.VmId" DatacenterId="@_Cluster.Datacenter.Id" VmId="@guest.VmId" Name="@guest.Name">@guest.Name (@guest.VmId)</GuestPeek></span>
+                                <span class="text-muted small">@guest.Node</span>
+                                <span class="mw-choices">
+                                    <ActionChoice Label="@T("Migrer")" Icon="bi-arrow-left-right" Tone="ActionTone.Violet" Hint="@T("vers un autre nœud, sans RAM")" On="!guest.Stays" Disabled="_PlanLoading"
+                                                  OnClick="() => SetStoppedGuestAsync(guest.VmId, false)"/>
+                                    <ActionChoice Label="@T("Laisser")" Icon="bi-pause-fill" Tone="ActionTone.Grey" Hint="@T("sur le nœud")" On="guest.Stays" Disabled="_PlanLoading"
+                                                  OnClick="() => SetStoppedGuestAsync(guest.VmId, true)"/>
+                                </span>
+                            </div>
+                        }
+                    </div>
+                }
+                @if (_ClusterAction == ClusterMaintenanceAction.Update && (_ClusterMode ?? _Cluster.UpdateMode) == MaintenanceUpdateMode.Ssh)
+                {
+                    @* The delay and what happens beyond it, said before launching. *@
+                    <p class="text-muted small mb-0">@T("Clé SSH : apt attendu {0} min par nœud ; au-delà, il continue sur le nœud et l'étape passe à la main.", _UpgradeMinutes)</p>
+                }
+            }
+        </section>
+
+        <ApiErrorAlert Error="_ClusterError" OnRetry="LoadClusterAsync"/>
+
+        @if (_MigrationPlan is { } migration && _Cluster is not null)
+        {
+            <ClusterMigrationPlan Plan="migration" Datacenter="_Cluster.Datacenter" Loading="_PlanLoading" Recalculated="@(_ClusterOrder is not null)"
+                                  NonMigratable="_ClusterNonMigratable" KeepMoved="_ClusterKeepMoved" KeepMovedChanged="SetKeepMovedAsync"
+                                  ShutdownVmIds="_ClusterShutdown" OnShutdown="ShutdownDuringStepAsync" OnToggleShutdown="ToggleClusterShutdownAsync"/>
+        }
+
+        @if (_Cluster is { } cluster)
+        {
+            @if (cluster.ActiveJobId is { } active)
+            {
+                <div class="alert alert-info mb-0">
+                    <i class="bi bi-gear-wide-connected"></i>
+                    <span>@T("Une opération sur tout le cluster est en cours.") <a href="@JobRules.PagePath(active)">@T("Voir l'opération")</a></span>
+                </div>
+            }
+
+            <section class="mw-checks" aria-label="@T("Lancement")">
+                <span class="cu-hint">@(PlanZones.Count > 0 ? T("Zone par zone : {0}. Arrêt au premier échec.", string.Join(T(", puis "), PlanZones.Select(z => z.Name))) : T("Un serveur après l'autre. Arrêt au premier échec."))</span>
+                @* "Confirm": the launch checks, without doing anything or asking for arming. *@
+                <button class="btn btn-lg btn-cmd btn-secondary mw-simulate" @onclick="SimulateClusterAsync" disabled="@(_Simulating || _ClusterLoading || _PlanLoading)"
+                        title="@T("Fait toutes les vérifications et le plan de chaque serveur, sans rien écrire")">
+                    @if (_Simulating)
+                    {
+                        <LoadingSpinner Inline="true" />
+                    }
+                    else
+                    {
+                        <i class="bi bi-clipboard-check" aria-hidden="true"></i>
+                    } @T("Tester sans rien changer")
+                </button>
+                @if (_Access.CanOnDatacenter(Capabilities.NodesMaintenance, Datacenter!.Id))
+                {
+                    @* "Test, then launch": the same test; if it passes, the launch window opens (same arming, a single window). *@
+                    <button class="btn btn-lg btn-cmd btn-outline-danger mw-test-launch" @onclick="SimulateThenStartClusterAsync"
+                            title="@T("Fait le même test ; s'il passe, ouvre la fenêtre de lancement. Sinon, s'arrête et montre le résultat.")"
+                            disabled="@(_Starting || _Simulating || _ClusterLoading || _PlanLoading || ClusterBlocked(cluster) is not null || _Access.IsViewingAs)">
+                        <i class="bi bi-play-circle" aria-hidden="true"></i> @T("Tester puis lancer")
+                    </button>
+                    <button class="btn btn-lg btn-cmd btn-danger mw-start" @onclick="StartClusterAsync"
+                            title="@(ClusterBlocked(cluster) ?? T("Confirmation avec le datacenter visé ({0}) et l'armement", Datacenter!.Name))"
+                            disabled="@(_Starting || _Simulating || _ClusterLoading || _PlanLoading || ClusterBlocked(cluster) is not null || _Access.IsViewingAs)">
+                        <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Lancer")
+                    </button>
+                }
+                <p class="mw-test-hint"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Tester : toutes les vérifications et le plan sont faits, rien n'est écrit ni lancé. Le résultat s'affiche juste dessous.")</p>
+            </section>
+            @if (_Simulation is { } simulation)
+            {
+                <MaintenanceSimulation Simulation="simulation"/>
+            }
+            @if (ClusterBlocked(cluster) is { } blocked && cluster.ActiveJobId is null)
+            {
+                <p class="mw-blocked"><i class="bi bi-shield-exclamation" aria-hidden="true"></i> @blocked</p>
+            }
+        }
+    }
+    else
+    {
+        var current = Datacenter!;
+        <section class="mw-choice" aria-label="@T("Choix")">
+            <h1 class="mw-title" title="@TitleHint">@Heading<span class="title-accent">.</span></h1>
+            <button type="button" class="mw-crumb" title="@T("Datacenter : cliquer pour revenir au choix")" @onclick="() => BackToChoice(PickList.Datacenter)">
+                <span class="mw-crumb-icon"><i class="bi bi-buildings-fill" aria-hidden="true"></i></span>@current.Name
+            </button>
+            <span class="mw-crumb-sep" aria-hidden="true">›</span>
+            <button type="button" class="mw-crumb" title="@T("Serveur : cliquer pour revenir au choix")" @onclick="() => BackToChoice(PickList.Node)">
+                <span class="mw-crumb-icon"><i class="bi bi-hdd-rack-fill" aria-hidden="true"></i></span>@Node
+            </button>
+            <button type="button" class="btn btn-sm btn-secondary mw-change" @onclick="() => BackToChoice(PickList.Node)"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Changer de serveur")</button>
+        </section>
+
+        <section class="mw-card mw-ops" aria-label="@T("Opérations")">
+            @* Modes right above the diagram, centred. *@
+            @if (Steps is null)
+            {
+                <div class="mw-presets-wrap">
+                    <div class="mw-presets" role="group" aria-label="@T("Préréglages")">
+                        @foreach (var (label, operations, icon, sub, hint) in Presets)
+                        {
+                            var on = MaintenancePlanner.PresetLit(_Operations, Effective, operations);
+                            <button type="button" class="mw-action-btn @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" title="@($"{label} : {hint}")"
+                                    @onclick="() => SetOperationsAsync(operations)">
+                                <i class="bi @icon" aria-hidden="true"></i>
+                                <span class="mw-action-text">
+                                    <span>@label</span>
+                                    <small class="mw-action-sub">@sub</small>
+                                </span>
+                            </button>
+                        }
+                    </div>
+                </div>
+            }
+            <div class="mw-frise">
+            <div class="mw-steps" style="@($"--mw-cols: {MaintenancePlanner.FrisePerRow(FriseGroups.Count + 1)}")">
+                <div class="mw-step mw-step-on mw-step-always" title="@T("Vérifier : toujours fait, et refait au lancement (quorum, Ceph, sauvegardes en cours, place sur les autres nœuds, VM non migrables)")">
+                    <span class="mw-dot"><i class="bi bi-list-check" aria-hidden="true"></i></span>
+                    <b>@T("Vérifier")</b>
+                    <span class="mw-sub">@T("toujours")</span>
+                </div>
+                @* Major steps only: Prepare and After the operation list their operations below, in small print. *@
+                @foreach (var group in FriseGroups)
+                {
+                    @if (group.Stage == MaintenanceFriseStage.Power && group.Items is [var reboot, var shutdown])
+                    {
+                        var rebootOn = Effective.HasFlag(reboot);
+                        var shutdownOn = Effective.HasFlag(shutdown);
+                        <div class="mw-fork @(rebootOn ? "mw-fork-up" : "") @(shutdownOn ? "mw-fork-down" : "")" role="group"
+                             aria-label="@T("Redémarrer ou arrêter (l'un ou l'autre, ou aucun) : la branche allumée mène au choix")">
+                            <svg class="mw-fork-curve mw-fork-left mw-fork-upper" aria-hidden="true" width="24" height="98" viewBox="0 0 24 98"><path d="M0 96 H4 Q12 96 12 88 V10 Q12 2 20 2 H24"/></svg>
+                            <svg class="mw-fork-curve mw-fork-left mw-fork-lower" aria-hidden="true" width="24" height="98" viewBox="0 0 24 98"><path d="M0 2 H4 Q12 2 12 10 V88 Q12 96 20 96 H24"/></svg>
+                            <svg class="mw-fork-curve mw-fork-right mw-fork-upper" aria-hidden="true" width="24" height="98" viewBox="0 0 24 98"><path d="M0 96 H4 Q12 96 12 88 V10 Q12 2 20 2 H24"/></svg>
+                            <svg class="mw-fork-curve mw-fork-right mw-fork-lower" aria-hidden="true" width="24" height="98" viewBox="0 0 24 98"><path d="M0 2 H4 Q12 2 12 10 V88 Q12 96 20 96 H24"/></svg>
+                            <span class="mw-fork-arm mw-fork-left mw-fork-upper" aria-hidden="true"></span>
+                            <span class="mw-fork-arm mw-fork-left mw-fork-lower" aria-hidden="true"></span>
+                            <span class="mw-fork-arm mw-fork-right mw-fork-upper" aria-hidden="true"></span>
+                            <span class="mw-fork-arm mw-fork-right mw-fork-lower" aria-hidden="true"></span>
+                            @Step(reboot, "mw-fork-top")
+                            <span class="mw-fork-or" aria-hidden="true">@T("ou")</span>
+                            @Step(shutdown, "mw-fork-bottom")
+                        </div>
+                    }
+                    else if (group.HasDetails)
+                    {
+                        @Group(group)
+                    }
+                    else
+                    {
+                        @Step(group.Items[0], null)
+                    }
+                }
+            </div>
+            </div>
+            <div class="mw-options" data-row-fit="filters" data-rf-label="@T("Options")">
+                <label class="mw-chip" title="@T("Migrations menées en même temps, de 1 à {0}", _Preview?.MaxParallelism ?? 10)">
+                    <i class="bi bi-layers" aria-hidden="true"></i>
+                    <span class="mw-chip-label">@T("Migrations simultanées")</span>
+                    <input type="number" min="1" max="@(_Preview?.MaxParallelism ?? 10)" value="@_Parallelism" aria-label="@T("Migrations en parallèle")"
+                           @onchange="e => SetParallelismAsync(e.Value?.ToString())"/>
+                </label>
+                @if (Effective.HasFlag(MaintenanceOperations.Update) && _Preview is { } modes)
+                {
+                    <span class="mw-chip" title="@OptionsTip(T("Comment les paquets sont mis à jour"), UpdateModeOptions(modes))">
+                        <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
+                        <span class="mw-chip-label">@T("Mise à jour par")</span>
+                        <SingleSelect TValue="MaintenanceUpdateMode?" Filter="true" AriaLabel="Mode de mise à jour" Options="UpdateModeOptions(modes)" Value="_UpdateMode"
+                                      ValueChanged="SetUpdateModeAsync"/>
+                    </span>
+                }
+                @if (Effective.HasFlag(MaintenanceOperations.Reboot))
+                {
+                    <span class="mw-chip" title="@OptionsTip(T("Quand le serveur redémarre"), _RebootOptions)">
+                        <i class="bi bi-power" aria-hidden="true"></i>
+                        <span class="mw-chip-label">@T("Redémarrer")</span>
+                        <SingleSelect TValue="MaintenanceRebootMode" Filter="true" AriaLabel="Redémarrage" Options="_RebootOptions" Value="_Reboot" ValueChanged="SetRebootAsync"/>
+                    </span>
+                }
+                @* "Update only": the VMs stay, nothing migrates: no choice for the non-migratable VMs. *@
+                @if (!_InPlace)
+                {
+                    <span class="mw-chip @(StuckRunning > 0 ? "mw-chip-warning" : "")" data-rf-keep title="@OptionsTip(T("VM en marche qui ne peuvent pas quitter le nœud (disque local, périphérique PCI/USB)"), _NonMigratableOptions)">
+                        <i class="bi bi-signpost-split" aria-hidden="true"></i>
+                        <span class="mw-chip-label">@T("Si une VM bloque")</span>
+                        <SingleSelect TValue="MaintenanceNonMigratable" Filter="true" AriaLabel="VM qui ne peuvent pas partir" Options="_NonMigratableOptions" Value="_NonMigratable"
+                                      ValueChanged="SetNonMigratableAsync"/>
+                    </span>
+                }
+                @if (_DeleteSnapshots || _Preview?.Guests.Any(g => g.Snapshots.Count > 0) == true)
+                {
+                    <span class="mw-chip @(_DeleteSnapshots ? "" : "mw-chip-warning")" title="@OptionsTip(T("Snapshot sur un disque local : Proxmox refuse la migration à chaud"), _SnapshotOptions)">
+                        <i class="bi bi-camera" aria-hidden="true"></i>
+                        <span class="mw-chip-label">@T("Snapshots qui bloquent")</span>
+                        <SingleSelect TValue="bool" Filter="true" AriaLabel="Snapshots qui bloquent une migration" Options="_SnapshotOptions" Value="_DeleteSnapshots"
+                                      ValueChanged="SetDeleteSnapshotsAsync"/>
+                    </span>
+                }
+                <RefreshButton OnClick="LoadAsync" Loading="@(_Loading)" Title="@T("Recalculer l'aperçu")" data-rf-keep />
+            </div>
+            @if (_Preview is { } notes)
+            {
+                @foreach (var adjustment in notes.Adjustments)
+                {
+                    <div class="tool-note"><i class="bi bi-signpost-split"></i> @adjustment</div>
+                }
+                @if (_DeleteSnapshots && notes.Guests.Where(g => g.Snapshots.Count > 0).ToList() is { Count: > 0 } withSnapshots)
+                {
+                    @* "Delete the snapshots" is a yes/no choice (the maintenance can be scheduled): the names that will go are stated here;
+                       the launch reads them again and each job step names those it deletes. *@
+                    <div class="tool-note mw-snapshots-deleted"><i class="bi bi-camera" aria-hidden="true"></i>
+                        <ObjectLines Text="@T("Snapshots supprimés au lancement (relus à ce moment) : {0}", ObjectList.Below(withSnapshots.Select(g => $"{g.Name} : {ObjectList.Values(g.Snapshots)}")))"/></div>
+                }
+                @if (Effective.HasFlag(MaintenanceOperations.Update) && notes.Packages.Count > 0)
+                {
+                    @* What the update brings: the title, the groups, each package and its changelog in one click. *@
+                    <PackageUpdateSummary Packages="notes.Packages" RebootNeeded="@(notes.KernelUpdatePending || notes.RebootRequired)"
+                                          DatacenterId="@Datacenter!.Id" Node="@notes.Node"/>
+                }
+                @if (notes.UpdateInPlace && (notes.KernelUpdatePending || notes.RebootRequired))
+                {
+                    @* In place: no restart; if one is needed, we say so and offer the "Restart" mode. *@
+                    <div class="tool-note mw-inplace-reboot">
+                        <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Redémarrage nécessaire après la mise à jour : il n'est pas fait dans ce mode.")
+                        <button type="button" class="btn btn-sm btn-cmd act-blue" @onclick="() => SetOperationsAsync(MaintenancePlanner.RebootOnly)">
+                            <i class="bi bi-calendar-plus" aria-hidden="true"></i> @T("Planifier un redémarrage")
+                        </button>
+                    </div>
+                }
+                @* Why a mode is not offered (Semaphore not configured, console reserved for root@pam): in the "Update" list (mode greyed out,
+                   reason in small print), not as permanent banners. *@
+            }
+        </section>
+
+        <FormError Message="@_Invalid"/>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (Schedule is { } editing)
+        {
+            @* Reopened from Scheduled actions: the page says a schedule is being modified. *@
+            <p class="mw-hint mw-editing"><i class="bi bi-calendar-event" aria-hidden="true"></i>
+                @T("Vous modifiez la programmation du {0} : « Plus tard » la remplace, « Maintenant » la lance tout de suite.", MaintenanceScheduleRules.When(editing.RunAt))</p>
+        }
+
+        @if (_Preview is { } preview)
+        {
+            @if (preview.ActiveJobId is { } active)
+            {
+                <div class="alert alert-info mb-0">
+                    <i class="bi bi-gear-wide-connected"></i>
+                    <span>@T("Une maintenance de {0} est déjà en cours.", preview.Node) <a href="@JobRules.PagePath(active)">@T("Voir l'opération")</a></span>
+                </div>
+            }
+
+            var evacuates = preview.Operations.HasFlag(MaintenanceOperations.Evacuate);
+            var shutsAll = _NonMigratable == MaintenanceNonMigratable.Shutdown;
+            var blockedVms = preview.Guests.Where(g => g is { Status: "running", HaMoved: false } && (g.Blocker != MaintenanceBlocker.None || g.EjectCd)).ToList();
+            var localDiskVms = preview.Guests.Where(g => g is { Migratable: true, LocalDiskBytes: > 0 }).ToList();
+            var askedAbove = evacuates && (blockedVms.Count > 0 || _MoveAnywayVmIds.Count > 0 || localDiskVms.Count > 0);
+            @* "To decide", at the top, as soon as the checks have detected: one line per choice, the current answer
+               visible; nothing to decide: one green line, folded. The global "VMs that cannot migrate" choice stays in the options. *@
+            @if (evacuates)
+            {
+                var haRisk = MaintenanceFateRules.HaAtRisk(preview.Guests);
+                var stoppedVms = preview.Guests.Where(g => g.Status != "running").ToList();
+                // A VM that will stay by default (incomplete evacuation) keeps the card open, never "Nothing to decide";
+                // "Test, then launch" only waits for the choices of PendingDecisions.
+                var asks = blockedVms.Count(g => MaintenanceFateRules.Unanswered(MaintenanceBlockerRules.Outcome(g, shutsAll, _BlockChosenVmIds.Contains(g.VmId), NodeGoesDown),
+                    _BlockChosenVmIds.Contains(g.VmId))) + (preview.ShutdownSuggestion.Count > 0 ? 1 : 0);
+                var rows = blockedVms.Count + (preview.ShutdownSuggestion.Count > 0 ? 1 : 0) + (haRisk.Count > 0 ? 1 : 0) + (stoppedVms.Count > 0 ? 1 : 0);
+                var infos = preview.Checks.Where(c => c.Status == MaintenanceCheckStatus.Info && c.Code is not ("shutdown-chosen" or "ha-moved")).ToList();
+                <section class="mw-card mw-decide mw-blockers @(asks > 0 ? "mw-decide-pending" : "mw-decide-done")" aria-label="@T("À décider")">
+                    @if (rows == 0 && preview.HiddenStuck > 0)
+                    {
+                        @* Member node: the VMs outside their rights that stay are counted, never "no blocked VM". *@
+                        <p class="mw-decide-none"><i class="bi bi-eye-slash" aria-hidden="true"></i> <b>@T("Rien à décider")</b> <span>@(preview.HiddenStuck == 1 ? T("1 autre VM ne peut pas partir : hors de vos droits") : T("{0} autres VM ne peuvent pas partir : hors de vos droits", preview.HiddenStuck))</span></p>
+                    }
+                    else if (rows == 0)
+                    {
+                        <p class="mw-decide-none"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> <b>@T("Rien à décider")</b> <span>@T("les vérifications n'ont trouvé aucune VM bloquée")</span></p>
+                    }
+                    else if (asks == 0 && !_DecideOpen)
+                    {
+                        <p class="mw-decide-none">
+                            <i class="bi bi-check-circle-fill" aria-hidden="true"></i> <b>@T("Rien à décider")</b>
+                            <span>@DecisionSummary(blockedVms, haRisk, stoppedVms)</span>
+                            <button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="() => _DecideOpen = true"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                        </p>
+                    }
+                    else
+                    {
+                        <div class="mw-decide-head">
+                            <h2 class="mw-section-title">@(asks > 0 ? T("À décider") : T("Choix faits"))<span class="title-accent">.</span></h2>
+                            <span class="mw-count @(asks > 0 ? "mw-count-warning" : "")">@(asks > 0 ? asks : rows)</span>
+                            <span class="mw-decide-lead">@(asks > 0 ? T("avant Lancer : une ligne par choix, la réponse actuelle est visible") : T("une ligne par choix, la réponse actuelle est visible"))</span>
+                            @if (asks == 0)
+                            {
+                                <button type="button" class="btn btn-sm btn-secondary mw-decide-fold" @onclick="() => _DecideOpen = false"><i class="bi bi-chevron-up" aria-hidden="true"></i> @T("Replier")</button>
+                            }
+                        </div>
+                        @* Per VM: why it stays, what will happen to it, and the only possible choices. The buttons are those of the
+                           VM page, the verb alone, the explanation below. *@
+                        @foreach (var guest in blockedVms)
+                        {
+                            var outcome = MaintenanceBlockerRules.Outcome(guest, shutsAll, _BlockChosenVmIds.Contains(guest.VmId), NodeGoesDown);
+                            var blocker = guest.EjectCd ? MaintenanceBlocker.LocalCd : guest.Blocker;
+                            var choices = MaintenanceBlockerRules.Choices(blocker, guest.ForceTarget is not null, guest.Tried, guest.ChoiceAsked, NodeGoesDown);
+                            <div class="mw-decide-row mw-blocker">
+                                <div class="mw-decide-text">
+                                    <div class="mw-blocker-head">
+                                        <b>@guest.Name</b> <small>@guest.VmId@(guest.Type == GuestType.Lxc ? " · CT" : "") · @DisplayFormat.Bytes(guest.MemTotal)</small>
+                                        <span class="mw-blocker-why" title="@guest.BlockerDetail">@MaintenanceBlockerRules.Label(blocker)@(guest.BlockerDetail is { Length: > 0 } detail ? $"{T(" : ")}{detail}" : "")</span>
+                                    </div>
+                                    <span class="mw-blocker-then @(outcome == MaintenanceBlockerOutcome.Blocks ? "mw-blocker-blocks" : "")"><i class="bi bi-arrow-right" aria-hidden="true"></i> @T("Réponse : {0}", MaintenanceBlockerRules.OutcomeText(outcome))</span>
+                                </div>
+                                <div class="mw-stuck-choices">
+                                    @foreach (var choice in choices)
+                                    {
+                                        var id = choice;
+                                        var (label, hint, icon, tone, on) = BlockerChoice(guest, id, outcome);
+                                        <ActionChoice Label="@label" Icon="@icon" Tone="tone" Hint="@hint" On="on" Disabled="_Loading" OnClick="() => ChooseBlockerAsync(guest.VmId, id)"/>
+                                    }
+                                </div>
+                            </div>
+                        }
+                        @if (preview.ShutdownSuggestion.Count > 0)
+                        {
+                            @* Not enough room under the cap: shut down chosen VMs during the maintenance (started again on return). *@
+                            <div class="mw-decide-row">
+                                <div class="mw-decide-text">
+                                    <b title="@T("Plafond : la RAM la plus haute que les autres nœuds peuvent atteindre pendant la maintenance (Paramètres).")">
+                                        @T("Place insuffisante pour {0} sous le plafond de {1} % de la maintenance.", Words.N(preview.ShutdownSuggestion.Count, "VM", T("VM@@pluriel")), preview.RamThresholdPercent)
+                                    </b>
+                                    <span class="mw-decide-sub">@GuestNames(preview, preview.ShutdownSuggestion)</span>
+                                </div>
+                                <div class="mw-stuck-choices">
+                                    <ActionChoice Label="@T("Éteindre")" Icon="bi-power" Tone="ActionTone.Red" Disabled="_Loading"
+                                                  Hint="@T("pendant la maintenance, rallumées au retour ; d'autres VM se choisissent dans la liste")"
+                                                  OnClick="() => ChooseShutdownAsync(preview.ShutdownSuggestion)"/>
+                                </div>
+                            </div>
+                        }
+                        @if (haRisk.Count > 0)
+                        {
+                            <div class="mw-decide-row">
+                                <div class="mw-decide-text">
+                                    <b>@(haRisk.Count > 1 ? T("{0} VM de la HA ne tiennent pas sous {1} %", haRisk.Count, preview.RamThresholdPercent) : T("1 VM de la HA ne tient pas sous {0} %", preview.RamThresholdPercent))</b>
+                                    <span class="mw-decide-sub">@T("Tentées au moment voulu, avec la RAM relue. Au-delà du plafond on vous demande, VM par VM ; sans réponse, la HA les prend.")</span>
+                                    <span class="mw-decide-names">
+                                        @foreach (var guest in haRisk.Take(3))
+                                        {
+                                            <span class="mw-pill">@guest.Name <small>@DisplayFormat.Bytes(guest.MemTotal)</small></span>
+                                        }
+                                        @if (haRisk.Count > 3)
+                                        {
+                                            <span class="mw-pill">+ @(haRisk.Count - 3)</span>
+                                        }
+                                    </span>
+                                </div>
+                                <button type="button" class="btn btn-sm btn-secondary" @onclick="() => _FateOpen[MaintenanceFate.HaMoved] = true"><i class="bi bi-list-ul" aria-hidden="true"></i> @T("Voir la liste")</button>
+                            </div>
+                        }
+                        @if (stoppedVms.Count > 0)
+                        {
+                            var stoppedAll = MaintenanceStoppedRules.Summary(stoppedVms.Select(g => g.VmId), _StoppedStayVmIds);
+                            <div class="mw-decide-row">
+                                <div class="mw-decide-text">
+                                    <b>@(stoppedVms.Count > 1 ? T("{0} VM éteintes sur l'hôte", stoppedVms.Count) : T("1 VM éteinte sur l'hôte"))</b>
+                                    <span class="mw-decide-sub"><ObjectLines Text="@MaintenanceWizardLabelRules.StoppedQuestion([.. stoppedVms.Select(g => g.Name)])"/></span>
+                                </div>
+                                <div class="mw-stuck-choices">
+                                    <ActionChoice Label="@T("Migrer")" Icon="bi-arrow-left-right" Tone="ActionTone.Violet" Hint="@T("vers un autre nœud, sans RAM")" Disabled="_Loading"
+                                                  On="@(stoppedAll == StoppedGuestsChoice.Migrate)" OnClick="() => SetAllStoppedStayAsync(preview, StoppedGuestsChoice.Migrate)"/>
+                                    <ActionChoice Label="@T("Laisser")" Icon="bi-pause-fill" Tone="ActionTone.Grey" Hint="@T("sur {0}", preview.Node)" Disabled="_Loading"
+                                                  On="@(stoppedAll == StoppedGuestsChoice.Stay)" OnClick="() => SetAllStoppedStayAsync(preview, StoppedGuestsChoice.Stay)"/>
+                                </div>
+                            </div>
+                        }
+                        @if (localDiskVms.Count > 0)
+                        {
+                            @* Local disks: the VM leaves with them; the duration estimated at the throughput from Settings. *@
+                            @foreach (var guest in localDiskVms)
+                            {
+                                <p class="mw-blocker-disk"><i class="bi bi-hdd" aria-hidden="true"></i> <b>@guest.Name</b> @MaintenanceBlockerRules.LocalDiskLine(guest.LocalDiskBytes, preview.LocalDiskMBps)</p>
+                            }
+                        }
+                        @if (_MoveAnywayVmIds.Count > 0)
+                        {
+                            <div class="mw-shutdown-chosen">
+                                <span>@T("Déplacées quand même, au-delà de la réserve :")</span>
+                                @foreach (var id in _MoveAnywayVmIds)
+                                {
+                                    <button type="button" class="mw-chip" title="@T("Ne plus la déplacer quand même")" aria-label="@T("Ne plus déplacer {0} quand même", GuestName(preview, id))"
+                                            @onclick="() => ToggleMoveAnywayAsync(id)">
+                                        @GuestName(preview, id) <i class="bi bi-x" aria-hidden="true"></i>
+                                    </button>
+                                }
+                            </div>
+                        }
+                        @if (_ShutdownVmIds.Count > 0)
+                        {
+                            <div class="mw-shutdown-chosen">
+                                <span>@T("Éteintes pendant la maintenance :")</span>
+                                @foreach (var id in _ShutdownVmIds)
+                                {
+                                    <button type="button" class="mw-chip" title="@T("Ne plus l'éteindre")" aria-label="@T("Ne plus éteindre {0}", GuestName(preview, id))"
+                                            @onclick="() => ToggleShutdownAsync(id)">
+                                        @GuestName(preview, id) <i class="bi bi-x" aria-hidden="true"></i>
+                                    </button>
+                                }
+                            </div>
+                        }
+                        @if (_Halted)
+                        {
+                            <p class="mw-blocked"><i class="bi bi-stop-circle" aria-hidden="true"></i> @(preview.Operations.HasFlag(MaintenanceOperations.Update)
+                                                                                                   ? T("Mise à jour arrêtée : rien n'est lancé. Choisissez pour chaque VM bloquée, ou changez le plan.")
+                                                                                                   : T("Maintenance arrêtée : rien n'est lancé. Choisissez pour chaque VM bloquée, ou changez le plan."))</p>
+                        }
+                        @if (infos.Count > 0)
+                        {
+                            <div class="mw-decide-info">
+                                <b><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Pour information")</b>
+                                @foreach (var info in infos)
+                                {
+                                    <span>@info.Label@T(" : ")@info.Message</span>
+                                }
+                            </div>
+                        }
+                    }
+                </section>
+            }
+
+            @if (evacuates || (preview.Operations.HasFlag(MaintenanceOperations.Return) && preview.PendingReturn.Count > 0))
+            {
+                <section class="mw-card" aria-label="@T("Où vont les VM")">
+                    <h2 class="mw-section-title">
+                        @(evacuates ? T("Où vont les VM") : T("D'où reviennent les VM"))<span class="title-accent">.</span>
+                    </h2>
+                    <MaintenanceFlow Preview="preview" NonMigratable="_NonMigratable" BlockChosen="_BlockChosenVmIds" OnToggleTarget="ToggleExcludedAsync" CanExclude="@(!_Loading)"/>
+                    @if (_PlanChanges.Count > 0)
+                    {
+                        @* A VM arrived from another node (or an excluded host) changes the plan: we say so. *@
+                        <div class="tool-note"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Plan recalculé : {0}", string.Join(Words.Semicolon, _PlanChanges))</div>
+                    }
+                    @if (preview.Operations.HasFlag(MaintenanceOperations.Evacuate))
+                    {
+                        @* The plan follows the RAM used at the moment; it is rebuilt at launch, the targets may change. *@
+                        <p class="mw-flow-note">@T("Aperçu sur la RAM utilisée : le plan est recalculé au lancement. Un clic sur un nœud l'exclut : ce qui ne tient plus passe dans « non migrables ».")</p>
+                    }
+                    @* List grouped by fate: one line per VM, the target as a pill, the reason under "Why?";
+                       groups folded except those that need a look; "Moved by HA" opens on its own if one of its VMs risks
+                       exceeding the cap on its target. Without evacuation (Bring back preset): nothing leaves, no list. *@
+                    @if ((preview.Guests.Count > 0 || preview.HiddenGuests > 0) && evacuates)
+                    {
+                        var moving = MaintenancePlanner.MovingCount(preview.Guests);
+                        <h3 class="h6 mt-3">@MaintenanceCountTexts.Leaving(preview.Guests.Count, moving)</h3>
+                        <div class="mw-fates">
+                            @foreach (var (fate, members) in MaintenanceFateRules.Groups(preview.Guests, shutsAll))
+                            {
+                                var open = _FateOpen.TryGetValue(fate, out var set) ? set : MaintenanceFateRules.OpenByDefault(fate, members);
+                                var all = _FateAll.Contains(fate);
+                                <div class="mw-fate mw-fate-@fate.ToString().ToLowerInvariant()">
+                                    <button type="button" class="mw-fate-head" aria-expanded="@(open ? "true" : "false")" @onclick="() => _FateOpen[fate] = !open">
+                                        <i class="bi @(open ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
+                                        <i class="bi @FateIcon(fate) mw-fate-icon" aria-hidden="true"></i>
+                                        <b>@FateLabel(fate)</b>
+                                        <span class="mw-count">@members.Count</span>
+                                        <span class="mw-fate-sub">@FateSub(fate, members, preview.Node, preview.NodeNoKvm)</span>
+                                        @if (fate == MaintenanceFate.Migrated)
+                                        {
+                                            @foreach (var target in members.Where(g => g.Target is not null).GroupBy(g => g.Target!, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
+                                            {
+                                                <span class="mw-pill">→ @target.Key <b>@target.Count()</b></span>
+                                            }
+                                        }
+                                    </button>
+                                    @if (open)
+                                    {
+                                        @foreach (var guest in all ? members : members.Take(FateRows))
+                                        {
+                                            @GuestRow(preview, guest, fate)
+                                        }
+                                        @if (!all && members.Count > FateRows)
+                                        {
+                                            <button type="button" class="btn btn-link btn-sm mw-fate-more" @onclick="() => _FateAll.Add(fate)">@T("+ {0} autres : tout voir", members.Count - FateRows)</button>
+                                        }
+                                    }
+                                </div>
+                            }
+                            @* Member node: the VMs the person does not see, counted as the API returns them, never named. *@
+                            @if (preview.HiddenGuests > 0)
+                            {
+                                <p class="mw-fate-more text-muted mb-0"><i class="bi bi-eye-slash" aria-hidden="true"></i> @(preview.HiddenGuests == 1 ? T("1 autre VM") : T("{0} autres VM", preview.HiddenGuests))</p>
+                            }
+                        </div>
+                    }
+                </section>
+            }
+
+            @if (preview.Operations.HasFlag(MaintenanceOperations.Evacuate) && preview.ArrivalChoices.Count > 0)
+            {
+                @* Local disks: the destination storage is chosen per target node, empty at first; never a Ceph by default. *@
+                <section class="mw-card mw-arrival" aria-label="@T("Stockage d'arrivée")">
+                    <p class="mw-arrival-lead">@T("Disques locaux : choisissez leur stockage d'arrivée.")</p>
+                    @foreach (var choice in preview.ArrivalChoices)
+                    {
+                        <div class="mw-arrival-row">
+                            <span class="mw-arrival-node">@choice.Node <small>@(choice.VmIds.Count == 1 ? T("1 VM") : T("{0} VM", choice.VmIds.Count))</small></span>
+                            <SingleSelect TValue="string" Options="StorageSquare.ArrivalOptions(choice)" Value="@(_Arrivals.GetValueOrDefault(choice.Node) ?? "")" ValueChanged="v => SetArrival(choice.Node, v)"
+                                          AriaLabel="@T("Stockage d'arrivée sur {0}", choice.Node)"
+                                          Placeholder="@(choice.Storages.Count == 0 ? T("Aucun stockage avec la place sur ce nœud") : T("Choisir un stockage"))"/>
+                        </div>
+                    }
+                </section>
+            }
+            @if (preview.EntryDoor is { } door)
+            {
+                <p class="mw-blocked mw-entry-door">
+                    <i class="bi @(door.Rerouted ? "bi-signpost-split" : "bi-exclamation-triangle")" aria-hidden="true"></i> @door.Message
+                    @if (!door.Rerouted)
+                    {
+                        <a class="btn btn-sm btn-outline-secondary" href="@EntryDoorFixUrl(preview, door)"><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Ajouter une URL de secours")</a>
+                    }
+                </p>
+            }
+
+            @* The operation as a timeline: the steps in order, the small icon of each (the mapping of the timeline
+               at the top and of the running operation page), a summary, the detail on click; then the verdict, the checks as pills,
+               "Confirm" and "Run". Replaces the "What will be done" and "Checks" lists at the bottom. *@
+            <section class="mw-card mw-op" aria-label="@T("L'opération")">
+                <h2 class="mw-section-title">@T("L'opération")<span class="title-accent">.</span></h2>
+                <ol class="mw-tl">
+                    @foreach (var (step, index) in preview.Plan.Select((s, i) => (s, i)))
+                    {
+                        <li class="mw-tl-step">
+                            <span class="mw-tl-num">@(index + 1)</span>
+                            <span class="mw-tl-dot"><i class="bi @PlanIcon(step.Operation)" aria-hidden="true"></i></span>
+                            <div class="mw-tl-text">
+                                <b>@step.Label</b>
+                                @if (step.Actions.Count > 0)
+                                {
+                                    <span>@step.Actions[0]</span>
+                                }
+                                @if (step.Actions.Count > 1)
+                                {
+                                    <details class="mw-tl-more">
+                                        <summary>@T("Détail ({0})", step.Actions.Count - 1)</summary>
+                                        <ul>
+                                            @foreach (var action in step.Actions.Skip(1))
+                                            {
+                                                <li>@action</li>
+                                            }
+                                        </ul>
+                                    </details>
+                                }
+                            </div>
+                        </li>
+                    }
+                </ol>
+                @{
+                    var refused = preview.Checks.Count(c => c.Status == MaintenanceCheckStatus.Blocking);
+                    var warned = preview.Checks.Count(c => c.Status == MaintenanceCheckStatus.Warning);
+                    var informed = preview.Checks.Count(c => c.Status == MaintenanceCheckStatus.Info);
+                    // One truth: the verdict also follows the preview's refusal ("Nothing to update"),
+                    // the one that greys out "Run" and that the test calls "Blocked", and it says why.
+                    var planVerdict = MaintenanceWizardLabelRules.Verdict(preview.Blocked, refused, warned);
+                    var (verdictCss, verdictIcon) = MaintenanceWizardLabelRules.VerdictLook(planVerdict);
+                }
+                <p class="mw-verdict mw-verdict-@verdictCss">
+                    <i class="bi @verdictIcon" aria-hidden="true"></i>
+                    <b>@MaintenanceWizardLabelRules.VerdictTitle(planVerdict)</b>
+                    @if (planVerdict == MaintenanceVerdict.Blocked)
+                    {
+                        @* The test result, below, already has the reason in its title: it is only said once. *@
+                        @if (!MaintenanceWizardLabelRules.TestSaysIt(_Simulation, preview.Blocked!))
+                        {
+                            <span>@preview.Blocked</span>
+                        }
+                    }
+                    else
+                    {
+                        <span>@T("{0} : {1}, {2}, {3} pour information. Rien d'écrit tant que vous ne lancez pas.", Words.N(preview.Checks.Count, T("vérification"), T("vérifications")),
+                                  Words.N(refused, T("refus"), T("refus@@pluriel")), Words.N(warned, T("avertissement"), T("avertissements")), informed)</span>
+                    }
+                </p>
+                <section class="mw-checks" aria-label="@T("Vérifications")">
+                    <b class="mw-checks-title">@T("Vérifications")</b>
+                    @foreach (var check in preview.Checks)
+                    {
+                        <span class="mw-check mw-check-@check.Status.ToString().ToLowerInvariant()" title="@(check.Status == MaintenanceCheckStatus.Ok ? check.Message : T("{0} : {1}", check.Label, check.Message))">
+                            <i class="bi @CheckIcon(check.Status)" aria-hidden="true"></i> @ShortLabel(check, preview)
+                        </span>
+                    }
+                    @if (MaintenancePlanner.ManualActions(preview.Operations, preview.HaManaged, preview.UpdateMode, preview.NodeHaMaintenance, preview.SshReady) is { Count: > 0 } manual)
+                    {
+                        <span class="mw-check mw-check-manual" title="@ManualTitle(manual)">
+                            <i class="bi bi-person-raised-hand" aria-hidden="true"></i> @Words.N(manual.Count, T("action manuelle"), T("actions manuelles"))
+                        </span>
+                    }
+                    @* The three buttons stay together on one line, never split between two lines of pills. *@
+                    <span class="mw-launch-row">
+                    @* "Confirm" (as for the whole cluster): the checks of "Run", without doing anything or asking for arming. *@
+                    <button class="btn btn-lg btn-cmd btn-secondary mw-simulate" @onclick="SimulateAsync" disabled="@(_Simulating || _Loading || _Error is not null || _Invalid is not null)"
+                            title="@T("Fait toutes les vérifications et le plan, sans rien écrire")">
+                        @if (_Simulating)
+                        {
+                            <LoadingSpinner Inline="true" />
+                        }
+                        else
+                        {
+                            <i class="bi bi-clipboard-check" aria-hidden="true"></i>
+                        } @T("Tester sans rien changer")
+                    </button>
+                    @* Node maintenance on this whole datacenter or this member node, as the API checks it (not just the role). *@
+                    @if (_Access.CanMaintain(current.Id, Node))
+                    {
+                        <button class="btn btn-lg btn-cmd btn-outline-danger mw-test-launch" @onclick="SimulateThenStartAsync"
+                                title="@(preview.Blocked ?? ArrivalReason(preview) ?? T("Fait le même test ; s'il passe, ouvre la fenêtre de lancement. Sinon, s'arrête et montre le résultat."))"
+                                disabled="@(_Starting || _Simulating || _Loading || _Error is not null || _Halted || (preview.Blocked is not null && !WhenClear(preview)) || preview.ActiveJobId is not null || preview.Operations == MaintenanceOperations.None
+                                            || ArrivalReason(preview) is not null || _Access.IsViewingAs)">
+                            <i class="bi bi-play-circle" aria-hidden="true"></i> @T("Tester puis lancer")
+                        </button>
+                        <button class="btn btn-lg btn-cmd btn-danger mw-start" @onclick="StartAsync"
+                                title="@(preview.Blocked ?? ArrivalReason(preview) ?? T("Confirmation avec le datacenter visé ({0}) et l'armement", current.Name))"
+                                disabled="@(_Starting || _Loading || _Error is not null || _Halted || (preview.Blocked is not null && !WhenClear(preview)) || preview.ActiveJobId is not null || preview.Operations == MaintenanceOperations.None
+                                            || ArrivalReason(preview) is not null || _Access.IsViewingAs)">
+                            <i class="bi bi-play-fill" aria-hidden="true"></i> @(WhenClear(preview) ? T("Lancer dès la fin") : Steps is null ? T("Lancer") : $"{Heading}")
+                        </button>
+                    }
+                    </span>
+                    <p class="mw-test-hint"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Tester : toutes les vérifications et le plan sont faits, rien n'est écrit ni lancé. Le résultat s'affiche juste dessous.")</p>
+                </section>
+                <details class="mw-details mw-check-details">
+                    <summary>@T("Détail des vérifications")</summary>
+                    <ul class="maintenance-checks">
+                        @foreach (var check in preview.Checks.Where(c => _Simulation is null || !ClusterSimulationRules.RepeatsResultLines(preview, c)))
+                        {
+                            <li class="maintenance-check maintenance-check-@check.Status.ToString().ToLowerInvariant()">
+                                <i class="bi @CheckIcon(check.Status)"></i>
+                                <span><strong>@check.Label</strong>@T(" : ")@check.Message
+                                    <MaintenanceGuestNames Guests="check.Guests" Details="check.Details"/>
+                                </span>
+                            </li>
+                        }
+                    </ul>
+                </details>
+            </section>
+            @if (_Simulation is { } nodeSimulation)
+            {
+                <MaintenanceSimulation Simulation="nodeSimulation"/>
+                @if (_HeldForChoices)
+                {
+                    <p class="mw-hint"><i class="bi bi-hand-index" aria-hidden="true"></i> @HeldForChoicesText</p>
+                }
+            }
+            @* Upgrade the release: only for a node whose version has an upgrade in the rules (8 → 9). *@
+            @if (Node is { } majorNode)
+            {
+                <NodeMajorUpgradePanel Datacenter="new DatacenterRef(current.Id, current.Name, current.Protection)" Node="@majorNode"/>
+            }
+            @* Leftover lock (as in Health): removed from here, as from the VM page (confirmation, arming, audit), then preview read again. *@
+            @foreach (var stale in preview.StaleLocks)
+            {
+                <p class="mw-hint">
+                    @T("Verrou « {0} » resté sur {1} ({2}) : la VM ne partirait pas.", stale.Lock, stale.Name, stale.VmId)
+                    @if (_Access.CanOnDatacenter(Capabilities.VmConfig, current.Id) && !_Access.IsViewingAs)
+                    {
+                        <button class="btn btn-sm btn-outline-primary ms-2" @onclick="() => UnlockAsync(stale)" disabled="@_Starting">
+                            <i class="bi bi-unlock" aria-hidden="true"></i> @T("Retirer le verrou")
+                        </button>
+                    }
+                </p>
+            }
+            @if (preview.HaShutdownPolicy is { } policy && policy != HaPolicyRules.Migrate && HaPolicyRules.Relevant(preview.Operations, preview.HaManaged)
+                 && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, current.Id) && !_Access.IsViewingAs)
+            {
+                <p class="mw-hint">
+                    @T("Politique d'arrêt HA du datacenter : « {0} ». En « migrate », un nœud redémarré ou arrêté passe seul en maintenance HA (la HA déplace ses VM avant et les ramène après).", policy)
+                    <button class="btn btn-sm btn-outline-primary ms-2" @onclick="SetHaMigrateAsync" disabled="@_Starting"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Passer en migrate")</button>
+                </p>
+            }
+            @if (preview.Blocked is { } blocked)
+            {
+                @* Refusal because of VMs that cannot leave: the question and its choices are right above, not the same message a 2nd time. *@
+                @* The test result, right above, already says the reason in its title; it is not repeated a 3rd time. *@
+                @if (!(askedAbove && MaintenancePlanner.BlockedByStuckGuests(preview.Checks, blocked)) && !(planVerdict == MaintenanceVerdict.Blocked && preview.RecheckSeconds is null)
+                     && !(MaintenanceWizardLabelRules.TestSaysIt(_Simulation, blocked) && preview.RecheckSeconds is null))
+                {
+                    <p class="mw-blocked"><i class="bi bi-shield-exclamation" aria-hidden="true"></i> @blocked
+                        @if (preview.RecheckSeconds is { } recheck)
+                        {
+                            <span class="mw-recheck">@T("Relu seul toutes les {0} s : « Lancer » s'active dès la fin, ou « Lancer dès la fin » la lance seule.", recheck)</span>
+                        }
+                    </p>
+                }
+            }
+            else
+            {
+                <p class="mw-hint">@T("{0}, une seule opération : chacune suivie jusqu'à sa vraie fin ; les actions manuelles s'affichent sur la page de l'opération.", Words.N(preview.Plan.Count, T("sous-tâche"), T("sous-tâches")))</p>
+            }
+
+            @if (preview.PendingReturn.Count > 0 || preview.HiddenReturns > 0)
+            {
+                <details class="mw-card mw-details">
+                    <summary>@T("VM à récupérer ({0})", preview.PendingReturn.Count(v => !v.Stays))</summary>
+                    <ul class="small mb-0">
+                        @foreach (var vm in preview.PendingReturn)
+                        {
+                            <li>
+                                @T("{0} ({1}) sur {2}, évacuée le {3} par {4}", vm.Name, vm.VmId, vm.Node, DisplayFormat.DateTime(vm.EvacuatedAt), Sidebar.DisplayName(vm.EvacuatedBy))
+                                @* One choice per VM: bring it back (default) or leave it where it is; "Bring back" no longer touches that one. *@
+                                @if (preview.Operations.HasFlag(MaintenanceOperations.Return))
+                                {
+                                    var back = vm;
+                                    <span aria-hidden="true"> · </span>
+                                    <button type="button" class="btn btn-link btn-sm mw-shutdown-toggle" disabled="@_Loading"
+                                            @onclick="() => SetReturnStayAsync(back.VmId, !back.Stays)">
+                                        @(vm.Stays ? T("La ramener") : T("La laisser où elle est"))
+                                    </button>
+                                    @if (vm.Stays)
+                                    {
+                                        @(" ")
+                                        <span class="text-muted">@T("reste")</span>
+                                    }
+                                    else if (vm.Anyway || vm.ForcePercent is not null)
+                                    {
+                                        @* Refused by the reserve alone: "Bring back anyway" (node RAM on arrival), like "Migrate anyway". *@
+                                        <span aria-hidden="true"> · </span>
+                                        <button type="button" class="btn btn-link btn-sm mw-shutdown-toggle" disabled="@_Loading" @onclick="() => ToggleReturnAnywayAsync(back.VmId)">
+                                            @(vm.Anyway ? T("Ne plus la ramener quand même") : T("Ramener quand même ({0} %)", vm.ForcePercent ?? 0))
+                                        </button>
+                                    }
+                                }
+                                @if (vm.Refusal is { } refusal && !vm.Stays)
+                                {
+                                    <span class="text-warning"> (@refusal)</span>
+                                }
+                                @* Local disks evacuated to another storage: sent back to their original storage, or left with the reason. *@
+                                @if (vm.Disks.Any(d => d.Verdict != EvacuatedDiskVerdict.Back))
+                                {
+                                    <ul class="mb-0">
+                                        @foreach (var disk in vm.Disks.Where(d => d.Verdict != EvacuatedDiskVerdict.Back))
+                                        {
+                                            <li>@(disk.Verdict == EvacuatedDiskVerdict.Move
+                                                      ? T("disque {0} : {1} → {2}", disk.Disk, disk.From, disk.To)
+                                                      : T("disque {0} laissé sur {1} : {2}", disk.Disk, disk.From, disk.Reason ?? ""))</li>
+                                        }
+                                    </ul>
+                                }
+                            </li>
+                        }
+                        @if (preview.HiddenReturns > 0)
+                        {
+                            <li class="text-muted">@(preview.HiddenReturns == 1 ? T("1 autre VM") : T("{0} autres VM", preview.HiddenReturns))</li>
+                        }
+                    </ul>
+                </details>
+            }
+        }
+        else if (_Loading)
+        {
+            <LoadingSpinner/>
+        }
+    }
+</div>
+
+@if (Datacenter is { } launchDc && HasNode && !IsCluster)
+{
+    @* Run now or schedule: one window, the target and arming at the bottom. *@
+    <MaintenanceLaunchDialog @ref="_Launch" Datacenter="@(new DatacenterRef(launchDc.Id, launchDc.Name, launchDc.Protection))" Node="@(Node ?? "")"
+                             Title="@LaunchTitle" Plan="@LaunchPlan" Details="@LaunchDetails" TargetName="@MaintenancePlanner.Title(Node!, Effective)"
+                             LaunchLabel="@(Steps is null ? Messages.Ui_Maintenance_StartConfirm : Heading)" Request="Request" Schedule="Schedule" BackupJobs="@(_Preview?.BackupJobs ?? [])"
+                             OnStarted="OnLaunchedAsync" OnScheduled="OnScheduledAsync"/>
+}
+@if (Datacenter is { } clusterDc && IsCluster)
+{
+    @* Cluster update or restart: the same window as for a node (Cancel, target and arming at the bottom), started right away. *@
+    <MaintenanceLaunchDialog @ref="_ClusterLaunch" Datacenter="@(new DatacenterRef(clusterDc.Id, clusterDc.Name, clusterDc.Protection))" Node=""
+                             Title="@_ClusterTitle" Plan="@_ClusterPlan" TargetName="@_ClusterTitle" LaunchLabel="@Messages.Ui_Maintenance_StartConfirm"
+                             Request="@(() => new MaintenanceRequest())" AllowLater="false" StartCall="ClusterCall" OnStarted="OnLaunchedAsync"/>
+}
+
+@code {
+    // ============================================================================ frise
+
+    /// <summary>A circle of the timeline: ticked in one click; imposed (dependency) or removed by the API (nothing to bring back,
+    /// after a shutdown): greyed out, explained.</summary>
+    private RenderFragment Step(MaintenanceOperations operation, string? css) => __builder =>
+    {
+        var on = Effective.HasFlag(operation);
+        var requested = _Operations.HasFlag(operation);
+        var locked = _Preview is not null && on != requested;
+        var manual = _ManualOperations.HasFlag(operation);
+        <label class="mw-step @css @(on ? "mw-step-on" : "") @(locked ? "mw-step-disabled" : "")" title="@StepTitle(operation, on, locked)">
+            <input type="checkbox" class="visually-hidden" checked="@on" disabled="@locked" @onchange="() => ToggleAsync(operation, !on)"/>
+            <span class="mw-dot"><i class="bi @StepIcon(operation)" aria-hidden="true"></i></span>
+            <b>
+                @MaintenancePlanner.Label(operation)
+                @if (on)
+                {
+                    @Mode(operation, manual)
+                }
+            </b>
+            <span class="mw-sub" title="@StepSubHint(operation)">@(manual && on ? T("à la main") : StepSub(operation))</span>
+        </label>
+    };
+
+    /// <summary>
+    ///     A VM in its group: a single line, ID and name, CT / HA pills, RAM, its fate as a pill (or
+    ///     the action to change for a running VM that can leave), and its reason under "Why?".
+    /// </summary>
+    private RenderFragment GuestRow(MaintenancePreviewDto preview, MaintenanceGuestDto guest, MaintenanceFate fate) => __builder =>
+    {
+        var running = guest.Status == "running";
+        <div class="mw-vm" @key="guest.VmId">
+            <span class="mw-vm-name">
+                <a class="fw-semibold" href="@AppLinks.Guest(preview.Datacenter.Id, guest.VmId)" target="_blank" rel="noopener">@guest.VmId</a> <GuestPeek @key="guest.VmId" DatacenterId="@preview.Datacenter.Id" VmId="@guest.VmId" Name="@guest.Name">@guest.Name</GuestPeek>
+                @if (guest.Type == GuestType.Lxc)
+                {
+                    <span class="badge badge-secondary">CT</span>
+                }
+                @if (guest.Ha)
+                {
+                    <span class="badge badge-info" title="@T("Gérée par la HA")">HA</span>
+                }
+            </span>
+            <span class="mw-vm-ram">@(running ? DisplayFormat.Bytes(guest.MemTotal) : T("arrêtée"))</span>
+            <span class="mw-vm-fate">
+                @if (running && !guest.HaMoved && (guest.Migratable || guest.ShutdownChosen || guest.StayChosen))
+                {
+                    @* A single action per line, the one that will be done, and it is changed here. *@
+                    <span class="mw-vm-action"><SingleSelect TValue="string" AriaLabel="@T("Action pour {0}", guest.Name)" Options="_GuestActionOptions" Value="GuestAction(guest)" Disabled="_Loading"
+                                  ValueChanged="chosen => SetGuestActionAsync(guest, chosen)"/></span>
+                    @if (!guest.ShutdownChosen && !guest.StayChosen && guest.Target is not null)
+                    {
+                        <span class="mw-pill mw-pill-target">→ @guest.Target</span>
+                    }
+                }
+                else
+                {
+                    <span class="mw-pill mw-pill-@fate.ToString().ToLowerInvariant()">@FateCell(guest, fate)</span>
+                }
+            </span>
+            <span class="mw-vm-extra">
+                    @if (!running && (guest.Migratable || _StoppedStayVmIds.Contains(guest.VmId)))
+                    {
+                        <button type="button" class="btn btn-link btn-sm mw-shutdown-toggle" disabled="@_Loading"
+                                @onclick="() => SetStoppedStayAsync(guest.VmId, !_StoppedStayVmIds.Contains(guest.VmId))">
+                            @(_StoppedStayVmIds.Contains(guest.VmId) ? T("La migrer") : T("La laisser sur le nœud"))
+                        </button>
+                    }
+                @if (!string.IsNullOrEmpty(guest.Reason))
+                {
+                    <details class="mw-why">
+                        <summary>@T("Pourquoi ?")</summary>
+                        <p>@guest.Name@T(" : ")@guest.Reason</p>
+                    </details>
+                }
+            </span>
+        </div>
+    };
+
+    /// <summary>Automatic or by hand (icon next to the name): by hand, the job waits for "Start the step" before it.</summary>
+    private RenderFragment Mode(MaintenanceOperations operation, bool manual) => __builder =>
+    {
+        <button type="button" class="mw-mode @(manual ? "mw-mode-manual" : "")" aria-pressed="@(manual ? "true" : "false")"
+                aria-label="@($"{MaintenancePlanner.Label(operation)} : {(manual ? T("à la main") : T("automatique"))}")"
+                title="@(manual ? T("À la main : l'opération attend votre feu vert avant cette étape. Cliquer : automatique") : T("Automatique : l'étape s'enchaîne seule. Cliquer : à la main"))"
+                @onclick="() => ToggleManualAsync(operation)" @onclick:preventDefault @onclick:stopPropagation>
+            <i class="bi @(manual ? "bi-person-raised-hand" : "bi-lightning-charge")" aria-hidden="true"></i>
+        </button>
+    };
+
+    /// <summary>
+    ///     Major step that files its operations underneath: lit as soon as one is, greyed out otherwise; each operation keeps its box,
+    ///     state, subtitle and mode, in small print.
+    /// </summary>
+    private RenderFragment Group(MaintenanceFriseGroup group) => __builder =>
+    {
+        var on = group.IsOn(Effective);
+        var prepare = group.Stage == MaintenanceFriseStage.Prepare;
+        var label = prepare ? T("Préparer") : T("Après l'opération");
+        <div class="mw-group" role="group" aria-label="@label">
+            <div class="mw-step mw-step-head @(on ? "mw-step-on" : "")"
+                 title="@(prepare ? T("Préparer : noout sur Ceph, évacuer les VM, mettre le nœud en maintenance HA") : T("Après l'opération : contrôler Ceph, sortir de maintenance, ramener les VM"))">
+                <span class="mw-dot"><i class="bi @(prepare ? "bi-tools" : "bi-flag-fill")" aria-hidden="true"></i></span>
+                <b>@label</b>
+            </div>
+            <div class="mw-items">
+                @foreach (var operation in group.Items)
+                {
+                    @Item(operation)
+                }
+            </div>
+        </div>
+    };
+
+    /// <summary>An operation under its major step: the same box as the former circle, small (icon, name, mode, subtitle).</summary>
+    private RenderFragment Item(MaintenanceOperations operation) => __builder =>
+    {
+        var on = Effective.HasFlag(operation);
+        var requested = _Operations.HasFlag(operation);
+        var locked = _Preview is not null && on != requested;
+        var manual = _ManualOperations.HasFlag(operation);
+        <label class="mw-item @(on ? "mw-item-on" : "") @(locked ? "mw-step-disabled" : "")" title="@StepTitle(operation, on, locked)">
+            <input type="checkbox" class="visually-hidden" checked="@on" disabled="@locked" @onchange="() => ToggleAsync(operation, !on)"/>
+            <span class="mw-item-dot"><i class="bi @StepIcon(operation)" aria-hidden="true"></i></span>
+            <span class="mw-item-text">
+                <b>
+                    @ItemLabel(operation)
+                    @if (on)
+                    {
+                        @Mode(operation, manual)
+                    }
+                </b>
+                <span class="mw-sub" title="@StepSubHint(operation)">@(manual && on ? T("à la main") : StepSub(operation))</span>
+            </span>
+        </label>
+    };
+
+    /// <summary>Short name under its major step: "Ceph noout", "Ceph check", "Leave maintenance".</summary>
+    private string ItemLabel(MaintenanceOperations operation) => operation switch
+    {
+        MaintenanceOperations.Prepare => T("Ceph noout"),
+        MaintenanceOperations.Control => T("Contrôle Ceph"),
+        MaintenanceOperations.HaExit => T("Sortie de maintenance"),
+        _ => MaintenancePlanner.Label(operation)
+    };
+
+    /// <summary>Server tile of "The whole cluster": processing rank, state, packages or action, RAM, HA master, Ceph zone.</summary>
+    private RenderFragment NodeCard(ClusterUpdateNodeDto node, int rank, int count, bool movable) => __builder =>
+    {
+        var skipped = node.Online && !ClusterMaintenanceActions.ToDo(_ClusterAction, node);
+    <li class="cu-node cu-node-order @(skipped ? "cu-node-done" : "") @(!node.Online ? "cu-node-off" : "") @(_DraggedNode == node.Node ? "cu-node-drag" : "")"
+        draggable="@(movable ? "true" : "false")" @ondragstart="() => _DraggedNode = node.Node" @ondragend="() => _DraggedNode = null"
+        @ondragover:preventDefault @ondrop="() => DropNodeAsync(node.Node)">
+        @if (movable)
+        {
+            <i class="bi bi-grip-vertical cu-grip" aria-hidden="true" title="@T("Glisser pour changer l'ordre")"></i>
+            <span class="cu-arrows">
+                <button type="button" class="btn btn-icon" disabled="@(rank == 1 || _PlanLoading)" @onclick="() => MoveNodeAsync(node.Node, -1)"
+                        title="@T("Passer avant")" aria-label="@T("Passer {0} avant", node.Node)"><i class="bi bi-arrow-up" aria-hidden="true"></i></button>
+                <button type="button" class="btn btn-icon" disabled="@(rank == count || _PlanLoading)" @onclick="() => MoveNodeAsync(node.Node, 1)"
+                        title="@T("Passer après")" aria-label="@T("Passer {0} après", node.Node)"><i class="bi bi-arrow-down" aria-hidden="true"></i></button>
+            </span>
+        }
+        <span class="cu-node-icon"><i class="bi @(skipped ? "bi-check-circle-fill" : !node.Online ? "bi-x-octagon-fill" : "bi-hdd-rack-fill")" aria-hidden="true"></i></span>
+        <b>@rank. @node.Node</b>
+        @if (_ClusterAction == ClusterMaintenanceAction.Update && node.PackageList.Count > 0)
+        {
+            @* List of packages in one click, the kernel first. *@
+            <details class="mw-packages cu-node-sub">
+                <summary title="@T("Liste des paquets")">@PackageListRules.Summary(node.PackageList)</summary>
+                @PackageList(node.PackageList)
+            </details>
+        }
+        else
+        {
+            @* "last (HA master)" only if it still is in the chosen order. *@
+            <span class="cu-node-sub">@ClusterActionSub(node with { HaMaster = node.HaMaster && rank == count })</span>
+        }
+        @if (_MigrationPlan?.Nodes.FirstOrDefault(n => n.Node == node.Node) is { MemTotal: > 0 } ram)
+        {
+            <span class="cu-node-sub">@T("RAM {0}", DisplayFormat.CompactPercent(DisplayFormat.Ratio(ram.MemUsed, ram.MemTotal)))</span>
+        }
+        @if (node.HaMaster)
+        {
+            <span class="cu-ha">@T("maître HA")</span>
+        }
+        @if (ZoneOf(node.Node) is { } zone)
+        {
+            @* CRUSH zone of the server (site, zone): stated on its tile as soon as "Zone by zone" is offered. *@
+            <span class="cu-ha cu-zone" title="@T("Zone Ceph")"><i class="bi bi-diagram-3" aria-hidden="true"></i> @zone</span>
+        }
+    </li>
+    };
+
+    /// <summary>Pending packages, the kernel first: installed version → available.</summary>
+    private static RenderFragment PackageList(IReadOnlyList<PackageUpdateDto> packages) => __builder =>
+    {
+        <ul class="mw-package-list">
+            @foreach (var package in packages)
+            {
+                <li class="@(PackageListRules.IsKernel(package.Package) ? "mw-package-kernel" : "")">
+                    <b>@package.Package</b>
+                    <span>@package.OldVersion → @package.Version</span>
+                </li>
+            }
+        </ul>
+    };
+}

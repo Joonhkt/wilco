@@ -1,0 +1,243 @@
+@* "Its life" of a VM: the milestones on the timeline (creation, migrations, restores, deletion), all the events below by
+   day (the most recent last), filter by family, CSV export. Same component on the page of a VM (Tasks tab) and on that of a
+   deleted VM. Page of a running VM (Foldable): the list collapsed by default (it repeats the task table below), choice kept in the
+   browser. *@
+@inject IJSRuntime _Js
+
+@if (Story is { Entries.Count: > 0 })
+{
+    <section class="glt" aria-label="@T("Sa vie")">
+        <div class="glt-head">
+            <b>@T("Sa vie")</b>
+            @if (_Open)
+            {
+                <span class="glt-hint">@Words.N(Filtered.Count, T("événement"), T("événements"))</span>
+            }
+            <span class="glt-spacer"></span>
+            <MultiSelect TValue="GuestLifeEntryKind" Label="@T("Famille")" Icon="bi-funnel" AllLabel="@T("Toutes familles")" Options="KindOptions"
+                         @bind-Selected="_Kinds" Compact="true"/>
+            <CsvExportButton FileName="@FileName" Build="BuildCsv"/>
+        </div>
+        @if (Milestones.Count > 0)
+        {
+            <div class="glt-line">
+                @for (var i = 0; i < Milestones.Count; i++)
+                {
+                    var step = Milestones[i];
+                    @if (i > 0)
+                    {
+                        <span class="glt-seg @(step.Kind == GuestLifeEntryKind.Deletion ? "glt-seg-end" : "")"></span>
+                    }
+                    <span class="glt-step glt-step-@step.Kind.ToString().ToLowerInvariant()" title="@StepText(step)"></span>
+                }
+            </div>
+            <div class="glt-labels" style="grid-template-columns: repeat(@Milestones.Count, minmax(0, 1fr))">
+                @foreach (var step in Milestones)
+                {
+                    <span>@StepText(step)</span>
+                }
+            </div>
+        }
+        @if (!_Open)
+        {
+            <div class="glt-fold">
+                <span class="glt-hint">@Words.N(Filtered.Count, T("événement"), T("événements"))</span>
+                <span class="glt-hint" aria-hidden="true">·</span>
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => SetOpenAsync(true)">
+                    <i class="bi bi-list-ul" aria-hidden="true"></i> @T("Tout voir")
+                </button>
+            </div>
+        }
+        else
+        {
+        <div class="glt-days">
+            @foreach (var day in Shown.GroupBy(e => DisplayFormat.Date(e.At)))
+            {
+                <div class="glt-day">
+                    <span class="glt-date">@day.Key</span>
+                    <ul class="glt-list">
+                        @foreach (var entry in day)
+                        {
+                            <li class="glt-row" title="@(entry.UpidText ?? entry.Upid)">
+                                <i class="bi @KindIcon(entry.Kind)" aria-hidden="true"></i>
+                                <span class="glt-time">@DisplayFormat.Time(entry.At)</span>
+                                <span class="glt-label">@Label(entry)</span>
+                                @if (entry.By is { } by)
+                                {
+                                    <span class="glt-by">@by</span>
+                                }
+                                @if (entry.Operation is { } operation)
+                                {
+                                    <span class="glt-op">@operation</span>
+                                }
+                                <span class="badge @StateBadge(entry.State)">@StateText(entry.State)</span>
+                            </li>
+                        }
+                    </ul>
+                </div>
+            }
+        </div>
+        @if (!_All && Filtered.Count > GuestLifeStoryRules.ListShown)
+        {
+            <button type="button" class="btn btn-secondary btn-sm glt-all" @onclick="() => _All = true">
+                <i class="bi bi-list-ul" aria-hidden="true"></i> @T("Tout voir ({0})", Filtered.Count)
+            </button>
+        }
+        @if (Foldable)
+        {
+            <button type="button" class="btn btn-secondary btn-sm glt-all" @onclick="() => SetOpenAsync(false)">
+                <i class="bi bi-chevron-up" aria-hidden="true"></i> @T("Replier")
+            </button>
+        }
+        }
+    </section>
+}
+
+@code {
+    private IReadOnlySet<GuestLifeEntryKind> _Kinds = new HashSet<GuestLifeEntryKind>();
+    private bool _All;
+    private bool _Open = true;
+    private const string OpenKey = "wilco.sa-vie.ouverte";
+
+    /// <summary>Collapsible list, collapsed by default (page of a running VM); the choice is kept in the browser.</summary>
+    [Parameter]
+    public bool Foldable { get; set; }
+
+    protected override void OnInitialized() => _Open = !Foldable;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || !Foldable)
+            return;
+        try
+        {
+            if (await _Js.InvokeAsync<string?>("localStorage.getItem", OpenKey) == "1")
+            {
+                (_Open, _All) = (true, true);
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // Browser storage unreadable (private browsing, circuit cut): the list stays collapsed.
+        }
+    }
+
+    /// <summary>"See all" (the whole list) or "Collapse"; kept in the browser.</summary>
+    private async Task SetOpenAsync(bool open)
+    {
+        (_Open, _All) = (open, open);
+        try
+        {
+            await _Js.InvokeVoidAsync("localStorage.setItem", OpenKey, open ? "1" : "0");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // Browser storage unavailable: the choice applies to this page only.
+        }
+    }
+
+    /// <summary>The life read (null or empty: nothing is displayed).</summary>
+    [Parameter]
+    public GuestLifeStoryDto? Story { get; set; }
+
+    /// <summary>Base name of the CSV file.</summary>
+    [Parameter]
+    public string FileName { get; set; } = "sa-vie";
+
+    private IReadOnlyList<GuestLifeEntryDto> Filtered =>
+        [.. (Story?.Entries ?? []).Where(e => _Kinds.Count == 0 || _Kinds.Contains(e.Kind)).OrderBy(e => e.At)];
+
+    /// <summary>The most recent ones (the most recent last); "See all" shows the older ones.</summary>
+    private IReadOnlyList<GuestLifeEntryDto> Shown => _All ? Filtered : [.. Filtered.TakeLast(GuestLifeStoryRules.ListShown)];
+
+    private IReadOnlyList<GuestLifeEntryDto> Milestones => GuestLifeStoryRules.Milestones(Story?.Entries ?? []);
+
+    private IReadOnlyList<SelectOption<GuestLifeEntryKind>> KindOptions =>
+    [
+        .. Enum.GetValues<GuestLifeEntryKind>().Select(kind => new SelectOption<GuestLifeEntryKind>(kind, KindText(kind))
+        {
+            Icon = KindIcon(kind), Count = Story?.Entries.Count(e => e.Kind == kind) ?? 0
+        })
+    ];
+
+    private string BuildCsv() => CsvExport.Build(Filtered,
+    [
+        new CsvColumn<GuestLifeEntryDto>(T("Date"), e => DisplayFormat.DateTime(e.At)),
+        new CsvColumn<GuestLifeEntryDto>(T("Famille"), e => KindText(e.Kind)),
+        new CsvColumn<GuestLifeEntryDto>(T("Événement"), Label),
+        new CsvColumn<GuestLifeEntryDto>(T("Par"), e => e.By),
+        new CsvColumn<GuestLifeEntryDto>(T("Résultat"), e => StateText(e.State)),
+        new CsvColumn<GuestLifeEntryDto>(T("Nœud"), e => e.Node),
+        new CsvColumn<GuestLifeEntryDto>(T("Opération"), e => e.Operation),
+        new CsvColumn<GuestLifeEntryDto>("UPID", e => e.Upid)
+    ]);
+
+    /// <summary>wilco's name ("Reboot") if it launched it, otherwise the Proxmox type; a migration says its destination node.</summary>
+    private static string Label(GuestLifeEntryDto entry)
+    {
+        if (entry is { Kind: GuestLifeEntryKind.Creation, Source: { } source })
+            return entry.SourceName is { } sourceName ? T("Créée par clonage de {0} ({1})", sourceName, source) : T("Créée par clonage de {0}", source);
+        var name = entry.Title is { } title ? title
+            : entry.Action is { } action
+            ? GuestLifeStoryRules.ActionTitle(action, entry.EntityType)
+            : entry.TaskType is { } type
+                ? TaskDisplay.TypeLabel(type) ?? type
+                : KindText(entry.Kind);
+        return entry.Target is { } target ? $"{name} → {target}" : name;
+    }
+
+    private static string StepText(GuestLifeEntryDto step) => step.Kind switch
+    {
+        GuestLifeEntryKind.Creation => step.Source is { } source ? T("clonée de {0} le {1}", step.SourceName ?? source, DisplayFormat.Date(step.At)) : T("créée le {0}", DisplayFormat.Date(step.At)),
+        GuestLifeEntryKind.Migration => step.Target is { } node ? T("migrée sur {0} le {1}", node, DisplayFormat.Date(step.At)) : T("migrée le {0}", DisplayFormat.Date(step.At)),
+        GuestLifeEntryKind.Restore => T("restaurée le {0}", DisplayFormat.Date(step.At)),
+        _ => T("supprimée le {0}", DisplayFormat.Date(step.At))
+    };
+
+    private static string KindText(GuestLifeEntryKind kind) => kind switch
+    {
+        GuestLifeEntryKind.Creation => T("Création"),
+        GuestLifeEntryKind.Power => T("Marche et arrêt"),
+        GuestLifeEntryKind.Migration => T("Migration"),
+        GuestLifeEntryKind.Backup => T("Sauvegarde"),
+        GuestLifeEntryKind.Snapshot => T("Snapshot"),
+        GuestLifeEntryKind.Restore => T("Restauration"),
+        GuestLifeEntryKind.Clone => T("Clone"),
+        GuestLifeEntryKind.Configuration => T("Configuration"),
+        GuestLifeEntryKind.Console => T("Console"),
+        GuestLifeEntryKind.Deletion => T("Suppression"),
+        _ => T("Autre")
+    };
+
+    private static string KindIcon(GuestLifeEntryKind kind) => kind switch
+    {
+        GuestLifeEntryKind.Creation => "bi-plus-circle",
+        GuestLifeEntryKind.Power => "bi-power",
+        GuestLifeEntryKind.Migration => "bi-arrow-left-right",
+        GuestLifeEntryKind.Backup => "bi-cloud-arrow-up",
+        GuestLifeEntryKind.Snapshot => "bi-camera",
+        GuestLifeEntryKind.Restore => "bi-arrow-counterclockwise",
+        GuestLifeEntryKind.Clone => "bi-copy",
+        GuestLifeEntryKind.Configuration => "bi-sliders",
+        GuestLifeEntryKind.Console => "bi-terminal",
+        GuestLifeEntryKind.Deletion => "bi-trash",
+        _ => "bi-three-dots"
+    };
+
+    private static string StateBadge(TaskState state) => state switch
+    {
+        TaskState.Ok => "badge-success",
+        TaskState.Warning => "badge-warning",
+        TaskState.Error => "badge-danger",
+        _ => "badge-info"
+    };
+
+    private static string StateText(TaskState state) => state switch
+    {
+        TaskState.Ok => T("réussie"),
+        TaskState.Warning => T("avertissement"),
+        TaskState.Error => T("échec"),
+        _ => T("en cours")
+    };
+}

@@ -1,0 +1,90 @@
+@*
+    Network tab of a client page (client management): "Client network" block (public IPs, NAT, allow list, VPN
+    peers read from its Semaphore environment; IPs of its VMs read by the QEMU agent), each address copyable one by one. The firewall
+    rules are in the Checks tab.
+*@
+@if (Checks is null || Checks.Pending)
+{
+    <p class="cc-empty"><LoadingSpinner Inline/> @T("Première lecture des contrôles en cours")</p>
+}
+else
+{
+    var n = Checks.Network;
+    <section class="ct-block" aria-label="@T("Réseau du client")">
+        <div class="ct-block-head">
+            <span class="cn-icon"><i class="bi bi-diagram-3-fill" aria-hidden="true"></i></span>
+            <h3>@T("Réseau du client")</h3>
+            @if (Checks.ReadAt is { } read)
+            {
+                <span class="ct-muted" title="@T("Environnement Semaphore et agent QEMU")">@T("lu à {0}", DisplayFormat.Time(read))</span>
+            }
+        </div>
+        @if (n.Message is { } message)
+        {
+            <p class="ct-muted">@message</p>
+        }
+        <div class="cn-grid">
+            @Group(T("IP publiques"), n.PublicIps)
+            @Group("NAT", n.Nat)
+            @Group(T("Liste blanche"), n.Whitelist)
+            @Group(T("Pairs VPN"), n.VpnPeers)
+            <div class="cn-group">
+                <h4>@T("IP des VM")</h4>
+                @{
+                    // Running VM whose QEMU agent does not answer: named, rather than absent.
+                    var mute = Checks.Disks.Unread.Where(name => n.VmAddresses.All(a => a.VmName != name)).ToList();
+                }
+                @if (n.VmAddresses.Count == 0 && mute.Count == 0)
+                {
+                    <p class="ct-muted">@(VmCount == 0 ? T("Aucune VM.") : T("Aucune : VM arrêtées."))</p>
+                }
+                @foreach (var address in n.VmAddresses)
+                {
+                    <div class="cn-entry">
+                        <span class="cn-label">@address.VmName</span>
+                        <code>@address.Address</code>
+                        <CopyButton Compact Text="@address.Address" Label="@(T("Copier {0}", address.Address))"/>
+                    </div>
+                }
+                @foreach (var name in mute)
+                {
+                    <div class="cn-entry" title="@T("Agent QEMU sans réponse : adresse inconnue")">
+                        <span class="cn-label">@name</span>
+                        <span class="ct-muted">@T("agent muet")</span>
+                    </div>
+                }
+            </div>
+        </div>
+    </section>
+}
+
+@code {
+    [Parameter]
+    public ClientChecksDto? Checks { get; set; }
+
+    /// <summary>Number of the client's VMs: without a VM, "No VM" rather than "Stopped VMs".</summary>
+    [Parameter]
+    public int VmCount { get; set; } = -1;
+
+    private static RenderFragment Group(string title, IReadOnlyList<ClientNetworkEntryDto> entries) => __builder =>
+    {
+        <div class="cn-group">
+            <h4>@title</h4>
+            @if (entries.Count == 0)
+            {
+                <p class="ct-muted">—</p>
+            }
+            @foreach (var entry in entries)
+            {
+                <div class="cn-entry">
+                    <code>@entry.Value</code>
+                    <CopyButton Compact Text="@entry.Value" Label="@(T("Copier {0}", entry.Value))"/>
+                    @if (entry.Label is { } label)
+                    {
+                        <span class="cn-label">@label</span>
+                    }
+                </div>
+            }
+        </div>
+    };
+}

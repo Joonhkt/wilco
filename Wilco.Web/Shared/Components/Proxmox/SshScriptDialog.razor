@@ -1,0 +1,328 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "SSH key script" window: the same from a node page, Health, the points to look at
+    of a datacenter and the Cluster menu (only entry, in place of "SSH script and banner"). The functions to apply (script, banner),
+    then the reached hosts grouped by datacenter and the PBS, one checkbox per host and per group, ticked by default according to where one is
+    (NodeSshScriptRules.Preselect); up to date, to be pasted again or offline: greyed out. One arming line per ticked datacenter (or PBS), the
+    button counts the hosts; one job per datacenter, one host after another (ClusterNodeOpsService).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="ssd" Title="@T("Script de la clé SSH")" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Open)
+        {
+            @if (_Hosts is not { } hosts)
+            {
+                @if (_Error is null)
+                {
+                    <LoadingSpinner/>
+                }
+            }
+            else if (!hosts.HasKey)
+            {
+                <div class="alert alert-info">
+                    <i class="bi bi-info-circle" aria-hidden="true"></i>
+                    <div>@T("Pas de clé SSH de maintenance : la créer dans Administration › Intégrations.")</div>
+                </div>
+            }
+            else if (NotInstalled(hosts))
+            {
+                <div class="alert alert-info">
+                    <i class="bi bi-info-circle" aria-hidden="true"></i>
+                    <div>@(_Opening == SshScriptOpening.Pbs ? T("La clé SSH de {app} n'est pas encore installée sur {0}.", _DatacenterName) : T("La clé SSH de {app} n'est pas encore installée sur les nœuds de {0}.", _DatacenterName))</div>
+                </div>
+                @if (hosts.InstallCommand is { } install)
+                {
+                    <div class="ssd-install">
+                        <div class="ssd-install-head">
+                            <b>@(_Opening == SshScriptOpening.Pbs ? T("À coller en root sur {0}", _DatacenterName) : T("À coller en root sur chaque nœud de {0}", _DatacenterName))</b>
+                            <CopyButton Text="@install" Label="@T("Copier la commande")" Title="@T("Pose /usr/local/sbin/wilco-maint et ajoute la clé, limitée à ce script, dans /root/.ssh/authorized_keys")"/>
+                        </div>
+                        <details class="ssd-details">
+                            <summary>@T("Voir la commande")</summary>
+                            <pre class="ssd-command">@install</pre>
+                        </details>
+                        <p class="ssd-hint">@T("Ensuite, vérifier l'état de la clé dans Administration › Intégrations › Clé SSH de maintenance, puis rouvrir cette fenêtre.")</p>
+                    </div>
+                }
+            }
+            else
+            {
+                <p class="ssd-intro">@Intro(hosts.ScriptVersion)</p>
+                <div class="ssd-groups">
+                    <div class="ssd-group">
+                        <div class="ssd-group-head"><i class="bi bi-list-check" aria-hidden="true"></i>@T("Fonctions")</div>
+                        <ul class="ssd-rows">
+                            <li class="ssd-row">
+                                <label>
+                                    <input type="checkbox" checked="@_UpdateScript" @onchange="e => SetFunctions((bool)e.Value!, _RemoveNag)"/>
+                                    <span class="ssd-text">
+                                        <strong>@T("Mettre à jour le script")</strong>
+                                        <small>@T("v{0}, vérifié avant d'être posé, sans risque", NodeScriptVersion.Text(hosts.ScriptVersion))</small>
+                                    </span>
+                                </label>
+                            </li>
+                            <li class="ssd-row">
+                                <label>
+                                    <input type="checkbox" checked="@_RemoveNag" @onchange="e => SetFunctions(_UpdateScript, (bool)e.Value!)"/>
+                                    <span class="ssd-text">
+                                        <strong>@T("Retirer le bandeau d'abonnement")</strong>
+                                        <small>@T("réappliqué après chaque mise à jour")</small>
+                                    </span>
+                                </label>
+                            </li>
+                        </ul>
+                    </div>
+                    @foreach (var group in Groups(hosts))
+                    {
+                        var selectable = group.Hosts.Where(h => Work(h) == SshScriptWork.Run).ToList();
+                        var chosen = selectable.Count(IsChecked);
+                        <div class="ssd-group">
+                            <label class="ssd-group-head">
+                                <input type="checkbox" checked="@(selectable.Count > 0 && chosen == selectable.Count)" disabled="@(selectable.Count == 0)"
+                                       aria-label="@T("Tout {0}", group.Name)" @onchange="e => CheckAll(selectable, (bool)e.Value!)"/>
+                                <i class="bi @(group.Pbs ? "bi-hdd-network" : "bi-buildings")" aria-hidden="true"></i>@group.Name
+                                @if (!group.Pbs)
+                                {
+                                    <ProtectionBadge Protection="group.Hosts[0].Protection"/>
+                                }
+                                <span class="ssd-count">@NodeSshScriptRules.GroupCount(chosen, selectable.Count, group.Hosts.Count(h => Work(h) == SshScriptWork.Reinstall))</span>
+                            </label>
+                            <ul class="ssd-rows">
+                                @foreach (var host in group.Hosts)
+                                {
+                                    var work = Work(host);
+                                    var note = NodeSshScriptRules.RowNote(work, host.ScriptVersion, host.NagRemoved, _UpdateScript, _RemoveNag);
+                                    <li class="ssd-row @(work == SshScriptWork.Run ? "" : "ssd-off")" @key="@(host.EndpointId + "/" + host.Node)">
+                                        <label>
+                                            <input type="checkbox" checked="@IsChecked(host)" disabled="@(work != SshScriptWork.Run)" @onchange="e => Check(host, (bool)e.Value!)"/>
+                                            <span class="ssd-text">
+                                                <strong>@host.Label</strong>
+                                                @if (note is not null)
+                                                {
+                                                    <small>@note</small>
+                                                }
+                                            </span>
+                                            @if (work == SshScriptWork.Run && _UpdateScript && host.ScriptState == NodeSshScriptState.SelfUpdate)
+                                            {
+                                                <span class="ssd-ver">v@(NodeScriptVersion.Text(host.ScriptVersion)) → <b>v@(NodeScriptVersion.Text(hosts.ScriptVersion))</b></span>
+                                            }
+                                            else
+                                            {
+                                                <span class="ssd-ver">@NodeSshScriptRules.RowVersion(work, host.ScriptVersion, _UpdateScript)</span>
+                                            }
+                                        </label>
+                                    </li>
+                                }
+                            </ul>
+                        </div>
+                    }
+                </div>
+                @foreach (var target in Targets(hosts))
+                {
+                    <OperationTargetCard @key="target.Datacenter.Id" Target="target" ReadyChanged="@(ready => SetReady(target.Datacenter.Id, ready))"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary btn-cmd" disabled="@(!CanRun)" @onclick="RunAsync"
+                title="@(_Hosts is { HasKey: true } missing && NotInstalled(missing) ? (_Opening == SshScriptOpening.Pbs ? T("La clé SSH n'est pas installée sur {0}", _DatacenterName) : T("La clé SSH n'est pas installée sur les nœuds de {0}", _DatacenterName)) : null)">
+            <i class="bi @CommandIcons.UpdateScript" aria-hidden="true"></i> @ButtonText
+        </button>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private NodeSshScriptHostsDto? _Hosts;
+    private ErrorDetail? _Error;
+    private readonly HashSet<string> _Checked = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _Ready = new(StringComparer.Ordinal);
+    private SshScriptOpening _Opening;
+    private string? _DatacenterId;
+    private string? _DatacenterName;
+    private string? _Node;
+    private bool _UpdateScript = true;
+    private bool _RemoveNag;
+    private bool _Open;
+    private bool _Busy;
+    private int _Load;
+
+    /// <summary>Job started (one per ticked datacenter): the page reads what it shows again.</summary>
+    [Parameter]
+    public EventCallback OnLaunched { get; set; }
+
+    private sealed record Group(string Name, bool Pbs, IReadOnlyList<NodeSshScriptHostDto> Hosts);
+
+    private static string KeyOf(NodeSshScriptHostDto host) => host.EndpointId + "/" + host.Node;
+
+    private bool IsChecked(NodeSshScriptHostDto host) => _Checked.Contains(KeyOf(host));
+
+    private SshScriptWork Work(NodeSshScriptHostDto host) =>
+        NodeSshScriptRules.Work(host.Online, host.ScriptVersion, host.NagRemoved, _UpdateScript, _RemoveNag);
+
+    /// <summary>Hosts the person can update: node maintenance on the datacenter, operating the PBS servers.</summary>
+    private bool Actionable(NodeSshScriptHostDto host) =>
+        host.Kind == EndpointKind.Pbs ? _Access.Has(Capabilities.PbsOperate) : _Access.CanOnDatacenter(Capabilities.NodesMaintenance, host.EndpointId);
+
+    /// <summary>From a datacenter, only its nodes are listed (NodeSshScriptRules.Visible); Health lists everything.</summary>
+    private bool Visible(NodeSshScriptHostDto host) =>
+        NodeSshScriptRules.Visible(_Opening, _DatacenterId, host.EndpointId, host.Kind == EndpointKind.Pbs);
+
+    /// <summary>From a datacenter of which no node is reached through the key: the installation command in place of the list.</summary>
+    private bool NotInstalled(NodeSshScriptHostsDto hosts) =>
+        NodeSshScriptRules.NotInstalled(_Opening, hosts.Hosts.Count(h => Visible(h)));
+
+    /// <summary>One group per datacenter, then the PBS together ("PBS servers").</summary>
+    private IEnumerable<Group> Groups(NodeSshScriptHostsDto hosts)
+    {
+        var mine = hosts.Hosts.Where(h => Visible(h) && Actionable(h)).ToList();
+        // The datacenter the window is opened from first, then the others in the order received (by name).
+        foreach (var dc in mine.Where(h => h.Kind == EndpointKind.Pve).GroupBy(h => h.EndpointId, StringComparer.Ordinal)
+                     .OrderBy(g => g.Key == _DatacenterId ? 0 : 1))
+            yield return new Group(dc.First().EndpointName, false, dc.ToList());
+        if (mine.Where(h => h.Kind == EndpointKind.Pbs).ToList() is { Count: > 0 } pbs)
+            yield return new Group(T("Serveurs PBS"), true, pbs);
+    }
+
+    /// <summary>One arming line per ticked datacenter (or PBS), in list order.</summary>
+    private IEnumerable<OperationTarget> Targets(NodeSshScriptHostsDto hosts) =>
+        CheckedByEndpoint(hosts).Select(g =>
+        {
+            var first = g.First();
+            var scope = first.Kind == EndpointKind.Pbs ? T("serveur PBS") : Words.N(g.Count(), T("nœud"), T("nœuds"));
+            return new OperationTarget(new DatacenterRef(first.EndpointId, first.EndpointName, first.Protection), scope, first.Kind, Passkey: PasskeyPlan.ForAudit(AuditActions.NodeSshScript, kind: first.Kind));
+        });
+
+    /// <summary>Ticked hosts per datacenter (or PBS), in group order.</summary>
+    private IEnumerable<IGrouping<string, NodeSshScriptHostDto>> CheckedByEndpoint(NodeSshScriptHostsDto hosts) =>
+        hosts.Hosts.Where(h => IsChecked(h) && Work(h) == SshScriptWork.Run).GroupBy(h => h.EndpointId, StringComparer.Ordinal)
+            .OrderBy(g => g.First().Kind).ThenBy(g => g.Key == _DatacenterId ? 0 : 1);
+
+    /// <summary>What the button will really run: the script update, or only the banner, or nothing (everything is up to date).</summary>
+    private string ButtonText
+    {
+        get
+        {
+            var running = _Hosts?.Hosts.Where(h => IsChecked(h) && Work(h) == SshScriptWork.Run).ToList() ?? [];
+            var script = running.Count(h => _UpdateScript && NodeSshRules.ScriptState(h.ScriptVersion) is NodeSshScriptState.SelfUpdate or NodeSshScriptState.Unknown);
+            var anyWork = _Hosts is null || _Hosts.Hosts.Where(h => Visible(h) && Actionable(h)).Any(h => Work(h) == SshScriptWork.Run);
+            return _Hosts is { HasKey: true } hosts && NotInstalled(hosts) ? NodeSshScriptRules.Button(0) : NodeSshScriptRules.Button(running.Count, script, anyWork, running.Count(h => h.Kind == EndpointKind.Pbs));
+        }
+    }
+
+    private bool CanRun => !_Busy && !_Access.IsViewingAs && _Hosts is { HasKey: true } hosts && _Checked.Count > 0
+                           && Targets(hosts).All(t => _Ready.GetValueOrDefault(t.Datacenter.Id));
+
+    /// <summary>A single sentence, in plain words: the new script is checked in place before replacing the old one, hence without risk.</summary>
+    private string Intro(int target) => _RemoveNag
+        ? T("Un nœud après l'autre : le nouveau script (v{0}) est vérifié sur place avant de remplacer l'ancien, sans risque.", NodeScriptVersion.Text(target))
+        : T("Un nœud après l'autre : le nouveau script (v{0}) est vérifié sur place avant de remplacer l'ancien, sans risque, et rien d'autre ne change sur le nœud.", NodeScriptVersion.Text(target));
+
+    /// <summary>Opens the window: <paramref name="datacenterId" /> and <paramref name="node" /> say what is ticked by default.</summary>
+    public async Task ShowAsync(SshScriptOpening opening, string? datacenterId = null, string? datacenterName = null, string? node = null)
+    {
+        _Busy = false;
+        (_Opening, _DatacenterId, _DatacenterName, _Node) = (opening, datacenterId, datacenterName, node);
+        (_UpdateScript, _RemoveNag) = NodeSshScriptRules.Functions(opening);
+        (_Open, _Busy, _Hosts, _Error) = (true, false, null, null);
+        _Checked.Clear();
+        _Ready.Clear();
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var load = ++_Load;
+        var response = await _Api.GetSshScriptHostsAsync(_Opening == SshScriptOpening.Health ? null : _DatacenterId);
+        if (load != _Load || !_Open)
+            return;
+        (_Hosts, _Error) = (response.Data, response.Error);
+        _Checked.Clear();
+        Preselect();
+        StateHasChanged();
+    }
+
+    /// <summary>Functions changed: a host with nothing left to do is unticked; nothing ticked anymore: the default choice comes back.</summary>
+    private void SetFunctions(bool updateScript, bool removeNag)
+    {
+        (_UpdateScript, _RemoveNag) = (updateScript, removeNag);
+        _Checked.RemoveWhere(key => _Hosts?.Hosts.FirstOrDefault(h => KeyOf(h) == key) is not { } host || Work(host) != SshScriptWork.Run);
+        if (_Checked.Count == 0)
+            Preselect();
+    }
+
+    /// <summary>Ticks by default what the place of opening calls for (NodeSshScriptRules.Preselect).</summary>
+    private void Preselect()
+    {
+        foreach (var host in _Hosts?.Hosts.Where(h => Visible(h) && Actionable(h)) ?? [])
+        {
+            var sameDc = string.Equals(host.EndpointId, _DatacenterId, StringComparison.Ordinal);
+            if (NodeSshScriptRules.Preselect(_Opening, Work(host), host.ScriptVersion, sameDc, string.Equals(host.Node, _Node, StringComparison.Ordinal), _UpdateScript))
+                _Checked.Add(KeyOf(host));
+        }
+    }
+
+    private void Check(NodeSshScriptHostDto host, bool value)
+    {
+        if (value)
+            _Checked.Add(KeyOf(host));
+        else
+            _Checked.Remove(KeyOf(host));
+    }
+
+    private void CheckAll(IEnumerable<NodeSshScriptHostDto> hosts, bool value)
+    {
+        foreach (var host in hosts)
+            Check(host, value);
+    }
+
+    private void SetReady(string endpointId, bool ready)
+    {
+        _Ready[endpointId] = ready;
+        StateHasChanged();
+    }
+
+    /// <summary>One job per ticked datacenter (or PBS), one after another; a refusal stops there, stated in the window.</summary>
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Hosts is not { } hosts)
+            return;
+        // New attempt after a refusal: the old error is cleared, the datacenters already started do not start again (unticked below).
+        (_Busy, _Error) = (true, null);
+        var launched = 0;
+        foreach (var endpoint in CheckedByEndpoint(hosts).ToList())
+        {
+            var first = endpoint.First();
+            var request = new NodeScriptsRequest { Nodes = [.. endpoint.Select(h => h.Node)], UpdateScript = _UpdateScript, RemoveNag = _RemoveNag };
+            var job = await _Runner.RunClientInFormAsync(
+                () => first.Kind == EndpointKind.Pbs ? _Api.UpdatePbsScriptsAsync(first.EndpointId, request) : _Api.UpdateAllNodesScriptsAsync(first.EndpointId, request),
+                T("Script de la clé SSH sur {0}", first.EndpointName), null, error => _Error = error);
+            if (job is null)
+                break;
+            launched++;
+            foreach (var host in endpoint)
+                _Checked.Remove(KeyOf(host));
+        }
+
+        _Busy = false;
+        if (launched > 0)
+            await OnLaunched.InvokeAsync();
+        if (_Error is null)
+            await CloseAsync();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed() => (_Open, _Hosts, _Load) = (false, null, _Load + 1);
+}

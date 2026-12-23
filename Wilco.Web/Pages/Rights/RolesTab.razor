@@ -1,0 +1,565 @@
+@using Wilco.Pages.Account
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject AccessState _Access
+
+@*
+    "Roles" tab of the Permissions page: built-in and custom roles, function editor (grouped, implications checked and greyed out,
+    search), preview of the opened spaces and possible scopes, overview. The API validates everything again (Infra admin locked, a role
+    still given cannot be deleted, one's own right to manage permissions kept).
+*@
+<div class="rights-layout">
+    <section class="card-section rights-list">
+        <button class="btn btn-primary btn-sm" @onclick="StartNew"><i class="bi bi-person-badge" aria-hidden="true"></i> @T("Nouveau rôle")</button>
+        <div class="rights-list-title">@T("Rôles intégrés")</div>
+        @foreach (var role in Roles.Where(r => r.BuiltIn))
+        {
+            @RoleItem(role)
+        }
+        <div class="rights-list-title">@T("Rôles personnalisés")</div>
+        @foreach (var role in Roles.Where(r => !r.BuiltIn))
+        {
+            @RoleItem(role)
+        }
+        @* Unreadable roles (empty list, the built-in ones are missing too): no "None yet". *@
+        @if (Roles.Count > 0 && !Roles.Any(r => !r.BuiltIn))
+        {
+            <span class="text-muted small">@T("Aucun pour l'instant : créez-en un, ou dupliquez un rôle existant.")</span>
+        }
+    </section>
+
+    <div class="rights-detail">
+        @if (_Form is { } form)
+        {
+            var implied = FunctionCatalog.ImpliedBy(form.Functions);
+            var all = FunctionCatalog.Expand(form.Functions);
+            <section class="card-section">
+                <div class="rights-head">
+                    <span class="rights-avatar large group @(form.Id == Profiles.Bloque ? "danger" : "")"><i class="bi @(form.Locked ? "bi-shield-lock" : "bi-shield-check")"></i></span>
+                    <div class="rights-head-text">
+                        <h2>
+                            @(form.Id is null ? T("Nouveau rôle") : form.OriginalName)
+                            @if (form.BuiltIn)
+                            {
+                                <span class="badge badge-secondary">@T("intégré")</span>
+                            }
+                            @if (form.Locked)
+                            {
+                                <span class="badge badge-danger" title="@(form.Id == Profiles.Bloque ? T("Aucune fonction, toujours") : T("Toutes les fonctions, toujours"))"><i class="bi bi-lock"></i> @T("verrouillé")</span>
+                            }
+                            else if (form.Modified)
+                            {
+                                <span class="badge badge-warning" title="@T("Ses fonctions ou sa description ne sont plus celles d'origine")">@T("modifié")</span>
+                            }
+                        </h2>
+                        @if (Selected is { } role)
+                        {
+                            <span class="text-muted small">
+                                @Assignments(role.AssignmentCount) ·
+                                @(role.CreatedBy is "system" or "" ? T("créé à l'installation le {0}", DisplayFormat.DateAt(role.CreatedAt)) : T("créé par {0} le {1}", role.CreatedBy, DisplayFormat.DateAt(role.CreatedAt)))
+                                @if (role.UpdatedAt is { } updated)
+                                {
+                                    <text> · @T("modifié par {0} le {1}", role.UpdatedBy, DisplayFormat.DateTime(updated))</text>
+                                }
+                            </span>
+                        }
+                    </div>
+                    @if (form.Id != Profiles.Bloque)
+                    {
+                        var lockCount = form.Locked ? RoleLevels.IrreversibleTotal : RoleLevels.IrreversibleCount(form.Functions);
+                        <div class="role-summary">
+                            <span><strong>@all.Count</strong> @T("sur {0}", FunctionCatalog.All.Count) @T("fonctions")@(implied.Count > 0 ? T(", dont {0} d'office", implied.Count) : "")</span>
+                            <span class="@(lockCount > 0 ? "role-summary-lock" : "")"><i class="bi bi-lock-fill" aria-hidden="true"></i> <strong>@lockCount</strong> @T("sur {0}", RoleLevels.IrreversibleTotal) @T("gestes sans retour")</span>
+                            <span><span class="text-muted">@T("Se donne sur :")</span> @ScopesText(form)</span>
+                            <span><span class="text-muted">@T("Ouvre les espaces :")</span> @(FunctionCatalog.SpacesOf(form.Functions) is { Count: > 0 } spaces ? ObjectList.Values(spaces.Select(RightsPage.SpaceLabel)) : T("aucun"))</span>
+                        </div>
+                    }
+                    @if (Selected is { } current)
+                    {
+                        <div class="rights-head-actions">
+                            @if (current.Id != Profiles.Bloque)
+                            {
+                                <button class="btn btn-outline-secondary btn-sm" @onclick="() => Duplicate(current)" title="@T("Nouveau rôle personnalisé avec les mêmes fonctions")">
+                                    <i class="bi bi-copy" aria-hidden="true"></i> @T("Dupliquer")
+                                </button>
+                            }
+                            @if (current is { BuiltIn: true, Locked: false, Modified: true })
+                            {
+                                <button class="btn btn-outline-secondary btn-sm" @onclick="() => ResetAsync(current)" disabled="@_Busy">
+                                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Revenir aux fonctions d'origine")
+                                </button>
+                            }
+                            @if (!current.BuiltIn)
+                            {
+                                <button class="btn btn-outline-danger btn-sm btn-icon" @onclick="() => DeleteAsync(current)" disabled="@_Busy" aria-label="@T("Supprimer le rôle")">
+                                    <i class="bi bi-trash"></i>
+                                </button>
+                            }
+                        </div>
+                    }
+                </div>
+
+                @if (form.Locked && form.Id == Profiles.Bloque)
+                {
+                    <p class="role-note"><i class="bi bi-slash-circle"></i> @T("Bloqué retire tous les droits, quels que soient les autres rôles et groupes : il l'emporte toujours, ne se modifie ni ne se supprime.")</p>
+                }
+                else if (form.Locked)
+                {
+                    <p class="role-note"><i class="bi bi-lock"></i> @T("Admin infra a toutes les fonctions, sur tout, ou sur un datacenter (sans les fonctions de tout seulement) : il ne se modifie ni ne se supprime. Pour un rôle proche, dupliquez-le.")</p>
+                }
+
+                @* Blocked: the banner only, without fields or functions (nothing changes there). *@
+                @if (form.Id != Profiles.Bloque)
+                {
+                    <div class="rights-form mt-3">
+                        <label class="form-label">
+                            @T("Nom")
+                            <input class="form-control" @bind="form.Name" disabled="@(form.BuiltIn)" placeholder="Supervision"
+                                   title="@(form.BuiltIn ? T("Un rôle intégré garde son nom : dupliquez-le pour en créer un autre") : null)"/>
+                        </label>
+                        <label class="form-label">
+                            Description
+                            <textarea class="form-control" rows="2" @bind="form.Description" disabled="@form.Locked" placeholder="@T("Ce que ce rôle permet, pour qui")"></textarea>
+                        </label>
+                    </div>
+
+                    <p class="role-hint"><i class="bi bi-info-circle" aria-hidden="true"></i> <span><strong>@T("Voir")</strong>@T(" : ")@T("lecture seule.") <strong>@T("Agir")</strong>@T(" : ")@T("lecture et gestes courants.") <strong>@T("Tout")</strong>@T(" : ")@T("tout, y compris les gestes sans retour") (<i class="bi bi-lock-fill role-fn-lock" aria-hidden="true"></i>). @T("Une fonction touchée à la main met le curseur sur « Personnalisé ».")</span></p>
+
+                    <input class="form-control form-control-sm" placeholder="@T("Rechercher une fonction (libellé, description)")" @bind="_Search" @bind:event="oninput"
+                           aria-label="@T("Rechercher une fonction")"/>
+
+                    @foreach (var group in Enum.GetValues<FunctionGroup>())
+                    {
+                        var functions = FunctionCatalog.All.Where(f => f.Group == group && Matches(f)).ToList();
+                        if (functions.Count == 0)
+                        {
+                            continue;
+                        }
+                        var groupAll = FunctionCatalog.All.Where(f => f.Group == group).ToList();
+                        var usual = RightsLabelRules.UsualScopes(groupAll);
+                        var given = groupAll.Count(f => all.Contains(f.Id));
+                        var level = RoleLevels.LevelOf(group, form.Functions);
+                        var open = _Open.Contains(group) || !string.IsNullOrWhiteSpace(_Search);
+                        <div class="role-seg">
+                            <div class="role-seg-head">
+                                <button type="button" class="role-seg-toggle" @onclick="() => ToggleOpen(group)" aria-expanded="@(open ? "true" : "false")">
+                                    <i class="bi @(open ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
+                                    <strong>@FunctionCatalog.GroupLabel(group)</strong>
+                                    <span class="role-group-count @(given > 0 ? "has" : "")">@given / @groupAll.Count</span>
+                                </button>
+                                <div class="role-level" role="radiogroup" aria-label="@T("Niveau : {0}", FunctionCatalog.GroupLabel(group))">
+                                    @{ var reached = true; }
+                                    @foreach (var step in RoleLevels.LevelsOf(group))
+                                    {
+                                        <button type="button" role="radio" aria-checked="@(step == level ? "true" : "false")" disabled="@form.Locked"
+                                                class="role-level-step @(step == level ? "on" : "") @(level != RoleLevel.Custom && reached ? "reached" : "")"
+                                                @onclick="() => SetLevel(form, group, step)">
+                                            <span class="role-level-dot" aria-hidden="true"></span>@LevelLabel(step)
+                                        </button>
+                                        reached &= step != level;
+                                    }
+                                </div>
+                                @if (level == RoleLevel.Custom)
+                                {
+                                    <span class="role-level-custom">@LevelLabel(RoleLevel.Custom)</span>
+                                }
+                                @if (usual is { Length: > 0 })
+                                {
+                                    @* "On: …" said once per group (instead of the same sentence 40 times); a function that differs says it again. *@
+                                    <small class="text-muted role-group-scopes">@T("Sur : {0}", usual)</small>
+                                }
+                            </div>
+                            @if (open)
+                            {
+                                <div class="role-functions">
+                                    @foreach (var function in functions)
+                                    {
+                                        var isImplied = implied.Contains(function.Id);
+                                        var isChecked = form.Functions.Contains(function.Id) || isImplied;
+                                        var detail = _Details.Contains(function.Id);
+                                        var lockFn = RoleLevels.IsIrreversible(function.Id);
+                                        var refusal = _Access.Current is { } caller ? GrantCeilingRules.Refusal(GrantCeilingRules.MissingFunctions(caller.Grants, [function.Id])) : null;
+                                        <div class="role-function @(isChecked ? "checked" : "") @(isImplied ? "implied" : "")">
+                                            <label class="role-function-main form-check form-switch"
+                                                   title="@(isImplied ? T("Donnée d'office par : {0}", ObjectList.Values(GivenBy(form, function.Id))) : refusal)">
+                                                <input type="checkbox" role="switch" class="form-check-input" checked="@isChecked" disabled="@(form.Locked || isImplied || refusal is not null)"
+                                                       @onchange="() => Toggle(form, function.Id)"/>
+                                                <strong>@function.Label</strong>
+                                                @if (lockFn)
+                                                {
+                                                    <i class="bi bi-lock-fill role-fn-lock" title="@T("Geste sans retour")" aria-label="@T("Geste sans retour")"></i>
+                                                }
+                                                else if (function.Writes)
+                                                {
+                                                    <i class="bi bi-pencil role-fn-write" title="@T("Geste qui modifie")" aria-label="@T("Geste qui modifie")"></i>
+                                                }
+                                            </label>
+                                            <button type="button" class="btn btn-sm btn-icon role-fn-info @(detail ? "on" : "")" @onclick="() => ToggleDetail(function.Id)"
+                                                    aria-expanded="@(detail ? "true" : "false")" aria-label="@T("Détail")">
+                                                <i class="bi bi-info-circle"></i>
+                                            </button>
+                                            @if (detail)
+                                            {
+                                                <span class="role-function-text">
+                                                    <span class="text-muted">@function.Description</span>
+                                                    <span class="role-function-meta">
+                                                        @if (RightsLabelRules.ScopesText(function) != usual)
+                                                        {
+                                                            <text>@T("Sur : {0}", RightsLabelRules.ScopesText(function))</text>
+                                                        }
+                                                        @if (isImplied)
+                                                        {
+                                                            <text> · @T("donnée par {0}", ObjectList.Values(GivenBy(form, function.Id)))</text>
+                                                        }
+                                                        else if (function.Implies.Count > 0)
+                                                        {
+                                                            <text> · @T("donne aussi {0}", ObjectList.Values(function.Implies.Select(Label)))</text>
+                                                        }
+                                                    </span>
+                                                </span>
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                }
+
+                <FormError Message="@_Error"/>
+                @if (!form.Locked)
+                {
+                    <div class="form-actions">
+                        <button class="btn btn-secondary btn-sm" @onclick="Cancel"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                        <button class="btn btn-primary btn-sm" @onclick="SaveAsync" disabled="@_Busy"><i class="bi @(form.Id is null ? "bi-person-badge" : "bi-check-lg")" aria-hidden="true"></i> @(form.Id is null ? T("Créer le rôle") : T("Enregistrer"))</button>
+                    </div>
+                }
+            </section>
+            @* Default notifications of the role: what a person with this role who has chosen nothing receives. *@
+            @if (form.Id is not null)
+            {
+                <section class="card-section">
+                    <h3 class="section-title"><i class="bi bi-bell" aria-hidden="true"></i> @T("Notifications par défaut") <span class="text-muted small">@T("pour les personnes de ce rôle")</span></h3>
+                    <NotificationGrid RoleId="@form.Id"/>
+                </section>
+            }
+        }
+        else
+        {
+            <section class="card-section text-muted">
+                @T("Choisissez un rôle pour voir ou modifier ses fonctions, ou créez-en un ; il se donne dans « Personnes ».")
+            </section>
+        }
+
+        <section class="card-section">
+            <details>
+                <summary class="section-title mb-0">@T("Vue d'ensemble : fonctions de chaque rôle")</summary>
+                <div class="rights-matrix-tools mt-2">
+                    <CsvExportButton FileName="roles-fonctions" Build="BuildMatrixCsv"/>
+                </div>
+                <div class="table-container mt-2">
+                    <table class="table table-sm rights-matrix">
+                        <thead>
+                        <tr>
+                            <th>@T("Fonction")</th>
+                            @foreach (var role in Roles)
+                            {
+                                <th>@role.Name</th>
+                            }
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var function in FunctionCatalog.All)
+                        {
+                            <tr>
+                                <td title="@function.Description">@function.Label <span class="text-muted small">· @FunctionCatalog.GroupLabel(function.Group)</span></td>
+                                @foreach (var role in Roles)
+                                {
+                                    <td>
+                                        @if (role.Functions.Contains(function.Id))
+                                        {
+                                            <i class="bi bi-check-lg text-success" aria-label="@T("oui")"></i>
+                                        }
+                                        else if (FunctionCatalog.Expand(role.Functions).Contains(function.Id))
+                                        {
+                                            <i class="bi bi-check text-muted" title="@T("Donnée d'office par une autre fonction du rôle")" aria-label="@T("oui, d'office")"></i>
+                                        }
+                                        else
+                                        {
+                                            <span class="text-muted" aria-label="@T("non")">—</span>
+                                        }
+                                    </td>
+                                }
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            </details>
+        </section>
+    </div>
+</div>
+
+@code {
+    // The overview: one row per function, one column per role (yes, yes by default, no).
+    private string BuildMatrixCsv()
+    {
+        var columns = new List<CsvColumn<FunctionDto>> { new(T("Fonction"), f => f.Label), new(T("Groupe"), f => FunctionCatalog.GroupLabel(f.Group)) };
+        columns.AddRange(Roles.Select(role => new CsvColumn<FunctionDto>(role.Name, f =>
+            role.Functions.Contains(f.Id) ? T("oui") : FunctionCatalog.Expand(role.Functions).Contains(f.Id) ? T("oui, d'office") : T("non"))));
+        return CsvExport.Build(FunctionCatalog.All, columns);
+    }
+
+    private sealed class RoleForm
+    {
+        public string? Id { get; init; }
+        public string OriginalName { get; init; } = "";
+        public string Name { get; set; } = "";
+        public string Description { get; set; } = "";
+        public HashSet<string> Functions { get; init; } = new(StringComparer.Ordinal);
+        public bool BuiltIn { get; init; }
+        public bool Locked { get; init; }
+        public bool Modified { get; init; }
+    }
+
+    private RoleForm? _Form;
+    private string _Search = "";
+    private string? _Error;
+    private bool _Busy;
+
+    /// <summary>Expanded domains: when a role is opened, those where it gives something (Infrastructure for an empty role).</summary>
+    private readonly HashSet<FunctionGroup> _Open = [];
+
+    /// <summary>Functions whose detail (description, scopes, implications) is open.</summary>
+    private readonly HashSet<string> _Details = new(StringComparer.Ordinal);
+
+    /// <summary>Built-in then custom roles (Permissions page).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<RoleDto> Roles { get; set; } = [];
+
+    /// <summary>A role has been created, edited or deleted: the page re-reads roles and assignments.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private RoleDto? Selected => _Form?.Id is { } id ? Roles.FirstOrDefault(r => r.Id == id) : null;
+
+    private RenderFragment RoleItem(RoleDto role) => __builder =>
+    {
+        <button class="rights-item @(_Form?.Id == role.Id ? "active" : "")" @onclick="() => Select(role)" title="@role.Description">
+            <span class="rights-avatar group @(role.Id == Profiles.Bloque ? "danger" : "")"><i class="bi @(role.Locked ? "bi-shield-lock" : "bi-shield-check")"></i></span>
+            <span class="rights-item-text">
+                <strong>@role.Name</strong>
+                <span class="text-muted small">@Functions(role.Functions) · @Assignments(role.AssignmentCount)@(role.Modified ? T(" · modifié") : "")</span>
+            </span>
+        </button>
+    };
+
+    private void Select(RoleDto role)
+    {
+        _Error = null;
+        _Form = new RoleForm
+        {
+            Id = role.Id,
+            OriginalName = role.Name,
+            Name = role.Name,
+            Description = role.Description,
+            Functions = role.Functions.ToHashSet(StringComparer.Ordinal),
+            BuiltIn = role.BuiltIn,
+            Locked = role.Locked,
+            Modified = role.Modified
+        };
+        OpenGiven(_Form);
+    }
+
+    private void OpenGiven(RoleForm form)
+    {
+        _Details.Clear();
+        _Open.Clear();
+        var given = FunctionCatalog.Expand(form.Functions);
+        _Open.UnionWith(given.Select(f => FunctionCatalog.Find(f)!.Group));
+        if (_Open.Count == 0)
+            _Open.Add(FunctionGroup.Infrastructure);
+    }
+
+    private void StartNew()
+    {
+        _Error = null;
+        _Form = new RoleForm();
+        OpenGiven(_Form);
+    }
+
+    private void Duplicate(RoleDto role)
+    {
+        _Error = null;
+        _Form = new RoleForm
+        {
+            Name = T("{0} (copie)", role.Name),
+            Description = role.Description,
+            Functions = role.Functions.ToHashSet(StringComparer.Ordinal)
+        };
+        OpenGiven(_Form);
+    }
+
+    private void Cancel()
+    {
+        _Error = null;
+        if (Selected is { } role)
+            Select(role);
+        else
+            _Form = null;
+    }
+
+    /// <summary>Checks or unchecks; a function given automatically by another stays checked (greyed box).</summary>
+    private static void Toggle(RoleForm form, string function)
+    {
+        if (!form.Functions.Remove(function))
+            form.Functions.Add(function);
+    }
+
+    /// <summary>Slider step: the domain's functions become those of the step (the other domains do not move).</summary>
+    private void SetLevel(RoleForm form, FunctionGroup group, RoleLevel level)
+    {
+        if (form.Locked)
+            return;
+        var functions = RoleLevels.WithLevel(form.Functions, group, level);
+        form.Functions.Clear();
+        form.Functions.UnionWith(functions);
+        _Open.Add(group);
+    }
+
+    private void ToggleOpen(FunctionGroup group)
+    {
+        if (!_Open.Remove(group))
+            _Open.Add(group);
+    }
+
+    private void ToggleDetail(string function)
+    {
+        if (!_Details.Remove(function))
+            _Details.Add(function);
+    }
+
+    private static string LevelLabel(RoleLevel level) => level switch
+    {
+        RoleLevel.None => T("Aucun"),
+        RoleLevel.View => T("Voir"),
+        RoleLevel.Act => T("Agir"),
+        RoleLevel.Full => T("Tout"),
+        _ => T("Personnalisé")
+    };
+
+    private async Task SaveAsync()
+    {
+        // Double click on "Save": the batch is not sent a second time.
+        if (_Busy || _Form is not { } form)
+            return;
+        var request = new RoleUpsertRequest { Name = form.Name.Trim(), Description = form.Description.Trim(), Functions = [.. form.Functions] };
+        _Error = RightsValidator.Role(request);
+        if (_Error is not null)
+            return;
+
+        // Role already given: the change applies at once to those people and groups.
+        if (Selected is { AssignmentCount: > 0 } given && !given.Functions.ToHashSet(StringComparer.Ordinal).SetEquals(form.Functions)
+            && !await _Dialogs.ConfirmAsync(T("Modifier les fonctions de « {0} » ?", given.Name),
+                T("Ce rôle est {0} : le changement s'applique aussitôt à ces personnes et groupes (tracé dans l'audit, fonctions avant → après).", Assignments(given.AssignmentCount)), T("Enregistrer"), false))
+            return;
+
+        _Busy = true;
+        var response = form.Id is { } id ? await _Api.UpdateRoleAsync(id, request) : await _Api.CreateRoleAsync(request);
+        _Busy = false;
+        // Role that would take admin away from someone: the request waits for another admin (Permissions page).
+        if (response.Error?.Code == ApiErrorCodes.AdminConfirmationPending)
+        {
+            _Toasts.ShowSuccess(response.Error.Message);
+            _Form = null;
+            await OnChanged.InvokeAsync();
+            return;
+        }
+
+        if (!response.Success || response.Data is null)
+        {
+            _Error = response.Error?.Message;
+            return;
+        }
+
+        await OnChanged.InvokeAsync();
+        Select(response.Data);
+    }
+
+    private async Task ResetAsync(RoleDto role)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Revenir aux fonctions d'origine de « {0} » ?", role.Name),
+                T("Ses fonctions et sa description d'origine remplacent les actuelles ; le rôle est {0}.", Assignments(role.AssignmentCount)), T("Rétablir"), false))
+            return;
+
+        _Busy = true;
+        var response = await _Api.ResetRoleAsync(role.Id);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Rétablir « {0} »", role.Name));
+            if (response.Error?.Code == ApiErrorCodes.AdminConfirmationPending)
+                await OnChanged.InvokeAsync();
+            return;
+        }
+
+        await OnChanged.InvokeAsync();
+        Select(response.Data);
+    }
+
+    private async Task DeleteAsync(RoleDto role)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Supprimer le rôle « {0} » ?", role.Name),
+                role.AssignmentCount > 0
+                    ? T("Il est encore {0} : retirez d'abord ces affectations (la suppression sera refusée).", Assignments(role.AssignmentCount))
+                    : T("Il n'est donné à personne. La suppression est tracée dans l'audit."), T("Supprimer"), true))
+            return;
+
+        _Busy = true;
+        var response = await _Api.DeleteRoleAsync(role.Id);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Toasts.ShowError(response.Error, T("Suppression du rôle « {0} »", role.Name));
+            return;
+        }
+
+        _Form = null;
+        await OnChanged.InvokeAsync();
+    }
+
+    private bool Matches(FunctionDto function) =>
+        string.IsNullOrWhiteSpace(_Search)
+        || function.Label.Contains(_Search.Trim(), StringComparison.CurrentCultureIgnoreCase)
+        || function.Description.Contains(_Search.Trim(), StringComparison.CurrentCultureIgnoreCase);
+
+    /// <summary>Checked functions that give this one automatically ("VM lifecycle, VM console").</summary>
+    private static IEnumerable<string> GivenBy(RoleForm form, string function) =>
+        form.Functions.Where(f => f != function && FunctionCatalog.Expand([f]).Contains(function)).OrderBy(FunctionCatalog.Rank).Select(Label);
+
+    private static string Label(string function) => FunctionCatalog.Find(function)?.Label ?? function;
+
+    private static string ScopesText(RoleForm form) =>
+        form.Locked
+            ? RightsValidator.ScopeTypeLabel(ScopeType.All)
+            : FunctionCatalog.ScopesOf(form.Functions) is { Count: > 0 } scopes
+                ? ObjectList.Values(scopes.Where(s => !RightsValidator.IsLegacyScope(s)).Select(RightsValidator.ScopeTypeLabel))
+                : "—";
+
+    /// <summary>"7 functions, including 1 by default": the counter follows the checked boxes, greyed ones included.</summary>
+    private static string Functions(IReadOnlyCollection<string> functions)
+    {
+        var count = FunctionCatalog.Expand(functions).Count;
+        var implied = FunctionCatalog.ImpliedBy(functions).Count;
+        var text = Words.N(count, T("fonction"), T("fonctions"));
+        return implied > 0 ? text + T(", dont {0} d'office", implied) : text;
+    }
+
+    private static string Assignments(int count) => count switch
+    {
+        0 => T("donné à personne"),
+        1 => T("donné une fois"),
+        _ => T("donné {0} fois", count)
+    };
+}

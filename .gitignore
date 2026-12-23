@@ -1,0 +1,33 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+TestResults/
+*.TestResults/
+coverage*/
+
+# Local data (SQLite, development key, token cache)
+/data/
+*.db
+*.db-shm
+*.db-wal
+.dev-master-key
+
+# Environment
+.env
+.env.*
+image-digests-*.env
+empreintes-images-*.env
+appsettings.*.local.json
+
+# Editors / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+/artefacts/
+*.swp

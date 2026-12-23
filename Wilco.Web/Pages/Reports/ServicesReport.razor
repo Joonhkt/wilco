@@ -1,0 +1,480 @@
+@using Flag = Entities.Services.ServicesTile
+@using View = Entities.Services.ServicesView
+@using VmFilter = Entities.Services.ServicesVmFilter
+@using static Entities.Services.ServicesReportRules
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Nav
+@inject PublicSettingsState _Settings
+@inject IJSRuntime _Js
+@implements IDisposable
+
+@*
+    Reports › Services: the services of all running VMs, from the
+    last background reading (bar during the reading). Three views: by category (tiles = filters; one card per category, its VMs as
+    small squares or as a list), by VM (named services: page title, databases, containers; used and received links), Links (diagram and table)
+    and Reading: a table, one row per VM or container, which says where the reading stands, what needs to be done and reads a VM again on demand.
+*@
+@* "Run the detection" in the page header, next to Read now, in all views: the real detection, the reading pass
+   of all VMs started right away (the reading bar follows it). *@
+<SectionContent SectionName="@ReportsPage.HeadActions">
+    <button type="button" class="btn refresh-btn btn-cmd svr-head-btn" disabled="@(_Detecting || _Progress is { Running: true, Total: > 0 })" @onclick="DetectAllAsync"
+            title="@T("Lit toutes les VM maintenant, comme la lecture de fond (suivi dans Tâches)")">
+        @if (_Detecting) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-search" aria-hidden="true"></i> } @T("Lancer la détection")
+    </button>
+</SectionContent>
+@* Datacenter: the Inventory bar next to the report title (number of services), choice kept in the address ("?dc="). *@
+@if (_Read is { Count: > 1 })
+{
+    <SectionContent SectionName="@ReportsPage.TitleActions">
+        <DatacenterTabs Items="DcTabs" Selected="@(_DatacenterId.Length == 0 && _Read.Count == 1 ? _Read[0].DatacenterId : _DatacenterId)" AllCount="@ServicesReportRules.ServiceCount(_Read, "")"
+                        AllTitle="@T("Les services de tous les datacenters")" OnSelect="@((string id) => SelectDatacenter(id))"/>
+    </SectionContent>
+}
+<div class="svr">
+    <div class="svr-bar">
+        <div class="svr-pills" role="group" aria-label="@T("Vue")">
+            @foreach (var (view, label) in Views)
+            {
+                <button type="button" class="svr-pill @(_View == view ? "active" : "")" aria-pressed="@(_View == view ? "true" : "false")"
+                        @onclick="() => ShowView(view)">@T(label)</button>
+            }
+        </div>
+        <ReportClientFilter Code="@(ClientQuery ?? "")" ScopeChanged="@(c => _Client = c)"/>
+        <input type="search" class="form-control svr-search" @bind="_Search" @bind:event="oninput" placeholder="@T("Service, VM, port, version")" aria-label="@T("Rechercher")"/>
+        @* Cards or one row per service, choice kept for the user. *@
+        @if (_View is not (View.Links or View.Reading))
+        {
+            <div class="svr-pills svr-pills-plain svr-display" role="group" aria-label="@T("Cartes ou liste")">
+                <button type="button" class="svr-pill @(!_List ? "active" : "")" aria-pressed="@(!_List ? "true" : "false")" @onclick="() => ShowDisplayAsync(false)">@T("Cartes")</button>
+                <button type="button" class="svr-pill @(_List ? "active" : "")" aria-pressed="@(_List ? "true" : "false")" @onclick="() => ShowDisplayAsync(true)">@T("Liste")</button>
+            </div>
+        }
+    </div>
+
+    @if (_View != View.Reading && _Progress is { Running: true, Total: > 0 } progress)
+    {
+        <div class="svr-progress" role="progressbar" aria-label="@T("Lecture des services")" aria-valuemin="0" aria-valuemax="@progress.Total" aria-valuenow="@progress.Done">
+            <span class="svr-track"><span class="svr-fill" style="width: @(Percent(progress.Done, progress.Total))%"></span></span>
+            <span class="svr-progress-text">@T("Lecture : {0} / {1} VM", progress.Done, progress.Total)</span>
+        </div>
+    }
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (_Read is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else if (_View == View.Links)
+    {
+        <LinksView Links="ReportClientScope.Links(_Links, ClientScope)" DatacenterId="@_DatacenterId" Search="@_Search"/>
+    }
+    else if (_View == View.Reading)
+    {
+        var reading = ReportClientScope.Services(_Read.Where(d => _DatacenterId.Length == 0 || d.DatacenterId == _DatacenterId), ClientScope);
+        <ServicesReadingTable All="ReadingRows(reading)" Running="reading.Sum(d => d.Running)" Live="_Progress is { Running: true, Total: > 0 } ? _Progress : null"
+                              RefreshHours="_RefreshHours" Search="@_Search" ManyDatacenters="_Read is { Count: > 1 }" ReloadingAll="_ReloadingAll" Rereading="_Rereading"
+                              OnReloadAll="ReloadAllAsync" OnReread="RereadAsync"/>
+    }
+    else
+    {
+        var shown = ReportClientScope.Services(_Read.Where(d => _DatacenterId.Length == 0 || d.DatacenterId == _DatacenterId), ClientScope);
+        @Why(shown)
+        @if (_List)
+        {
+            @ServiceList(shown)
+        }
+        else if (_View == View.ByVm)
+        {
+            @ByVm(shown)
+        }
+        else
+        {
+            @ByService(shown)
+        }
+    }
+</div>
+
+@code {
+    /// <summary>Severity badge (towards the Vulnerabilities report filtered on the VM); nothing without risk.</summary>
+    private static RenderFragment RiskBadge(string datacenterId, int vmId, SoftwareRisk risk) => __builder =>
+    {
+        @if (VulnerabilityDisplay.Shown(risk))
+        {
+            <a class="@VulnerabilityDisplay.Css(risk)" href="@VulnerabilityDisplay.ReportFor(datacenterId, vmId)" title="@T("Failles de la VM")">@VulnerabilityDisplay.Label(risk)</a>
+        }
+    };
+
+    /// <summary>
+    ///     No VM read while VMs are running: the most frequent reason (reading off, SSH key, node not reached, agent…)
+    ///     and where to fix it.
+    /// </summary>
+    private static RenderFragment Why(IReadOnlyList<DatacenterServicesDto> shown) => __builder =>
+    {
+        var running = shown.Sum(d => d.Running);
+        if (running == 0 || shown.SelectMany(d => d.Guests).Any(g => g.Error is null))
+            return;
+        var reason = shown.All(d => !d.Enabled) ? T("lecture éteinte (Paramètres › « Services : datacenters lus »)")
+            : shown.SelectMany(d => d.Guests).Where(g => g.Error is not null).GroupBy(g => g.LocalError()).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key
+              ?? T("lecture pas encore faite (une minute après le démarrage, puis toutes les 24 h)");
+        <div class="svr-why" role="status">
+            <i class="bi bi-info-circle" aria-hidden="true"></i>
+            <span>@T("Aucune VM lue sur {0} : {1}.", running, reason.TrimEnd('.'))</span>
+            <a href="/help/rapports#services">@T("Comment")</a>
+        </div>
+    };
+
+    /// <summary>Port pills of a VM, each one opens its service (web link, .rdp file, otherwise copy).</summary>
+    private static RenderFragment Ports(ServiceCategory category, ServiceVmSquare square) => __builder =>
+    {
+        <span class="svr-ports">
+            @foreach (var use in square.Uses)
+            {
+                var icon = PortIcon(use.Service);
+                <GuestServiceAction Service="use.Service" Address="@use.Guest.Address" VmName="@use.Guest.Name" Class="@PortCss(use.Service)" Title="@PortHint(use.Service)">
+                    @GuestServiceDisplay.Port(category, use.Service)
+                    @if (icon is not null)
+                    {
+                        <i class="bi @icon" aria-hidden="true"></i>
+                    }
+                </GuestServiceAction>
+            }
+        </span>
+    };
+
+    /// <summary>A small square: the VM (link to its page), what sets it apart, its ports.</summary>
+    private RenderFragment Square(ServiceCategory category, ServiceVmSquare square) => __builder =>
+    {
+        <div class="svr-sq @(square.Review ? "svr-sq-warn" : "")">
+            <span class="svr-sq-head">
+                <a class="svr-sq-name" href="@AppLinks.Guest(square.DatacenterId, square.Guest.VmId)" title="@VmHint(square)">@square.Guest.Name</a>
+                @if (category == ServiceCategory.Web && square.Monitored)
+                {
+                    <i class="bi bi-check-circle svr-sq-ok" title="@T("Supervisé : une sonde Uptime Kuma vise la VM")" aria-label="@T("Supervisé")"></i>
+                }
+                @if (square.New)
+                {
+                    <span class="svr-badge svr-badge-new">@T("nouveau")</span>
+                }
+                @{
+                    var software = square.Uses.Select(u => PortSoftware(u.Guest, u.Service.Port)).OfType<PortSoftwareDto>().ToList();
+                }
+                <span class="svr-sq-risk">@RiskBadge(square.DatacenterId, square.Guest.VmId, software.Select(p => p.Risk).DefaultIfEmpty().Max())</span>
+            </span>
+            @if (category is ServiceCategory.DomainController or ServiceCategory.Docker)
+            {
+                <span class="svr-sq-sub">@ServiceCategories.Summary(category, [.. square.Uses.Select(u => u.Service)])</span>
+            }
+            else if (software.Select(p => p.Engine).FirstOrDefault(e => e is not null) is { } engine)
+            {
+                <span class="svr-sq-engine" title="@engine">@engine</span>
+            }
+            @Ports(category, square)
+        </div>
+    };
+
+    private RenderFragment Tile(Flag flag, int count, string label, string icon, string tone, string hint) => __builder =>
+    {
+        var active = _Flag == flag;
+        <button type="button" class="svr-tile svr-tile-button @(active ? "active" : "")" aria-pressed="@(active ? "true" : "false")" title="@hint"
+                @onclick="() => _Flag = active ? null : flag">
+            <span class="svr-tile-ico @tone" aria-hidden="true"><i class="bi @icon"></i></span>
+            <span class="svr-tile-text"><strong class="@(count > 0 ? tone : "")">@count</strong><span>@label</span></span>
+        </button>
+    };
+
+    /// <summary>
+    ///     Period of the new and disappeared ones, as a column of small circles on the right of the "new" tile (and in the filters of the by-VM view):
+    ///     1 d, 1 w, 1 m, All; the tile keeps the same height whatever the period.
+    /// </summary>
+    private RenderFragment PeriodMenu() => __builder =>
+    {
+        <div class="svr-period">
+            <span class="svr-chips" role="group" aria-label="@T("Période des nouveaux et disparus")">
+                @foreach (var (kind, chip, label) in PeriodChoices)
+                {
+                    var on = kind == _Period.Kind;
+                    var choice = kind;
+                    <button type="button" class="svr-chip @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" title="@T(label)" aria-label="@T(label)"
+                            @onclick="() => OnPeriodKindAsync(choice)">@T(chip)</button>
+                }
+            </span>
+            @if (_PeriodError is not null)
+            {
+                <span class="svr-period-note svr-period-error" role="alert">@_PeriodError</span>
+            }
+        </div>
+    };
+
+    /// <summary>View by category: tiles (coverage, then filters), one card per category, its VMs as small squares or as a list.</summary>
+    private RenderFragment ByService(IReadOnlyList<DatacenterServicesDto> shown) => __builder =>
+    {
+        @Tiles(shown)
+        var uses = shown.SelectMany(d => d.Guests.SelectMany(g => g.Services.Where(s => !s.Internal && Keep(g, s))
+            .Select(s => new GuestServiceUse(d.DatacenterId, d.DatacenterName, g, s)))).ToList();
+        @ByServiceCards(uses)
+    };
+
+    /// <summary>Tiles of the category view: coverage, then filters (to check, exposed, new); also above the list.</summary>
+    private RenderFragment Tiles(IReadOnlyList<DatacenterServicesDto> shown) => __builder =>
+    {
+        var summary = GuestServiceRules.Summarize(shown);
+        <section class="svr-tiles" data-row-fit="kpi" aria-label="@T("En bref")">
+            @* All services read (clickable key figures): removes another tile's filter. *@
+            <button type="button" class="svr-tile svr-tile-button"
+                    title="@T("Afficher toute la liste")" @onclick="() => _Flag = null">
+                <span class="svr-tile-ico svc-fam-web" aria-hidden="true"><i class="bi bi-globe2"></i></span>
+                <span class="svr-tile-text">
+                    <strong>@summary.Services</strong>
+                    <span>@ReportCountTexts.ServicesRead(summary.Services, summary.Read, summary.Running)</span>
+                    <span class="svr-track svr-tile-bar" aria-hidden="true"><span class="svr-fill" style="width: @(Percent(summary.Read, summary.Running))%"></span></span>
+                </span>
+            </button>
+            @Tile(Flag.Review, summary.Review, T("à vérifier"), "bi-exclamation-triangle", "svr-tone-warn", T("Base de données ou cache ouvert à tout le réseau"))
+            @Tile(Flag.Exposed, summary.Exposed, Words.Of(summary.Exposed, T("exposé sur Internet"), T("exposés sur Internet")),
+                summary.Exposed > 0 ? "bi-shield-exclamation" : "bi-shield-check", summary.Exposed > 0 ? "svr-tone-bad" : "svr-tone-ok",
+                T("La VM a une adresse publique sur laquelle le service écoute"))
+            <div class="svr-tile-stack">
+                @Tile(Flag.New, summary.New, Words.Of(summary.New, T("nouveau"), T("nouveaux")) + (summary.Gone > 0 ? " · " + Words.N(summary.Gone, T("disparu"), T("disparus")) : ""),
+                    "bi-plus-lg", "svr-tone-new", T("Apparus ou disparus sur la période choisie"))
+                @PeriodMenu()
+            </div>
+        </section>
+    };
+
+    /// <summary>Cards of the category view: one card per category, its VMs as small squares or as a list.</summary>
+    private RenderFragment ByServiceCards(IReadOnlyList<GuestServiceUse> uses) => __builder =>
+    {
+        @if (uses.Count == 0)
+        {
+            <p class="text-muted">@(Filtered ? T("Aucun service pour ce filtre.") : T("Aucun service vu pour l'instant."))</p>
+        }
+        else
+        {
+            @* One card per category, custom types first, one VM per small square (name linking to its page, each
+               port clickable). To check: square and badge in yellow. The list display is the "Cards / List" choice. *@
+            <div class="svr-families">
+                @foreach (var card in ServiceCategories.Cards(uses, _Types))
+                {
+                    var squares = ServiceSquares.Squares(card);
+                    var review = squares.Count(s => s.Review);
+                    <section class="svr-card" aria-label="@GuestServiceDisplay.Label(card)">
+                        <h2 class="svr-card-title">
+                            <span class="svr-fam-ico @GuestServiceDisplay.Css(card.Category)" aria-hidden="true"><i class="bi @GuestServiceDisplay.Icon(card.Category)"></i></span>
+                            @GuestServiceDisplay.Label(card)
+                            <span class="svr-count">@Words.N(squares.Count, "VM", T("VM@@pluriel"))@(review > 0 ? T(" · {0} à vérifier", review) : "")</span>
+                        </h2>
+                        <div class="svr-squares">
+                            @foreach (var square in squares)
+                            {
+                                @Square(card.Category, square)
+                            }
+                        </div>
+                    </section>
+                }
+            </div>
+        }
+    };
+
+    /// <summary>
+    ///     View by VM: filters (all, to check, no link), per datacenter one card per VM read (its services named, then what it
+    ///     uses → and who uses it ←), then the VMs not read.
+    /// </summary>
+    private RenderFragment ByVm(IReadOnlyList<DatacenterServicesDto> datacenters) => __builder =>
+    {
+        @VmFilters(datacenters)
+        var any = false;
+        @foreach (var dc in datacenters)
+        {
+            var read = dc.Guests.Where(g => Shows(dc, g)).ToList();
+            if (read.Count == 0)
+                continue;
+            any = true;
+            <h2 class="svr-dc">@dc.DatacenterName<span class="svr-dot">.</span> <span class="svr-count">@ReportCountTexts.ReadOf(dc.Guests.Count(g => g.Error is null), dc.Running)</span></h2>
+            <section class="svr-vms" aria-label="@(T("VM de {0}", dc.DatacenterName))">
+                @foreach (var guest in read)
+                {
+                    <ServicesVmCard Dc="dc" Guest="guest" Services="VisibleServices(guest)" Links="_Links"/>
+                }
+            </section>
+        }
+
+        var unread = datacenters.SelectMany(d => d.Guests.Where(g => g.Error is not null).Select(g => (Dc: d, Guest: g)))
+            .Where(u => string.IsNullOrWhiteSpace(_Search) || u.Guest.Name.Contains(_Search.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+        @if (unread.Count > 0 && _Flag is null && _VmFilter == VmFilter.All)
+        {
+            any = true;
+            <h2 class="svr-dc">@T("Non lues")<span class="svr-dot">.</span> <span class="svr-count">@unread.Count</span></h2>
+            <section class="svr-card" aria-label="@T("VM non lues")">
+                @foreach (var (dc, guest) in unread)
+                {
+                    <div class="svr-row">
+                        <a class="svr-vm-name svr-unread-name" href="@AppLinks.Guest(dc.DatacenterId, guest.VmId)">@guest.Name</a>
+                        <span class="svr-unread-why">@guest.LocalError()</span>
+                        @if (guest.LocalError() == Messages.Services_ExecBlocked)
+                        {
+                            <ExecBlockedHelp/>
+                            <a class="svr-unread-link" href="/help/rapports#services">@T("Comment l'autoriser")</a>
+                        }
+                        else
+                        {
+                            <a class="svr-unread-link" href="@AppLinks.Guest(dc.DatacenterId, guest.VmId)">@T("Fiche")</a>
+                        }
+                    </div>
+                }
+            </section>
+        }
+        @if (!any)
+        {
+            <p class="text-muted">@(Filtered || _VmFilter != VmFilter.All ? T("Aucune VM pour ce filtre.") : T("Aucune VM lue pour l'instant."))</p>
+        }
+        <p class="svr-note">@T("Noms lus dans la VM : titre de la page web, bases, conteneurs Docker. Liens : vus dans les VM, dans Docker et par les pare-feu ; la source au survol.")</p>
+    };
+
+    /// <summary>Filters of the view by VM (all, to check, no link); also above the list.</summary>
+    private RenderFragment VmFilters(IReadOnlyList<DatacenterServicesDto> datacenters) => __builder =>
+    {
+        var all = datacenters.SelectMany(d => d.Guests.Where(g => g.Error is null).Select(g => (Dc: d, Guest: g))).ToList();
+        <div class="svr-pills svr-pills-plain" role="group" aria-label="@T("Filtre")">
+            @VmFilterPill(VmFilter.All, T("Toutes · {0}", all.Count), null)
+            @VmFilterPill(VmFilter.Review, T("À vérifier · {0}", all.Count(x => x.Guest.Services.Any(s => s.Review))), T("Base de données ou cache ouvert à tout le réseau"))
+            @VmFilterPill(VmFilter.NoLink, T("Sans lien · {0}", all.Count(x => !Linked(x.Dc.DatacenterId, x.Guest.VmId))),
+                T("Aucun lien vu, ni entrant ni sortant, depuis {0}", Words.N(_Links.ForgetDays, T("jour"), T("jours"))))
+            @PeriodMenu()
+        </div>
+    };
+
+    /// <summary>
+    ///     "List" display: one row per service (VM and node, service, port, address, link),
+    ///     sortable by column, with the filters and search of the chosen view.
+    /// </summary>
+    private RenderFragment ServiceList(IReadOnlyList<DatacenterServicesDto> shown) => __builder =>
+    {
+        IEnumerable<ServiceListRow> rows;
+        if (_View == View.ByVm)
+        {
+            @VmFilters(shown)
+            rows = shown.SelectMany(d => d.Guests.Where(g => Shows(d, g))
+                .SelectMany(g => g.Services.Where(s => Keep(g, s) || !Filtered).Select(s => Row(d, g, s))));
+        }
+        else
+        {
+            @Tiles(shown)
+            rows = shown.SelectMany(d => d.Guests.Where(g => g.Error is null)
+                .SelectMany(g => g.Services.Where(s => !s.Internal && Keep(g, s)).Select(s => Row(d, g, s))));
+        }
+
+        var sorted = ServiceListRules.Sort(rows, _SortColumn, _SortDescending);
+        var groups = ServiceListRules.Group(sorted, _SortColumn, _SortDescending);
+        @if (sorted.Count == 0)
+        {
+            <p class="text-muted">@(Filtered || _VmFilter != VmFilter.All ? T("Aucun service pour ce filtre.") : T("Aucun service vu pour l'instant."))</p>
+        }
+        else
+        {
+            <section class="svr-card svr-list" aria-label="@T("Services en liste")">
+                <div class="svr-list-tools"><CsvExportButton FileName="services-liste" Build="() => ListCsv(sorted)"/></div>
+                <div class="svr-table-wrap">
+                    <table class="svr-table">
+                        <thead>
+                        <tr>
+                            @SortHeader(ServiceListColumn.Vm, "VM")
+                            @SortHeader(ServiceListColumn.Service, T("Service"))
+                            <th scope="col">@T("Moteur et version")</th>
+                            <th scope="col">@T("Version exposée")</th>
+                            <th scope="col">@T("Failles")</th>
+                            <th scope="col">@T("Lien")</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var group in groups)
+                        {
+                            var first = true;
+                            @foreach (var row in group.Rows)
+                            {
+                            var service = row.Service;
+                            <tr class="@(service.Review ? "svr-tr-warn" : "") @(first ? "svr-group-first" : "")">
+                                @if (first)
+                                {
+                                    @* The VM is written only once for all its services: one cell spanning all their rows. *@
+                                    <td rowspan="@group.Rows.Count" class="svr-list-vm">
+                                        <a class="svr-sq-name" href="@AppLinks.Guest(row.DatacenterId, row.Guest.VmId)"
+                                           title="@(_Read is { Count: > 1 } ? $"{row.Guest.Name} · {row.DatacenterName}" : row.Guest.Name)">@row.Guest.Name</a>
+                                        @if (row.Guest.Node.Length > 0 || row.Guest.Address.Length > 0)
+                                        {
+                                            <span class="svr-list-node">@string.Join(" · ", new[] { row.Guest.Node, row.Guest.Address }.Where(t => t.Length > 0))</span>
+                                        }
+                                    </td>
+                                    first = false;
+                                }
+                                <td title="@PortHint(service)">@ServiceListRules.Label(row)@(service.Internal ? $" · {T("interne")}" : "")</td>
+                                @{
+                                    var portSoftware = PortSoftware(row.Guest, service.Port);
+                                }
+                                <td>@portSoftware?.Engine</td>
+                                <td>
+                                    @if (portSoftware is { Exposed: { Length: > 0 } exposed })
+                                    {
+                                        <span class="risk-exposed">@exposed</span>
+                                    }
+                                    else if (portSoftware is { Exposed: "" })
+                                    {
+                                        <span class="risk-muted" title="@T("Le site répond sans numéro de version")">@T("masquée")</span>
+                                    }
+                                    else if (portSoftware is not null)
+                                    {
+                                        <span class="risk-muted">@T("non web")</span>
+                                    }
+                                </td>
+                                <td>
+                                    @if (portSoftware is { Risk: var risk } && VulnerabilityDisplay.Shown(risk))
+                                    {
+                                        @RiskBadge(row.DatacenterId, row.Guest.VmId, risk)
+                                    }
+                                    else if (portSoftware?.Engine is not null)
+                                    {
+                                        <span class="risk-muted">@T("aucune")</span>
+                                    }
+                                </td>
+                                <td>
+                                    @if (!service.Internal && ((service.Kind == GuestServiceKind.Web && service.Url is not null) || service.Kind == GuestServiceKind.Rdp))
+                                    {
+                                        <GuestServiceAction Service="service" Address="@row.Guest.Address" VmName="@row.Guest.Name" Class="svr-list-open">@T("ouvrir")</GuestServiceAction>
+                                    }
+                                </td>
+                            </tr>
+                            }
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        }
+    };
+
+    /// <summary>Sortable header: one click sorts by the column, a second one reverses the order.</summary>
+    private RenderFragment SortHeader(ServiceListColumn column, string label) => __builder =>
+    {
+        var active = _SortColumn == column;
+        @* The whole cell sorts; the button keeps keyboard access, without sorting twice. *@
+        <th scope="col" class="svr-th-sort" aria-sort="@(active ? _SortDescending ? "descending" : "ascending" : "none")" @onclick="() => SortBy(column)">
+            <button type="button" class="svr-sort @(active ? "active" : "")" @onclick="() => SortBy(column)" @onclick:stopPropagation="true" title="@(T("Trier par {0}", label.ToLowerInvariant()))">
+                @label
+                @if (active)
+                {
+                    <i class="bi @(_SortDescending ? "bi-caret-down-fill" : "bi-caret-up-fill")" aria-hidden="true"></i>
+                }
+            </button>
+        </th>
+    };
+
+    private RenderFragment VmFilterPill(VmFilter filter, string label, string? hint) => __builder =>
+    {
+        var active = _VmFilter == filter;
+        <button type="button" class="svr-pill @(active ? "active" : "")" aria-pressed="@(active ? "true" : "false")" title="@hint"
+                @onclick="() => _VmFilter = filter">@label</button>
+    };
+}

@@ -1,0 +1,144 @@
+@* Certificates of a node (the interface one first, expiry, fingerprint) and Proxmox subscription. *@
+<div class="grid-2">
+    @* Certificates across the full width: the table does not scroll sideways and the fingerprint is read in full. *@
+    <div class="px-card node-certs">
+        <div class="section-header">
+            <h6><i class="bi bi-shield-lock"></i> @T("Certificats")</h6>
+            @if (Detail.Certificates.Count > 0)
+            {
+                <CsvExportButton FileName="noeud-certificats" Build="BuildCsv"/>
+            }
+        </div>
+        @if (Detail.CertificatesError is not null)
+        {
+            <p class="text-muted small mb-0"><i class="bi bi-exclamation-triangle"></i> @T("Certificats illisibles : {0}", Detail.CertificatesError)</p>
+        }
+        else if (Detail.Certificates.Count == 0)
+        {
+            <p class="text-muted small mb-0">@(Detail.Node.Summary.Online ? T("Aucun certificat lu.") : T("Nœud hors ligne."))</p>
+        }
+        else
+        {
+            <div class="node-certs-table">
+                <table class="table table-sm small mb-0">
+                    <thead><tr><th>@T("Fichier")</th><th>@T("Sujet / émetteur")</th><th>@T("Expire le")</th><th>@T("Empreinte")</th></tr></thead>
+                    <tbody>
+                    @foreach (var cert in Detail.Certificates)
+                    {
+                        <tr class="@NodeSeverity.Row(cert.Severity)">
+                            <td class="text-nowrap">
+                                <code>@cert.Filename</code>
+                                @if (cert.Served)
+                                {
+                                    <span class="badge badge-info" title="@T("Certificat présenté par l'interface web du nœud (port 8006)")">@T("interface")</span>
+                                }
+                            </td>
+                            <td>
+                                <div>@cert.Subject</div>
+                                <div class="text-muted">@cert.Issuer</div>
+                                @if (cert.SubjectAltNames.Count > 0)
+                                {
+                                    <div class="text-muted" title="@T("Noms alternatifs (SAN)")">@ObjectList.Values(cert.SubjectAltNames)</div>
+                                }
+                            </td>
+                            <td class="text-nowrap">
+                                @if (cert.NotAfter is { } notAfter)
+                                {
+                                    <span>@DisplayFormat.Date(notAfter)</span>
+                                    <div class="@NodeSeverity.Text(cert.Severity)">
+                                        @(cert.DaysLeft < 0 ? T("expiré") : T("dans {0} j", cert.DaysLeft))
+                                    </div>
+                                }
+                            </td>
+                            <td>
+                                @if (cert.Fingerprint is { } fingerprint)
+                                {
+                                    <span class="node-fingerprint" title="@fingerprint">@fingerprint</span>
+                                    <CopyButton Text="@fingerprint" Compact Title="@T("Copier l'empreinte SHA-256")"/>
+                                }
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+
+    <div class="px-card">
+        <div class="section-header">
+            <h6><i class="bi bi-patch-check"></i> @T("Abonnement Proxmox")</h6>
+        </div>
+        @if (Detail.Subscription is { } sub)
+        {
+            <dl class="node-facts">
+                <dt>@T("Statut")</dt>
+                <dd class="@(sub.Active ? "text-success" : "text-muted")">
+                    <i class="bi @(sub.Active ? "bi-check-circle" : "bi-dash-circle")"></i> @(sub.Active ? T("actif") : SubscriptionStatus(sub.Status))
+                </dd>
+                @if (sub.Level is not null)
+                {
+                    <dt>@T("Niveau")</dt>
+                    <dd>@sub.Level</dd>
+                }
+                @if (sub.ProductName is not null)
+                {
+                    <dt>@T("Produit")</dt>
+                    <dd>@sub.ProductName</dd>
+                }
+                @if (sub.NextDueDate is { } due)
+                {
+                    <dt>@T("Échéance")</dt>
+                    <dd>@due.ToString("dd/MM/yyyy", CultureInfo.CurrentCulture)</dd>
+                }
+                @if (sub.Message is not null)
+                {
+                    <dt>@T("Message")</dt>
+                    <dd class="text-muted">@CertificateRules.SubscriptionMessage(sub.Message)</dd>
+                }
+            </dl>
+            @if (!sub.Active)
+            {
+                <p class="text-muted small mb-0">
+                    @T("Sans abonnement, le dépôt « enterprise » de Proxmox est inaccessible : les mises à jour viennent du dépôt « no-subscription ».")
+                </p>
+            }
+        }
+        else if (Detail.SubscriptionError is not null)
+        {
+            <p class="text-muted small mb-0"><i class="bi bi-exclamation-triangle"></i> @T("Abonnement illisible : {0}", Detail.SubscriptionError)</p>
+        }
+        else
+        {
+            <p class="text-muted small mb-0">@(Detail.Node.Summary.Online ? "—" : T("Nœud hors ligne."))</p>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>CSV of the node's certificates (public fingerprints, no key).</summary>
+    private string BuildCsv() => CsvExport.Build(Detail.Certificates,
+    [
+        new CsvColumn<NodeCertificateDto>(T("Fichier"), c => c.Filename),
+        new CsvColumn<NodeCertificateDto>(T("interface"), c => c.Served),
+        new CsvColumn<NodeCertificateDto>(T("Sujet"), c => c.Subject),
+        new CsvColumn<NodeCertificateDto>(T("Émetteur"), c => c.Issuer),
+        new CsvColumn<NodeCertificateDto>(T("Noms alternatifs (SAN)"), c => ObjectList.Values(c.SubjectAltNames)),
+        new CsvColumn<NodeCertificateDto>(T("Expire le"), c => c.NotAfter),
+        new CsvColumn<NodeCertificateDto>(T("Jours restants"), c => c.DaysLeft),
+        new CsvColumn<NodeCertificateDto>(T("Empreinte"), c => c.Fingerprint)
+    ]);
+
+    internal static string SubscriptionStatus(string status) => status switch
+    {
+        "notfound" => T("aucun abonnement"),
+        "new" => T("nouveau, pas encore vérifié"),
+        "invalid" => T("invalide"),
+        "expired" => T("expiré"),
+        "suspended" => T("suspendu"),
+        _ => status
+    };
+}

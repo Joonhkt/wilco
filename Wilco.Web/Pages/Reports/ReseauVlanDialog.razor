@@ -1,0 +1,81 @@
+@inject IProxmoxApiClient _Api
+
+@* Name and color of a VLAN of a datacenter; if empty, it takes the SDN alias (or "VLAN n") and the automatically assigned color. *@
+<DetailDialog @ref="_Dialog" Form="true" TitleIcon="bi-palette" Title="@T("VLAN {0}", _Vlan?.Tag)" CloseLabel="Annuler">
+    <ChildContent>
+        <div class="form-grid">
+            <div>
+                <label class="form-label" for="nv-name">@T("Nom")</label>
+                <input id="nv-name" class="form-control" @bind="_Name" maxlength="@NetworkValidator.VlanNameMax" placeholder="@_DefaultName"/>
+                <div class="form-text">@T("Vide : « {0} » (alias SDN, ou le numéro).", _DefaultName)</div>
+            </div>
+            <div>
+                <label class="form-label" for="nv-color">@T("Couleur")</label>
+                <div class="net-color-row">
+                    <input id="nv-color" type="color" class="net-color-input" @bind="_Color" disabled="@_DefaultColor"/>
+                    <label class="form-check mb-0">
+                        <input type="checkbox" class="form-check-input" @bind="_DefaultColor"/> @T("couleur d'office")
+                    </label>
+                </div>
+            </div>
+        </div>
+        <FormError Message="@_FormError"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@_Busy"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog _Dialog = null!;
+    private NetworkVlanDto? _Vlan;
+    private string _Name = "";
+    private string _Color = NetworkReport.VlanPalette[0];
+    private bool _DefaultColor = true;
+    private string _DefaultName = "";
+    private bool _Busy;
+    private string? _FormError;
+
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    public async Task ShowAsync(NetworkVlanDto vlan)
+    {
+        _Busy = false;
+        _Vlan = vlan;
+        _Name = vlan.NameSource == "manual" ? vlan.Name : "";
+        _DefaultName = vlan.NameSource == "manual" ? $"VLAN {vlan.Tag}" : vlan.Name;
+        _Color = vlan.Color.ToLowerInvariant();
+        _DefaultColor = !vlan.CustomColor;
+        _FormError = null;
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Vlan?.Tag is not { } tag)
+            return;
+        var request = new NetworkVlanRequest { Name = TextRules.NullIfBlank(_Name), Color = _DefaultColor ? null : _Color };
+        _FormError = NetworkValidator.Vlan(tag, request);
+        if (_FormError is not null)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SaveNetworkVlanAsync(_Vlan.DatacenterId, tag, request);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _FormError = response.Error?.Message ?? T("Enregistrement impossible.");
+            return;
+        }
+
+        await CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+}

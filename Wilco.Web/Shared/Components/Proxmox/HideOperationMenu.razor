@@ -1,0 +1,41 @@
+@using Entities.Models
+@using Entities.Services
+@inject HiddenOperationsState _Hidden
+
+@*
+    "Hide" of a running line (home, Operations menu, My tasks): a small icon, then two choices, this operation for as long
+    as it runs, or this kind always (a task: "PBS verifications"). A job hides on its own: its kind is not offered.
+    The choice is the person's own (My account to undo it); a failure always stays visible.
+*@
+@if (RunningTask is not null || Job is not null)
+{
+    <span class="hide-op">
+        <DropdownMenu>
+            <Trigger Context="menu">
+                <button type="button" class="btn btn-link btn-sm btn-icon" @onclick="menu.Toggle" @onclick:stopPropagation aria-haspopup="menu"
+                        aria-expanded="@menu.Expanded" title="@T("Masquer de la liste « en cours »")" aria-label="@T("Masquer")">
+                    <i class="bi bi-eye-slash" aria-hidden="true"></i>
+                </button>
+            </Trigger>
+            <ChildContent>
+                <button type="button" class="vm-more-item" role="menuitem" @onclick="HideOneAsync"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("Masquer cette opération")</button>
+                @if (RunningTask is not null)
+                {
+                    <button type="button" class="vm-more-item" role="menuitem" @onclick="HideKindAsync"><i class="bi bi-eye-slash-fill" aria-hidden="true"></i> @T("Masquer toujours : {0}", OperationHiding.Label(OperationHiding.KindOf(RunningTask)))</button>
+                }
+            </ChildContent>
+        </DropdownMenu>
+    </span>
+}
+
+@code {
+    [Parameter]
+    public TaskDto? RunningTask { get; set; }
+
+    [Parameter]
+    public JobDto? Job { get; set; }
+
+    private System.Threading.Tasks.Task HideOneAsync() => _Hidden.SetAsync(null, RunningTask?.Upid ?? Job?.Id, true);
+
+    private System.Threading.Tasks.Task HideKindAsync() => _Hidden.SetAsync(OperationHiding.KindOf(RunningTask!), null, true);
+}

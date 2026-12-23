@@ -1,0 +1,1153 @@
+﻿@page "/inventory"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@implements IDisposable
+@using Wilco.Pages.Tools
+@inject RouteResolver _Routes
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject GuestActionRunner _Runner
+@inject ContextMenuService _Menu
+@inject AccessState _Access
+@inject IJSRuntime _Js
+@inject PublicSettingsState _Settings
+@inject IToastService _Toasts
+@inject InventoryReturnState _Return
+@inject DockerActionRunner _Docker
+@using static Entities.Services.InventoryRowRules
+@using static Entities.Services.InventoryFilterRules
+@using static Entities.Services.InventoryBulkRules
+
+<PageTitle>@T("Inventaire - {app}")</PageTitle>
+
+<div class="inventory-page">
+    @* One datacenter, or "All" (the VMs of all datacenters): a bulk action there targets each ticked datacenter, with its arming;
+       VMs of different clusters do not migrate between each other. *@
+    @* A single line: the datacenters move into "⋯" then to icons only (tab-fit.js), the reading and "Create" stay. *@
+    <div class="page-header inv-head" data-row-fit="actions">
+        <h1>@T("Inventaire")<span class="inv-dot" aria-hidden="true">.</span></h1>
+        @* Never on two lines: "⋯" then icons only (DatacenterTabs, TabFitMore, tab-fit.js). *@
+        <DatacenterTabs Items="DcItems" Selected="@_DatacenterId" AllKey="@InventoryViewRules.All" AllCount="@TabCount(null)"
+                        AllTitle="@T("Les VM de tous les datacenters")" OnSelect="@((string k) => SelectDatacenterAsync(k))" ContextMenu="true"/>
+        @* Time of the reading at the top right, with creation: the filter line stays for the filters. *@
+        <span class="inv-head-end" data-rf-keep>
+            @* A chosen datacenter (not "All"): its arming, the same control as on its page. *@
+            @if (!IsAll && _Overview?.Datacenter is { } armingDatacenter)
+            {
+                <ArmingControl Datacenter="armingDatacenter" OnChanged="OnArmingChanged"/>
+            }
+            <SyncStamp ReadAt="_ReadAt" Loading="_Refreshing" OnRefresh="() => LoadAsync(true)"
+                       Title="@T("Liste vérifiée en fond, chiffres mis à jour à intervalle régulier (Paramètres › Vérification de l'inventaire)")"/>
+            @if (CreateButtonMode == CreateMode.Menu)
+            {
+                @* "All": the small "on which datacenter?" menu under the button; the choice switches
+                   the inventory to this datacenter then opens the window. Unreachable or without "VM creation": greyed out, with its reason. *@
+                <DropdownMenu @ref="_CreateMenu" CssClass="inv-create" MenuClass="inv-create-menu" MenuLabel="@T("Créer sur quel datacenter ?")" CloseOnClick="false">
+                    <Trigger Context="menu">
+                        <button type="button" class="btn btn-primary btn-cmd @(menu.IsOpen ? "active" : "")" @onclick="menu.Toggle"
+                                aria-haspopup="menu" aria-expanded="@menu.Expanded"><i class="bi @CommandIcons.Create" aria-hidden="true"></i> @T("Créer")</button>
+                    </Trigger>
+                    <ChildContent>
+                        <span class="inv-create-question">@T("Créer sur quel datacenter ?")</span>
+                        @foreach (var target in CreateTargets)
+                        {
+                            <button type="button" class="vm-more-item" role="menuitem" disabled="@(!target.Enabled)"
+                                    @onclick="() => CreateOnAsync(target.DatacenterId)">
+                                @if (target.Color.Length > 0)
+                                {
+                                    <span class="dc-tab-swatch" style="background:@target.Color" aria-hidden="true"></span>
+                                }
+                                else
+                                {
+                                    <i class="bi bi-building" aria-hidden="true"></i>
+                                }
+                                @target.Name
+                                <span class="inv-create-state">@InventoryCreateRules.StateText(target)</span>
+                            </button>
+                        }
+                    </ChildContent>
+                </DropdownMenu>
+            }
+            else if (CreateButtonMode == CreateMode.Direct)
+            {
+                @* "Create": the window creates a VM, an LXC or a Docker stack; on "All" with a single possible datacenter, that one. *@
+                <button type="button" class="btn btn-primary btn-cmd" @onclick="CreateDirectAsync"><i class="bi @CommandIcons.Create" aria-hidden="true"></i> @T("Créer")</button>
+            }
+        </span>
+    </div>
+    @* Bulk action bar placed at the top (My account): over the tiles that follow; they share the same cell (gbar-stack): the area takes the
+       height of the tallest (bar or tiles), so the bar never covers the search, and the tiles keep their place when it is lower. *@
+    <div class="gbar-stack">
+    <BulkBarTopSlot/>
+
+    @* Key figures: each tile filters the list on its single value (a second click removes the filter); counted on the VMs kept
+       by the search and the other filters, like the counters of the lists. *@
+    @if (_Error is null && _Datacenters.Count > 0 && !string.IsNullOrEmpty(_DatacenterId))
+    {
+        var counts = Counts;
+        <section class="inv-tiles" data-row-fit="kpi" aria-label="@T("Chiffres clés, cliquables comme filtres")">
+            <StatCard Icon="bi-hdd-stack-fill" Value="@Number(counts.Total)" Label="@InventoryFigures.TotalLabel(counts)"
+                      Title="@T("Tout ce que la liste montre : VM, LXC, modèles et conteneurs Docker. Les modèles ne sont ni en marche ni arrêtés.")"
+                      OnClick="ShowAll" CssClass="inv-tile inv-tile-all">
+                <LabelContent>
+                    @* Without "in total": a number and the icon of its type (that of the type pills), "24 VMs" as the accessibility label. *@
+                    @foreach (var (kind, count, text) in InventoryFigures.TotalParts(counts))
+                    {
+                        <span class="inv-total-part" role="img" aria-label="@text" title="@text">
+                            @Number(count) <i class="bi @_Kinds.First(k => k.Kind == kind).Icon" aria-hidden="true"></i>
+                        </span>
+                    }
+                </LabelContent>
+            </StatCard>
+            <StatCard Icon="bi-circle-fill" Value="@Number(counts.Running)" Label="@T("en marche")" Title="@T("En marche : VM, LXC et conteneurs Docker démarrés, modèles exclus. Un clic filtre la liste.")"
+                      OnClick="() => ToggleStatus(InventoryFigures.Running)" Pressed="@InventoryFigures.IsOnly(_Statuses, InventoryFigures.Running)"
+                      CssClass="inv-tile inv-tile-running"/>
+            <StatCard Icon="bi-square-fill" Value="@Number(counts.Stopped)" Label="@Words.Of(counts.Stopped, T("arrêtée"), T("arrêtées"))" Title="@T("Arrêtées : VM, LXC et conteneurs Docker arrêtés, modèles exclus. Un clic filtre la liste.")"
+                      OnClick="() => ToggleStatus(InventoryFigures.Stopped)" Pressed="@InventoryFigures.IsOnly(_Statuses, InventoryFigures.Stopped)"
+                      CssClass="@("inv-tile inv-tile-stopped" + (counts.Stopped > 0 ? " inv-tile-danger" : ""))"/>
+            @* Templates counted apart: running + stopped + paused + templates = the total; a click shows only them, a second one removes them. *@
+            @if (counts.Templates > 0)
+            {
+                <StatCard Icon="bi-files" Value="@Number(counts.Templates)" Label="@Words.Of(counts.Templates, T("modèle"), T("modèles"))"
+                          Title="@T("Modèles : ni en marche ni arrêtés, comptés à part. Un clic ne montre qu'eux.")"
+                          OnClick="ToggleTemplatesAsync" Pressed="@TemplatesOnly" CssClass="inv-tile inv-tile-templates"/>
+            }
+            @if (counts.Paused > 0 || InventoryFigures.IsOnly(_Statuses, InventoryFigures.Paused))
+            {
+                <StatCard Icon="bi-pause-fill" Value="@Number(counts.Paused)" Label="@T("en pause")" Title="@T("Filtrer : en pause")"
+                          OnClick="() => ToggleStatus(InventoryFigures.Paused)" Pressed="@InventoryFigures.IsOnly(_Statuses, InventoryFigures.Paused)"
+                          CssClass="inv-tile inv-tile-paused"/>
+            }
+            @* Pending config changes: tile only if there are some; it filters, like "Status". *@
+            @if (counts.PendingConfig > 0 || InventoryFigures.IsOnly(_Statuses, InventoryFigures.PendingConfig))
+            {
+                <StatCard Icon="bi-arrow-repeat" Value="@Number(counts.PendingConfig)" Label="@T("config en attente")" Title="@PendingTileTitle"
+                          OnClick="() => ToggleStatus(InventoryFigures.PendingConfig)" Pressed="@InventoryFigures.IsOnly(_Statuses, InventoryFigures.PendingConfig)"
+                          CssClass="inv-tile inv-tile-pending"/>
+            }
+            @* During a maintenance: the VMs away from home (where they come from on their row); tile only if there are some. *@
+            @if (EvacuatedCount > 0 || InventoryFigures.IsOnly(_Statuses, InventoryFigures.Evacuated))
+            {
+                <StatCard Icon="bi-box-arrow-right" Value="@Number(EvacuatedCount)" Label="@Words.Of(EvacuatedCount, T("évacuée"), T("évacuées"))" Title="@T("Filtrer : évacuées")"
+                          OnClick="ToggleEvacuated" Pressed="@InventoryFigures.IsOnly(_Statuses, InventoryFigures.Evacuated)"
+                          CssClass="inv-tile inv-tile-pending"/>
+            }
+            @if (Ha.Enabled)
+            {
+                <StatCard Icon="bi-shield-fill-check" Value="@Number(counts.Ha)" Label="@T("sous HA")" Title="@HaTooltip" OnClick="ToggleHa"
+                          Pressed="@InventoryFigures.IsOnly(_HaStates, HaManaged)" CssClass="@($"inv-tile inv-tile-ha{(HaAlert ? " px-stat-alert" : "")}")">
+                    <ValueAddon>
+                        @if (counts.HaError > 0)
+                        {
+                            <span class="inv-tile-alert" title="@(T("{0} HA en erreur", Words.N(counts.HaError, T("ressource"), T("ressources"))))">
+                                <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>@counts.HaError<span class="visually-hidden">@(" " + T("en erreur"))</span>
+                            </span>
+                        }
+                        @if (Ha.Quorate == false)
+                        {
+                            <span class="inv-tile-alert" title="@T("Quorum perdu")">
+                                <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>@T("quorum")<span class="visually-hidden">@(" " + T("perdu"))</span>
+                            </span>
+                        }
+                    </ValueAddon>
+                </StatCard>
+            }
+        </section>
+    }
+    </div>
+
+    @* Prepared link (datacenter page, ?preset=): what was ticked and opened, in one sentence. *@
+    @if (_PresetBanner is not null)
+    {
+        <div class="alert alert-info id-filter">
+            <i class="bi bi-check2-square" aria-hidden="true"></i> @_PresetBanner
+            @if (_IdFilter is not null)
+            {
+                <button class="btn btn-link btn-sm" @onclick="ClearIdFilter">@T("Voir toutes les VM")</button>
+            }
+            else
+            {
+                <button class="btn btn-link btn-sm" @onclick="() => _PresetBanner = null">@T("Fermer")</button>
+            }
+        </div>
+    }
+    else if (_IdFilter is not null)
+    {
+        <div class="alert alert-info id-filter">
+            <i class="bi bi-funnel"></i> @(InitialFrom == "vulnerabilities"
+                ? T("Vue limitée à {0} VM à jour, en attente d'un correctif de la distribution (Rapports › Failles).", _IdFilter.Count)
+                : T("Vue limitée à {0} VM venues de la page Santé (toutes sélectionnées pour une action groupée).", _IdFilter.Count))
+            <button class="btn btn-link btn-sm" @onclick="ClearIdFilter">@T("Voir toutes les VM")</button>
+        </div>
+    }
+
+    @* Checkbox filters: counters computed on the VMs kept by the other filters (Apply); export, CLI equivalent and
+       refresh at the end of the bar. *@
+    @* Search alone on its line, centered, of fixed width: it is seen first; filters and tools below. *@
+    <div class="inv-search">
+        <div class="search-wrapper @(HiddenByFilters > 0 ? "has-hidden" : "")">
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input type="search" class="form-control form-control-sm search-input" placeholder="@T("Nom, VMID, nœud, pile, image, IP")" aria-label="@T("Rechercher")" title="@T("Nom, numéro, nœud, tag, système lu par l'agent (windows), pile ou image Docker, ou adresse IP : complète (172.21.3.12), début (172.21.3.) ou réseau (172.21.3.0/24)")"
+                   @bind="_Search" @bind:event="oninput" @bind:after="RevealFoundDocker" autocomplete="off"/>
+            @* What the filters hide (excluding type buttons), reset in one click; the cross clears the search. *@
+            @if (HiddenByFilters is > 0 and var hidden)
+            {
+                @* "15 filtered objects" could read as "15 displayed": crossed-out eye and bubble say they are hidden. *@
+                <button type="button" class="inv-hidden" title="@(hidden == 1 ? T("1 objet caché par les filtres : un clic les remet à zéro") : T("{0} objets cachés par les filtres : un clic les remet à zéro", Number(hidden)))" @onclick="ResetFilters">
+                    <b>@Number(hidden)</b> @(hidden == 1 ? T("objet filtré") : T("objets filtrés"))<i class="bi bi-eye-slash" aria-hidden="true"></i>
+                </button>
+            }
+            @if (!string.IsNullOrEmpty(_Search))
+            {
+                <button type="button" class="inv-clear" title="@T("Effacer la recherche")" aria-label="@T("Effacer la recherche")" @onclick="ClearSearch">
+                    <i class="bi bi-x-lg" aria-hidden="true"></i>
+                </button>
+            }
+        </div>
+    </div>
+
+    <div class="inv-bar">
+    <div class="filters-bar inv-filters" data-row-fit="filters">
+        @* Type pills: Docker containers are filed under their host VM; "Docker" shows those VMs and
+           their containers only. *@
+        @{ var kinds = KindCounts; }
+        <span class="inv-view inv-kinds" role="group" aria-label="@T("Type")" data-rf-keep>
+            @foreach (var (kind, label, icon) in _Kinds)
+            {
+                var count = kinds.Of(kind);
+                var on = _Types.Has(kind);
+                @* Type icon (that of the table rows) and number; the label only if room allows (.inv-lbl). *@
+                <button type="button" class="inv-view-pill @(on ? "active" : "")" aria-pressed="@(on ? "true" : "false")"
+                        aria-label="@($"{label} {Number(count)}")" title="@($"{label} {Number(count)} : " + T("un clic coche ou décoche ; un double-clic garde ce type seul"))"
+                        @onclick="() => ToggleTypeAsync(kind)" @ondblclick="() => OnlyTypeAsync(kind)">
+                    <i class="bi @icon" aria-hidden="true"></i>
+                    <span class="inv-lbl">@label</span> <span class="inv-kind-count">@Number(count)</span>
+                </button>
+            }
+        </span>
+        <MultiSelect TValue="string" Label="@T("Statut")" Icon="bi-activity" Compact="true" Options="StatusOptions" @bind-Selected="_Statuses"
+                     @bind-Selected:after="() => ForgetAddressFilter(StatusParameter)"/>
+        @if (Ha.Enabled)
+        {
+            <MultiSelect TValue="string" Label="HA" Icon="bi-shield-check" Compact="true" Options="HaOptions" @bind-Selected="_HaStates"/>
+        }
+        <MultiSelect TValue="string" Label="@T("Nœud")" Icon="bi-hdd-rack" Compact="true" Options="NodeOptions" @bind-Selected="_Nodes" @bind-Selected:after="() => ForgetAddressFilter(NodeParameter)"/>
+        <MultiSelect TValue="string" Label="Pool" Icon="bi-collection" Compact="true" Options="PoolOptions" @bind-Selected="_Pools"/>
+        <MultiSelect TValue="string" Label="OS" Icon="bi-pc-display" Compact="true" Options="OsOptions" @bind-Selected="_Oses"/>
+        <MultiSelect TValue="string" Label="@T("Tags")" Icon="bi-tags" Compact="true" Options="TagOptions" @bind-Selected="_Tags"/>
+        @if (VnetOptions is { Count: > 0 } vnetOptions)
+        {
+            <MultiSelect TValue="string" Label="VNet" Icon="bi-diagram-3" Compact="true" Options="vnetOptions" @bind-Selected="_Vnets"/>
+        }
+        <span class="inv-tools" data-rf-keep>
+            @* Two groups of icons that combine: grouping (List, By node) and layout (Full page, Side by side, Panel). *@
+            <span class="inv-view inv-views-bar" role="group" aria-label="@T("Regroupement")">
+                <button type="button" class="inv-view-pill @(!Grouped ? "active" : "")" aria-pressed="@(!Grouped ? "true" : "false")" aria-label="@T("Liste")"
+                        title="@T("Liste : le nœud au survol, les conteneurs Docker sous leur VM")" @onclick="() => SetGroupingAsync(false)">
+                    <i class="bi bi-list-ul" aria-hidden="true"></i><span class="inv-lbl-view">@T("Liste")</span>
+                </button>
+                <button type="button" class="inv-view-pill @(Grouped ? "active" : "")" aria-pressed="@(Grouped ? "true" : "false")" aria-label="@T("Par nœud")"
+                        title="@T("Par nœud : les VM sous leur nœud, avec sa charge")" @onclick="() => SetGroupingAsync(true)">
+                    <i class="bi bi-hdd-rack" aria-hidden="true"></i><span class="inv-lbl-view">@T("Par nœud")</span>
+                </button>
+            </span>
+            <span class="inv-view inv-views-bar inv-layout-bar" role="group" aria-label="@T("Disposition")">
+                <button type="button" class="inv-view-pill @(Layout == InventoryView.List ? "active" : "")" aria-pressed="@(Layout == InventoryView.List ? "true" : "false")" aria-label="@T("Pleine page")"
+                        title="@T("Pleine page : la fiche de la VM s'ouvre dans sa page")" @onclick="() => SetLayoutAsync(InventoryView.List)">
+                    <i class="bi bi-window" aria-hidden="true"></i><span class="inv-lbl-view">@T("Pleine page")</span>
+                </button>
+                <button type="button" class="inv-view-pill @(Layout == InventoryView.SideBySide ? "active" : "")" aria-pressed="@(Layout == InventoryView.SideBySide ? "true" : "false")" aria-label="@T("Côte à côte")"
+                        title="@T("Côte à côte : la liste à gauche, la fiche de la VM à droite")" @onclick="() => SetLayoutAsync(InventoryView.SideBySide)">
+                    <i class="bi bi-layout-split" aria-hidden="true"></i><span class="inv-lbl-view">@T("Côte à côte")</span>
+                </button>
+                <button type="button" class="inv-view-pill @(Layout == InventoryView.Panel ? "active" : "")" aria-pressed="@(Layout == InventoryView.Panel ? "true" : "false")" aria-label="@T("Panneau")"
+                        title="@T("Panneau : la fiche de la VM s'ouvre à droite, par-dessus la liste")" @onclick="() => SetLayoutAsync(InventoryView.Panel)">
+                    <i class="bi bi-layout-sidebar-inset-reverse" aria-hidden="true"></i><span class="inv-lbl-view">@T("Panneau")</span>
+                </button>
+            </span>
+            @if (Grouped)
+            {
+                var groupNodes = GroupNodes;
+                var allCollapsed = groupNodes.Count > 0 && groupNodes.All(_CollapsedNodes.Contains);
+                <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(groupNodes.Count == 0)" @onclick="() => CollapseAll(!allCollapsed)"
+                        aria-label="@(allCollapsed ? T("Tout déplier") : T("Tout replier"))" title="@(allCollapsed ? T("Déplier tous les nœuds de la liste") : T("Replier tous les nœuds de la liste"))">
+                    <i class="bi @(allCollapsed ? "bi-arrows-expand" : "bi-arrows-collapse")" aria-hidden="true"></i><span class="inv-lbl"> @(allCollapsed ? T("Tout déplier") : T("Tout replier"))</span>
+                </button>
+            }
+            <CsvExportButton FileName="@($"inventaire-{FileSafe(IsAll ? T("tous") : CurrentHealth?.Datacenter.Name ?? _DatacenterId)}")" Build="BuildCsv"/>
+            <PageMoreMenu Commands="_Commands"/>
+        </span>
+    </div>
+    </div>
+
+    @if (CurrentHealth is { Reachable: false } down)
+    {
+        <ApiErrorAlert Error="@(down.Error is null ? null : down.Error with { Message = T("{0} : {1}", down.Datacenter.Name, down.Error.Message) })"/>
+    }
+
+    @if (_Error is not null)
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    }
+    else if (_Datacenters.Count == 0 && !ListPending)
+    {
+        <div class="card-section text-muted">
+            @T("Aucun datacenter.")
+            <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                @T("Ajoutez-en un dans") <a href="/infrastructure">@T("Administration › Datacenters et PBS")</a>.
+            </AuthorizeView>
+        </div>
+    }
+    else
+    {
+        @* "VM" view: the VMs only, their node on row hover ("Datacenter · node" under the name in "All"). "By host" view: the VMs under their
+           node, node box in the box column, status shifted under the node icon and stuck to the name. *@
+        @* Minimum width of the table (InventoryColumns): the name keeps its place on a narrow screen, the table scrolls sideways. *@
+        @* Trial views: "Side by side" (reduced list, page on the right) and "Panel" (page over the list, under the filters). *@
+        <div class="inv-views @(_View.HasFlag(InventoryView.SideBySide) ? "inv-views-split" : "") @(_View.HasFlag(InventoryView.Panel) ? "inv-views-panel" : "") @(_Opened is not null ? "inv-views-open" : "")">
+        @* Escape listened to on the list only: an Escape in the page (native window, field) must not close it. *@
+        <section class="inv-list" tabindex="-1" data-own-enter @onkeydown="OnViewKeyDown" @onclick="OnListClick" aria-label="@ListLabel" style="--inv-table-min: @(InventoryColumns.TableMinWidth.ToString(CultureInfo.InvariantCulture))px">
+            <SortableTable @ref="_Table" TItem="GuestSummary" Items="Filtered" DefaultSortColumn="@DefaultSort" DefaultSortTitle="@DefaultSortTitle" DefaultSortMode="@DefaultSortMode" ColumnCount="@(SplitOpen ? 2 : 11)" OnRowClick="Open"
+                           PinnedFirst="@(g => !IsDeletedRow(g))"
+                           RefreshKey="_RefreshKey" Grouping="_Grouping" CssClass="inventory-table" RowCssClass="@RowCss"
+                           OnRowContextMenu="@(r => ShowRowMenu(r.Mouse, r.Item))"
+                           OnGroupContextMenu="@(r => { if (!IsDeletedRow(r.Group.Items[0])) _Menu.ShowNode(r.Mouse, r.Group.Items[0].DatacenterId, r.Group.Items[0].Node); })">
+                <HeaderTemplate Context="sort">
+                    <th style="@InventoryColumns.Width(InventoryColumns.Check)">
+                        <input type="checkbox" class="form-check-input" checked="@AllSelected" @onchange="ToggleAll" @onclick:stopPropagation="true"
+                               aria-label="@T("Tout sélectionner")"/>
+                    </th>
+                    @sort.ExportOnly(T("Nœud"), g => g.Node)
+                    @sort.ExportOnly(T("Statut"), g => IsDeletedRow(g) ? T("supprimée") : GuestFacts.StatusLabel(g.Status))
+                    @sort.Header("Nom", g => g.Name, "padding-left:2.35rem")
+                    @sort.ExportOnly("VMID", g => g.VmId)
+                    @sort.Header("IP", g => IpCell(g).Text, InventoryColumns.Width(InventoryColumns.Ip), g => string.Join(" ", IpsOf(g)))
+                    @* CPU and RAM: the configured value and a fill according to the usage read with the inventory; sorted and exported on that usage.
+                       "vCPU" is no longer displayed (it is in the CPU) but stays in its place: exported, sorted, and the sorts saved by their rank remain right. *@
+                    @sort.ModesHeader("CPU", CpuModes, InventoryColumns.Width(InventoryColumns.Cpu), g => g.IsRunning ? DisplayFormat.Percent(g.CpuUsage) : "")
+                    @sort.ExportOnly("vCPU", g => g.CpuCores, sortable: true)
+                    @sort.ModesHeader("RAM", RamModes, InventoryColumns.Width(InventoryColumns.Memory), g => DisplayFormat.Bytes(g.MemTotal))
+                    @sort.Header("Disque", g => g.DiskTotal, InventoryColumns.Width(InventoryColumns.Disk), g => DisplayFormat.Bytes(g.DiskTotal))
+                    @sort.Header("Tags", null, InventoryColumns.Width(InventoryColumns.Tags), g => ObjectList.Values(g.Tags))
+                    @sort.Header("HA", g => HaOf(g)?.CrmState ?? g.HaState, InventoryColumns.Width(InventoryColumns.Ha), g => HaOf(g) is { } ha ? $"{ha.State} {ha.Group}".Trim() : "")
+                    @sort.ExportOnly(T("CPU max (vCPU)"), g => (g.CpuPeak ?? g.CpuUsage) * g.CpuCores, sortable: true)
+                    @sort.ExportOnly(T("RAM max (octets)"), g => (long)((g.MemPeak ?? DisplayFormat.Ratio(g.MemUsed, g.MemTotal)) * g.MemTotal), sortable: true)
+                    @* After the export columns: the sorts saved by their rank ("Nom_2", "CPU max (vCPU)_10") remain right. *@
+                    @sort.Header("Services", g => ServicesOf(g)?.Services.Count ?? -1, InventoryColumns.Width(InventoryColumns.Services),
+                        g => ServicesOf(g) is { } read ? ObjectList.Values(read.Services.Select(GuestServiceRules.Line)) : "")
+                    @sort.ExportOnly(T("Datacenter"), g => HealthOf(g)?.Datacenter.Name ?? g.DatacenterId)
+                    @sort.Header("OS", g => g.OsLabel ?? "", InventoryColumns.Width(InventoryColumns.Os), g => g.OsLabel ?? "")
+                    @* Columns of the modules (Entities/Modules, InventoryColumns): exported and sortable, after those from here (ranks of saved sorts kept). *@
+                    @foreach (var column in Entities.Modules.ModuleCatalog.InventoryColumns)
+                    {
+                        @sort.ExportOnly(T(column.Label), column.Value, sortable: true)
+                    }
+                    <th class="inv-actions-head" style="@InventoryColumns.Width(InventoryColumns.Actions)"><span class="visually-hidden">@T("Console et actions")</span></th>
+                </HeaderTemplate>
+                <GroupLeadTemplate Context="group">
+                    @if (!IsDeletedRow(group.Items[0]))
+                    {
+                    <input type="checkbox" class="form-check-input" checked="@NodeAllSelected(group)" @onchange="() => ToggleNode(group)"
+                           @onclick:stopPropagation="true" aria-label="@(T("Sélectionner les VM de {0}", group.Label))" title="@T("Sélectionner les VM de ce nœud")"/>
+                    }
+                </GroupLeadTemplate>
+                <GroupHeaderTemplate Context="group">
+                    @if (IsDeletedRow(group.Items[0]))
+                    {
+                        <span class="inv-node">
+                            <i class="bi bi-trash3 inv-node-icon" aria-hidden="true"></i>
+                            <span class="inv-node-name">@group.Label</span>
+                        </span>
+                    }
+                    else
+                    {
+                        // "All": node and load read in the overview of the group's datacenter (two nodes with the same name stay distinct).
+                        var nodeName = group.Items[0].Node;
+                        var groupOverview = OverviewOf(group.Items[0].DatacenterId);
+                        var node = groupOverview?.Nodes.FirstOrDefault(n => n.Name == nodeName);
+                        var running = group.Items.Count(g => g.IsRunning);
+                        var managed = group.Items.Count(g => HaOf(g) is not null);
+                        var guests = group.Items.Count(g => !g.IsTemplate);
+                    <span class="inv-node">
+                        <i class="bi bi-display inv-node-icon" role="img" aria-label="@T("Nœud")" title="@T("Nœud")"></i>
+                        <span class="inv-node-name">@group.Label</span>
+                        @if (node is { Online: false })
+                        {
+                            <span class="badge badge-danger">@T("hors ligne")</span>
+                        }
+                        <NodeMaintenanceBadge Reason="@node?.Maintenance"/>
+                        <span class="inv-node-count" role="img" title="@InventoryFigures.NodeSummary(guests, running, managed)"
+                              aria-label="@InventoryFigures.NodeSummary(guests, running, managed)">
+                            <i class="bi bi-circle-fill inv-node-dot @(running > 0 ? "inv-tone-running" : "inv-tone-stopped")" aria-hidden="true"></i>@running/@guests
+                        </span>
+                        @if (groupOverview is { Ha.Enabled: true } && groupOverview.Ha.Lrm.TryGetValue(nodeName, out var lrm))
+                        {
+                            <i class="bi @LrmIcon(lrm) inv-node-lrm" role="img" aria-label="@(T("Agent HA (LRM) du nœud : {0}", LrmLabel(lrm)))"
+                               title="@(T("Agent HA (LRM) du nœud : {0}", LrmLabel(lrm)))"></i>
+                        }
+                        @if (node is not null)
+                        {
+                            var mem = DisplayFormat.Ratio(node.MemUsed, node.MemTotal);
+                            <span class="inv-node-load">
+                                <span class="inv-load">
+                                    <span class="inv-load-label">@T("CPU")</span>
+                                    <PeakBar CssClass="inv-peak" Fraction="node.CpuUsage" Peak="node.CpuPeak"/>
+                                    <strong>@DisplayFormat.Percent(node.CpuUsage)</strong>
+                                </span>
+                                <span class="inv-load" title="@($"{DisplayFormat.Bytes(node.MemUsed)} / {DisplayFormat.Bytes(node.MemTotal)}")">
+                                    <span class="inv-load-label">@T("RAM")</span>
+                                    <PeakBar CssClass="inv-peak" Fraction="mem" Peak="node.MemPeak"/>
+                                    <strong>@DisplayFormat.Percent(mem)</strong>
+                                </span>
+                            </span>
+                        }
+                    </span>
+                    }
+                </GroupHeaderTemplate>
+                <RowTemplate Context="guest">
+                    @if (_DeletedByKey.GetValueOrDefault(Key(guest)) is { } gone)
+                    {
+                        @DeletedCells(gone)
+                    }
+                    else
+                    {
+                        var status = InventoryFigures.StatusLabel(guest.Status, guest.UptimeSeconds, guest.Lock);
+                    <td @onclick:stopPropagation="true">
+                        <input type="checkbox" class="form-check-input" checked="@_Selected.Contains(Key(guest))" @onchange="() => Toggle(guest)"
+                               aria-label="@T("Sélectionner {0}", guest.Name)"/>
+                    </td>
+                    <td class="inv-status">
+                        <span class="inv-name-cell">
+                            @{ var hosted = DockerShown(guest); var open = !_CollapsedDocker.Contains(DockerHostKey(guest)); }
+                            @if (hosted.Count > 0)
+                            {
+                                @* Docker host: discreet arrow before the VM; a click collapses or expands its containers (the number and the Docker icon,
+                                   after the name, do the same). *@
+                                <span class="inv-dk-fold-wrap" @onclick:stopPropagation="true">
+                                    <button type="button" class="inv-dk-fold" aria-expanded="@(open ? "true" : "false")"
+                                            aria-label="@(T("{0} les conteneurs Docker de {1}", (open ? T("Replier") : T("Déplier")), guest.Name))"
+                                            @onclick="() => ToggleDockerHost(guest)" @onclick:stopPropagation="true">
+                                        <i class="bi @(open ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                            }
+                            <span class="inv-status-icon inv-tone-@StatusTone(guest.Status)" role="img" aria-label="@status" title="@status">
+                                <i class="bi @StatusIcon(guest.Status)" aria-hidden="true"></i>
+                            </span>
+                            @if (guest.Lock is not null)
+                            {
+                                <i class="bi bi-lock-fill inv-lock" aria-hidden="true" title="@status"></i>
+                            }
+                            @if (InventoryFigures.IsRecentlyRestarted(guest, _RestartedHours))
+                            {
+                                var rebooted = T("Redémarrée il y a {0}", DisplayFormat.Uptime(guest.UptimeSeconds));
+                                <i class="bi bi-arrow-clockwise inv-rebooted" role="img" aria-label="@rebooted" title="@rebooted"></i>
+                            }
+                            <i class="bi @(guest.Type == GuestType.Lxc ? "bi-box" : "bi-display") inv-kind" role="img"
+                               aria-label="@(guest.Type == GuestType.Lxc ? T("Conteneur LXC") : "VM")" title="@(guest.Type == GuestType.Lxc ? T("Conteneur LXC") : "VM")"></i>
+                            <OsIcon OsType="@guest.OsType" OsName="@guest.OsName" Label="@guest.OsLabel"/>
+                            @if (WhereUnder)
+                            {
+                                @* "All": datacenter and node always written under the name (two VMs with the same name are told apart at a glance); a
+                                   single datacenter: the node. *@
+                                <span class="inv-name-stack">
+                                    <span class="att-name-row">
+                                        <a class="inv-name" href="@GuestUrl(guest)" title="@guest.Name" @onclick="() => OnNameClick(guest)" @onclick:preventDefault="OpensInPage" @onclick:stopPropagation="true">@guest.Name</a>
+                                        @PendingTag(guest)
+                                        <OsSupportBadge Support="guest.OsSupport"/>
+                                    </span>
+                                    <span class="inv-where-under" title="@(IsAll ? T("Datacenter et nœud") : T("Nœud"))">@Where(guest)</span>
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="att-name-row">
+                                    <a class="inv-name" href="@GuestUrl(guest)" title="@guest.Name" @onclick="() => OnNameClick(guest)" @onclick:preventDefault="OpensInPage" @onclick:stopPropagation="true">@guest.Name</a>
+                                    @PendingTag(guest)
+                                    <OsSupportBadge Support="guest.OsSupport"/>
+                                </span>
+                            }
+                            @if (hosted.Count > 0)
+                            {
+                                <button type="button" class="inv-dk-count" aria-expanded="@(open ? "true" : "false")"
+                                        title="@(T("{0} : {1}", Words.N(hosted.Count, T("conteneur Docker"), T("conteneurs Docker")), open ? T("replier") : T("déplier")))"
+                                        @onclick="() => ToggleDockerHost(guest)" @onclick:stopPropagation="true">
+                                    @hosted.Count<i class="bi bi-boxes" aria-hidden="true"></i>
+                                </button>
+                            }
+                            @if (guest.IsTemplate)
+                            {
+                                <span class="inv-template">@T("template")</span>
+                            }
+                            @if (_Relocated.GetValueOrDefault((guest.DatacenterId, guest.VmId)) is { } relocated)
+                            {
+                                @* VM kept stopped after a relocation: the original, or the copy after going back. *@
+                                <span class="inv-template inv-relocated" title="@T("Gardée arrêtée, rappel le {0}", relocated.ReminderAt?.ToLocalTime().ToString("dd/MM", CultureInfo.CurrentCulture))">
+                                    @(relocated.KeptOnSource ? T("déménagée à {0}", relocated.DestinationName) : T("revenue à {0}", relocated.SourceName))
+                                </span>
+                            }
+                            @if (_Evacuated.GetValueOrDefault((guest.DatacenterId, guest.VmId)) is { } evacuated)
+                            {
+                                @* Moved off its node by a maintenance: where it comes from. *@
+                                <span class="inv-template inv-relocated" title="@T("Évacuée de {0} par {1}", evacuated.SourceNode, evacuated.By)">@T("de {0}", evacuated.SourceNode)</span>
+                            }
+                            @if (ApiUrlOf(guest) is { } apiUrl)
+                            {
+                                <a class="px-weblink inv-weblink" href="@WebLinks.Guest(apiUrl, guest.Type, guest.VmId)" target="_blank" rel="noopener"
+                                   title="@T("Ouvrir dans l'interface Proxmox")" aria-label="@(T("Ouvrir {0} dans l'interface Proxmox", guest.Name))" @onclick:stopPropagation="true">
+                                    <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i>
+                                </a>
+                            }
+                            @if (hosted.Count > 0 && guest.IsRunning)
+                            {
+                                @* Docker host: CPU and RAM of the VM with their max over 24 h, as bars like the nodes, on row hover. *@
+                                var vmMem = DisplayFormat.Ratio(guest.MemUsed, guest.MemTotal);
+                                <span class="inv-vm-load">
+                                    <span class="inv-load" title="@($"CPU {DisplayFormat.Percent(guest.CpuUsage)}{UsagePeak.Suffix(24, guest.CpuPeak, guest.CpuUsage)}")">
+                                        <span class="inv-load-label">@T("CPU")</span>
+                                        <PeakBar CssClass="inv-peak" Fraction="guest.CpuUsage" Peak="guest.CpuPeak"/>
+                                        <strong>@DisplayFormat.Percent(guest.CpuUsage)</strong>
+                                    </span>
+                                    <span class="inv-load" title="@(T("RAM {0} / {1}{2}", DisplayFormat.Bytes(guest.MemUsed), DisplayFormat.Bytes(guest.MemTotal), UsagePeak.Suffix(24, guest.MemPeak, vmMem)))">
+                                        <span class="inv-load-label">@T("RAM")</span>
+                                        <PeakBar CssClass="inv-peak" Fraction="vmMem" Peak="guest.MemPeak"/>
+                                        <strong>@DisplayFormat.Percent(vmMem)</strong>
+                                    </span>
+                                </span>
+                            }
+                            @if (!Grouped && !WhereUnder)
+                            {
+                                <span class="inv-where" title="@T("Nœud")">@Where(guest)</span>
+                            }
+                            @* Phone: the columns are hidden, CPU and RAM become two rings at the end of the name. *@
+                            @if (guest.CpuCores > 0 && guest.MemTotal > 0)
+                            {
+                                <span class="inv-meters-tel">
+                                    <ResourceMeter Shape="@MeterShapes.Ring" Value="@ResourceMeterRules.Cores(guest.CpuCores)" Ratio="guest.CpuUsage" Active="MeterActive(guest)"
+                                                   Thresholds="_MeterThresholds" Title="@CpuTitle(guest)"/>
+                                    <ResourceMeter Shape="@MeterShapes.Ring" Value="@ResourceMeterRules.Memory(guest.MemTotal)" Ratio="@DisplayFormat.Ratio(guest.MemUsed, guest.MemTotal)"
+                                                   Active="MeterActive(guest)" Thresholds="_MeterThresholds" Title="@RamTitle(guest)"/>
+                                </span>
+                            }
+                        </span>
+                    </td>
+                    @* IP in place of the no.: public ("pub") otherwise the agent's one, nothing for a stopped VM; the search
+                       shows the address or the no. found, highlighted. *@
+                    <td class="inv-ip">
+                        @{ var cell = IpCell(guest); var (before, marked, after) = cell.Parts; }
+                        @if (cell.Kind != InventoryIpKind.None)
+                        {
+                            <span class="inv-ip-cell">
+                                @if (cell.Kind == InventoryIpKind.VmId)
+                                {
+                                    <span class="inv-ip-badge" title="@T("N° de VM")">@T("n°")</span>
+                                }
+                                else if (cell.Kind == InventoryIpKind.Mac)
+                                {
+                                    <span class="inv-ip-badge" title="@T("Adresse MAC de la carte")">@cell.Card</span>
+                                }
+                                else if (cell.IsPublic)
+                                {
+                                    <span class="inv-ip-badge inv-ip-pub" title="@T("IP publique")">@T("pub")</span>
+                                }
+                                <span class="inv-ip-text @(cell.MarkLength > 0 ? "found" : "")">@before<mark class="inv-hit @(marked.Length == 0 ? "empty" : "")">@marked</mark>@after</span>
+                                @if (cell.Kind != InventoryIpKind.VmId)
+                                {
+                                    @* Copy the IP on row hover, as in the page. *@
+                                    <span class="inv-ip-copy" @onclick:stopPropagation="true"><CopyButton Text="@cell.Text" Compact Title="@T("Copier l'adresse")"/></span>
+                                }
+                                @if (cell.Others.Count > 0)
+                                {
+                                    <MoreChip Items="cell.Others" Label="@T("Autres IP")" Copyable="true"/>
+                                }
+                            </span>
+                        }
+                    </td>
+                    @* VM of an unreachable node: "—" rather than "0 B" (Proxmox no longer gives its resources). *@
+                    <td class="inv-cpu">
+                        @if (guest.CpuCores > 0)
+                        {
+                            <ResourceMeter Shape="@_MeterShape" Value="@ResourceMeterRules.Cores(guest.CpuCores)" Ratio="guest.CpuUsage" Active="MeterActive(guest)"
+                                           Thresholds="_MeterThresholds" Peak="@(ShowCpuPeak ? guest.CpuPeak : null)" Title="@(ShowCpuPeak ? CpuPeakTitle(guest) : CpuTitle(guest))"/>
+                        }
+                        else
+                        {
+                            <span>—</span>
+                        }
+                    </td>
+                    <td class="inv-ram">
+                        @if (guest.MemTotal > 0)
+                        {
+                            <ResourceMeter Shape="@_MeterShape" Value="@ResourceMeterRules.Memory(guest.MemTotal)" Unit="@T("Go")" Ratio="@DisplayFormat.Ratio(guest.MemUsed, guest.MemTotal)"
+                                           Active="MeterActive(guest)" Thresholds="_MeterThresholds" Peak="@(ShowRamPeak ? guest.MemPeak : null)" Title="@(ShowRamPeak ? RamPeakTitle(guest) : RamTitle(guest))"/>
+                        }
+                        else
+                        {
+                            <span>—</span>
+                        }
+                    </td>
+                    <td>@InventoryFigures.Size(guest.DiskTotal)</td>
+                    <td class="inv-tags">
+                        @* The "template" tag of a template repeats its badge: it is not repeated. *@
+                        @{ var (shownTags, hiddenTags) = InventoryTagFit.Split(guest.IsTemplate ? [.. guest.Tags.Where(t => t != "template")] : guest.Tags); }
+                        <span class="inv-tags-in">
+                            @foreach (var tag in shownTags)
+                            {
+                                <span class="inv-tag" title="@tag">@tag</span>
+                            }
+                            @if (hiddenTags.Count > 0)
+                            {
+                                <MoreChip Items="hiddenTags" Label="@T("Autres tags")"/>
+                            }
+                        </span>
+                    </td>
+                    <td>
+                        @if (HaOf(guest) is { } ha)
+                        {
+                            var level = InventoryFigures.Level(ha.State, ha.CrmState);
+                            var haLabel = T("HA : {0}{1}{2}", ha.State, (ha.CrmState is { } crm && crm != ha.State ? T(" (CRM : {0})", crm) : ""), (ha.Group is null ? "" : T(" · groupe {0}", ha.Group)));
+                            <span class="inv-ha inv-ha-@level.ToString().ToLowerInvariant()" role="img" aria-label="@haLabel" title="@haLabel">
+                                <i class="bi @(level == HaLevel.Error ? "bi-shield-fill-exclamation" : "bi-shield-fill-check")" aria-hidden="true"></i>
+                            </span>
+                        }
+                    </td>
+                    <td class="inv-services" @onclick:stopPropagation="true">
+                        <GuestServicesMenu Services="ServicesOf(guest)" Name="@guest.Name" Compact="true"/>
+                    </td>
+                    @* Console (separate window, even with the VM stopped; on row hover), then the "…" round button that unfolds to the left on hover or on
+                       click (hover-menus.js): Start, Shut down, Reboot, Migrate…. *@
+                    <td class="inv-os">
+                        @if (guest.OsLabel is { } osLabel)
+                        {
+                            <span class="inv-os-label" title="@osLabel">@osLabel</span>
+                            <OsSupportBadge Support="guest.OsSupport"/>
+                        }
+                    </td>
+                    <td class="inv-actions" @onclick:stopPropagation="true">
+                        <span class="inv-actions-in">
+                            @if (RemoteOf(guest) is var (remote, address))
+                            {
+                                <GuestServiceAction Service="remote" Address="@address" VmName="@guest.Name" Class="inv-console">
+                                    <i class="bi @(remote.Kind == GuestServiceKind.Rdp ? "bi-display" : "bi-terminal-split")" aria-hidden="true"></i>
+                                </GuestServiceAction>
+                            }
+                            @* A template does not start: no console nor power, Migrate and Delete remain. *@
+                            @if (!guest.IsTemplate && _CanConsole && CanOnRow(Capabilities.VmConsole, guest))
+                            {
+                                <button type="button" class="inv-console" title="@T("Console (fenêtre)")" aria-label="@(T("Console de {0} (fenêtre)", guest.Name))"
+                                        @onclick="() => OpenConsoleAsync(guest)">
+                                    <i class="bi bi-terminal" aria-hidden="true"></i>
+                                </button>
+                            }
+                            @if (_CanPower || _CanMigrate || _CanDelete)
+                            {
+                                var locked = GuestLockRules.IsBusyLock(guest.Lock);
+                                <span class="inv-act">
+                                    <span class="inv-act-bar" role="toolbar" aria-label="@(T("Actions de {0}", guest.Name))">
+                                        @if (_CanPower && CanOnRow(Capabilities.VmPower, guest) && !guest.IsTemplate)
+                                        {
+                                            @foreach (var (action, label, icon) in _RowActions)
+                                            {
+                                                var allowed = !locked && !BulkLocked && GuestPowerRules.IsAllowed(action, guest.Type, guest.Status, null, guest.IsTemplate);
+                                                <button type="button" class="inv-act-btn @ActionTones.Css(action)" disabled="@(!allowed)" aria-label="@label"
+                                                        title="@(locked ? GuestLockRules.Tooltip : _Access.IsViewingAs ? T("Lecture seule (voir comme)") : allowed ? label : T("{0} : impossible dans l'état actuel", label))"
+                                                        @onclick="() => RowPowerAsync(guest, action)">
+                                                    <i class="bi @icon" aria-hidden="true"></i>
+                                                </button>
+                                            }
+                                        }
+                                        @if (_CanMigrate && CanOnRow(Capabilities.VmMigrate, guest))
+                                        {
+                                            @if (_CanPower && CanOnRow(Capabilities.VmPower, guest) && !guest.IsTemplate)
+                                            {
+                                                <span class="inv-act-sep" aria-hidden="true"></span>
+                                            }
+                                            @* The migration window opens here, without leaving the inventory. *@
+                                            <button type="button" class="btn-cmd inv-act-migrate act-violet" disabled="@(locked || BulkLocked)"
+                                                    title="@(locked ? GuestLockRules.Tooltip : T("Plan de migration de la VM"))" @onclick="() => OpenMigrationAsync([guest])">
+                                                <i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Migrer")
+                                            </button>
+                                        }
+                                        @if (_CanDelete && CanDeleteRow(guest))
+                                        {
+                                            @* Delete: a window (running: stop then delete; PBS backups optionally, name to retype, datacenter armed). *@
+                                            <span class="inv-act-sep" aria-hidden="true"></span>
+                                            <button type="button" class="inv-act-btn act-red" disabled="@(locked || BulkLocked)" aria-label="@(T("Supprimer {0}", guest.Name))"
+                                                    title="@(locked ? GuestLockRules.Tooltip : guest.IsRunning ? T("Arrêter puis supprimer") : T("Supprimer"))"
+                                                    @onclick="() => OpenDeleteAsync([guest])">
+                                                <i class="bi @CommandIcons.Delete" aria-hidden="true"></i>
+                                            </button>
+                                        }
+                                    </span>
+                                    <button type="button" class="inv-act-dots" aria-label="@(T("Actions de {0}", guest.Name))" aria-expanded="false" title="@T("Démarrer, éteindre, redémarrer, migrer")"><i class="bi bi-three-dots" aria-hidden="true"></i></button>
+                                </span>
+                            }
+                        </span>
+                    </td>
+                    }
+                </RowTemplate>
+                <ChildRowsTemplate Context="host">
+                    @* Docker containers under their host VM: tree line, image, published ports, CPU, RAM, stack as a tag; same
+                       columns as the VM (columns collapse at medium width). *@
+                    @if (!_CollapsedDocker.Contains(DockerHostKey(host)))
+                    {
+                        @foreach (var row in DockerShown(host))
+                        {
+                            var c = row.Container;
+                            var rowKey = DockerViewRules.RowKey(row);
+                            var tone = InventoryDockerRules.Status(c);
+                            var state = $"{DockerRules.StateLabel(c.State)} · {DockerRules.StatusLabel(c.Status)}";
+                            var published = DockerViewRules.Published(c.Ports);
+                            <tr class="inv-dk-row @(_SelectedDocker.Contains(rowKey) ? "row-selected" : "")">
+                                <td>
+                                    <input type="checkbox" class="form-check-input" checked="@_SelectedDocker.Contains(rowKey)" @onchange="() => ToggleDocker(row)"
+                                           aria-label="@(T("Sélectionner {0}", c.Name))"/>
+                                </td>
+                                <td class="inv-status">
+                                    <span class="inv-name-cell">
+                                        <span class="inv-dk-tree" aria-hidden="true"></span>
+                                        <span class="inv-status-icon inv-tone-@StatusTone(tone)" role="img" aria-label="@state" title="@state">
+                                            <i class="bi @StatusIcon(tone)" aria-hidden="true"></i>
+                                        </span>
+                                        <i class="bi bi-boxes inv-kind inv-kind-docker" role="img" aria-label="@T("Conteneur Docker")" title="@T("Conteneur Docker")"></i>
+                                        <span class="inv-name-stack">
+                                            <a class="inv-name" href="@DockerUrl(row)" title="@c.Name">@c.Name</a>
+                                            <span class="inv-dk-image" title="@DockerPageRules.ImageTitle(c.Image)">@DockerPageRules.ImageLabel(c.Image)</span>
+                                        </span>
+                                    </span>
+                                </td>
+                                <td class="inv-ip">
+                                    @if (published.Count > 0)
+                                    {
+                                        <span class="inv-ip-cell">
+                                            @foreach (var port in published.Take(2))
+                                            {
+                                                @if (DockerViewRules.PortUrl(row.Host.Address, port) is { } web)
+                                                {
+                                                    <a class="inv-dk-port" href="@web" target="_blank" rel="noopener" title="@(T("{0} · interface web, ouvrir", DockerRules.PortLabel(port)))">@port.HostPort</a>
+                                                }
+                                                else
+                                                {
+                                                    <span class="inv-dk-muted" title="@(T("{0} · pas d'interface web", DockerRules.PortLabel(port)))">@port.HostPort</span>
+                                                }
+                                            }
+                                            @if (published.Count > 2)
+                                            {
+                                                <MoreChip Items="@published.Skip(2).Select(DockerRules.PortLabel).ToList()" Label="@T("Autres ports")"/>
+                                            }
+                                        </span>
+                                    }
+                                    else if (c.Ports.Count > 0)
+                                    {
+                                        <span class="inv-dk-muted" title="@ObjectList.Values(c.Ports.Select(DockerRules.PortLabel))">@T("interne")</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="inv-dk-muted">—</span>
+                                    }
+                                </td>
+                                <td title="@T("CPU (% d'un cœur)")">@DockerViewRules.Cpu(c.CpuPercent)</td>
+                                <td title="@T("RAM utilisée")">@DockerViewRules.Memory(c.MemoryBytes)</td>
+                                <td></td>
+                                <td class="inv-tags">
+                                    @if (c.Stack is { } stack)
+                                    {
+                                        <a class="inv-tag inv-dk-stack" href="@DockerRules.StackUrl(row.Host.DatacenterId, row.Host.VmId, stack)" title="@(T("Pile {0}", stack))">@stack</a>
+                                    }
+                                </td>
+                                <td></td>
+                                <td></td>
+                                <td></td>
+                                <td></td>
+                            </tr>
+                        }
+                    }
+                </ChildRowsTemplate>
+                <EmptyTemplate>
+                    @* Instant loading: the table and its columns right away, the spinner in the list; datacenter not chosen yet (first
+                       opening): never "No VM" before the list. *@
+                    @if (ListPending)
+                    {
+                        <LoadingSpinner/>
+                    }
+                    else if (UnreachableNotice is { } unreachable)
+                    {
+                        <ObjectLines Text="@unreachable"/>
+                    }
+                    else if (HiddenByTypes is > 0 and var byTypes)
+                    {
+                        @(byTypes == 1 ? T("1 objet caché par les boutons de type.") : T("{0} objets cachés par les boutons de type.", Number(byTypes)))
+                        <button type="button" class="btn btn-link btn-sm p-0 ms-1" @onclick="() => SetTypesAsync(InventoryTypes.All)">@T("Tout montrer")</button>
+                    }
+                    else if (HiddenByFilters is > 0 and var hiddenCount)
+                    {
+                        @(string.IsNullOrWhiteSpace(_Search) ? T("Rien ne correspond aux filtres.") : T("Rien ne correspond à « {0} » avec ces filtres ({1} cachées).", _Search.Trim(), Number(hiddenCount)))
+                        <button type="button" class="btn btn-link btn-sm p-0 ms-1" @onclick="ResetFilters">@T("Retirer les filtres")</button>
+                    }
+                    else
+                    {
+                        @(string.IsNullOrWhiteSpace(_Search) ? T("Rien ne correspond aux filtres.") : T("Rien ne correspond à « {0} ».", _Search.Trim()))
+                    }
+                </EmptyTemplate>
+            </SortableTable>
+        </section>
+        @if (_Opened is { } opened)
+        {
+            @if (_View.HasFlag(InventoryView.SideBySide) && !_View.HasFlag(InventoryView.Panel))
+            {
+                @* Width handle: dragged with the mouse, or with the arrows (Home, End) when it has focus; double click: original width.
+   See wwwroot/js/split-resize.js. *@
+                <div class="inv-grip" role="separator" aria-orientation="vertical" tabindex="0" aria-label="@T("Largeur de la liste")"
+                     title="@T("Tirer pour régler la largeur de la liste, double clic : largeur d'origine")"></div>
+            }
+            <div class="@(_View.HasFlag(InventoryView.Panel) ? "inv-panel-rail" : "inv-sheet-col")">
+                <aside class="inv-sheet" aria-label="@T("Fiche de la VM")">
+                    <VmDetail @key="opened" DatacenterId="@opened.DatacenterId" VmId="opened.VmId" Embedded="true" OnClose="CloseSheet" OnExpand="ExpandSheet"/>
+                </aside>
+            </div>
+        }
+        </div>
+    }
+
+    @* Bulk actions: floating bar at the bottom of the screen, over the list, only when VMs are ticked (nothing moves).
+       Each button according to its function; the API checks each VM against the person's scope (pool, datacenter). *@
+    @* Any signed-in person: "Copy" is open to all; an action without the right stays greyed out, with the reason. *@
+    <AuthorizeView>
+        @{
+            var selected = SelectedGuests;
+            // Ticked Docker containers (mixed selection): only Start, Shut down and Reboot apply to them, the rest is "VMs only".
+            var docker = SelectedDocker;
+            var vmOnly = docker.Count > 0 || selected.Count == 0;
+            var nodes = selected.Select(g => (g.DatacenterId, g.Node)).Distinct().ToList();
+            var datacenters = selected.Select(g => g.DatacenterId).Distinct().Count();
+            var allDatacenters = selected.Select(g => g.DatacenterId).Concat(docker.Select(r => r.Host.DatacenterId)).Distinct().ToList();
+            var anyHa = selected.Any(g => g.HaState is not null);
+            // Templates: they are cloned, they do not migrate (as on their page and row); ticked alone, "Migrate" is greyed out, with the reason.
+            var templatesOnly = selected.Count > 0 && selected.All(g => g.IsTemplate);
+            // The function is missing on all the ticked VMs (pool or datacenter out of their rights): button greyed out from the start, with the reason.
+            var whyBackup = _Access.WhyNotOnGuests(Capabilities.VmBackups, selected);
+            var whySnapshot = _Access.WhyNotOnGuests(Capabilities.VmSnapshots, selected);
+            var whyMigrate = _Access.WhyNotOnGuests(Capabilities.VmMigrate, selected);
+            var whyHa = _Access.WhyNotOnGuests(Capabilities.VmHa, selected);
+            var whyConfig = _Access.WhyNotOnGuests(Capabilities.VmConfig, selected);
+            var migrateOff = BulkLocked || vmOnly || datacenters > 1 || whyMigrate is not null;
+            var migrateTitle = vmOnly ? Messages.Inventory_VmOnly : whyMigrate ?? (datacenters > 1 ? T("Une migration vise les VM d'un seul datacenter")
+                : T("Plan de migration des VM cochées : cibles, RAM après migration, verdicts, cible conseillée"));
+            var relocateTitle = vmOnly ? Messages.Inventory_VmOnly : whyMigrate ?? (datacenters > 1 ? T("Un déménagement part d'un seul datacenter")
+                : _Datacenters.Count < 2 ? T("Aucun autre datacenter.") : _Access.IsViewingAs ? T("Lecture seule (voir comme)") : T("Déménager : vers un autre datacenter"));
+            var relocateOff = BulkLocked || vmOnly || datacenters > 1 || _Datacenters.Count < 2 || _Access.IsViewingAs || whyMigrate is not null;
+            // To the right of "VM": the targeted nodes (three at most, then "+ N"), and the number of datacenters if there are several;
+            // Docker containers alone: their datacenter.
+            var where = selected.Count + docker.Count == 0 ? null
+                : selected.Count == 0 ? (allDatacenters.Count > 1 ? T("{0} datacenters", allDatacenters.Count) : DatacenterName(allDatacenters[0]))
+                : T("sur {0}", InventoryBulkRules.NodeNames(nodes.Select(n => n.Node)))
+                    + (allDatacenters.Count > 1 ? " · " + T("{0} datacenters", allDatacenters.Count) : "");
+            // Ticked then hidden by the search or a filter: still targeted, the bar says so.
+            var hidden = HiddenOf(selected).Count + InventoryBulkRules.Hidden(docker, IsDockerShown).Count;
+            var hiddenNote = InventoryBulkRules.HiddenNote(hidden);
+            // VMs busy with a task: set aside at launch, hence not counted on the buttons of the panels.
+            var free = SplitLocked(selected).Free;
+            // Back up (panel) and Snapshot (window), on the right before "Migrate", as on the page.
+            var backupOff = BulkLocked || vmOnly || whyBackup is not null;
+            var backupTitle = vmOnly ? Messages.Inventory_VmOnly : whyBackup;
+            var snapshotOff = BulkLocked || vmOnly || _Access.IsViewingAs || selected.All(g => g.IsTemplate) || whySnapshot is not null;
+            var snapshotTitle = vmOnly ? Messages.Inventory_VmOnly : _Access.IsViewingAs ? T("Lecture seule (voir comme)") : whySnapshot is not null ? whySnapshot
+                : selected.All(g => g.IsTemplate) ? T("Un modèle ne prend pas de snapshot") : T("Un snapshot de chaque VM cochée, sous le même nom");
+        }
+        <BulkBar Count="selected.Count + docker.Count" Noun="@InventoryDockerRules.Noun(selected.Count, docker.Count, selected.Count(g => g.Type == GuestType.Lxc))" Where="@where" Note="@hiddenNote" NoteShort="@(hidden > 0 ? hidden.ToString(CultureInfo.CurrentCulture) : null)" OnClear="ClearSelection"
+                 OnPanelClose="() => _Panel = BulkPanel.None" MenuOnDesktop="@(Can(context.User, UserRoles.HaVm) || Can(context.User, UserRoles.ConfigureVm) || Can(context.User, UserRoles.MigrateVm) || Can(context.User, UserRoles.UpdatePackagesVm) || Can(context.User, UserRoles.ManageFirewall) || Can(context.User, UserRoles.ScheduleActions) || _Access.PlansOnPart() || _CanDelete)">
+            <Actions>
+                @* Same buttons, colors, icons and order as the VM page header: Start, Shut down, Reboot, then on the right Back up,
+                   Snapshot and Migrate stuck together. *@
+                @* Copy the list of ticked VMs for a ticket or an email: read-only, open to all. *@
+                <BulkButton Icon="bi-clipboard" Label="@T("Copier")" Tone="ActionTone.Neutral" Disabled="@(selected.Count == 0)"
+                            Title="@T("Copier la liste des VM cochées : nom, n°, IP, datacenter et nœud")" OnClick="CopySelectedAsync"/>
+                @if (Can(context.User, UserRoles.PowerVm))
+                {
+                    <div class="inv-bulk-power">
+                        @* Button greyed out when no ticked VM lends itself to it ("Start" if they are all already running). *@
+                        <PowerButtons Label="@(T("Alimentation de {0}", InventoryDockerRules.Scope(selected.Count, docker.Count)))"
+                                      Allowed="@(a => !BulkLocked && InventoryDockerRules.IsAllowed(a, selected, DockerPowerOf(docker)))"
+                                      Title="@(a => InventoryDockerRules.IsAllowed(a, selected, DockerPowerOf(docker)) ? null : T("Impossible dans l'état des éléments cochés"))" OnPower="BulkPowerAsync"
+                                      OnBackup="@(Can(context.User, UserRoles.BackupVm) ? EventCallback.Factory.Create(this, () => TogglePanel(BulkPanel.Backup)) : default)"
+                                      BackupDisabled="@backupOff" BackupTitle="@backupTitle" BackupExpanded="@(_Panel == BulkPanel.Backup)"
+                                      OnSnapshot="@(Can(context.User, UserRoles.SnapshotVm) ? EventCallback.Factory.Create(this, () => OpenSnapshotAsync(selected)) : default)"
+                                      SnapshotDisabled="@snapshotOff" SnapshotTitle="@snapshotTitle"
+                                      OnSnapshotLast="@(Can(context.User, UserRoles.SnapshotVm) ? EventCallback.Factory.Create<SnapshotLastAction>(this, a => OpenSnapshotLastAsync(selected, a)) : default)"
+                                      SnapshotLastHeader="@(selected.Count == 1 ? T("Dernier snapshot de la VM cochée") : T("Dernier snapshot de chacune des {0} VM", selected.Count(g => !g.IsTemplate)))" SnapshotLastEach="@(selected.Count > 1)"
+                                      SnapshotLastWhy="@(datacenters > 1 ? T("Un seul datacenter à la fois") : null)" SnapshotLastCanDelete="@Can(context.User, UserRoles.DeleteSnapshotVm)"
+                                      ShowMigrate="@Can(context.User, UserRoles.MigrateVm)" MigrateDisabled="@migrateOff"
+                                      MigrateTitle="@migrateTitle" OnMigrate="OpenMigrationAsync"/>
+                    </div>
+                }
+                else
+                {
+                    @* Without power: the same three, in the same order; on a phone, Back up and Snapshot move into "⋯". *@
+                    var canBackup = Can(context.User, UserRoles.BackupVm);
+                    var canSnapshot = Can(context.User, UserRoles.SnapshotVm);
+                    var canMigrate = Can(context.User, UserRoles.MigrateVm);
+                    <BulkButton Icon="bi-archive" Label="@T("Sauvegarder")" Tone="ActionTone.Blue" Disabled="@(backupOff || !canBackup)"
+                                Title="@(canBackup ? backupTitle : T("Il faut la fonction « {0} »", Messages.Function_VmBackups))" Expands="true"
+                                Active="@(_Panel == BulkPanel.Backup)" CssClass="gbar-wide" OnClick="() => TogglePanel(BulkPanel.Backup)"/>
+                    <BulkButton Icon="@CommandIcons.Snapshot" Label="@T("Snapshot")" Tone="ActionTone.Neutral" Disabled="@(snapshotOff || !canSnapshot)"
+                                Title="@(canSnapshot ? snapshotTitle : T("Il faut la fonction « {0} »", Messages.Function_VmSnapshots))" CssClass="gbar-wide"
+                                OnClick="() => OpenSnapshotAsync(selected)"/>
+                    <BulkButton Icon="bi-arrow-left-right" Label="@T("Migrer")" Disabled="@(migrateOff || !canMigrate)"
+                                Title="@(canMigrate ? migrateTitle : T("Il faut la fonction « {0} »", Messages.Function_VmMigrate))"
+                                AriaLabel="@(canMigrate && (vmOnly || datacenters > 1 || templatesOnly) ? T("Migrer : {0}", migrateTitle) : null)" OnClick="OpenMigrationAsync"/>
+                }
+            </Actions>
+            <Menu>
+                @* Phone: "N VM", Start, Shut down, then "⋯" for the rest. *@
+                @if (Can(context.User, UserRoles.PowerVm))
+                {
+                    @foreach (var (action, label) in _MoreActions)
+                    {
+                        <button type="button" role="menuitem" class="btn-cmd gbar-menu-item gbar-phone-only @ActionTones.Css(ActionTones.Of(action))"
+                                disabled="@(BulkLocked || !InventoryDockerRules.IsAllowed(action, selected, DockerPowerOf(docker)))"
+                                @onclick="() => BulkPowerAsync(action)"><i class="bi @ActionWords.Icon(action)" aria-hidden="true"></i> @label</button>
+                    }
+                }
+                @* Then, in the bar's order: Back up, Snapshot, Migrate (on a computer, they are in the bar). *@
+                @if (Can(context.User, UserRoles.BackupVm))
+                {
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item gbar-phone-only" disabled="@backupOff" title="@backupTitle"
+                            @onclick="() => TogglePanel(BulkPanel.Backup)"><i class="bi bi-archive" aria-hidden="true"></i> @T("Sauvegarder")</button>
+                }
+                @if (Can(context.User, UserRoles.SnapshotVm))
+                {
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item gbar-phone-only act-neutral" disabled="@snapshotOff"
+                            title="@snapshotTitle" @onclick="() => OpenSnapshotAsync(selected)"><i class="bi @CommandIcons.Snapshot" aria-hidden="true"></i> @T("Snapshot")</button>
+                }
+                @if (Can(context.User, UserRoles.MigrateVm))
+                {
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item gbar-phone-only act-violet" disabled="@migrateOff" title="@migrateTitle"
+                            @onclick="OpenMigrationAsync"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> @(datacenters > 1 ? T("Migrer : un seul datacenter") : T("Migrer"))</button>
+                }
+                @* Update the packages: at the top of this menu, blue; the window sets aside the VMs that do not lend themselves to it. *@
+                @if (Can(context.User, UserRoles.UpdatePackagesVm))
+                {
+                    var whyPackages = whyConfig;
+                    var packagesTitle = vmOnly ? Messages.Inventory_VmOnly : _Access.IsViewingAs ? T("Lecture seule (voir comme)") : whyPackages
+                        ?? T("apt, dnf ou Windows Update par l'agent QEMU, VM par VM ; VM arrêtées écartées");
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item act-blue" disabled="@(BulkLocked || vmOnly || _Access.IsViewingAs || whyPackages is not null)" title="@packagesTitle"
+                            @onclick="() => OpenPackagesAsync(selected)"><i class="bi @CommandIcons.UpdatePackages" aria-hidden="true"></i> @T("Mettre à jour les paquets")</button>
+                    @* Upgrade the release: one datacenter, one VM at a time, stop at the first failure; the window sets the others aside. *@
+                    var distTitle = vmOnly ? Messages.Inventory_VmOnly : _Access.IsViewingAs ? T("Lecture seule (voir comme)") : whyPackages
+                        ?? (datacenters > 1 ? T("Un seul datacenter à la fois") : T("VM Debian : une à la fois, snapshot obligatoire, arrêt au premier échec"));
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item act-blue" disabled="@(BulkLocked || vmOnly || _Access.IsViewingAs || whyPackages is not null || datacenters > 1)" title="@distTitle"
+                            @onclick="() => OpenDistUpgradeAsync(selected)"><i class="bi bi-box-arrow-in-up" aria-hidden="true"></i> @T("Monter de version")</button>
+                }
+                @* Relocate: not a main action, in this menu, on phone as on computer. *@
+                @if (Can(context.User, UserRoles.MigrateVm))
+                {
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item act-neutral" disabled="@relocateOff" title="@relocateTitle"
+                            @onclick="OpenRelocationAsync"><i class="bi @CommandIcons.Relocate" aria-hidden="true"></i> @T("Déménager")</button>
+                }
+                @* HA: only in this menu, on phone as on computer. *@
+                @if (Can(context.User, UserRoles.HaVm))
+                {
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item" disabled="@(BulkLocked || vmOnly || whyHa is not null || selected.All(g => !HaEligible(g, true)))" title="@(vmOnly ? Messages.Inventory_VmOnly : whyHa)"
+                            @onclick="() => OpenHaPanel(BulkHaAction.Add)"><i class="bi @CommandIcons.HaApply" aria-hidden="true"></i> @T("Mettre sous HA")</button>
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item" disabled="@(BulkLocked || vmOnly || whyHa is not null || !anyHa)" title="@(vmOnly ? Messages.Inventory_VmOnly : whyHa)"
+                            @onclick="() => OpenHaPanel(BulkHaAction.Remove)"><i class="bi @CommandIcons.HaRemove" aria-hidden="true"></i> @T("Sortir de la HA")</button>
+                }
+                @* Proxmox protection: next to Delete, which it prevents; one job per datacenter, one step per VM. *@
+                @if (Can(context.User, UserRoles.ConfigureVm))
+                {
+                    var protectOff = BulkLocked || vmOnly || selected.All(g => g.IsTemplate) || whyConfig is not null;
+                    var protectTitle = vmOnly ? Messages.Inventory_VmOnly : whyConfig ?? T("Ni suppression, ni restauration par-dessus, jusqu'au retrait de la protection");
+                    var alreadyOn = !protectOff && ProtectionNothingToDo(selected, true);
+                    var alreadyOff = !protectOff && ProtectionNothingToDo(selected, false);
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item" disabled="@(protectOff || alreadyOn)" title="@(alreadyOn ? T("Toutes les VM cochées sont déjà protégées") : protectTitle)"
+                            @onclick="() => BulkProtectionAsync(true)"><i class="bi @CommandIcons.Protect" aria-hidden="true"></i> @T("Protéger")</button>
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item" disabled="@(protectOff || alreadyOff)" title="@(alreadyOff ? T("Aucune VM cochée n'est protégée") : vmOnly ? Messages.Inventory_VmOnly : whyConfig)"
+                            @onclick="() => BulkProtectionAsync(false)"><i class="bi @CommandIcons.Unprotect" aria-hidden="true"></i> @T("Retirer la protection")</button>
+                }
+                @if (_CanDelete)
+                {
+                    @* Delete: VMs of a single datacenter; a window (running: stop then delete; PBS backups optionally, number of VMs to retype). *@
+                    var noDelete = selected.Any(g => !CanDeleteRow(g));
+                    var deleteTitle = vmOnly ? Messages.Inventory_VmOnly : datacenters > 1 ? T("Une suppression vise les VM d'un seul datacenter")
+                        : noDelete ? T("Un modèle de votre groupe se clone seulement")
+                        : selected.Any(g => g.IsRunning) ? T("Arrêter puis supprimer les VM cochées") : T("Supprimer les VM cochées et leurs disques");
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item act-red"
+                            disabled="@(BulkLocked || vmOnly || datacenters > 1 || selected.Count == 0 || noDelete)" title="@deleteTitle"
+                            @onclick="() => OpenDeleteAsync(selected)"><i class="bi @CommandIcons.Delete" aria-hidden="true"></i> @T("Supprimer")</button>
+                }
+                @if (Can(context.User, UserRoles.ManageFirewall))
+                {
+                    @* Firewall profiles: a window, one preview line per VM, one job per datacenter. *@
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item" disabled="@(BulkLocked || selected.Count == 0 || _Access.IsViewingAs)" title="@T("Appliquer des profils de pare-feu aux VM cochées")"
+                            @onclick="() => OpenFirewallProfilesAsync(selected)"><i class="bi bi-shield-lock" aria-hidden="true"></i> @T("Pare-feu")</button>
+                }
+                @if (Can(context.User, UserRoles.ScheduleActions) || _Access.PlansOnPart())
+                {
+                    @* Schedule an action: opens the planner page prefilled with the ticked VMs (of a single datacenter); limited account: its VMs. *@
+                    var planTitle = vmOnly ? Messages.Inventory_VmOnly : datacenters > 1 ? T("Une programmation vise les VM d'un seul datacenter") : T("Programmer une suite d'actions sur les VM cochées");
+                    <span class="vm-more-separator" role="separator"></span>
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item" disabled="@(BulkLocked || vmOnly || datacenters > 1 || selected.Count == 0 || _Access.IsViewingAs)" title="@planTitle"
+                            @onclick="() => OpenPlannerAsync(selected)"><i class="bi bi-calendar-plus" aria-hidden="true"></i> @T("Programmer une action")</button>
+                }
+            </Menu>
+            <Panel>
+                @if (_Panel == BulkPanel.Backup)
+                {
+                    <div class="inv-bulk-panel">
+                        <span id="bulk-storage" class="inv-bulk-label">@T("Stockage")</span>
+                        <PickSquares LabelledBy="bulk-storage" Inline>
+                            <PickSquare Icon="bi-database-fill" Name="@T("Par défaut")" Hint="@(datacenters > 1 ? T("celui de chaque datacenter") : _BackupDefaults?.Storage is { } fallback ? T("{0}, sinon le PBS du nœud", fallback) : T("le PBS du nœud de chaque VM"))"
+                                        Title="@DefaultStorageLabel" Selected="@(BackupStorage.Length == 0)" Disabled="BulkLocked" DisabledReason="@LockedReason"
+                                        OnClick="@(() => _BackupStorage = "")"/>
+                            @foreach (var storage in BackupStorages)
+                            {
+                                <PickSquare Icon="bi-database-fill" Name="@storage.Storage" Hint="@BackupStorageHint(storage.Storage)" Selected="@(_BackupStorage == storage.Storage)"
+                                            Disabled="BulkLocked" DisabledReason="@LockedReason" OnClick="() => _BackupStorage = storage.Storage"/>
+                            }
+                        </PickSquares>
+                        @* Label, list and help together: "MODE" does not stay alone at the end of a line. *@
+                        <span class="inv-bulk-field">
+                            <label class="inv-bulk-label" for="bulk-mode">@T("Mode")</label>
+                            <SingleSelect TValue="BackupMode" Id="bulk-mode" Icon="bi-camera" CssClass="w-auto" Options="_BackupModes" @bind-Value="_BackupMode"/>
+                            <span class="inv-bulk-hint" role="img" aria-label="@BackupHint" title="@BackupHint"><i class="bi bi-info-circle" aria-hidden="true"></i></span>
+                        </span>
+                        <button class="btn btn-lg btn-cmd btn-primary inv-bulk-go" disabled="@BulkLocked" @onclick="BulkBackupAsync">
+                            <i class="bi bi-archive" aria-hidden="true"></i> @(free.Count == 1 ? T("Sauvegarder 1 VM") : T("Sauvegarder {0} VM", free.Count))
+                        </button>
+                    </div>
+                }
+                else if (_Panel == BulkPanel.Ha)
+                {
+                    @* Remove: only the VMs under HA are sent. Put under HA: only the VMs outside HA; the others are left aside. *@
+                    var adding = _HaAction == BulkHaAction.Add;
+                    var managed = free.Count(g => HaEligible(g, adding));
+                    var outside = selected.Count(g => !HaEligible(g, adding) && !(adding && g.IsTemplate));
+                    // Templates: never under HA (Proxmox refuses it), left aside.
+                    var templates = adding ? selected.Count(g => g.IsTemplate) : 0;
+                    // Eligible but busy with a task: set aside, the greyed out button says so below.
+                    var busy = SplitLocked(selected.Where(g => HaEligible(g, adding))).Locked;
+                    <div class="inv-bulk-panel">
+                        <span id="bulk-ha" class="inv-bulk-label">@T("Action")</span>
+                        <div class="inv-targets" role="radiogroup" aria-labelledby="bulk-ha">
+                            @foreach (var (action, label, hint) in HaActions)
+                            {
+                                <label class="inv-target @(_HaAction == action ? "selected" : "")" title="@hint">
+                                    <input type="radio" class="form-check-input" name="bulk-ha" checked="@(_HaAction == action)" disabled="@BulkLocked"
+                                           @onchange="() => _HaAction = action"/>
+                                    <strong>@label</strong>
+                                </label>
+                            }
+                        </div>
+                        <button class="btn btn-lg btn-cmd btn-primary inv-bulk-go" disabled="@(BulkLocked || managed == 0)" @onclick="BulkHaAsync">
+                            <i class="bi @(adding ? CommandIcons.HaApply : CommandIcons.HaRemove)" aria-hidden="true"></i> @(managed == 1 ? T("Appliquer à 1 VM") : T("Appliquer à {0} VM", managed))
+                        </button>
+                        <span class="inv-bulk-note">
+                            @HaActions.First(a => a.Action == _HaAction).Hint
+                            @if (outside > 0 && adding)
+                            {
+                                <br/>@(outside == selected.Count ? T("Toutes les VM cochées sont déjà sous HA.") : T("{0} de côté.", Words.N(outside, T("VM cochée déjà sous HA, laissée"), T("VM cochées déjà sous HA, laissées"))))
+                            }
+                            else if (outside > 0)
+                            {
+                                <br/>@(outside == selected.Count ? T("Aucune VM cochée n'est sous HA.") : T("{0} de côté.", Words.N(outside, T("VM cochée hors HA, laissée"), T("VM cochées hors HA, laissées"))))
+                            }
+                            @if (templates > 0)
+                            {
+                                <br/>@string.Format(CultureInfo.CurrentCulture, Messages.Ui_BulkHa_TemplatesLeftOut, templates)
+                            }
+                            @if (busy.Count > 0)
+                            {
+                                <br/>@LockedLeftOut(busy)
+                            }
+                        </span>
+                    </div>
+                }
+            </Panel>
+        </BulkBar>
+    </AuthorizeView>
+
+</div>
+
+<GuestDeleteDialog @ref="_DeleteDialog" OnLaunched="OnDeleteLaunchedAsync"/>
+<FirewallProfileApplyDialog @ref="_FirewallProfilesDialog"/>
+
+@* Datacenter of the VMs to migrate (in "All", that of the ticked VMs, all from the same datacenter). *@
+@if (MigrationHealth is { } migrationDatacenter)
+{
+    <BulkMigrationDialog @ref="_MigrationDialog" Datacenter="migrationDatacenter.Datacenter" Guests="_MigrationGuests" OnLaunched="OnMigrationLaunchedAsync"
+                         HiddenNote="@InventoryBulkRules.HiddenTargets([.. HiddenOf(_MigrationGuests).Select(g => g.Name)])"/>
+}
+
+<GuestPackagesDialog @ref="_PackagesDialog"/>
+<GuestDistUpgradeDialog @ref="_DistDialog"/>
+<BulkSnapshotDialog @ref="_SnapshotDialog" OnLaunched="ClearSelection"/>
+<SnapshotLastDialog @ref="_SnapshotLastDialog" OnLaunched="@(_ => ClearSelection())"/>
+
+@if (_RelocationGuests.Count > 0 && HealthOf(_RelocationGuests[0]) is { } relocationSource)
+{
+    <RelocationDialog @ref="_RelocationDialog" @key="@($"reloc-{relocationSource.Datacenter.Id}")" Source="relocationSource.Datacenter" Guests="_RelocationGuests"
+                      OnChanged="OnRelocationChangedAsync"/>
+}
+
+<GuestRestoreLauncher @ref="_RestoreLauncher"/>
+
+@if (NewVmHealth is { } newVmDatacenter)
+{
+    @* From "All": a single window, whose pill changes the datacenter without closing it. *@
+    <NewVmDialog @ref="_NewVmDialog" @key="@($"newvm-{(IsAll ? InventoryViewRules.All : newVmDatacenter.Datacenter.Id)}")" Datacenter="newVmDatacenter.Datacenter"
+                 Targets="@(IsAll ? CreateTargets : null)" DatacenterChanged="ChangeCreateDatacenter"/>
+}
+
+@code {
+    /// <summary>
+    ///     Greyed out row of a deleted VM of which a backup remains: name and "deleted on · backup of", load "—", no
+    ///     box; a single action, "Restore" (greyed out with its reason), at the end of the row and in the "…".
+    /// </summary>
+    private RenderFragment DeletedCells(DeletedGuestDto gone) =>
+        @<text>
+            <td></td>
+            <td class="inv-status">
+                <span class="inv-name-cell">
+                    <span class="inv-status-icon inv-gone-icon" role="img" aria-label="@T("Supprimée")" title="@T("Supprimée")">
+                        <i class="bi bi-trash3" aria-hidden="true"></i>
+                    </span>
+                    <i class="bi @(gone.Type == GuestType.Lxc ? "bi-box" : "bi-display") inv-kind" aria-hidden="true"></i>
+                    <span class="inv-name-stack">
+                        <a class="inv-name" href="@AppLinks.Guest(gone.DatacenterId, gone.VmId)" title="@gone.Name" @onclick:stopPropagation="true">@gone.Name</a>
+                        <span class="inv-where-under inv-gone-line">@DeletedLine(gone)</span>
+                    </span>
+                </span>
+            </td>
+            <td></td>
+            <td class="inv-gone-dash">—</td>
+            <td class="inv-gone-dash">—</td>
+            <td class="inv-gone-dash">—</td>
+            <td></td>
+            <td></td>
+            <td></td>
+            <td></td>
+            <td class="inv-actions" @onclick:stopPropagation="true">
+                @{ var blocker = _RestoreLauncher?.Blocker(gone.Count, gone.Restore); }
+                <span class="inv-actions-in">
+                    <span class="inv-act">
+                        <span class="inv-act-bar" role="toolbar" aria-label="@(T("Actions de {0}", gone.Name))">
+                            <button type="button" class="btn-cmd inv-act-migrate act-green" disabled="@(blocker is not null)"
+                                    title="@(blocker ?? T("Restaurer la dernière sauvegarde"))" @onclick="() => RestoreDeletedAsync(gone)">
+                                <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Restaurer")
+                            </button>
+                        </span>
+                        <button type="button" class="inv-act-dots" aria-label="@(T("Actions de {0}", gone.Name))" aria-expanded="false" title="@T("Restaurer")"><i class="bi bi-three-dots" aria-hidden="true"></i></button>
+                    </span>
+                </span>
+            </td>
+        </text>;
+
+    /// <summary>
+    ///     "pending config" to the right of the name: discreet orange, running VM only; on hover or touch, the
+    ///     list of what is pending ("Memory: 1.0 GB → 2.0 GB"), laid over the table like the "+N" pills.
+    /// </summary>
+    private RenderFragment PendingTag(GuestSummary guest) => guest.HasPendingConfig
+        ? @<MoreChip Text="@T("config en attente")" ButtonClass="att-name-tag" Label="@T("config en attente")"
+                     Heading="@PendingConfigRules.Heading(guest.PendingConfigChanges)" Items="@PendingConfigRules.Lines(guest.PendingChanges, _PendingMax)"/>
+        : _ => { };
+}

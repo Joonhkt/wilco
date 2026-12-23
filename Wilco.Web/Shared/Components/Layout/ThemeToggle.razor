@@ -1,0 +1,31 @@
+@inject IJSRuntime _Js
+
+@*
+    Light / dark switch, at the very top right of the header. Same mechanism as before (themeManager, choice kept by the browser);
+    the state (aria-checked, tooltip) is read again on first render, since the prerender does not know the browser's choice. Its look, for its
+    part, follows the page's effective theme in CSS (ThemeToggle.razor.css).
+*@
+<button type="button" class="theme-switch" role="switch" aria-checked="@(_IsDark ? "true" : "false")"
+        aria-label="@T("Mode sombre")" title="@(_IsDark ? T("Mode sombre activé : passer en mode clair") : T("Mode clair activé : passer en mode sombre"))"
+        @onclick="ToggleAsync">
+    <span class="theme-switch-track" aria-hidden="true">
+        <i class="bi bi-sun-fill theme-switch-sun"></i>
+        <i class="bi bi-moon-stars-fill theme-switch-moon"></i>
+        <span class="theme-switch-thumb"></span>
+    </span>
+</button>
+
+@code {
+    private bool _IsDark;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _IsDark = await _Js.TryAsync(_IsDark, "themeManager.isDark");
+            StateHasChanged();
+        }
+    }
+
+    private async Task ToggleAsync() => _IsDark = await _Js.TryAsync(_IsDark ? "dark" : "light", "themeManager.toggle") == "dark";
+}

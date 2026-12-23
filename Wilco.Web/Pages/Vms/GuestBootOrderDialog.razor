@@ -1,0 +1,171 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Boot order" window (VM page › Resources): the disks, drives and network cards of the VM as a list,
+    dragged by their handle or moved up and down with the arrows; unticking removes the item from the order (it is no longer tried). Without a
+    cloud-init drive, the window says so and offers to add one (no. 98, its own window). Target and arming at the bottom, a single window.
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Périphériques de démarrage · {0}", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <ul class="bod-list" aria-label="@T("Ordre de démarrage")" ondragstart="event.dataTransfer && event.dataTransfer.setData('text/plain', '')">
+            @for (var i = 0; i < _Rows.Count; i++)
+            {
+                var index = i;
+                var row = _Rows[i];
+                <li class="bod-row @(row.Enabled ? "" : "off") @(_DragOver == index ? "over" : "")" draggable="true"
+                    @ondragstart="() => _Drag = index" @ondragend="() => (_Drag, _DragOver) = (null, null)"
+                    @ondragenter="() => _DragOver = index" @ondragover:preventDefault @ondrop="() => Drop(index)">
+                    <span class="bod-grip" aria-hidden="true"><i class="bi bi-grip-vertical"></i></span>
+                    <span class="bod-rank">@(row.Enabled ? RankOf(index).ToString() : "–")</span>
+                    <label class="bod-main">
+                        <input type="checkbox" checked="@row.Enabled" @onchange="e => Toggle(index, e.Value is true)" aria-label="@T("Dans l'ordre : {0}", row.Item.Key)"/>
+                        <i class="bi @Icon(row.Item.Kind)" aria-hidden="true"></i>
+                        <span class="bod-name">@Name(row.Item)<span class="bod-detail">@Detail(row.Item)</span></span>
+                    </label>
+                    <span class="bod-arrows">
+                        <button type="button" class="btn btn-sm btn-icon" disabled="@(index == 0)" aria-label="@T("Monter {0}", row.Item.Key)" @onclick="() => Move(index, index - 1)"><i class="bi bi-chevron-up" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-sm btn-icon" disabled="@(index == _Rows.Count - 1)" aria-label="@T("Descendre {0}", row.Item.Key)" @onclick="() => Move(index, index + 1)"><i class="bi bi-chevron-down" aria-hidden="true"></i></button>
+                    </span>
+                </li>
+            }
+        </ul>
+        <p class="text-muted small">@T("Glisser par la poignée, ou les flèches ; décocher retire l'élément de l'ordre, il n'est plus essayé.")</p>
+
+        @if (!Guest.Disks.Any(d => d.IsCloudInit) && OnAddCloudInit.HasDelegate)
+        {
+            <div class="alert alert-warning small bod-cloudinit">
+                <span><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <strong>@T("Pas de lecteur cloud-init")</strong> @T("— le mot de passe, la clé SSH et l'IP de la VM ne seront pas injectés.")</span>
+                <button type="button" class="btn btn-sm btn-secondary" disabled="@(_Access.IsViewingAs || Locked)" @onclick="AddCloudInitAsync"><i class="bi bi-hdd" aria-hidden="true"></i> @T("Ajouter un lecteur")</button>
+            </div>
+        }
+
+        <p class="text-muted small mb-2"><code>boot: order=@string.Join(';', Order)</code></p>
+        @if (Order.Count == 0)
+        {
+            <span class="form-text text-danger">@Messages.Validation_BootEmpty</span>
+        }
+
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.BootOrder))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <span class="vm-dialog-hint">@(Guest.Summary.IsRunning ? T("VM en marche : l'ordre sera appliqué au prochain démarrage.") : T("VM arrêtée"))</span>
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : null)" Above="true" CssClass="vm-dialog-primary">
+            <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(!CanSave)" @onclick="SaveAsync">
+                <i class="bi bi-list-ol" aria-hidden="true"></i> @T("Enregistrer")
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private sealed record Row(BootItem Item, bool Enabled);
+
+    private DetailDialog? _Dialog;
+    private ErrorDetail? _ActionError;
+    private OperationTargetCard? _TargetCard;
+    private List<Row> _Rows = [];
+    private IReadOnlyList<string> _Initial = [];
+    private int? _Drag;
+    private int? _DragOver;
+    private bool _Busy;
+    private bool _Ready;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>"Add a drive": the cloud-init drive window (no. 98), opened by the page; without a delegate, no button.</summary>
+    [Parameter]
+    public EventCallback OnAddCloudInit { get; set; }
+
+    private IReadOnlyList<string> Order => [.. _Rows.Where(r => r.Enabled).Select(r => r.Item.Key)];
+
+    private bool CanSave => Order.Count > 0 && !Order.SequenceEqual(_Initial, StringComparer.Ordinal) && !_Busy && !Locked && !_Access.IsViewingAs && _Ready;
+
+    private int RankOf(int index) => _Rows.Take(index + 1).Count(r => r.Enabled);
+
+    private static string Icon(BootKind kind) => kind switch { BootKind.Network => "bi-ethernet", BootKind.Cdrom => "bi-disc", _ => "bi-device-hdd" };
+
+    private static string Name(BootItem item) => item.Kind switch
+    {
+        BootKind.Network => Text.T("Carte réseau {0}", item.Key),
+        BootKind.Cdrom => Text.T("Lecteur de CD {0}", item.Key),
+        _ => Text.T("Disque {0}", item.Key)
+    };
+
+    private static string Detail(BootItem item) => item.Kind switch
+    {
+        BootKind.Network => string.Join(" · ", new[] { item.Network?.Bridge, item.Network?.Model }.Where(p => !string.IsNullOrEmpty(p))),
+        BootKind.Cdrom => item.Disk is { Storage: not null } cd ? $"{cd.Storage}:{cd.Volume}" : Text.T("aucun média"),
+        _ => item.Disk is { } disk ? string.Join(" · ", new[] { disk.Storage, disk.SizeBytes is { } size ? DisplayFormat.Bytes(size) : disk.Size }.Where(p => !string.IsNullOrEmpty(p))) : ""
+    };
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        _Rows = [.. BootOrderRules.Items(Guest.BootOrder, Guest.Disks, Guest.Networks).Select(i => new Row(i, i.Enabled))];
+        _Initial = Order;
+        (_Drag, _DragOver, _Busy, _ActionError) = (null, null, false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void Toggle(int index, bool on) => _Rows[index] = _Rows[index] with { Enabled = on };
+
+    private void Move(int from, int to)
+    {
+        if (to < 0 || to >= _Rows.Count)
+            return;
+        var row = _Rows[from];
+        _Rows.RemoveAt(from);
+        _Rows.Insert(to, row);
+    }
+
+    private void Drop(int target)
+    {
+        if (_Drag is { } from)
+            Move(from, target);
+        (_Drag, _DragOver) = (null, null);
+    }
+
+    private async Task AddCloudInitAsync()
+    {
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnAddCloudInit.InvokeAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (!CanSave)
+            return;
+        var g = Guest.Summary;
+        _Busy = true;
+        _ActionError = null;
+        var request = new BootOrderRequest { Order = Order };
+        var result = await _Runner.RunInFormAsync(() => _Api.SetBootOrderAsync(Datacenter.Id, g.VmId, request), T("Ordre de démarrage — {0}", g.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

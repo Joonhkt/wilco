@@ -1,0 +1,556 @@
+@implements IAsyncDisposable
+@inject IJSRuntime _Js
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+@inject UiState _Ui
+@inject AccessState _Access
+@inject DocsService _Docs
+@inject AuthenticationStateProvider _Auth
+@inject GuestActionRunner _Runner
+
+@*
+    Command palette (Ctrl+K or F1): what the person can open, according to their rights and spaces (PaletteCatalog): pages, help of
+    each space, their Lab environments, and, with the inventory, tools, reports, datacenters (and their Ceph page), nodes, VMs, Docker containers
+    and PBS servers. The help pages are offered as soon as one searches. Search on all the words typed (a VM also by its IP); arrows to choose,
+    Enter to open, Escape to close. An action at the start ("restart compta") offers that action first on the VMs found (same
+    confirmation as the page); a contact finds its client, a VM says its client. Outside a field: Space opens it too, "/" opens the command
+    palette (CommandMenu), "G" then a letter opens a page, "?" shows the shortcuts.
+*@
+<dialog @ref="_DialogRef" class="palette-dialog" @onclose="() => _Open = false">
+    <div class="palette-search">
+        <i class="bi bi-search"></i>
+        @* No bound value: a late render (slow connection) would rewrite the field while typing and lose characters; the field
+           is cleared on the browser side on opening (commandPalette.open). *@
+        <input @ref="_InputRef" class="palette-input" placeholder="@_ShortPlaceholder" title="@_Placeholder"
+               @oninput="OnInput" data-own-enter @onkeydown="OnKeyDownAsync" aria-label="@T("Rechercher")" autocomplete="off"/>
+        <kbd>@T("Échap")</kbd>
+    </div>
+    <ul class="palette-list" @ref="_ListRef">
+        @if (_Loading && _Results.Count == 0)
+        {
+            <li class="palette-empty"><LoadingSpinner Inline/> @T("Chargement")</li>
+        }
+        else if (_Results.Count == 0)
+        {
+            <li class="palette-empty">@T("Aucun résultat.")</li>
+        }
+        @for (var i = 0; i < _Results.Count; i++)
+        {
+            var index = i;
+            var item = _Results[i];
+            RenderFragment content = @<text>
+                <i class="bi @item.Icon"></i>
+                @if (item.Guest is { } guest)
+                {
+                    <OsIcon OsType="@guest.OsType" OsName="@guest.OsName" Label="@guest.OsLabel"/>
+                }
+                <span class="palette-label">@item.Label</span>
+                <span class="palette-hint">@item.Hint</span>
+                <span class="palette-kind">@T(item.Kind)</span>
+            </text>;
+            @* A page: a real link, for middle-click and Ctrl+click; an action ("Restart compta2") remains a button. *@
+            @if (item.Run is null && item.Href.Length > 0)
+            {
+                <li role="none" @onmouseenter="() => _Active = index">
+                    <a class="palette-item @(index == _Active ? "active" : "") @item.Tone" href="@item.Href" target="@(item.External ? "_blank" : null)"
+                       rel="@(item.External ? "noopener" : null)" @onclick="OnLinkClickAsync">@content</a>
+                </li>
+            }
+            else
+            {
+                <li class="palette-item @(index == _Active ? "active" : "") @item.Tone" @onclick="() => GoAsync(item)" @onmouseenter="() => _Active = index">@content</li>
+            }
+        }
+    </ul>
+    <p class="palette-foot"><kbd>F1</kbd> @T("recherche ·") <kbd>/</kbd> @T("commandes ·") <kbd>G</kbd> @T("puis une lettre : une page ·") <kbd>?</kbd> @T("raccourcis")</p>
+</dialog>
+
+<CommandMenu @ref="_Commands" OnSearch="SearchForAsync" OnShortcuts="ShowShortcuts"/>
+
+<dialog @ref="_ShortcutsRef" class="palette-dialog palette-shortcuts" aria-labelledby="palette-shortcuts-title" @onclose="() => _ShortcutsOpen = false">
+    <h2 id="palette-shortcuts-title" class="palette-shortcuts-title">@T("Raccourcis clavier")<span class="palette-dot">.</span></h2>
+    <dl class="palette-keys">
+        <dt><kbd>@T("Espace")</kbd>, <kbd>F1</kbd> @T("ou") <kbd>Ctrl</kbd> <kbd>K</kbd></dt>
+        <dd>@T("Rechercher : {0}", _SearchHint)</dd>
+        <dt><kbd>/</kbd></dt>
+        <dd>@(_OffersNewVm ? T("Commandes : nouvelle VM, thème, pages") : T("Commandes : thème, pages"))</dd>
+        @foreach (var (key, label) in _Shortcuts)
+        {
+            <dt><kbd>G</kbd> @T("puis") <kbd>@char.ToUpperInvariant(key)</kbd></dt>
+            <dd>@label</dd>
+        }
+        <dt><kbd>?</kbd></dt>
+        <dd>@T("Cette aide")</dd>
+        <dt><kbd>@T("Échap")</kbd></dt>
+        <dd>@T("Fermer une fenêtre")</dd>
+    </dl>
+    <div class="palette-shortcuts-actions">
+        <button type="button" class="btn btn-secondary" @onclick="CloseShortcutsAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+    </div>
+</dialog>
+
+@code {
+    private const int MaxResults = 40;
+
+    // Order of the results of a search, after the entries whose label starts with the first word.
+    private const int EnvironmentOrder = 300;
+    private const int HelpPageOrder = 500;
+
+    private ElementReference _DialogRef;
+    private ElementReference _InputRef;
+    private ElementReference _ListRef;
+    private ElementReference _ShortcutsRef;
+    private CommandMenu? _Commands;
+    private List<(char Key, string Label)> _Shortcuts = [];
+    private bool _ShortcutsOpen;
+
+    /// <summary>The "/" palette offers "new VM" to this person: the shortcut help only lists their own commands.</summary>
+    private bool _OffersNewVm;
+    private DotNetObjectReference<CommandPalette>? _Self;
+    private List<Entry> _Static = [];
+    private List<Entry> _HelpPages = [];
+    private List<(string Slug, string Title, string Hint)> _HelpSlugs = [];
+    private List<Entry> _Dynamic = [];
+    private List<Entry> _Results = [];
+
+    // VMs read (with their datacenter) for the actions typed at the start of the search ("restart compta").
+    private List<(GuestSummary Guest, DatacenterDto Datacenter)> _Guests = [];
+
+    private const int MaxActions = 5;
+    private DateTimeOffset _LoadedAt;
+    private string _Placeholder = T("Rechercher : page, aide");
+    /// <summary>What the search finds for the person, stated in the shortcuts.</summary>
+    private string _SearchHint = "";
+    private string _ShortPlaceholder = T("Rechercher : page");
+    private string _Query = "";
+    private int _Active;
+    private bool _Open;
+    private bool _Loading;
+
+    protected override void OnInitialized()
+    {
+        _Ui.PaletteRequested += OnRequested;
+        _Access.Changed += OnAccessChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _Self = DotNetObjectReference.Create(this);
+            await _Js.TryVoidAsync("commandPalette.register", _Self);
+        }
+        else if (_Open)
+            await _Js.TryVoidAsync("commandPalette.scrollActive", _ListRef);
+    }
+
+    /// <summary>Ctrl+K, F1, Space: the search; an open "/" palette or "?" help is closed first (a single window).</summary>
+    [JSInvokable]
+    public Task OpenFromShortcut() => InvokeAsync(async () =>
+    {
+        if (_Commands is not null)
+            await _Commands.CloseAsync();
+        if (_ShortcutsOpen)
+            await CloseShortcutsAsync();
+        await OpenAsync();
+    });
+
+    private void OnRequested() => _ = InvokeAsync(OpenAsync);
+
+    /// <summary>"/": the command palette.</summary>
+    [JSInvokable]
+    public Task OpenCommands() => InvokeAsync(async () =>
+    {
+        if (_Commands is not null && !_Open && !_ShortcutsOpen)
+            await _Commands.OpenAsync();
+    });
+
+    /// <summary>"?": the shortcuts of the pages the person sees.</summary>
+    [JSInvokable]
+    public Task ShowShortcuts() => InvokeAsync(async () =>
+    {
+        if (_ShortcutsOpen)
+            return;
+        var allowed = await AllowedAsync();
+        var access = _Access.Ui((await _Auth.GetAuthenticationStateAsync()).User);
+        _SearchHint = CommandCatalog.SearchHint(access);
+        _OffersNewVm = CommandCatalog.Offers(access, "/inventory?new=1");
+        _Shortcuts = [.. PaletteCatalog.GoShortcuts.Where(s => PaletteCatalog.GoTarget(s.Key, allowed) is not null).Select(s => (s.Key, s.Label))];
+        _ShortcutsOpen = true;
+        StateHasChanged();
+        await _Js.TryVoidAsync("dialogHelper.showModal", _ShortcutsRef);
+    });
+
+    /// <summary>"G" then a letter: the page, if the person sees it.</summary>
+    [JSInvokable]
+    public Task GoShortcut(string key) => InvokeAsync(async () =>
+    {
+        if (key.Length == 1 && PaletteCatalog.GoTarget(key[0], await AllowedAsync()) is { } href)
+            _Navigation.NavigateTo(href);
+    });
+
+    private async Task CloseShortcutsAsync()
+    {
+        await _Js.TryVoidAsync("dialogHelper.close", _ShortcutsRef);
+        _ShortcutsOpen = false;
+    }
+
+    /// <summary>Pages the person can open (catalogue addresses).</summary>
+    private async Task<IReadOnlyList<string>> AllowedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        var access = _Access.Ui((await _Auth.GetAuthenticationStateAsync()).User);
+        return [.. PaletteCatalog.For(access).Select(e => e.Href)];
+    }
+
+    /// <summary>"View as" started or left: the loaded inventory and environments are no longer those of the displayed person.</summary>
+    private void OnAccessChanged() => _ = InvokeAsync(() =>
+    {
+        // On the render thread: never while a search is going through _Dynamic.
+        _Dynamic = [];
+        _LoadedAt = default;
+    });
+
+    private Task OpenAsync() => SearchForAsync(null);
+
+    /// <summary>Opens the search, already filled in (a VM name typed in the "/" palette, which finds no command for it).</summary>
+    private async Task SearchForAsync(string? query)
+    {
+        if (_Open)
+            return;
+        _Open = true;
+        _Query = query?.Trim() ?? "";
+        _Active = 0;
+        await _Access.EnsureLoadedAsync();
+        var access = _Access.Ui((await _Auth.GetAuthenticationStateAsync()).User);
+        _Static = StaticEntries(access);
+        _HelpPages = HelpPageEntries(access);
+        _Placeholder = Placeholder(access);
+        _ShortPlaceholder = ShortPlaceholder(access);
+        Search();
+        StateHasChanged();
+        await _Js.TryVoidAsync("commandPalette.open", _DialogRef, _InputRef, _Query);
+
+        // Inventory and environments read again at most once a minute.
+        if (DateTimeOffset.UtcNow - _LoadedAt > TimeSpan.FromMinutes(1))
+        {
+            _Loading = true;
+            StateHasChanged();
+            _Dynamic = await DynamicEntriesAsync(access);
+            _LoadedAt = DateTimeOffset.UtcNow;
+            _Loading = false;
+            Search();
+            StateHasChanged();
+        }
+    }
+
+    private async Task OnInput(ChangeEventArgs e)
+    {
+        _Query = e.Value?.ToString() ?? "";
+        // "/" typed in first position: the footer promises the commands.
+        if (_Query == "/" && _Commands is not null)
+        {
+            await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+            _Open = false;
+            _Query = "";
+            await _Commands.OpenAsync();
+            return;
+        }
+
+        _Active = 0;
+        Search();
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case "ArrowDown":
+                _Active = _Results.Count == 0 ? 0 : (_Active + 1) % _Results.Count;
+                break;
+            case "ArrowUp":
+                _Active = _Results.Count == 0 ? 0 : (_Active - 1 + _Results.Count) % _Results.Count;
+                break;
+            case "Enter" when _Active < _Results.Count:
+                await GoAsync(_Results[_Active]);
+                break;
+        }
+    }
+
+    private async Task GoAsync(Entry entry)
+    {
+        await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+        _Open = false;
+        if (entry.Run is { } run)
+            await run();
+        else if (entry.External)
+            await _Js.TryVoidAsync("open", entry.Href, "_blank", "noopener");
+        else
+            _Navigation.NavigateTo(entry.Href);
+    }
+
+    /// <summary>Link of a result: the browser opens the page (Blazor follows it, a new tab with Ctrl or Shift); a plain click closes the palette.</summary>
+    private async Task OnLinkClickAsync(MouseEventArgs e)
+    {
+        if (e.CtrlKey || e.MetaKey || e.ShiftKey)
+            return;
+        await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+        _Open = false;
+    }
+
+    private void Search()
+    {
+        var words = _Query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var all = _Static.Concat(_HelpPages).Concat(_Dynamic);
+        if (words.Length == 0)
+        {
+            _Results = _Static.Take(MaxResults).ToList();
+            return;
+        }
+
+        // F1 also searches the help text ("Troubleshooting", "Docker"…): a few sections at the end of the list, titles first.
+        var passages = HelpPassageEntries();
+        _Results = [.. Actions(words), .. all.Where(e => PaletteCatalog.Matches(e.Text, words))
+            .OrderBy(e => e.Rank(words))
+            .ThenBy(e => e.Order)
+            .Take(MaxResults - passages.Count), .. passages];
+    }
+
+    private const int MaxHelpPassages = 3;
+
+    /// <summary>Sections of the person's help pages that contain all the typed words: "Page › Section", link with anchor.</summary>
+    private List<Entry> HelpPassageEntries()
+    {
+        var entries = new List<Entry>();
+        foreach (var page in _HelpSlugs)
+        {
+            foreach (var passage in _Docs.Passages(page.Slug).Where(p => p.Heading.Length > 0 && DocsSections.Matches(_Query, p.Heading, p.Text)))
+            {
+                entries.Add(new Entry($"{page.Title} › {passage.Heading}", DocsSections.PageUrl(page.Slug) + (passage.Anchor is null ? "" : "#" + passage.Anchor),
+                    "bi-file-text", Messages.Palette_Kind_Help, page.Hint, HelpPageOrder + 100 + entries.Count));
+                if (entries.Count >= MaxHelpPassages)
+                    return entries;
+            }
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    ///     "restart compta": the action on each VM found by the words that follow, if its state allows it and if the person has the
+    ///     function on it (never in "view as"); run with the same confirmation as the VM page.
+    /// </summary>
+    private List<Entry> Actions(IReadOnlyList<string> words)
+    {
+        if (PaletteCatalog.PowerIntent(words) is not { } intent || _Access.IsViewingAs || _Access.Current is not { } access)
+            return [];
+        var label = intent.Action switch { PowerAction.Start => Messages.Ui_Ctx_Start, PowerAction.Reboot => Messages.Ui_Ctx_Reboot, _ => Messages.Ui_Ctx_Shutdown };
+        return
+        [
+            .. _Guests.Where(x => !x.Guest.IsTemplate && PaletteCatalog.Matches($"{x.Guest.VmId} {x.Guest.Name}", intent.Words)
+                                  && GuestPowerRules.IsAllowed(intent.Action, x.Guest.Type, x.Guest.Status)
+                                  && AccessRules.AllowsGuest(access.Grants, Capabilities.VmPower, x.Guest.DatacenterId, x.Guest.VmId, x.Guest.Pool))
+                .OrderBy(x => PaletteCatalog.Rank(x.Guest.Name, intent.Words))
+                .Take(MaxActions)
+                .Select(x => new Entry($"{label} {x.Guest.Name}", AppLinks.Guest(x.Guest.DatacenterId, x.Guest.VmId), CommandIcons.Power(intent.Action),
+                    Messages.Palette_Kind_Action, $"{x.Datacenter.Name} · {x.Guest.Node}", -1,
+                    Run: () => RunPowerAsync(x.Datacenter, x.Guest, intent.Action), Tone: ActionTones.Css(ActionTones.Of(intent.Action))))
+        ];
+    }
+
+    private async Task RunPowerAsync(DatacenterDto datacenter, GuestSummary guest, PowerAction action) =>
+        await Wilco.Pages.Vms.VmDetail.RunPowerAsync(_Runner, _Api, new DatacenterRef(datacenter.Id, datacenter.Name, datacenter.Protection), guest, action);
+
+    /// <summary>Allowed pages, help of each space, then tools and reports (inventory reading): the list without a search.</summary>
+    private static List<Entry> StaticEntries(UiAccess access)
+    {
+        // Tool offered only with its function (like the tiles of Tools): node maintenance for the wizards, Ceph and optimisations.
+        // The Ceph actions keep their old name: it leads to the Ceph tile, with the action preselected.
+        var tools = ToolCatalog.Tools.Select(t => new PaletteEntry(t.Title, t.IsCephAction ? ToolsPageRules.CephHubPath(null, t.Id) : $"/tools?tool={t.Id}", t.Icon, "Outil", t.Script,
+                t.Wizard || t.Setup || t.Optimization || t.Hub || t.IsNodeJoin || t.IsCephAction ? UserRoles.MaintainNodes : UserRoles.ApplyTools))
+            .Append(new PaletteEntry(Entities.Localization.Text.T("Maintenance par zone"), ToolsPageRules.CephHubPath(null, ToolsPageRules.CephZoneAction), "bi-diagram-3", "Outil", "", UserRoles.MaintainNodes))
+            .Concat(ToolCatalog.Reports.Select(r => new PaletteEntry(r.Title, $"/reports/{r.Tab}", r.Icon, "Rapport", r.Script, UserRoles.ReadInventory)));
+        return PaletteCatalog.For(access).Concat(PaletteCatalog.Visible(access, tools))
+            .Select((e, i) => new Entry(e.Label, e.Href, e.Icon, e.Kind, e.Hint, i, Keywords: e.Keywords))
+            .ToList();
+    }
+
+    /// <summary>
+    ///     Pages of the person's help sections and common pages, found by their title ("quotas", "health"…). The home of each help section is
+    ///     already the "Help — space" entry.
+    /// </summary>
+    private List<Entry> HelpPageEntries(UiAccess access)
+    {
+        var entries = new List<Entry>();
+        _HelpSlugs = [];
+        foreach (var section in _Docs.Sections().Where(s => s.IsCommon || (s.Space is { } space && access.Spaces.Contains(space))))
+        {
+            var hint = section.Space is { } space ? PaletteCatalog.HelpTitle(space) : T("Toutes les aides");
+            foreach (var entry in section.Entries.Skip(section.IsCommon ? 0 : 1))
+            {
+                // Restricted help page: hidden from the palette as from the table of contents, for people without its right.
+                if (DocsSections.ReservedFor(entry.Slug) is { } reserved && !access.InAny(reserved))
+                    continue;
+                if (_Docs.Get(entry.Slug) is { } page)
+                {
+                    _HelpSlugs.Add((page.Slug, page.Title, hint));
+                    entries.Add(new Entry(page.Title, DocsSections.PageUrl(page.Slug), "bi-file-text", Messages.Palette_Kind_Help, hint, HelpPageOrder + entries.Count));
+                }
+            }
+        }
+
+        return entries;
+    }
+
+    /// <summary>What gets loaded: the inventory with its reading only (no refused call for a developer), their environments with the Lab.</summary>
+    private async Task<List<Entry>> DynamicEntriesAsync(UiAccess access)
+    {
+        // Clients read once: their pages and contacts, and the client of each VM found.
+        var clientList = access.InAny(UserRoles.UseClients) ? LoadClientsAsync() : Task.FromResult<IReadOnlyList<ClientChoiceDto>>([]);
+        var inventory = access.InAny(UserRoles.ReadInventory) ? InventoryEntriesAsync(access.InAny(UserRoles.ReadPbs), clientList) : Task.FromResult(new List<Entry>());
+        var labo = access.InAny(UserRoles.UseLabo) ? LaboEntriesAsync() : Task.FromResult(new List<Entry>());
+        var clients = ClientEntries(await clientList);
+        return [.. await labo, .. clients, .. await inventory];
+    }
+
+    private async Task<IReadOnlyList<ClientChoiceDto>> LoadClientsAsync() => (await _Api.GetVisibleClientsAsync()).Data ?? [];
+
+    /// <summary>Pages of the person's clients (light list: neither Proxmox nor connectors), then their contacts.</summary>
+    private static List<Entry> ClientEntries(IReadOnlyList<ClientChoiceDto> clients) =>
+        [.. PaletteCatalog.Clients(clients).Concat(PaletteCatalog.Contacts(clients))
+            .Select(e => new Entry(e.Label, e.Href, e.Icon, e.Kind, e.Hint, EnvironmentOrder + 1, Keywords: e.Keywords))];
+
+    /// <summary>The person's environments (Lab dashboard).</summary>
+    private async Task<List<Entry>> LaboEntriesAsync()
+    {
+        var accueil = (await _Api.GetAccueilLaboAsync()).Data;
+        return (accueil?.Environments ?? []).Select(env => new Entry(env.Name, $"/lab/environments/{env.Id}", "bi-boxes", "Environnement",
+            $"{env.ModelName} · {Wilco.Pages.Labo.LaboUi.State(env).Label}", EnvironmentOrder)).ToList();
+    }
+
+    /// <summary>
+    ///     Datacenters (and the Ceph page of those that have Ceph), nodes and VMs within the person's scope (the API filters); PBS servers
+    ///     only with their reading.
+    /// </summary>
+    private async Task<List<Entry>> InventoryEntriesAsync(bool readPbs, Task<IReadOnlyList<ClientChoiceDto>> clientsTask)
+    {
+        var datacentersTask = _Api.GetDatacentersAsync();
+        var dashboardTask = _Api.GetDashboardAsync();
+        var cephTask = _Api.GetCephDatacentersAsync();
+        var dockerTask = _Api.GetDockerContainersAsync();
+        var pbsTask = readPbs ? _Api.GetPbsServersAsync() : Task.FromResult(ApiResponse<IReadOnlyList<DatacenterDto>>.Ok([]));
+        // PBS storages of the datacenters ("pbs-demo1") and backed-up groups ("vm/99999", VM name): last contents read.
+        var pbsSearchTask = readPbs ? _Api.SearchPbsAsync() : Task.FromResult(ApiResponse<IReadOnlyList<PbsSearchItemDto>>.Ok([]));
+        var datacenters = (await datacentersTask).Data ?? [];
+        // VM addresses (last reading of the Network report): a VM can also be found by its IP.
+        var ipReads = await Task.WhenAll(datacenters.Select(async dc => (dc.Id, Ips: (await _Api.GetGuestIpsAsync(dc.Id)).Data ?? [])));
+        var ips = ipReads.SelectMany(r => r.Ips.Select(g => (Key: (r.Id, g.VmId), Text: string.Join(' ', g.Ips.Select(ip => ip.Split('/')[0])))))
+            .GroupBy(x => x.Key).ToDictionary(g => g.Key, g => string.Join(' ', g.Select(x => x.Text)));
+        var dashboard = (await dashboardTask).Data;
+        var ceph = (await cephTask).Data ?? [];
+        var pbs = (await pbsTask).Data ?? [];
+        var byId = datacenters.ToDictionary(d => d.Id);
+
+        var entries = new List<Entry>();
+        foreach (var dc in datacenters)
+        {
+            entries.Add(new(dc.Name, $"{AppLinks.Datacenter(dc.Id)}", "bi-buildings", "Datacenter", WebLinks.Ui(dc), 1000));
+            if (WebLinks.HasUi(dc))
+                entries.Add(new(T("{0} : interface Proxmox", dc.Name), WebLinks.Root(dc), "bi-box-arrow-up-right", "Lien web", WebLinks.Ui(dc), 3001, External: true));
+        }
+
+        entries.AddRange(PaletteCatalog.Ceph(ceph).Select(e => new Entry(e.Label, e.Href, e.Icon, e.Kind, e.Hint, 1002)));
+
+        foreach (var server in pbs)
+        {
+            entries.Add(new(server.Name, $"{AppLinks.Pbs(server.Id)}", "bi-archive", "PBS", WebLinks.Ui(server), 1100));
+            entries.Add(new(T("{0} : interface PBS", server.Name), WebLinks.Root(server), "bi-box-arrow-up-right", "Lien web", WebLinks.Ui(server), 3101, External: true));
+        }
+
+        foreach (var node in dashboard?.Nodes ?? [])
+        {
+            entries.Add(new(node.Name, AppLinks.Node(node.DatacenterId, node.Name), "bi-hdd-rack", T("Nœud"),
+                $"{node.DatacenterName} {node.Ip}", 1200));
+            if (byId.TryGetValue(node.DatacenterId, out var dc) && WebLinks.HasUi(dc))
+                entries.Add(new(T("{0} : interface Proxmox", node.Name), WebLinks.Node(dc, node.Name), "bi-box-arrow-up-right", "Lien web", node.DatacenterName, 3201,
+                    External: true));
+        }
+
+        // A VM says its client (VM of its pool): the client's name is in the row, and the client's name finds it.
+        var clients = await clientsTask;
+        _Guests = [.. (dashboard?.Guests ?? []).Where(g => byId.ContainsKey(g.DatacenterId)).Select(g => (g, byId[g.DatacenterId]))];
+        entries.AddRange((dashboard?.Guests ?? []).Select(g => new Entry($"{g.VmId} {g.Name}", AppLinks.Guest(g.DatacenterId, g.VmId),
+            g.Type == GuestType.Lxc ? "bi-box" : "bi-pc-display", g.Type == GuestType.Lxc ? "CT" : "VM",
+            string.Join(" · ", new[]
+                {
+                    PaletteCatalog.ClientOf(clients, g.DatacenterId, g.Pool)?.Name, g.DatacenterName, g.Node, ips.GetValueOrDefault((g.DatacenterId, g.VmId)),
+                    GuestFacts.StatusLabel(g.Status)
+                }
+                .Where(t => !string.IsNullOrEmpty(t))), 2000, Name: g.Name, Guest: g)));
+        // Docker containers (name, stack, image): lead to their stack, or to their host when outside a stack.
+        entries.AddRange(PaletteCatalog.Containers((await dockerTask).Data ?? []).Select(e => new Entry(e.Label, e.Href, e.Icon, e.Kind, e.Hint, 2100)));
+        entries.AddRange(((await pbsSearchTask).Data ?? []).Select(i => new Entry(i.Label, i.Href, i.Kind == "Stockage PBS" ? "bi-hdd-network" : "bi-archive", i.Kind,
+            i.Hint, i.Kind == "Stockage PBS" ? 1150 : 2200)));
+        return entries;
+    }
+
+    /// <summary>What the person can search for, stated in the field.</summary>
+    /// <summary>Short prompt of the field: four families at most, according to the rights; the full enumeration stays in the tooltip.</summary>
+    private static string ShortPlaceholder(UiAccess access)
+    {
+        var kinds = new List<string> { T("page") };
+        if (access.InAny(UserRoles.ReadInventory))
+            kinds.Add("VM");
+        if (access.InAny(UserRoles.UseClients))
+            kinds.Add(T("client"));
+        if (access.InAny(UserRoles.ReadInventory))
+            kinds.Add(T("outil"));
+        return T("Rechercher : {0}", ObjectList.Values(kinds));
+    }
+
+    private static string Placeholder(UiAccess access)
+    {
+        var kinds = new List<string> { T("page") };
+        if (access.InAny(UserRoles.UseLabo))
+            kinds.Add(T("environnement"));
+        if (access.InAny(UserRoles.UseClients))
+            kinds.Add(T("client"));
+        if (access.InAny(UserRoles.ReadInventory))
+            kinds.AddRange([T("outil"), "VM", T("conteneur"), T("nœud"), "datacenter", "PBS", T("sauvegarde")]);
+        kinds.Add(T("aide"));
+        return T("Rechercher : {0}", ObjectList.Values(kinds));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _Ui.PaletteRequested -= OnRequested;
+        _Access.Changed -= OnAccessChanged;
+        // Nothing was registered on the browser side during prerendering (OnAfterRenderAsync does not run there).
+        if (_Self is null)
+            return;
+        try
+        {
+            await _Js.TryVoidAsync("commandPalette.unregister");
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit ferme : plus rien a desinscrire cote navigateur.
+        }
+
+        _Self.Dispose();
+    }
+
+    /// <remarks>
+    ///     <c>Run</c>: action run instead of opening <c>Href</c> ("Restart compta2"); <c>Tone</c>: its action colour; <c>Name</c>:
+    ///     text compared with the start of the search when the label starts differently (VM: "990118 web-demo1" ranks by "web-demo1").
+    /// </remarks>
+    private sealed record Entry(string Label, string Href, string Icon, string Kind, string? Hint = null, int Order = 0, bool External = false,
+        Func<Task>? Run = null, string? Tone = null, string? Name = null, string? Keywords = null, GuestSummary? Guest = null)
+    {
+        public string Text { get; } = $"{Label} {Kind} {Hint} {Keywords}";
+
+        /// <summary>Rank in a search: the best of the label and the name (VMs before their backups).</summary>
+        public int Rank(IReadOnlyList<string> words) =>
+            Math.Min(PaletteCatalog.Rank(Label, words), Name is null ? int.MaxValue : PaletteCatalog.Rank(Name, words));
+    }
+}

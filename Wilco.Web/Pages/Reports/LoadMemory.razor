@@ -1,0 +1,150 @@
+@*
+    Reports › Load and optimization › RAM: per node, then per VM (from the largest "peak / allocated" to the smallest, with their status), then,
+    apart, the VMs whose RRD value exceeds the allocated amount by more than the threshold (setting): the values are kept raw, never
+    filtered or corrected. The "Measured > allocated" badge only says that the RRD read more than the allocated RAM.
+*@
+<section class="lr-card" aria-label="@T("RAM")" id="@($"charge-{Dc.DatacenterId}-{LoadRecommendationRules.SectionMemory}")">
+    <header class="lr-card-head">
+        <h3>@T("RAM")</h3><span class="lr-dim">@(Dc.Partial ? T("par VM") : T("par nœud et par VM"))</span>
+    </header>
+
+    @* Account limited to pools or VMs: no node, no KSM, no ARC (infrastructure). *@
+    @if (!Dc.Partial)
+    {
+        <h4 class="lr-sub">@T("Par nœud")</h4>
+        <SortableTable TItem="LoadMemoryNodeDto" Items="Dc.MemoryNodes" ExportFileName="@("charge-ram-noeuds-" + Dc.DatacenterName)" ColumnCount="8">
+            <HeaderTemplate Context="sort">
+                @sort.Header("Nœud", n => n.Node)
+                @sort.Header("RAM hôte", n => n.HostTotal, null, n => LoadReportDisplay.Gib(n.HostTotal))
+                @sort.Header("Allouée (toutes / en marche)", null, null, n => $"{LoadReportDisplay.Gib(n.AllocatedAll)} / {LoadReportDisplay.Gib(n.AllocatedRunning)}")
+                @sort.Header("Pic de la somme des VM", n => n.GuestsPeak, null, n => LoadReportDisplay.Gib(n.GuestsPeak))
+                @sort.Header("Pic de l'hôte", n => n.HostPeak, null, n => LoadReportDisplay.Gib(n.HostPeak))
+                @sort.Header("Swap pic", n => n.SwapPeak, null, n => LoadReportDisplay.Gib(n.SwapPeak))
+                @sort.Header("ARC ZFS dernier point", n => n.ArcBytes, null, n => Unread(n.ArcBytes, true))
+                @sort.Header("KSM à la lecture", n => n.KsmSharedBytes, null, n => Unread(n.KsmSharedBytes))
+            </HeaderTemplate>
+            <RowTemplate Context="row">
+                <td class="fw-semibold lr-node">@row.Node</td>
+                <td class="lr-num">@LoadReportDisplay.Gib(row.HostTotal)</td>
+                <td class="lr-num">@LoadReportDisplay.Gib(row.AllocatedAll) / @LoadReportDisplay.Gib(row.AllocatedRunning)</td>
+                <td class="lr-num">@LoadReportDisplay.Gib(row.GuestsPeak)</td>
+                <td class="lr-num">@LoadReportDisplay.Gib(row.HostPeak)</td>
+                <td class="lr-num">@LoadReportDisplay.Gib(row.SwapPeak)</td>
+                <td class="lr-num">@Unread(row.ArcBytes, true)</td>
+                <td class="lr-num">@Unread(row.KsmSharedBytes)</td>
+            </RowTemplate>
+        </SortableTable>
+        <p class="lr-note">@LoadReportDisplay.MigrationNote @T("KSM : mémoire fusionnée à l'instant de la lecture, pas un pic. ARC ZFS : dernier point de l'historique.")</p>
+    }
+
+    <h4 class="lr-sub">
+        @T("Par VM, de la plus chargée à la moins chargée")
+        @* The CSV carries all the VMs, even those that "Show the N others" keeps collapsed. *@
+        <CsvExportButton FileName="@("charge-ram-vm-" + Dc.DatacenterName)" Build="BuildGuestsCsv"/>
+    </h4>
+    @if (_Guests.Count == 0)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Aucune VM lue.")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        <SortableTable TItem="LoadMemoryGuestDto" Items="Shown" ColumnCount="7" SortChanged="ShowAll">
+            <HeaderTemplate Context="sort">
+                @sort.Header("VM", g => g.Name)
+                @sort.Header("Nœud", g => g.Node)
+                @sort.Header("Statut", g => g.Status, null, g => LoadReportDisplay.GuestStatus(g.Status))
+                @sort.Header("Allouée", g => g.Allocated, null, g => LoadReportDisplay.Gib(g.Allocated))
+                @sort.Header("Moyenne", g => g.Average, null, g => LoadReportDisplay.Gib(g.Average))
+                @sort.Header("Pic", g => g.Peak, null, g => LoadReportDisplay.Gib(g.Peak))
+                @sort.Header("Pic / allouée", g => g.PeakRatio ?? -1, null, g => LoadReportDisplay.Ratio(g.PeakRatio))
+            </HeaderTemplate>
+            <RowTemplate Context="row">
+                <td class="fw-semibold">
+                    @row.Name <span class="lr-dim">@row.VmId</span>
+                    @if (LoadReportDisplay.AboveAllocated(row, Report.RamAboveAllocatedPercent))
+                    {
+                        <span class="lr-badge" title="@T("Proxmox a mesuré plus que la RAM allouée (au-delà de {0} %) : valeur gardée brute", Report.RamAboveAllocatedPercent)">@T("Mesurée > allouée")</span>
+                    }
+                </td>
+                <td>@row.Node</td>
+                <td>@LoadReportDisplay.GuestStatus(row.Status)</td>
+                <td class="lr-num">@LoadReportDisplay.Gib(row.Allocated)</td>
+                <td class="lr-num">@LoadReportDisplay.Gib(row.Average)</td>
+                <td class="lr-num">@LoadReportDisplay.Gib(row.Peak)</td>
+                <td class="lr-num">@LoadReportDisplay.Ratio(row.PeakRatio)</td>
+            </RowTemplate>
+        </SortableTable>
+        @if (_Guests.Count > Limit)
+        {
+            <button type="button" class="btn btn-outline-secondary btn-sm lr-more" aria-expanded="@(_All ? "true" : "false")" @onclick="() => _All = !_All">
+                <i class="bi @(_All ? "bi-chevron-up" : "bi-chevron-down")" aria-hidden="true"></i> @(_All ? T("Voir moins") : T("Voir les {0} autres", _Guests.Count - Limit))
+            </button>
+        }
+    }
+
+    <h4 class="lr-sub">@T("Valeurs mesurées au-dessus de la RAM allouée")</h4>
+    @if (Dc.MemoryAboveAllocated.Count == 0)
+    {
+        <p class="lr-empty">@T("Aucune VM au-dessus de {0} % de sa RAM allouée.", Report.RamAboveAllocatedPercent)</p>
+    }
+    else
+    {
+        <SortableTable TItem="LoadMemoryGuestDto" Items="LoadReportDisplay.SortGuests(Dc.MemoryAboveAllocated)" ExportFileName="@("charge-ram-au-dessus-" + Dc.DatacenterName)" ColumnCount="7">
+            <HeaderTemplate Context="sort">
+                @sort.Header("VM", g => g.Name)
+                @sort.Header("Nœud", g => g.Node)
+                @sort.Header("Allouée", g => g.Allocated, null, g => LoadReportDisplay.Gib(g.Allocated))
+                @sort.Header("Valeur mesurée", g => g.Peak, null, g => LoadReportDisplay.Gib(g.Peak))
+                @sort.Header("Pic / allouée", g => g.PeakRatio ?? -1, null, g => LoadReportDisplay.Ratio(g.PeakRatio))
+                @sort.Header("Date", g => g.PeakAt, null, g => LoadReportDisplay.At(g.PeakAt))
+                @sort.Header("Points au-dessus", g => g.PointsAbove, null, g => LoadReportDisplay.PointsAbove(g))
+            </HeaderTemplate>
+            <RowTemplate Context="row">
+                <td class="fw-semibold">@row.Name <span class="lr-dim">@row.VmId</span></td>
+                <td>@row.Node</td>
+                <td class="lr-num">@LoadReportDisplay.Gib(row.Allocated)</td>
+                <td class="lr-num">@LoadReportDisplay.Gib(row.Peak)</td>
+                <td class="lr-num">@LoadReportDisplay.Ratio(row.PeakRatio)</td>
+                <td class="lr-num">@LoadReportDisplay.At(row.PeakAt)</td>
+                <td class="lr-num">@LoadReportDisplay.PointsAbove(row)</td>
+            </RowTemplate>
+        </SortableTable>
+        <p class="lr-note">@T("Valeurs lues telles quelles, sans filtre.")</p>
+    }
+</section>
+
+@code {
+    /// <summary>ZFS ARC (0: no ZFS) and KSM: "not read" when Proxmox does not give the value, never "0,00 GiB" for something missing.</summary>
+    private static string Unread(double? bytes, bool zeroIsUnread = false) => bytes is null || (zeroIsUnread && bytes <= 0) ? T("non lu") : LoadReportDisplay.Gib(bytes);
+
+    /// <summary>VMs shown first, the others behind "Show the N others".</summary>
+    private const int Limit = 10;
+
+    [Parameter, EditorRequired]
+    public LoadReportDto Report { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public LoadDatacenterDto Dc { get; set; } = null!;
+
+    private IReadOnlyList<LoadMemoryGuestDto> _Guests = [];
+    private bool _All;
+
+    private IEnumerable<LoadMemoryGuestDto> Shown => _All ? _Guests : _Guests.Take(Limit);
+
+    /// <summary>A requested sort applies to all VMs: sorting it on the first ten of the original order would not show the biggest ones.</summary>
+    private void ShowAll() => _All = true;
+
+    private string BuildGuestsCsv() => CsvExport.Build(_Guests,
+    [
+        new CsvColumn<LoadMemoryGuestDto>(T("VM"), g => g.Name),
+        new CsvColumn<LoadMemoryGuestDto>(T("Identifiant"), g => g.VmId),
+        new CsvColumn<LoadMemoryGuestDto>(T("Nœud"), g => g.Node),
+        new CsvColumn<LoadMemoryGuestDto>(T("Statut"), g => LoadReportDisplay.GuestStatus(g.Status)),
+        new CsvColumn<LoadMemoryGuestDto>(T("Allouée (octets)"), g => g.Allocated),
+        new CsvColumn<LoadMemoryGuestDto>(T("Moyenne (octets)"), g => g.Average),
+        new CsvColumn<LoadMemoryGuestDto>(T("Pic (octets)"), g => g.Peak),
+        new CsvColumn<LoadMemoryGuestDto>(T("Pic / allouée"), g => g.PeakRatio)
+    ]);
+
+    protected override void OnParametersSet() => _Guests = LoadReportDisplay.SortGuests(Dc.MemoryGuests);
+}

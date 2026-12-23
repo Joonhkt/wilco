@@ -1,0 +1,80 @@
+/* Reason for a greyed-out button: light tooltip under the button, on hover over the whole button or on focus, laid on top (the page does
+   not move). Theme tokens only (light and dark). */
+
+.why-wrap {
+    position: relative;
+    display: inline-flex;
+    max-width: 100%;
+    border-radius: var(--radius-7);
+}
+
+.why-wrap:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+.why-tip {
+    /* One object per line. */
+    white-space: pre-line;
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 50%;
+    z-index: 1060;
+    width: max-content;
+    max-width: min(18rem, 80vw);
+    padding: 0.45rem 0.7rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-8);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.4;
+    text-align: left;
+    white-space: normal;
+    pointer-events: none;
+    /* Hidden, the tooltip does not count in the page width (display: none): placed under a button on the right edge, it made
+       the page scroll horizontally by a few pixels. It still appears with a fade-in (@starting-style). */
+    display: none;
+    opacity: 0;
+    visibility: hidden;
+    transform: translate(-50%, -2px);
+    transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s;
+}
+
+.why-wrap:hover > .why-tip,
+.why-wrap:focus > .why-tip,
+.why-wrap:focus-within > .why-tip,
+.why-wrap:focus-visible > .why-tip {
+    display: block;
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, 0);
+}
+
+@starting-style {
+    .why-wrap:hover > .why-tip,
+    .why-wrap:focus > .why-tip,
+    .why-wrap:focus-within > .why-tip,
+    .why-wrap:focus-visible > .why-tip { opacity: 0; }
+}
+
+/* Button placed at the bottom of the screen: the tooltip goes above. */
+.why-above > .why-tip { top: auto; bottom: calc(100% + 6px); transform: translate(-50%, 2px); }
+.why-above:hover > .why-tip,
+.why-above:focus-visible > .why-tip { transform: translate(-50%, 0); }
+
+/* On touch (390 px): a tap gives focus to the wrapper, the tooltip opens (:focus, :focus-within). */
+
+/* Tooltip on the side (menu right below, as in Certificates): to the right of the button, vertically centred. */
+.why-side > .why-tip { top: 50%; left: calc(100% + 8px); transform: translate(-2px, -50%); }
+.why-side:hover > .why-tip,
+.why-side:focus > .why-tip,
+.why-side:focus-within > .why-tip,
+.why-side:focus-visible > .why-tip { transform: translate(0, -50%); }
+
+/* Button at the right edge of the page (Migrate, Disable the firewall): the tooltip aligns with its right edge, without going past the page
+   (a hidden tooltip that stuck out made the page scroll horizontally by a few pixels). */
+.why-end > .why-tip { left: auto; right: 0; transform: translate(0, -2px); }
+.why-end:hover > .why-tip,
+.why-end:focus > .why-tip,
+.why-end:focus-within > .why-tip,
+.why-end:focus-visible > .why-tip { transform: translate(0, 0); }

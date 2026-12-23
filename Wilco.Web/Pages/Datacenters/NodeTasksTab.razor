@@ -1,0 +1,48 @@
+@inject IProxmoxApiClient _Api
+
+@* Recent tasks of a node (running ones included); a click opens the log. Their number is set in Settings. *@
+@if (!Detail.Node.Summary.Online)
+{
+    <p class="text-muted">@T("Nœud hors ligne : ses tâches ne sont pas lisibles.")</p>
+}
+else if (_Error is not null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+else if (_Tasks is null)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    <TaskTable Tasks="_Tasks" ShowDatacenter="false" ExportFileName="@($"taches-{Detail.Node.Summary.Name}")" OnStopped="LoadAsync"/>
+}
+
+@code {
+    private IReadOnlyList<TaskDto>? _Tasks;
+    private ErrorDetail? _Error;
+    private int? _LoadedKey;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Changes at each re-reading of the page: the tasks are read again.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == ReloadKey)
+            return;
+        _LoadedKey = ReloadKey;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (!Detail.Node.Summary.Online)
+            return;
+        var response = await _Api.GetNodeTasksAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        (_Tasks, _Error) = response.Success ? (response.Data, null) : (_Tasks, response.Error);
+    }
+}

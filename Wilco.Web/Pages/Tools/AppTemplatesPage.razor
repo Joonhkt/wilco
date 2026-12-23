@@ -1,0 +1,371 @@
+@page "/tools/app-templates"
+@attribute [Authorize(Roles = UserRoles.InstallApp)]
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject AccessState _Access
+@inject IDialogService _Dialogs
+
+<PageTitle>@T("Modèles d'application - {app}")</PageTitle>
+
+@*
+    Tools › Application templates: one card per template (source, parameters, where, revision). Those who manage templates create and edit them
+    in a single window (Save greyed out while an error remains, rules of the pure core AppTemplateRules, the API validates again); the others
+    see the templates open to them and install them from the VM page (⋯ › Install an application).
+*@
+<div class="page-header" data-row-fit="actions">
+    <h1>@T("Modèles d'application")</h1>
+    @if (CanManage)
+    {
+        <button type="button" class="btn btn-primary" @onclick="() => OpenEditorAsync(null)"><i class="bi bi-box-seam" aria-hidden="true"></i> @T("Nouveau modèle@@application")</button>
+    }
+</div>
+<p class="text-muted small">@T("Installer : fiche de la VM › ⋯ › Installer une application.")</p>
+
+<ApiErrorAlert Error="_ListError" OnRetry="LoadAsync"/>
+@if (_Cards is null)
+{
+    @if (_ListError is null)
+    {
+        <span class="text-muted small">@T("Lecture des modèles")</span>
+    }
+}
+else if (_Cards.Count == 0)
+{
+    <p class="text-muted">@T("Aucun modèle.")</p>
+}
+else
+{
+    <div class="tile-grid">
+        @foreach (var card in _Cards)
+        {
+            <div class="tool-card">
+                <strong>@card.Name</strong>
+                <span class="text-muted small"><i class="bi @SourceIcon(card.Source)" aria-hidden="true"></i> @SourceLabel(card.Source)@(card.Verified ? " · SHA-256 ✓" : "")</span>
+                <span class="text-muted small">@T("{0} param. · {1} secret", card.Parameters, card.Secrets) · @WhereLabel(card.Where) · @T("rév. {0}", card.Revision)</span>
+                @if (CanManage && _Templates?.FirstOrDefault(t => t.Key == card.Key) is { } template)
+                {
+                    <div>
+                        <button type="button" class="btn btn-cmd act-blue" @onclick="() => OpenEditorAsync(template)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                        <button type="button" class="btn btn-cmd act-red" @onclick="() => DeleteAsync(template)"><i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")</button>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+}
+
+<DetailDialog @ref="_Editor" Title="@(_EditId is null ? T("Nouveau modèle@@application") : T("Modifier le modèle"))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="vmx-section">
+            <label class="vmx-label" for="apt-name">@T("Nom")</label>
+            <input id="apt-name" class="form-control" maxlength="64" @bind="_Name" @bind:event="oninput" @bind:after="Touch"/>
+            <label class="vmx-label" for="apt-key">@T("Clé")</label>
+            <input id="apt-key" class="form-control" maxlength="40" @bind="_Key" @bind:event="oninput" @bind:after="Touch"/>
+            <label class="vmx-label" for="apt-desc">@T("Description")</label>
+            <input id="apt-desc" class="form-control" maxlength="300" @bind="_Description" @bind:event="oninput"/>
+            <label class="vmx-label" for="apt-source">@T("Source")</label>
+            <SingleSelect TValue="AppSourceKind" Id="apt-source" Icon="bi-box-arrow-in-down" Options="SourceOptions" @bind-Value="_Source" AriaLabel="@T("Source")"/>
+            @switch (_Source)
+            {
+                case AppSourceKind.Command:
+                    <input class="form-control" aria-label="@T("Ligne de source")" placeholder="git clone https://example.org/app.git" @bind="_SourceCommand" @bind:event="oninput"/>
+                    break;
+                case AppSourceKind.Url:
+                    <input class="form-control" aria-label="URL" placeholder="https://example.org/app-{{version}}.tar.gz" @bind="_Url" @bind:event="oninput"/>
+                    <input class="form-control" aria-label="SHA-256" placeholder="SHA-256" @bind="_Sha256" @bind:event="oninput"/>
+                    break;
+                default:
+                    @if (_EditId is null)
+                    {
+                        <span class="text-muted small">@T("Enregistrez le modèle, puis envoyez son fichier.")</span>
+                    }
+                    else
+                    {
+                        <span class="text-muted small">@(_FileLabel ?? T("Aucun fichier envoyé"))</span>
+                        <InputFile OnChange="UploadAsync" aria-label="@T("Fichier")"/>
+                    }
+                    break;
+            }
+            <label class="vmx-label" for="apt-install">@T("Installation")</label>
+            <input id="apt-install" class="form-control" placeholder="tar xzf {{fichier}} && ./install.sh --version {{version}}" @bind="_Install" @bind:event="oninput"/>
+            <label class="vmx-label">@T("Paramètres (facultatif)")</label>
+            @foreach (var row in _Parameters)
+            {
+                <div class="d-flex gap-2">
+                    <input class="form-control" aria-label="@T("Nom du paramètre")" @bind="row.Name" @bind:event="oninput"/>
+                    <SingleSelect TValue="AppParameterType" Icon="bi-type" Options="TypeOptions" @bind-Value="row.Type" AriaLabel="@T("Type")"/>
+                    @if (row.Type == AppParameterType.Secret)
+                    {
+                        <input class="form-control" type="password" aria-label="@T("Secret")" placeholder="@(row.SecretSet ? T("défini · Remplacer") : T("Secret"))" @bind="row.Value" @bind:event="oninput"/>
+                    }
+                    else
+                    {
+                        <input class="form-control" aria-label="@T("Défaut")" placeholder="@T("Défaut")" @bind="row.Value" @bind:event="oninput"/>
+                        @if (row.Type == AppParameterType.Choice)
+                        {
+                            <input class="form-control" aria-label="@T("Choix")" placeholder="@T("Choix, séparés par des virgules")" @bind="row.Extra" @bind:event="oninput"/>
+                        }
+                        @if (row.Type == AppParameterType.Text)
+                        {
+                            <input class="form-control" aria-label="@T("Expression")" placeholder="@T("Expression")" @bind="row.Extra" @bind:event="oninput"/>
+                        }
+                    }
+                    <button type="button" class="btn btn-icon" data-tone="none" aria-label="@T("Retirer")" title="@T("Retirer")" @onclick="() => _Parameters.Remove(row)"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                </div>
+            }
+            @if (_Parameters.Count < AppTemplateRules.MaxParameters)
+            {
+                <button type="button" class="btn btn-cmd" data-tone="none" @onclick="() => _Parameters.Add(new ParameterRow())"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Paramètre")</button>
+            }
+            <label class="vmx-label" for="apt-where">@T("Où")</label>
+            <SingleSelect TValue="AppTemplateWhere" Id="apt-where" Icon="bi-geo-alt" Options="WhereOptions" @bind-Value="_Where" AriaLabel="@T("Où")"/>
+            <span class="text-muted small">@T("Environnements du labo : VM créées par l'espace Labo, quel que soit le nom du datacenter.")</span>
+            <label class="vmx-label"><input type="checkbox" @bind="_Everyone"/> @T("Tout le monde")</label>
+            @if (!_Everyone)
+            {
+                <input class="form-control" aria-label="@T("Qui")" placeholder="@T("Personnes et groupes, séparés par des virgules")" @bind="_Who" @bind:event="oninput"/>
+            }
+            @* New form: the error waits for the first input (Save stays greyed out). *@
+            @if ((_Touched || _EditId is not null) && Problems.FirstOrDefault() is { } problem)
+            {
+                <span class="text-danger small">✗ @problem</span>
+            }
+            @if (_Source == AppSourceKind.Url && string.IsNullOrWhiteSpace(_Sha256))
+            {
+                <span class="text-muted small"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Sans SHA-256, ce site a la main sur la VM : épinglez la version.")</span>
+            }
+        </div>
+        <ApiErrorAlert Error="_Error"/>
+        <ApiErrorAlert Error="_Stale" OnRetry="ReloadEditorAsync" RetryLabel="@T("Recharger")"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || Problems.Count > 0)" @onclick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private sealed record Card(string Key, string Name, AppSourceKind Source, bool Verified, int Parameters, int Secrets, AppTemplateWhere Where, int Revision);
+
+    private sealed class ParameterRow
+    {
+        public string Name { get; set; } = "";
+        public AppParameterType Type { get; set; } = AppParameterType.Version;
+        public string Value { get; set; } = "";
+        public string Extra { get; set; } = "";
+        public bool SecretSet { get; set; }
+    }
+
+    private IReadOnlyList<AppTemplateDto>? _Templates;
+    private IReadOnlyList<Card>? _Cards;
+    private DetailDialog? _Editor;
+    private ErrorDetail? _Error;
+    private ErrorDetail? _ListError;
+    private bool _Busy;
+    private long? _EditId;
+    private int? _EditRevision;
+
+    /// <summary>The template was saved by someone else since it was read: nothing is overwritten, "Reload" re-reads the version in the database.</summary>
+    private ErrorDetail? _Stale;
+    private string _Name = "", _Key = "", _Description = "", _SourceCommand = "", _Url = "", _Sha256 = "", _Install = "", _Who = "";
+    private string? _FileLabel;
+    private AppSourceKind _Source;
+    private AppTemplateWhere _Where;
+    private bool _Touched;
+
+    private void Touch() => _Touched = true;
+    private bool _Everyone;
+    private List<ParameterRow> _Parameters = [];
+
+    private bool CanManage => !_Access.IsViewingAs && _Access.Has(Capabilities.AppTemplatesManage);
+
+    private static IReadOnlyList<SelectOption<AppSourceKind>> SourceOptions =>
+        [.. Enum.GetValues<AppSourceKind>().Select(s => new SelectOption<AppSourceKind>(s, SourceLabel(s)))];
+
+    private static IReadOnlyList<SelectOption<AppTemplateWhere>> WhereOptions =>
+        [.. Enum.GetValues<AppTemplateWhere>().Select(w => new SelectOption<AppTemplateWhere>(w, WhereLabel(w)))];
+
+    private static IReadOnlyList<SelectOption<AppParameterType>> TypeOptions =>
+        [.. Enum.GetValues<AppParameterType>().Select(t => new SelectOption<AppParameterType>(t, TypeLabel(t)))];
+
+    private static string SourceLabel(AppSourceKind source) => source switch
+    {
+        AppSourceKind.Command => T("Ligne de commande"),
+        AppSourceKind.Url => T("Fichier à télécharger"),
+        _ => T("Fichier sur le serveur")
+    };
+
+    private static string SourceIcon(AppSourceKind source) => source switch
+    {
+        AppSourceKind.Command => "bi-terminal",
+        AppSourceKind.Url => "bi-globe",
+        _ => "bi-cloud-arrow-down"
+    };
+
+    private static string WhereLabel(AppTemplateWhere where) => where switch
+    {
+        AppTemplateWhere.Labo => T("Environnements du labo"),
+        AppTemplateWhere.Test => T("Environnements du labo et datacenters de test"),
+        _ => T("Toutes les VM")
+    };
+
+    private static string TypeLabel(AppParameterType type) => type switch
+    {
+        AppParameterType.Version => T("version"),
+        AppParameterType.Port => T("port"),
+        AppParameterType.Domain => T("domaine"),
+        AppParameterType.Integer => T("entier"),
+        AppParameterType.Choice => T("choix"),
+        AppParameterType.Text => T("texte"),
+        _ => T("secret")
+    };
+
+    private AppTemplateSaveRequest Request()
+    {
+        var who = _Who.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return new AppTemplateSaveRequest
+        {
+            Key = _Key.Trim(), Name = _Name.Trim(), Description = _Description.Trim(), Source = _Source, SourceCommand = _SourceCommand, Url = _Url.Trim(),
+            Sha256 = string.IsNullOrWhiteSpace(_Sha256) ? null : _Sha256.Trim().ToLowerInvariant(), InstallCommand = _Install,
+            Parameters = [.. _Parameters.Select(p => new AppTemplateParameter
+            {
+                Name = p.Name.Trim(), Type = p.Type, Default = p.Type == AppParameterType.Secret || p.Value.Length == 0 ? null : p.Value,
+                Choices = p.Type == AppParameterType.Choice ? [.. p.Extra.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)] : [],
+                Pattern = p.Type == AppParameterType.Text ? p.Extra : null
+            })],
+            Secrets = AppTemplateRules.SecretValues(_Parameters.Where(p => p.Type == AppParameterType.Secret && p.Value.Length > 0).Select(p => (p.Name, p.Value))),
+            Everyone = _Everyone, Users = _Everyone ? [] : who, Groups = _Everyone ? [] : who, Where = _Where, ExpectedRevision = _EditRevision
+        };
+    }
+
+    private IReadOnlyList<string> Problems =>
+        AppTemplateRules.Problems(Request(), true, true);
+
+    /// <summary>The page shows right away ("Reading the templates"); the templates are read once the circuit is interactive.</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || !RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    private async Task LoadAsync()
+    {
+        // Failed reading: the error shows with "Retry", never "No template" instead; the list already read stays.
+        if (CanManage)
+        {
+            var all = await _Api.GetAppTemplatesAsync();
+            _ListError = all.Success ? null : all.Error;
+            if (!all.Success)
+                return;
+            _Templates = all.Data ?? [];
+            _Cards = [.. _Templates.Select(t => new Card(t.Key, t.Name, t.Source, AppTemplateRules.IsVerified(t.Source, t.Sha256, t.SourceCommand),
+                t.Parameters.Count(p => p.Type != AppParameterType.Secret), t.Parameters.Count(p => p.Type == AppParameterType.Secret), t.Where, t.Revision))];
+            return;
+        }
+
+        var offered = await _Api.GetLaunchableAppTemplatesAsync();
+        _ListError = offered.Success ? null : offered.Error;
+        if (!offered.Success)
+            return;
+        var launchable = offered.Data ?? [];
+        _Cards = [.. launchable.Select(t => new Card(t.Key, t.Name, t.Source, t.Verified, t.Parameters.Count, t.Secrets.Count, t.Where, t.Revision))];
+    }
+
+    private async Task OpenEditorAsync(AppTemplateDto? template)
+    {
+        _Busy = false;
+        _Touched = false;
+        (_Error, _Stale, _EditId, _EditRevision) = (null, null, template?.Id, template?.Revision);
+        _Name = template?.Name ?? "";
+        _Key = template?.Key ?? "";
+        _Description = template?.Description ?? "";
+        _Source = template?.Source ?? AppSourceKind.Command;
+        _SourceCommand = template?.SourceCommand ?? "";
+        _Url = template?.Url ?? "";
+        _Sha256 = template?.Source == AppSourceKind.Url ? template.Sha256 ?? "" : "";
+        _Install = template?.InstallCommand ?? "";
+        _Where = template?.Where ?? AppTemplateWhere.Labo;
+        _Everyone = template?.Everyone ?? false;
+        _Who = template is null ? "" : string.Join(',', template.Users.Concat(template.Groups).Distinct(StringComparer.Ordinal));
+        _FileLabel = template?.FileName is { } file ? $"{file} · {DisplayFormat.Bytes(template.FileSize ?? 0)} · sha256 {template.Sha256?[..12]}" : null;
+        _Parameters = [.. (template?.Parameters ?? []).Select(p => new ParameterRow
+        {
+            Name = p.Name, Type = p.Type, Value = p.Default ?? "", Extra = p.Type == AppParameterType.Choice ? string.Join(',', p.Choices) : p.Pattern ?? "",
+            SecretSet = template!.SecretsSet.Contains(p.Name)
+        })];
+        if (_Editor is not null)
+            await _Editor.ShowAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+        _Busy = true;
+        var response = await _Api.SaveAppTemplateAsync(_EditId, Request());
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            var stale = response.Error is { Code: ApiErrorCodes.InvalidState };
+            (_Error, _Stale) = (stale ? null : response.Error, stale ? response.Error : null);
+            return;
+        }
+
+        _Toasts.ShowSuccess(T("Modèle {0} enregistré (rév. {1}).", response.Data.Name, response.Data.Revision));
+        await LoadAsync();
+        if (_EditId is null && _Source == AppSourceKind.ServerFile)
+        {
+            await OpenEditorAsync(response.Data);
+            return;
+        }
+
+        if (_Editor is not null)
+            await _Editor.CloseAsync();
+    }
+
+    // "Reload": the version in the database replaces the editor's (the pending changes are abandoned, as the banner says).
+    private async Task ReloadEditorAsync()
+    {
+        await LoadAsync();
+        if (_EditId is { } id && _Templates?.FirstOrDefault(t => t.Id == id) is { } fresh)
+            await OpenEditorAsync(fresh);
+    }
+
+    private async Task UploadAsync(InputFileChangeEventArgs e)
+    {
+        if (_Busy)
+            return;
+        if (_EditId is not { } id)
+            return;
+        _Busy = true;
+        await using var stream = e.File.OpenReadStream(long.MaxValue);
+        var response = await _Api.UploadAppTemplateFileAsync(id, e.File.Name, stream, e.File.Size);
+        _Busy = false;
+        if (!response.Success || response.Data is not { } saved)
+        {
+            _Error = response.Error;
+            return;
+        }
+
+        _FileLabel = $"{saved.FileName} · {DisplayFormat.Bytes(saved.FileSize ?? 0)} · sha256 {saved.Sha256?[..12]}";
+        // The send counts as a save (revision + 1): the editor starts again from the re-read revision, otherwise the next one would be refused as stale.
+        _EditRevision = saved.Revision;
+        await LoadAsync();
+    }
+
+    private async Task DeleteAsync(AppTemplateDto template)
+    {
+        if (_Busy || !await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Supprimer {0}", template.Name),
+                T("Le modèle disparaît des outils et de la fiche des VM ; les applications déjà installées restent en place."), T("Supprimer"), Danger: true)))
+            return;
+        _Busy = true;
+        var response = await _Api.DeleteAppTemplateAsync(template.Id);
+        _Busy = false;
+        if (response.Success)
+            _Toasts.ShowSuccess(T("Modèle {0} supprimé.", template.Name));
+        else
+            _Toasts.ShowError(response.Error, T("Modèle {0} non supprimé.", template.Name));
+        await LoadAsync();
+    }
+}

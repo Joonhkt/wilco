@@ -1,0 +1,438 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+
+@*
+    "Clone" window (… menu of the VM page): labelled grid: name and no., node and storage, nothing truncated; linked clone
+    for a template; target and arming at the bottom, a single button, what greys it out written next to it. "New VM" rules: no. derived
+    from the first free IP of the source's VNet, Ceph or shared storage rather than a NAS; cloud-init VM with a fixed IP: a free IP of the
+    VNet (outside a VNet: of the source's /24), typed by hand (never prefilled, within the configured range; "Take .N" proposes it), set before any start. The API checks everything again (no. and IP free, node online and out of maintenance, storage).
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Cloner {0}", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Options is null)
+        {
+            @if (_Error is null)
+            {
+                <LoadingSpinner/>
+            }
+        }
+        else
+        {
+            <div class="clone-grid">
+                <div class="vmx-section">
+                    <label class="vmx-label" for="clone-name">@T("Nom")</label>
+                    <input id="clone-name" class="form-control" @bind="_Name" @bind:event="oninput" maxlength="63" spellcheck="false"/>
+                    <FormError Message="@NameError"/>
+                    @if (NameError is null && _Options is { } named && GuestNameRules.Suggestion(_Name, named.UsedNames) is { } nextName)
+                    {
+                        <span class="clone-hint">@T("« {0} » existe déjà.", _Name.Trim())
+                            <button type="button" class="dcb-new" @onclick="() => _Name = nextName">@T("Prendre {0}", nextName)</button>
+                        </span>
+                    }
+                </div>
+                <div class="vmx-section">
+                    <label class="vmx-label" for="clone-id">@T("N°")</label>
+                    <input id="clone-id" type="number" class="form-control" min="100" @bind="_VmId" @bind:event="oninput" @bind:after="VmIdTyped"
+                           placeholder="@(IpVnet is null ? null : T("tiré de l'IP du clone"))"/>
+                    <FormError Message="@VmIdError"/>
+                    @if (FreeInstead is { } freeId)
+                    {
+                        <button type="button" class="btn btn-sm @ActionTones.Css(ActionTone.Neutral)" @onclick="() => TakeVmId(freeId)">
+                            <i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Prendre le n° {0}", freeId)
+                        </button>
+                    }
+                </div>
+                @* Limited to its object groups: only one node possible, nothing to choose; none, the reason in one line. *@
+                @if (NoStorageOfGroups)
+                {
+                    <div class="vmx-section">
+                        <EmptyState Icon="bi-inbox" Title="@T("Aucun stockage de vos groupes d'objets pour un clone.")" AdditionalClass="empty-state-compact"/>
+                    </div>
+                }
+                else if (AutoNode)
+                {
+                    @* Account with groups without a member node: no node named, the reason only if none can receive the clone. *@
+                    <div class="vmx-section">
+                        <span class="vmx-label">@T("Nœud")</span>
+                        @if (_Options.Nodes.All(n => n.Unavailable is not null))
+                        {
+                            <span class="text-muted small">@T("Aucun nœud ne peut recevoir de VM : {0}", _Options.Nodes[0].Unavailable)</span>
+                        }
+                        else
+                        {
+                            <span class="text-muted small">@T("Automatique")</span>
+                        }
+                    </div>
+                }
+                else if (!LimitedToGroups || _Options.Nodes.Count > 1 || _Options.Nodes[0].Unavailable is not null)
+                {
+                <div class="vmx-section">
+                    <span class="vmx-label">@T("Nœud")</span>
+                    <SingleSelect TValue="string" Options="NodeOptions" Value="@(_Node ?? "")" ValueChanged="SelectNode" AriaLabel="@T("Nœud")"
+                                  Placeholder="@T("Choisir un nœud")"/>
+                    @* No node possible: the reason, not an empty list. *@
+                    @if (_Options.Nodes.Count > 0 && _Options.Nodes.All(n => n.Unavailable is not null))
+                    {
+                        <span class="text-muted small">@T("{0} ne peut pas recevoir de VM : {1}", _Options.Nodes[0].Name, _Options.Nodes[0].Unavailable)</span>
+                    }
+                </div>
+                }
+                @* No storage in its groups: the reason only, neither an empty pool nor empty storages. *@
+                @if (!NoStorageOfGroups && _Options.Pools is { } pools)
+                {
+                    @* Account with object groups: the clone is born in one of its pools. *@
+                    <div class="vmx-section">
+                        <span class="vmx-label">@T("Pool")</span>
+                        <SingleSelect TValue="string" Options="@([.. pools.Select(p => new SelectOption<string>(p, p) { Icon = "bi-collection" })])" Value="@(_Pool ?? "")"
+                                      ValueChanged="@(v => _Pool = v.Length == 0 ? null : v)" AriaLabel="@T("Pool")" Placeholder="@T("Choisir un pool")"/>
+                    </div>
+                }
+                @if (!NoStorageOfGroups)
+                {
+                <div class="vmx-section">
+                    <span class="vmx-label">@T("Stockage")</span>
+                    <SingleSelect TValue="string" Options="StorageOptions" Value="@(_Linked ? "" : _Storage ?? "")" Disabled="_Linked"
+                                  ValueChanged="@(v => _Storage = v.Length == 0 ? null : v)" AriaLabel="@T("Stockage")"/>
+                    @if (_Linked)
+                    {
+                        @* Greyed out with its reason. *@
+                        <span class="text-muted small">@T("Fixé par le clone lié : celui du modèle")</span>
+                    }
+                </div>
+                }
+            </div>
+
+            @if (IpVnet is { } vnet)
+            {
+                <div class="vmx-section">
+                    <label class="vmx-label" for="clone-ip">@T("IP du clone")</label>
+                    <div class="clone-ip">
+                        <span class="clone-prefix">@($"{vnet.Prefix}.")</span>
+                        <input id="clone-ip" type="number" class="form-control form-control-sm clone-number" min="@_IpRange.From" max="@_IpRange.To"
+                               @bind="_Octet" @bind:event="oninput" @bind:after="OnOctetChanged"/>
+                        @if (IpError is { } refusal)
+                        {
+                            <span class="clone-ip-state ko">@refusal</span>
+                            @* Like "New VM": the first free IP in one click, never filled in by default (IP typed by hand). *@
+                            @if (CloneFormRules.FreeOctet(vnet, _Octet, _IpRange) is { } free)
+                            {
+                                <button type="button" class="dcb-new" @onclick="() => TakeOctet(free)">@T("Prendre .{0}", free)</button>
+                            }
+                        }
+                        else
+                        {
+                            <span class="clone-ip-state ok">@T("libre")</span>
+                        }
+                    </div>
+                    <span class="clone-hint">@T("Au lieu de {0}, posée avant le démarrage.", _Options.CloudInitIp?.Split('/')[0])</span>
+                </div>
+            }
+            else if (_Dhcp)
+            {
+                <span class="clone-hint">@T("Le clone prendra son IP par DHCP, réglé avant le démarrage.")</span>
+            }
+            else if (_Options.CloudInitIp is { } kept)
+            {
+                @* Unreadable fixed IP (neither VNet nor IPv4): said, never silently kept. *@
+                <span class="clone-hint">@T("Le clone garde l'IP de la source ({0}) : à changer avant de le démarrer.", kept.Split('/')[0])</span>
+            }
+
+            @* A cloud-init VM with a fixed IP can be cloned with DHCP, with no IP to enter. *@
+            @if (_Options.CloudInitIp is not null)
+            {
+                <label class="vmx-check"><input type="checkbox" class="form-check-input" checked="@_Dhcp" @onchange="ToggleDhcp"/> @T("DHCP, sans IP fixe")</label>
+            }
+
+            @* My SSH keys: cloud-init VM, added to those of the source, ticked by default, can be unticked. *@
+            @if (_Options.CloudInitKeys is { } sourceKeys && _Mine.Count > 0)
+            {
+                <div class="clone-keys">
+                    <span class="vmx-label">@T("Clés SSH ajoutées") <span class="text-muted small fw-normal">cloud-init</span></span>
+                    <div class="clone-chips">
+                        @foreach (var mine in _Mine)
+                        {
+                            var on = !_Unticked.Contains(mine.Fingerprint);
+                            <button type="button" class="clone-chip @(on ? "" : "clone-chip-off")" aria-pressed="@(on ? "true" : "false")" title="@T("Ma clé (Mon compte) · {0}", mine.Fingerprint)"
+                                    @onclick="() => ToggleKey(mine.Fingerprint)">
+                                <i class="bi @(on ? "bi-check-lg" : "bi-x-lg")" aria-hidden="true"></i><i class="bi bi-person" aria-hidden="true"></i>@mine.Name
+                            </button>
+                        }
+                        @if (sourceKeys > 0)
+                        {
+                            <span class="clone-chip clone-chip-team"><i class="bi bi-people" aria-hidden="true"></i>@T("déjà sur la source : {0}", Words.N(sourceKeys, T("clé"), T("clés")))</span>
+                        }
+                    </div>
+                    <span class="clone-hint">@T("Ajoutées à celles de {0}, pour vous seul", Guest.Summary.Name) · <a href="/account#cles-ssh" target="_blank">@T("Mon compte")</a></span>
+                </div>
+            }
+
+            @* The clone choices as checkable squares, like those of "Restore"; "Start afterwards" like "New VM": ticked
+               by default when the clone gets its own IP, greyed out when it keeps the source's. *@
+            <PickSquares Inline Multi CssClass="vmx-opt-squares">
+                @* Linked clone: on the template's storage, so only for those who have them all (the API refuses it otherwise). *@
+                @if (_Options.IsTemplate && _Options.SourceStorageAllowed)
+                {
+                    <PickSquare Multi Icon="bi-link-45deg" Name="@T("Clone lié (rapide, reste lié au modèle)")" Selected="@_Linked" OnClick="() => _Linked = !_Linked"/>
+                }
+                <PickSquare Multi Icon="bi-play-circle" Name="@T("Démarrer après le clonage")" Selected="@StartAfter"
+                            Disabled="@(StartRefusal is not null)" DisabledReason="@StartRefusal" OnClick="() => _Start = !StartAfter"/>
+            </PickSquares>
+            @* Proxmox copies the source's protection: said, so that nobody is surprised not to be able to delete the clone. *@
+            @if (Guest.Protected)
+            {
+                <span class="clone-hint">@T("Le clone sera protégé, comme l'original")</span>
+            }
+        }
+
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Clone))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        @if (_Options is not null && Blocker is { } blocker)
+        {
+            <span class="vm-dialog-hint clone-blocker">@blocker</span>
+        }
+        else
+        {
+            <span class="vm-dialog-hint">@(DataBytes > 0 ? T("{0} à copier", DisplayFormat.Bytes(DataBytes)) : "")</span>
+        }
+        <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(!CanClone)" @onclick="CloneAsync">
+            <i class="bi bi-copy" aria-hidden="true"></i> @T("Cloner")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private CloneOptionsDto? _Options;
+    private ErrorDetail? _Error;
+    private string _Name = "";
+    private int? _VmId;
+    private string? _Node;
+    private string? _Storage;
+
+    /// <summary>Destination pool of an account with object groups (null: the source's one, whole datacenter).</summary>
+    private string? _Pool;
+    private bool _Linked;
+    private bool _Start;
+
+    /// <summary>"DHCP, no fixed IP": the clone has no IP to enter.</summary>
+    private bool _Dhcp;
+    private bool _Busy;
+    private bool _Ready;
+    private int? _Octet;
+
+    /// <summary>No. typed by hand: the IP no longer replaces it.</summary>
+    private bool _VmIdTyped;
+
+    /// <summary>Range of the VM IPs (Settings).</summary>
+    private VmIpRange _IpRange = VmIpRange.Default;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Choices reduced to its object groups (the "Create a VM" function is not granted on the whole datacenter).</summary>
+    private bool LimitedToGroups => _Access.LimitedToGroups(Capabilities.VmCreate, Datacenter.Id);
+
+    private string? NameError => _Name.Length == 0 ? null : ProxmoxValidator.GuestName(_Name.Trim());
+
+    private IReadOnlyList<StorageSummary> Storages => _Options?.Nodes.FirstOrDefault(n => n.Name == _Node)?.Storages ?? [];
+
+    private long DataBytes => _Linked ? 0 : GuestFacts.DataDisks(Guest.Disks).TotalBytes;
+
+    /// <summary>VNet of the source when the clone gets a new IP (cloud-init VM with a fixed IP), otherwise null.</summary>
+    private NewVmVnetDto? IpVnet => _Options is { CloudInitIp: not null, Vnet: { } vnet } && !_Dhcp ? vnet : null;
+
+    /// <summary>What is wrong with the clone's IP, next to the field (null: free, or no IP to change).</summary>
+    private string? IpError => IpVnet is { } vnet ? CloneFormRules.IpRefusal(vnet, _Octet, _IpRange) : null;
+
+    /// <summary>Account with groups without a member node in this datacenter: node taken by default, never named.</summary>
+    private bool AutoNode => LimitedToGroups && _Options is { NodesPickable: false, Nodes.Count: > 0 };
+
+    /// <summary>Limited to its object groups, no node has a storage of its groups: the reason only.</summary>
+    private bool NoStorageOfGroups => LimitedToGroups && _Options is { Nodes.Count: 0 };
+
+    /// <summary>What greys out "Clone", written next to the button (null: nothing blocks).</summary>
+    private string? Blocker => (NoStorageOfGroups ? T("Aucun stockage de vos groupes d'objets pour un clone.") : null) ?? CloneFormRules.Blocker(_Name, NameError, _VmId, _Node is not null, _Options?.UsedVmIds, IpError)
+                               ?? NoSharedRefusal ?? (!_Linked && Storages.FirstOrDefault(s => s.Storage == _Storage) is { } chosen ? StorageRefusal(chosen) : null)
+                               ?? (CloneFormRules.StorageMissing(_Linked, _Storage, _Options?.SourceStorageAllowed ?? true) ? T("Choisissez un stockage.") : null)
+                               ?? (_Options?.Pools is not null && _Pool is null ? T("Choisissez un pool de votre périmètre pour le clone.") : null);
+
+    /// <summary>No. already taken: the next free one, offered in one click.</summary>
+    private int? FreeInstead => _VmId is { } id && _Options?.UsedVmIds is { } used && used.Contains(id) ? CloneFormRules.NextFreeVmId(id, used) : null;
+
+    private void TakeVmId(int id) => (_VmId, _VmIdTyped) = (id, true);
+
+    /// <summary>What is wrong with the no. (empty, too small, already taken), under the field.</summary>
+    private string? VmIdError => _VmId is null && IpVnet is not null ? null : CloneFormRules.Blocker("n", null, _VmId, true, _Options?.UsedVmIds);
+
+    /// <summary>"Start afterwards" greyed out when the clone keeps the source's fixed IP (two machines on the same address).</summary>
+    private string? StartRefusal => _Options is null ? null : CloneFormRules.StartRefusal(_Options.CloudInitIp, IpVnet is not null || _Dhcp);
+
+    private bool StartAfter => _Start && StartRefusal is null;
+
+    private bool CanClone => _Options is not null && Blocker is null && !_Busy && !_Access.IsViewingAs && _Ready;
+
+    /// <summary>Nodes: the source's one marked, those that do not receive VMs greyed out with their reason.</summary>
+    private IReadOnlyList<SelectOption<string>> NodeOptions =>
+    [
+        .. (_Options?.Nodes ?? []).Select(n => new SelectOption<string>(n.Name, n.Name)
+        {
+            Icon = "bi-hdd-rack", Disabled = n.Unavailable is not null, Hint = n.Unavailable ?? (n.Name == _Options!.SourceNode ? T("nœud de la source") : null)
+        })
+    ];
+
+    /// <summary>Storages of the chosen node, "Same as the source" first, with the free space.</summary>
+    private IReadOnlyList<SelectOption<string>> StorageOptions =>
+    [
+        // "Same as the source": only for those who have all the storages (the API refuses it otherwise).
+        .. (_Options?.SourceStorageAllowed ?? true ? [new SelectOption<string>("", T("Comme la source")) { Icon = "bi-files" }] : Array.Empty<SelectOption<string>>()),
+        .. Storages.Select(s => new SelectOption<string>(s.Storage, s.Storage)
+        {
+            Icon = "bi-database-fill", Disabled = StorageRefusal(s) is not null,
+            Hint = StorageRefusal(s) ?? T("{0} libres · {1}", DisplayFormat.Bytes(DiskMovePlanner.Free(s)), (s.Shared ? T("partagé") : T("local")))
+        })
+    ];
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_Options, _Error, _Name, _VmId, _Node, _Storage, _Linked, _Busy, _Octet, _VmIdTyped, _Start, _Dhcp) =
+            (null, null, "", null, null, null, Guest.Summary.IsTemplate, false, null, false, false, false);
+        _Pool = null;
+        _Unticked.Clear();
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _IpRange = VmIpRange.Of(await _Settings.GetIntegerAsync(NouvelleVmSettings.VmIpFrom), await _Settings.GetIntegerAsync(NouvelleVmSettings.VmIpTo));
+        var response = await _Api.GetCloneOptionsAsync(Datacenter.Id, Guest.Summary.VmId);
+        (_Options, _Error) = (response.Data, response.Error);
+        if (_Options?.CloudInitKeys is not null)
+            _Mine = (await _Api.GetMySshKeysAsync()).Data ?? [];
+        // VM in a series: the source's next free name (web-01 → web-02) rather than "web-01-clone"; a template loses its "tpl-".
+        if (_Name.Length == 0)
+            _Name = _Options is { } named ? GuestNameRules.CloneName(Guest.Summary.Name, Guest.Summary.IsTemplate, named.UsedNames) : $"{Guest.Summary.Name}-clone";
+        if (_Options is { } options)
+        {
+            // IP to type: the no. follows what is entered; otherwise the next free no. from Proxmox.
+            if (IpVnet is null)
+                _VmId ??= options.NextVmId;
+            else
+                _Start = true;
+            _Node ??= options.Nodes.FirstOrDefault(n => n.Name == options.SourceNode && n.Unavailable is null)?.Name
+                      ?? options.Nodes.FirstOrDefault(n => n.Unavailable is null)?.Name;
+            _Linked = CloneFormRules.LinkedByDefault(Guest.Summary.IsTemplate, options.SourceStorageAllowed) && _Linked;
+            _Storage ??= DefaultStorage();
+            // Source's pool if it is theirs, otherwise their only pool; several: to be chosen.
+            _Pool ??= options.Pools is { } pools ? pools.FirstOrDefault(p => p == Guest.Summary.Pool) ?? (pools.Count == 1 ? pools[0] : null) : null;
+        }
+
+        StateHasChanged();
+    }
+
+    /// <summary>Other node: the proposed storage follows (Ceph or shared first), unless a choice is still possible on this node.</summary>
+    private void SelectNode(string node)
+    {
+        _Node = node;
+        if (_Storage is null || Storages.FirstOrDefault(s => s.Storage == _Storage) is not { } current || StorageRefusal(current) is not null)
+            _Storage = DefaultStorage();
+    }
+
+    /// <summary>Clone to a node other than the source's: local storage is refused (Proxmox cannot reach it), with the reason.</summary>
+    private string? StorageRefusal(StorageSummary storage) =>
+        _Linked ? null : NewVmRules.CloneStorageRefusal(storage.Storage, storage.Shared, _Options?.SourceNode, _Node);
+
+    /// <summary>Storage proposed by default: among those the chosen node accepts (shared only towards another node); null if there is none.</summary>
+    private string? DefaultStorage() =>
+        CloneFormRules.DefaultStorage(Storages.Where(s => NewVmRules.CloneStorageRefusal(s.Storage, s.Shared, _Options?.SourceNode, _Node) is null),
+            GuestFacts.DataDisks(Guest.Disks).TotalBytes);
+
+    /// <summary>Other node with no shared storage at all: the reason, otherwise null (a linked clone has no storage to choose).</summary>
+    private string? NoSharedRefusal =>
+        _Linked ? null : NewVmRules.CloneNoSharedStorageRefusal(Storages.Select(s => s.Shared), _Options?.SourceNode, _Node);
+
+    /// <summary>No. typed: an emptied field is no longer "typed", the IP recomputes it (otherwise "ID required" would stay, Clone greyed out).</summary>
+    private void VmIdTyped()
+    {
+        _VmIdTyped = _VmId is not null;
+        if (!_VmIdTyped)
+            OnOctetChanged();
+    }
+
+    /// <summary>IP typed: the no. follows, like "New VM" (198.51.100.41 → 51100041), except a no. typed by hand.</summary>
+    private void OnOctetChanged()
+    {
+        if (IpVnet is { } vnet)
+            _VmId = CloneFormRules.VmIdAfterIp(vnet, _Octet, IpError, _VmId, _VmIdTyped);
+    }
+
+    private void ToggleDhcp(ChangeEventArgs e)
+    {
+        _Dhcp = e.Value is true;
+        if (_Options is null || _VmIdTyped)
+            return;
+        // With no IP to type, the no. is the next free one; with the IP back, it follows what is entered.
+        _VmId = _Dhcp || _Options.Vnet is null ? _Options.NextVmId : CloneFormRules.VmIdAfterIp(_Options.Vnet, _Octet, IpError, null, false);
+        _Start = !_Dhcp ? IpVnet is not null : _Start;
+    }
+
+    private void TakeOctet(int octet)
+    {
+        _Octet = octet;
+        OnOctetChanged();
+    }
+
+    private IReadOnlyList<LaboSshKeyDto> _Mine = [];
+    private readonly HashSet<string> _Unticked = new(StringComparer.Ordinal);
+
+    private void ToggleKey(string fingerprint)
+    {
+        if (!_Unticked.Remove(fingerprint))
+            _Unticked.Add(fingerprint);
+    }
+
+    private async Task CloneAsync()
+    {
+        if (_Busy)
+            return;
+        if (!CanClone || _VmId is not { } vmId)
+            return;
+        var g = Guest.Summary;
+        var request = new CloneRequest
+        {
+            Name = _Name.Trim(), VmId = vmId, TargetNode = _Node == g.Node ? null : _Node, Storage = _Linked ? null : _Storage, Linked = _Linked, Pool = _Pool,
+            Octet = IpVnet is null ? null : _Octet, Dhcp = _Dhcp, Start = StartAfter,
+            AddKeys = _Options?.CloudInitKeys is null ? [] : [.. _Mine.Where(k => !_Unticked.Contains(k.Fingerprint)).Select(k => k.Line)]
+        };
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.CloneAsync(Datacenter.Id, g.VmId, request), T("Clone — {0} → {1}", g.Name, request.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

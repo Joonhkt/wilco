@@ -1,0 +1,56 @@
+@inject NavigationManager _Navigation
+@*
+    Tile or curve of a page that opens its stat:
+    the whole tile is a button (Enter, Space), the small ↗ arrow at the top right says so, grey at rest, blue on hover. On a full
+    page (VM, host, datacenter page: StatsSlideHost in cascade), the stats panel opens on the right; in the side-by-side view, the stats
+    page of the machine (measure highlighted). The former clicks of the tile (sorted inventory, tabs, live detail) are replaced.
+*@
+@* The ↗ arrow leads straight to the full stats page, the rest of the tile opens the panel: link placed next to the button,
+   never inside it (a link in a button is readable neither by keyboard nor by screen reader). *@
+<div class="stats-entry-wrap">
+    <div class="stats-entry" role="button" tabindex="0" title="@Title" aria-label="@Title" @onclick="OpenAsync" data-own-space data-own-enter @onkeydown="KeyAsync">
+        @ChildContent
+        @if (Request.PageHref(Request.Timeframe) is null)
+        {
+            <span class="stats-entry-arrow" aria-hidden="true"><i class="bi bi-arrow-up-right"></i></span>
+        }
+    </div>
+    @if (Request.PageHref(Request.Timeframe) is { } full)
+    {
+        <a class="stats-entry-arrow" href="@full" title="@T("Toutes les stats")" aria-label="@T("{0} : page complète", Title)"><i class="bi bi-arrow-up-right" aria-hidden="true"></i></a>
+    }
+</div>
+
+@code {
+    /// <summary>Panel of the page, absent outside a full page.</summary>
+    [CascadingParameter]
+    public StatsSlideHost? Slide { get; set; }
+
+    /// <summary>Clicked measure: what the panel shows.</summary>
+    [Parameter, EditorRequired]
+    public StatsSlideRequest Request { get; set; } = null!;
+
+    /// <summary>Tooltip and accessible name ("All CPU statistics").</summary>
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private Task OpenAsync()
+    {
+        var page = Request.PageHref(Request.Timeframe);
+        switch (StatsRules.TileOpening(Slide is { CanOpen: true }, Slide?.Embedded ?? false, page is not null))
+        {
+            case StatsTileOpening.Slide:
+                return Slide!.OpenAsync(Request);
+            case StatsTileOpening.Page:
+                _Navigation.NavigateTo(page!);
+                break;
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private Task KeyAsync(KeyboardEventArgs e) => e.Key is "Enter" or " " ? OpenAsync() : Task.CompletedTask;
+}

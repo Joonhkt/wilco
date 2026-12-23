@@ -1,0 +1,125 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Reboot" of a VM with pending config changes: a single window, which lists what the
+    reboot applies ("current → at reboot"), "Keep current" per line (revert of the key, no. 1150), the target and arming at the
+    bottom, then Reboot (shutdown then start by Proxmox). Also opened by "N pending config changes ›" of the Resources frame.
+*@
+<DetailDialog @ref="_Dialog" CssClass="vm-dialog grd-dialog" CloseLabel="@T("Annuler")">
+    <TitleExtra>
+        <span class="grd-title"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>@T("Redémarrer {0}", Guest.Summary.Name)</span>
+    </TitleExtra>
+    <ChildContent>
+        @if (Changes.Count > 0)
+        {
+            <p class="grd-label">@T("Ce redémarrage applique")</p>
+            <ul class="grd-list">
+                @foreach (var change in Changes)
+                {
+                    <li>
+                        <span class="grd-what">@PendingConfigRules.Label(change.Key)</span>
+                        <span class="grd-val">
+                            <span class="grd-from">@PendingConfigRules.Before(change)</span><span class="grd-arrow">→</span><span class="grd-new">@PendingConfigRules.After(change)</span>
+                        </span>
+                        @if (Guest.Allows(Capabilities.VmConfig))
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" title="@T("Annuler ce changement : la valeur actuelle reste")"
+                                    disabled="@(_Busy || !_Ready || _Access.IsViewingAs)" @onclick="() => KeepAsync(change)">
+                                <i class="bi bi-bookmark-check" aria-hidden="true"></i> @T("Garder l'actuel")
+                            </button>
+                        }
+                    </li>
+                }
+            </ul>
+            <p class="grd-note">@T("Arrêt puis démarrage par Proxmox. Un redémarrage lancé dans la VM ne les applique pas.")</p>
+        }
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Reboot, AuditActions.PendingRevert))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        @if (Guest.Allows(Capabilities.VmPower))
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Tone="ActionTone.Yellow" Blocked="@(!Guest.AllowedActions.Contains(PowerAction.Reboot) || BusyReason is not null)" CssClass="btn-cmd" Title="@BusyReason" OnClick="RebootAsync">
+                <i class="bi bi-arrow-repeat" aria-hidden="true"></i>@T("Redémarrer")
+            </ArmedSubmit>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Reason for a busy page (lock, shutdown or reboot in progress): Reboot greyed out with it.</summary>
+    [Parameter]
+    public string? BusyReason { get; set; }
+
+    /// <summary>Change cancelled or reboot launched: the page is read again (the list follows).</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private IReadOnlyList<PendingConfigItem> Changes => Guest.PendingConfig?.Changes ?? [];
+
+    public async Task ShowAsync()
+    {
+        _ActionError = null;
+        _Busy = false;
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    /// <summary>"Keep current": revert of the key, without a window on top; the window stays open on the remaining changes.</summary>
+    private async Task KeepAsync(PendingConfigItem change)
+    {
+        if (_Busy)
+            return;
+
+        var g = Guest.Summary;
+        var label = PendingConfigRules.Label(change.Key);
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.RevertPendingConfigAsync(Datacenter.Id, g.VmId, change.Key),
+            T("Garder l'actuel — {0}", g.Name), string.Format(CultureInfo.CurrentCulture, Messages.Ui_PendingRevert_Done, g.Name, label), error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        // Last change kept: nothing left to apply, the window closes instead of staying empty with Reboot enabled.
+        var left = Changes.Count(c => !string.Equals(c.Key, change.Key, StringComparison.Ordinal));
+        if (left == 0 && _Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task RebootAsync()
+    {
+        if (_Busy)
+            return;
+
+        var g = Guest.Summary;
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.PowerAsync(Datacenter.Id, g.VmId, PowerAction.Reboot), $"{T("Redémarrer")} — {g.Name}", onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

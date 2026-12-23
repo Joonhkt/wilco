@@ -1,0 +1,196 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject PublicSettingsState _Settings
+
+@*
+    Launch window of the maintenance wizard (maintenance, Evacuate, Bring back), a single window:
+    the plan in one sentence, "Now" or "Later" (day and time, read again while typing: the refusal of a past or too distant time
+    shows right away; checks run again at the set time), then the target and
+    arming at the bottom (OperationTargetCard): the arming given when scheduling applies to the planned time. Rules: MaintenanceScheduleRules.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="mld" HeaderClass="dialog-header-danger" TitleIcon="bi-exclamation-triangle" Title="@Title" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Open)
+        {
+            <p class="mld-plan">@Plan</p>
+            @foreach (var line in Details)
+            {
+                <p class="mld-detail">@line</p>
+            }
+            @if (_WhenClear)
+            {
+                @* Temporary refusal (backup running, other maintenance): scheduled right now, started on its own at the end. *@
+                <p class="mld-detail">@T("Refusée pour l'instant pour une raison passagère : lancée seule dès la fin, avec cet armement. Si le refus dure, rien n'est lancé et la raison reste dans Tâches.")</p>
+            }
+            else if (AllowLater)
+            {
+            <div class="mld-when" role="radiogroup" aria-label="@T("Quand")">
+                <button type="button" role="radio" aria-checked="@(_Later ? "false" : "true")" class="@(_Later ? "" : "active")" @onclick="() => _Later = false">@T("Maintenant")</button>
+                <button type="button" role="radio" aria-checked="@(_Later ? "true" : "false")" class="@(_Later ? "active" : "")" @onclick="() => _Later = true">@T("Plus tard")</button>
+            </div>
+            }
+            @if (_Later)
+            {
+                <div class="mld-at">
+                    <label>@T("Le") <input type="date" class="form-control" @bind="_Day" @bind:event="oninput"/></label>
+                    <label>@T("À") <input type="time" class="form-control" @bind="_Time" @bind:event="oninput"/></label>
+                </div>
+                @if (Invalid is { } invalid)
+                {
+                    <p class="mld-invalid">@invalid</p>
+                }
+                else if (RunAt is { } chosen && MaintenanceBackupRules.ScheduleOverlap(BackupJobs, chosen, TimeSpan.FromHours(_WindowHours), TimeZoneInfo.Local) is { Overlaps.Count: > 0 } overlap)
+                {
+                    @* Backup of the node's VMs during the maintenance: said at scheduling, the next free time in one click. *@
+                    <p class="mld-detail">
+                        @T("{0} passe à {1} et touche les VM de ce nœud : la maintenance attendrait sa fin.", ObjectList.Values(overlap.Overlaps.Select(o => BackupPlannerRules.Name(o.Job))),
+                            overlap.Overlaps[0].At.ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture))
+                        @if (overlap.Free is { } free)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-primary ms-2" @onclick="() => TakeHour(free)">
+                                <i class="bi bi-clock" aria-hidden="true"></i> @T("Prendre {0}", free.ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture))
+                            </button>
+                        }
+                    </p>
+                }
+                <p class="text-muted small mb-0">@T("Les vérifications sont refaites à l'heure dite : si l'une échoue, rien n'est lancé, la raison reste dans Tâches.")</p>
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, TargetName, Passkey: PasskeyPlan.ForCodes([OperationCodes.MaintenanceNow, OperationCodes.MaintenanceScheduled, OperationCodes.FirmwareUpdate]), PasskeyJob: _Later || _WhenClear ? "maintenance" : null))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Later && Invalid is not null)" Tone="ActionTone.Red" OnClick="RunAsync">
+            <i class="bi @(_Later || _WhenClear ? "bi-calendar-event" : CommandIcons.Start)" aria-hidden="true"></i> @(_WhenClear ? T("Lancer dès la fin") : !_Later ? LaunchLabel : MaintenanceScheduleRules.ScheduleLabel(_Day, _Time, Invalid is not null, DateOnly.FromDateTime(DateTime.Now)))
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private bool _Open;
+    private bool _Later;
+    private bool _WhenClear;
+    private bool _Ready;
+    private bool _Busy;
+    private DateOnly? _Day;
+    private TimeOnly? _Time;
+    private int _MaxDays = 30;
+    private long _WindowHours = 2;
+
+    /// <summary>Backups that touch the node's VMs (preview): crossed with the time of "Later".</summary>
+    [Parameter]
+    public IReadOnlyList<BackupJobDto> BackupJobs { get; set; } = [];
+
+    private void TakeHour(DateTimeOffset at)
+    {
+        var local = at.ToLocalTime();
+        (_Day, _Time) = (DateOnly.FromDateTime(local.DateTime), TimeOnly.FromDateTime(local.DateTime));
+    }
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    /// <summary>"Maintenance of pve-demo3", "Evacuate pve-demo3"…</summary>
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    /// <summary>The plan in one sentence (subtasks).</summary>
+    [Parameter]
+    public string Plan { get; set; } = "";
+
+    /// <summary>"Later" offered (maintenance of one node); false for the cluster update, started right away.</summary>
+    [Parameter]
+    public bool AllowLater { get; set; } = true;
+
+    /// <summary>Launch in place of that of a node (cluster update or restart); null: the node maintenance.</summary>
+    [Parameter]
+    public Func<Task<ApiResponse<JobDto>>>? StartCall { get; set; }
+
+    /// <summary>Lines under the plan (VMs shut down during the maintenance, steps by hand), one each.</summary>
+    [Parameter]
+    public IReadOnlyList<string> Details { get; set; } = [];
+
+    /// <summary>What the bottom card targets (MaintenancePlanner.Title).</summary>
+    [Parameter, EditorRequired]
+    public string TargetName { get; set; } = "";
+
+    /// <summary>Label of "Now" ("Start the maintenance", "Evacuate"…).</summary>
+    [Parameter]
+    public string LaunchLabel { get; set; } = T("Lancer");
+
+    /// <summary>The wizard's request, read at the time of the click.</summary>
+    [Parameter, EditorRequired]
+    public Func<MaintenanceRequest> Request { get; set; } = null!;
+
+    /// <summary>Modified schedule (reopened from Tasks): it is replaced.</summary>
+    [Parameter]
+    public ScheduledMaintenanceDto? Schedule { get; set; }
+
+    [Parameter]
+    public EventCallback<JobDto> OnStarted { get; set; }
+
+    [Parameter]
+    public EventCallback<ScheduledMaintenanceDto> OnScheduled { get; set; }
+
+    private DateTimeOffset? RunAt => MaintenanceScheduleRules.At(_Day, _Time, TimeZoneInfo.Local);
+
+    private string? Invalid => MaintenanceScheduleRules.NoSuchHour(_Day, _Time, TimeZoneInfo.Local)
+                               ?? (RunAt is { } at ? MaintenanceScheduleRules.Validate(at, DateTimeOffset.Now, _MaxDays) : T("Choisissez le jour et l'heure."));
+
+    /// <param name="whenClear">Temporary refusal at the preview: "Run when clear" (scheduled right away, retried by the scheduler).</param>
+    public async Task ShowAsync(bool whenClear = false)
+    {
+        _Busy = false;
+        (_Open, _Busy, _Ready, _WhenClear) = (true, false, false, MaintenanceScheduleRules.WhenClear(whenClear, Schedule is not null));
+        _MaxDays = (int)Math.Max(1, await _Settings.GetIntegerAsync(Entities.Settings.MaintenanceSettings.ScheduleMaxDays));
+        _WindowHours = Math.Max(1, await _Settings.GetIntegerAsync(Entities.Settings.MaintenanceSettings.ScheduleWindowHours));
+        // Reopened from Tasks: "Later", at its time; otherwise "Now", and the night time from Settings (01:00) for "Later".
+        var hour = (int)await _Settings.GetIntegerAsync(Entities.Settings.MaintenanceSettings.ScheduleDefaultHour);
+        var at = Schedule?.RunAt.ToLocalTime() ?? MaintenanceScheduleRules.NextAt(DateTimeOffset.Now, hour);
+        (_Later, _Day, _Time) = (Schedule is not null, DateOnly.FromDateTime(at.DateTime), TimeOnly.FromDateTime(at.DateTime));
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        // Run when clear: scheduled to the minute; the scheduler retries a temporary refusal during its window, then refuses it.
+        var later = _WhenClear ? DateTimeOffset.Now.AddMinutes(1) : _Later ? RunAt : null;
+        if (_Later && later is null)
+            return;
+        _Busy = true;
+        if (later is { } at)
+        {
+            var request = new MaintenanceScheduleRequest { Maintenance = Request(), RunAt = at, Replaces = Schedule?.Id };
+            var scheduled = await _Runner.RunClientInFormAsync(() => _Api.ScheduleMaintenanceAsync(Datacenter.Id, Node, request with { Passkey = _TargetCard?.SignedJob }), Title,
+                _WhenClear ? T("{0} : lancée seule dès la fin du refus ; suivi dans Tâches.", Title) : T("{0} : programmée {1}.", Title, MaintenanceScheduleRules.When(at)));
+            _Busy = false;
+            if (scheduled is null)
+                return;
+            await CloseAsync();
+            await OnScheduled.InvokeAsync(scheduled);
+            return;
+        }
+
+        // Reopened schedule run now: removed by the API once the job has started (otherwise it would run again at its time).
+        var job = await _Runner.RunClientInFormAsync(StartCall ?? (() => _Api.StartMaintenanceAsync(Datacenter.Id, Node, Request(), Schedule?.Id)), Title);
+        _Busy = false;
+        if (job is null)
+            return;
+        await CloseAsync();
+        await OnStarted.InvokeAsync(job);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed() => _Open = false;
+}

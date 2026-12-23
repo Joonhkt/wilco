@@ -1,0 +1,91 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    Note of a VM written in place: "+ Add a note" of the page opens this input under the header,
+    saved in the Proxmox description. In production, the target and arming under the input, before "Save" (a single
+    window: the button arms then saves in one action). The API checks the length and the arming again. A note already written is edited
+    in the same input (pencil of the Notes card), its text taken up; emptied, it is removed.
+*@
+<section class="vm-note-editor" aria-label="@T("Note de la VM")">
+    <textarea @ref="_Box" class="form-control vm-note-text" rows="4" maxlength="@ProxmoxValidator.MaxGuestNotesLength" @bind="_Text" @bind:event="oninput"
+              placeholder="@T("Rôle de la VM, contact, consignes")" aria-label="@T("Note de {0}", Guest.Summary.Name)"></textarea>
+    <FormError Message="@ProxmoxValidator.GuestNotes(_Text)"/>
+    @if (Target is { } target)
+    {
+        <OperationTargetCard @ref="_TargetCard" Target="target" ReadyChanged="@(ready => _Ready = ready)" PhaseChanged="@(phase => _Phase = phase)"/>
+    }
+    <div class="vm-note-foot">
+        <span class="vm-note-hint">@T("Texte simple ou Markdown, comme dans Proxmox.")</span>
+        <button type="button" class="btn btn-secondary" disabled="@_Saving" @onclick="OnCancel"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+        <button type="button" class="btn btn-primary" disabled="@(!CanSave)" @onclick="SaveAsync">
+            @if (_Saving)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else
+            {
+                <i class="bi bi-check-lg" aria-hidden="true"></i>
+            }
+            @(_Phase == ArmingPhase.Code ? T("Confirmer : enregistrer") : T("Enregistrer la note"))
+        </button>
+    </div>
+</section>
+
+@code {
+    private ElementReference _Box;
+    private OperationTargetCard? _TargetCard;
+    private string _Text = "";
+    private bool _Ready;
+    private bool _Saving;
+    private ArmingPhase _Phase = ArmingPhase.None;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Note already written, taken up in the input to edit it; null or empty for a new note.</summary>
+    [Parameter]
+    public string? Initial { get; set; }
+
+    /// <summary>Input closed (Cancel).</summary>
+    [Parameter]
+    public EventCallback OnCancel { get; set; }
+
+    /// <summary>Note saved: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    /// <summary>Target and arming: in production only, otherwise the input and its buttons.</summary>
+    private OperationTarget? Target => Datacenter.Protection == DatacenterProtection.Production
+        ? new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.GuestNotes))
+        : null;
+
+    private bool CanSave => !_Saving && GuestNoteRules.CanSave(Initial, _Text) && ProxmoxValidator.GuestNotes(_Text) is null && (Target is null || _Ready);
+
+    protected override void OnInitialized() => _Text = Initial?.Trim() ?? "";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await _Box.FocusAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Saving)
+            return;
+
+        if (!CanSave)
+            return;
+        _Saving = true;
+        var name = Guest.Summary.Name;
+        var saved = await _Runner.RunInFormAsync(() => _Api.SetGuestNotesAsync(Datacenter.Id, Guest.Summary.VmId, _Text.Trim()), T("Note — {0}", name),
+            string.Format(CultureInfo.CurrentCulture, Messages.Ui_GuestNotes_Saved, name));
+        _Saving = false;
+        if (saved is not null)
+            await OnSaved.InvokeAsync();
+    }
+}

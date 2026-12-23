@@ -1,0 +1,309 @@
+@page "/tools/agent-invite"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IToastService _Toasts
+
+<PageTitle>@T("Agent invité - {app}")</PageTitle>
+
+@*
+    "Guest agent" (the VMs without qemu-guest-agent): all the QEMU VMs of the
+    datacenters read, in three groups (agent absent from the configuration, enabled but silent, stopped: unknown), based on the last reading of the
+    Network report (no extra call to Proxmox; "Read again" redoes this reading). Checkbox filters, CSV export, "Enable the agent" on the
+    checked VMs of the first group (a single window: targets, arming and button; one job per datacenter), and "How to install it" per system.
+    Proxmox does not keep the time of the agent's last visit: the column gives the date of the reading.
+*@
+<div class="ag">
+    <div class="page-header ag-head" data-row-fit="actions">
+        <h1>@T("Agent invité")<span class="ag-dot" aria-hidden="true">.</span></h1>
+        @if (_Loaded)
+        {
+            <span class="ag-count" title="@T("VM QEMU sans agent qui répond")">@Words.N(_Rows.Count, T("VM"), T("VM@@pluriel"))</span>
+        }
+        <span class="ag-actions">
+            <SyncStamp ReadAt="_ReadAt" Loading="_Loading" OnRefresh="() => LoadAsync(true)" Title="@StampTitle"/>
+            @if (_Loaded && _Rows.Count > 0)
+            {
+                <CsvExportButton FileName="agent-invite" Build="Csv"/>
+            }
+        </span>
+    </div>
+    <p class="ag-crumb"><a href="/tools">@T("Outils")</a> › @T("VM en masse")</p>
+    <ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync(false)"/>
+    @foreach (var failed in _Failed)
+    {
+        <p class="ag-failed" role="status"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("{0} : lecture impossible ({1})", failed.Name, failed.Reason)</p>
+    }
+
+    @if (!_Loaded && _Error is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (_Loaded && _Error is null && _Rows.Count == 0)
+    {
+        @switch (GuestAgentTriageRules.EmptyVerdict(_Datacenters.Count, _Failed.Count))
+        {
+            case GuestAgentEmptyVerdict.NoDatacenter:
+                <p class="ag-empty"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("Aucun datacenter.")</p>
+                break;
+            case GuestAgentEmptyVerdict.AllRead:
+                <p class="ag-empty"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("Toutes les VM QEMU en marche ont un agent qui répond.")</p>
+                break;
+            case GuestAgentEmptyVerdict.SomeRead:
+                <p class="ag-empty"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("Aucune VM sans agent sur les datacenters lus.")</p>
+                break;
+        }
+    }
+    else if (_Loaded)
+    {
+        <div class="ag-filters">
+            <MultiSelect TValue="string" Label="Datacenter" AllLabel="Tous les datacenters" Icon="bi-buildings" Options="DatacenterOptions" @bind-Selected="_DatacenterFilter"/>
+            <MultiSelect TValue="string" Label="Système" AllLabel="Tous les systèmes" Icon="bi-pc-display" Options="SystemOptions" @bind-Selected="_SystemFilter"/>
+            <MultiSelect TValue="string" Label="Client" AllLabel="Tous les clients" Icon="bi-person-badge" Options="ClientOptions" @bind-Selected="_ClientFilter"/>
+        </div>
+        @foreach (var group in GuestAgentTriageRules.Groups)
+        {
+            var rows = GuestAgentTriageRules.OfGroup(Visible, group);
+            if (rows.Count == 0)
+                continue;
+            var enableable = group == GuestAgentTriageRules.Absent;
+            <section class="ag-group" aria-labelledby="@($"ag-{group}")">
+                <header class="ag-group-head">
+                    <h2 id="@($"ag-{group}")">@GuestAgentTriageRules.GroupTitle(group)<span class="ag-group-count">@rows.Count</span></h2>
+                    @if (enableable)
+                    {
+                        var chosen = SelectedIn(rows);
+                        var blocked = BlockedReason(chosen);
+                        <button type="button" class="btn btn-sm btn-cmd act-blue" disabled="@(chosen.Count == 0 || blocked is not null)" title="@(blocked ?? T("Active l'option « agent » des VM cochées (prise en compte au prochain démarrage)"))"
+                                @onclick="() => EnableAsync(chosen)">
+                            <i class="bi bi-plug" aria-hidden="true"></i> @(chosen.Count == 0 ? T("Activer l'agent") : T("Activer l'agent ({0})", chosen.Count))
+                        </button>
+                    }
+                </header>
+                <p class="ag-hint">@GuestAgentTriageRules.GroupHint(group)</p>
+                <div class="ag-scroll">
+                    <table class="data-table ag-table">
+                        <thead>
+                        <tr>
+                            @* Same checkbox column in the three groups (empty outside the first): the tables stay aligned with each other. *@
+                            <th class="ag-check">
+                                @if (enableable)
+                                {
+                                    <input type="checkbox" aria-label="@T("Tout cocher")" checked="@(rows.All(r => _Selected.Contains(r.Key)))" @onchange="e => ToggleAll(rows, e.Value is true)"/>
+                                }
+                            </th>
+                            <th class="ag-c-vm">@T("VM")</th>
+                            <th class="ag-c-dc">@T("Datacenter")</th>
+                            <th class="ag-c-node">@T("Nœud")</th>
+                            <th class="ag-c-os">@T("Système")</th>
+                            <th class="ag-c-client">@T("Client")</th>
+                            <th class="ag-c-when" title="@T("Heure de la lecture : Proxmox ne garde pas le dernier passage de l'agent")">@T("Dernière lecture")</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var row in rows)
+                        {
+                            var current = row;
+                            <tr>
+                                <td class="ag-check">
+                                    @if (enableable)
+                                    {
+                                        <input type="checkbox" aria-label="@T("Cocher {0}", row.Name)" checked="@_Selected.Contains(row.Key)" @onchange="e => Toggle(current, e.Value is true)"/>
+                                    }
+                                </td>
+                                <td><a href="@AppLinks.Guest(row.DatacenterId, row.VmId)">@row.Name</a> <span class="ag-id">@row.VmId</span></td>
+                                <td>@row.DatacenterName</td>
+                                <td>@row.Node</td>
+                                <td><span class="ag-os"><OsIcon OsType="@row.OsType" OsName="@row.OsName" Label="@(row.OsLabel ?? GuestAgentTriageRules.SystemOf(row))"/></span></td>
+                                <td>@(row.Client ?? "")</td>
+                                <td class="ag-when">@(row.ReadAt is { } at ? DisplayFormat.DateTime(at) : "")</td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        }
+
+        @if (Guides.Count > 0)
+        {
+            <section class="ag-group" aria-labelledby="ag-install">
+                <header class="ag-group-head"><h2 id="ag-install">@T("Comment l'installer")</h2></header>
+                @foreach (var (guide, count) in Guides)
+                {
+                    <details class="ag-guide">
+                        <summary><i class="bi bi-terminal" aria-hidden="true"></i> @guide.Title <span class="ag-guide-count">@Words.N(count, T("VM"), T("VM@@pluriel"))</span></summary>
+                        <ol class="ag-steps">
+                            @foreach (var step in guide.Steps)
+                            {
+                                <li>@step</li>
+                            }
+                        </ol>
+                        @if (guide.Command is { } command)
+                        {
+                            <div class="ag-command"><code>@command</code><CopyButton Text="@command" Compact="true"/></div>
+                        }
+                    </details>
+                }
+            </section>
+        }
+    }
+</div>
+
+@code {
+    private IReadOnlyList<DatacenterHealth> _Datacenters = [];
+    private IReadOnlyList<GuestAgentRow> _Rows = [];
+    private List<(string Name, string Reason)> _Failed = [];
+    private readonly HashSet<string> _Selected = new(StringComparer.Ordinal);
+    private IReadOnlySet<string> _DatacenterFilter = new HashSet<string>(StringComparer.Ordinal);
+    private IReadOnlySet<string> _SystemFilter = new HashSet<string>(StringComparer.Ordinal);
+    private IReadOnlySet<string> _ClientFilter = new HashSet<string>(StringComparer.Ordinal);
+    private DateTimeOffset? _ReadAt;
+    private ErrorDetail? _Error;
+    private bool _Loaded;
+    private bool _Loading;
+
+    /// <summary>The page shows right away; the readings are done after the first render, with their spinner.</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        await _Access.EnsureLoadedAsync();
+        await LoadAsync(false);
+    }
+
+    private static string StampTitle => T("Heure de la lecture du rapport Réseau d'où viennent ces états (Proxmox ne garde pas le dernier passage de l'agent)");
+
+    private IReadOnlyList<GuestAgentRow> Visible => GuestAgentTriageRules.Filter(_Rows, _DatacenterFilter, _SystemFilter, _ClientFilter);
+
+    private IReadOnlyList<SelectOption<string>> DatacenterOptions =>
+        [.. _Rows.DistinctBy(r => r.DatacenterId).Select(r => new SelectOption<string>(r.DatacenterId, r.DatacenterName))];
+
+    private IReadOnlyList<SelectOption<string>> SystemOptions =>
+        [.. _Rows.Select(GuestAgentTriageRules.SystemOf).Distinct(StringComparer.Ordinal).Order(StringComparer.CurrentCultureIgnoreCase).Select(s => new SelectOption<string>(s, s))];
+
+    private IReadOnlyList<SelectOption<string>> ClientOptions =>
+        [.. _Rows.Select(r => r.Client ?? GuestAgentTriageRules.NoClient).Distinct(StringComparer.Ordinal).Order(StringComparer.CurrentCultureIgnoreCase)
+            .Select(c => new SelectOption<string>(c, c.Length == 0 ? T("Sans client") : c))];
+
+    /// <summary>Installation procedures of the systems present in the displayed list, with the number of VMs of each.</summary>
+    private IReadOnlyList<(AgentInstallGuide Guide, int Count)> Guides =>
+        [.. Visible.SelectMany(r => GuestAgentTriageRules.GuidesFor(r.Family).Select(g => (g.Title, Guide: g)))
+            .GroupBy(x => x.Title, StringComparer.Ordinal).Select(g => (g.First().Guide, g.Count()))];
+
+    private async Task LoadAsync(bool refresh) => await LoadAsync(refresh ? null : new HashSet<string>(StringComparer.Ordinal));
+
+    /// <summary>
+    ///     Reads the inventory then the agent of each reachable datacenter, in parallel. <paramref name="refresh" />: datacenters whose Network
+    ///     report is re-read (null: all; empty: the last reading served).
+    /// </summary>
+    private async Task LoadAsync(IReadOnlySet<string>? refresh)
+    {
+        _Loading = true;
+        StateHasChanged();
+        var dashboard = await _Api.GetDashboardAsync(refresh: refresh is null);
+        if (!dashboard.Success || dashboard.Data is not { } data)
+        {
+            (_Error, _Loading, _Loaded) = (dashboard.Error, false, true);
+            StateHasChanged();
+            return;
+        }
+
+        _Error = null;
+        _Datacenters = data.Datacenters;
+        var reads = await Task.WhenAll(data.Datacenters.Where(d => d.Reachable).Select(async d =>
+            (Health: d, Read: await _Api.GetGuestAgentTriageAsync(d.Datacenter.Id, refresh is null || refresh.Contains(d.Datacenter.Id)))));
+        List<GuestAgentRow> rows = [];
+        List<(string, string)> failed = [.. data.Datacenters.Where(d => !d.Reachable).Select(d => (d.Datacenter.Name, d.Error?.Message ?? T("injoignable")))];
+        foreach (var (health, read) in reads)
+        {
+            if (read.Data is not { } triage || !read.Success)
+                failed.Add((health.Datacenter.Name, read.Error?.Message ?? ""));
+            else if (triage.Error is { } error)
+                failed.Add((health.Datacenter.Name, error));
+            else
+                rows.AddRange(GuestAgentTriageRules.Rows(data.Guests, health.Datacenter.Id, triage));
+        }
+
+        _Rows = rows;
+        _Failed = failed;
+        _ReadAt = reads.Select(r => r.Read.Data).OfType<GuestAgentTriageDto>().Select(t => t.ReadAt).DefaultIfEmpty().Min() is var at && at != default ? at : null;
+        var known = rows.Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
+        _Selected.RemoveWhere(key => !known.Contains(key));
+        (_Loading, _Loaded) = (false, true);
+        StateHasChanged();
+    }
+
+    private IReadOnlyList<GuestAgentRow> SelectedIn(IReadOnlyList<GuestAgentRow> rows) => [.. GuestAgentTriageRules.Enableable(rows).Where(r => _Selected.Contains(r.Key))];
+
+    private void Toggle(GuestAgentRow row, bool on)
+    {
+        if (on)
+            _Selected.Add(row.Key);
+        else
+            _Selected.Remove(row.Key);
+    }
+
+    private void ToggleAll(IReadOnlyList<GuestAgentRow> rows, bool on)
+    {
+        foreach (var row in rows)
+            Toggle(row, on);
+    }
+
+    /// <summary>Reason for a greyed button: the "Configure" function is missing on one of the checked datacenters (the API checks it again per VM).</summary>
+    private string? BlockedReason(IReadOnlyList<GuestAgentRow> chosen) =>
+        _Access.IsViewingAs ? T("Indisponible en « voir comme »")
+        : chosen.Select(r => r.DatacenterId).Distinct(StringComparer.Ordinal).Select(dc => _Access.MissingFunctionText(Capabilities.VmConfig, dc)).FirstOrDefault(t => t is not null);
+
+    /// <summary>
+    ///     "Enable the agent": a single window (each targeted datacenter with its VMs and its arming), then one job per datacenter; only the
+    ///     affected datacenters are re-read afterwards.
+    /// </summary>
+    private async Task EnableAsync(IReadOnlyList<GuestAgentRow> chosen)
+    {
+        if (chosen.Count == 0)
+            return;
+        List<OperationTarget> targets = [];
+        foreach (var group in InventoryBulkRules.Groups(chosen, r => r.DatacenterId, r => $"{r.Name} · {r.Node}", [.. _Datacenters.Select(d => d.Datacenter.Id)], shown: 3))
+        {
+            if (_Datacenters.FirstOrDefault(d => d.Datacenter.Id == group.DatacenterId) is not { } health)
+            {
+                _Toasts.ShowWarning(Messages.Ui_Bulk_NoDatacenter);
+                return;
+            }
+
+            targets.Add(new OperationTarget(health.Datacenter, string.Format(CultureInfo.CurrentCulture, Messages.Ui_Bulk_Scope, group.Count), Detail: group.Names,
+                Passkey: PasskeyPlan.ForGuestsTool(ToolIds.BulkAgent, chosen.Where(r => r.DatacenterId == group.DatacenterId).Select(r => (GuestType.Qemu, r.VmId)))));
+        }
+
+        var label = T("Activer l'agent");
+        var scope = chosen.Count == 1 ? chosen[0].Name : string.Format(CultureInfo.CurrentCulture, Messages.Ui_Bulk_Scope, chosen.Count);
+        var message = T("L'option « agent » passe à 1 dans la configuration de chaque VM (les autres réglages de l'option sont gardés). Elle ne prend effet qu'au prochain démarrage : arrêter puis démarrer la VM, un redémarrage depuis la VM ne suffit pas. L'agent doit ensuite être installé dans la VM (« Comment l'installer »).");
+        var confirm = new ConfirmDialogRequest(T("Activer l'agent de {0}", scope), message, label, Icon: "bi-plug", Tone: ActionTone.Blue, Targets: targets);
+        var calls = chosen.GroupBy(r => r.DatacenterId, StringComparer.Ordinal)
+            .Select(g => (Name: g.First().DatacenterName, Count: g.Count(),
+                Call: (Func<Task<ApiResponse<JobDto>>>)(() => _Api.BulkAgentJobAsync(new BulkAgentRequest { Targets = [.. g.Select(r => new GuestTarget { DatacenterId = r.DatacenterId, VmId = r.VmId })] }))))
+            .ToList();
+        var result = await _Runner.RunJobsAsync(confirm, calls, label);
+        // Nothing started: the selection stays, to correct and run again.
+        if (result is not { Succeeded: > 0 })
+            return;
+        var touched = chosen.Select(r => r.DatacenterId).ToHashSet(StringComparer.Ordinal);
+        _Selected.Clear();
+        await LoadAsync(touched);
+    }
+
+    /// <summary>CSV of all the VMs of the displayed list, all groups.</summary>
+    private string Csv() => CsvExport.Build(Visible.OrderBy(r => GuestAgentTriageRules.Groups.ToList().IndexOf(r.Group)).ThenBy(r => r.DatacenterName).ThenBy(r => r.Name),
+    [
+        new CsvColumn<GuestAgentRow>(T("VM"), r => r.Name),
+        new CsvColumn<GuestAgentRow>("ID", r => r.VmId),
+        new CsvColumn<GuestAgentRow>(T("Datacenter"), r => r.DatacenterName),
+        new CsvColumn<GuestAgentRow>(T("Nœud"), r => r.Node),
+        new CsvColumn<GuestAgentRow>(T("État de l'agent"), r => GuestAgentTriageRules.GroupTitle(r.Group)),
+        new CsvColumn<GuestAgentRow>(T("Système"), r => r.OsLabel ?? GuestAgentTriageRules.SystemOf(r)),
+        new CsvColumn<GuestAgentRow>(T("Client"), r => r.Client),
+        new CsvColumn<GuestAgentRow>(T("Dernière lecture"), r => r.ReadAt)
+    ]);
+}

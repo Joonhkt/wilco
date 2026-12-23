@@ -1,0 +1,492 @@
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject AccessState _Access
+
+@*
+    Node optimization through the maintenance SSH key (tools of the "Optimisations" section): the datacenter (or, for the banner, a
+    PBS) is chosen as squares, then a node-by-node table says what the script reads (governor in place and at boot, banner, script
+    version) and offers the setting. CPU governor: one badge per governor offered by the node (performance first, the wanted one
+    chosen by default), "Apply" sets it, keeps it across reboots and remembers it for this node. Banner: "Remove the banner", applied again
+    afterwards after each update started by the application. Each setting goes through the confirmation (targeted datacenter and arming);
+    only the nodes already reached (key tried in Integrations) are read or set.
+*@
+<div class="tune">
+    <section class="mw-card tune-targets" aria-label="@(Governor ? "Datacenter" : T("Datacenter ou PBS"))">
+        @if (Datacenters is null)
+        {
+            <LoadingSpinner Inline/>
+        }
+        else
+        {
+            <PickSquares Label="Datacenter">
+                @foreach (var dc in Datacenters)
+                {
+                    <PickSquare Icon="bi-buildings-fill" Name="@dc.Name" Hint="@ToolChoiceHints.Datacenter(dc.Protection, dc.Description)"
+                                Selected="@(_Pbs is null && dc.Id == Datacenter?.Id)" OnClick="() => ChooseDatacenterAsync(dc)"/>
+                }
+                @if (!Governor)
+                {
+                    @foreach (var pbs in _PbsServers)
+                    {
+                        <PickSquare Icon="bi-hdd-network-fill" Name="@pbs.Name" Hint="@ToolChoiceHints.Join("PBS", ToolChoiceHints.Datacenter(pbs.Protection, pbs.Description))"
+                                    Selected="@(_Pbs?.Id == pbs.Id)" OnClick="() => ChoosePbsAsync(pbs)"/>
+                    }
+                }
+            </PickSquares>
+        }
+    </section>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (Target is { } target)
+    {
+        @if (!CanAct && !_Access.IsViewingAs)
+        {
+            @* Without the function: said on opening, settings hidden. *@
+            var capability = target.Kind == EndpointKind.Pbs ? Capabilities.PbsOperate : Capabilities.NodesMaintenance;
+            <div class="alert alert-warning" role="status"><i class="bi bi-person-lock" aria-hidden="true"></i> @T("Il vous manque la fonction « {0} ». Demandez-la à un administrateur (page Droits).", FunctionCatalog.Find(capability)?.Label ?? capability)</div>
+        }
+        <section class="mw-card tune-nodes" aria-label="@T("Nœuds de {0}", target.Name)">
+            <div class="tune-head">
+                <b>@(target.Kind == EndpointKind.Pbs ? DisplayFormat.Pbs(target.Name) : T("Nœuds de {0}", target.Name))</b>
+                @if (_List is { Simulated: true })
+                {
+                    <span class="badge badge-info" title="@T("Démo : les commandes sont jouées par le faux Proxmox, aucune connexion SSH")">@T("démo")</span>
+                }
+                @if (Governor && _List is { } listed)
+                {
+                    <span class="tune-default">@T("Proposé par défaut :") <code>@listed.DefaultGovernor</code> @T("(Paramètres)")</span>
+                }
+                <span class="ms-auto"></span>
+                @if (Governor && CanAct && Deviating.Count > 1)
+                {
+                    <button type="button" class="btn btn-sm btn-primary btn-cmd" @onclick="ApplyAllAsync" disabled="@_Busy">
+                        <i class="bi @CommandIcons.Governor" aria-hidden="true"></i> @T("Appliquer à {0} en écart", Words.N(Deviating.Count, T("nœud"), T("nœuds")))
+                    </button>
+                }
+                <RefreshButton OnClick="LoadAsync" Loading="@(_Loading)" />
+            </div>
+
+            @if (_List is null)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else if (!_List.HasKey)
+            {
+                <p class="tune-note mb-0">
+                    @T("Aucune clé SSH de maintenance : créez-la dans") <a href="/integrations">@T("Intégrations")</a>@T(", collez sa commande d'installation sur chaque nœud et chaque PBS, puis « Essayer ».")
+                </p>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-sm tune-table">
+                        <thead>
+                        <tr>
+                            <th>@(target.Kind == EndpointKind.Pbs ? T("Serveur") : T("Nœud"))</th>
+                            @if (Governor)
+                            {
+                                <th>@T("En place")</th>
+                                <th title="@T("Rétabli au redémarrage par le service posé par le script")">@T("Au démarrage")</th>
+                                <th>@T("Voulu")</th>
+                            }
+                            else
+                            {
+                                <th>@T("Bandeau")</th>
+                                <th title="@T("Retiré de nouveau après chaque mise à jour lancée depuis l'application")">@T("Après mise à jour")</th>
+                            }
+                            <th>Script</th>
+                            <th></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var row in _List.Nodes)
+                        {
+                            <tr class="@(row.Error is null ? "" : "tune-row-off")">
+                                <td class="fw-semibold text-nowrap">@row.Label</td>
+                                @if (row.Error is { } error)
+                                {
+                                    <td colspan="@(Governor ? 3 : 2)" class="small text-muted">@error</td>
+                                }
+                                else if (Governor)
+                                {
+                                    var choices = NodeTuningRules.Choices(row.Facts);
+                                    <td>
+                                        @if (NodeTuningRules.Tunable(row.Facts))
+                                        {
+                                            <code>@row.Facts!.Governor</code>
+                                            @if (row.GovernorDeviates)
+                                            {
+                                                <span class="badge badge-info ms-1" title="@T("Pas le governor voulu pour ce nœud (point « Governor CPU » de la page Santé)")">@T("écart")</span>
+                                            }
+                                        }
+                                        else
+                                        {
+                                            <span class="small text-muted">@T("non réglable (pas de cpufreq)")</span>
+                                        }
+                                    </td>
+                                    <td>@if (row.Facts?.BootGovernor is { } boot)
+                                    {
+                                        <code>@boot</code>
+                                    }
+                                    else
+                                    {
+                                        <span>—</span>
+                                    }
+                                    </td>
+                                    <td>
+                                        @if (choices.Count > 0)
+                                        {
+                                            <div class="tune-pills" role="radiogroup" aria-label="@T("Governor voulu pour {0}", row.Label)">
+                                                @foreach (var choice in choices)
+                                                {
+                                                    var on = choice == Chosen(row);
+                                                    <button type="button" class="tune-pill @(on ? "tune-pill-on" : "")" role="radio" aria-checked="@(on ? "true" : "false")"
+                                                            title="@NodeTuningRules.GovernorHint(choice)" @onclick="() => _Pending[row.Node] = choice">@choice</button>
+                                                }
+                                            </div>
+                                            <span class="tune-hint">
+                                                @(row.GovernorChosen ? T("choisi pour ce nœud") : T("celui des Paramètres"))
+                                                @if (row.GovernorChosen && CanAct && NodeTuningRules.Tunable(row.Facts) && _List is { } defaults)
+                                                {
+                                                    <button type="button" class="btn btn-link btn-sm tune-follow" @onclick="() => FollowDefaultAsync(row)" disabled="@_Busy"
+                                                            title="@T("Appliquer « {0} » (Paramètres) et suivre de nouveau le paramètre", defaults.DefaultGovernor)">
+                                                        @T("revenir à celui des Paramètres")
+                                                    </button>
+                                                }
+                                            </span>
+                                        }
+                                    </td>
+                                }
+                                else
+                                {
+                                    <td>
+                                        <span class="tune-nag tune-nag-@(row.Facts?.Nag.ToString().ToLowerInvariant() ?? "unknown")">@NodeTuningRules.NagLabel(row.Facts?.Nag ?? SubscriptionNagState.Unknown)</span>
+                                    </td>
+                                    <td class="small">@(row.NagRemovalWanted ? T("sera retiré") : "—")</td>
+                                }
+                                <td class="small text-nowrap">
+                                    @NodeTuningRules.ScriptLabel(row.ScriptState, row.ScriptVersion)
+                                </td>
+                                <td class="text-end">
+                                    @if (row.Error is null && CanAct)
+                                    {
+                                        @if (row.ScriptState == NodeSshScriptState.SelfUpdate && CanUpdateScript)
+                                        {
+                                            <button type="button" class="btn btn-sm btn-cmd act-blue" @onclick="() => UpdateScriptAsync(row)" disabled="@_Busy">
+                                                <i class="bi @CommandIcons.UpdateScript" aria-hidden="true"></i> @T("Mettre à jour le script")
+                                            </button>
+                                        }
+                                        @if (Governor && NeedsApply(row))
+                                        {
+                                            <button type="button" class="btn btn-sm act-blue btn-cmd" @onclick="() => ApplyAsync(row)" disabled="@_Busy">
+                                                <i class="bi @CommandIcons.Governor" aria-hidden="true"></i> @T("Appliquer")
+                                            </button>
+                                        }
+                                        else if (!Governor && row.Facts?.Nag == SubscriptionNagState.Present)
+                                        {
+                                            <button type="button" class="btn btn-sm btn-primary btn-cmd" @onclick="() => RemoveNagAsync(row)" disabled="@_Busy">
+                                                <i class="bi @CommandIcons.RemoveNag" aria-hidden="true"></i> @T("Retirer le bandeau")
+                                            </button>
+                                        }
+                                    }
+                                </td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+                <p class="tune-note mb-0">
+                    @if (Governor)
+                    {
+                        <text>
+                            @T("Le réglage passe par le script de maintenance du nœud : governor appliqué à tous les cœurs, puis gardé au redémarrage par le service") <code>wilco-cpu-governor</code>@T(". Un nœud réglé à dessein sur un autre governor ne remonte plus dans la page Santé.")
+                        </text>
+                    }
+                    else
+                    {
+                        <text>
+                            @T("Le script sauvegarde d'abord") <code>proxmoxlib.js</code> (<code>.wilco-orig</code>)@T(" ; le bandeau revient à chaque mise à jour de proxmox-widget-toolkit, retiré de nouveau après celles que lance l'application.")
+                        </text>
+                    }
+                </p>
+            }
+        </section>
+    }
+</div>
+
+@code {
+    /// <summary>Open tool: CPU profile (governor), or Subscription banner.</summary>
+    [Parameter, EditorRequired]
+    public ToolInfo Tool { get; set; } = null!;
+
+    /// <summary>Datacenters read in full (null: not read yet).</summary>
+    [Parameter]
+    public IReadOnlyList<DatacenterDto>? Datacenters { get; set; }
+
+    /// <summary>Chosen datacenter (that of the page, ?dc=…).</summary>
+    [Parameter]
+    public DatacenterDto? Datacenter { get; set; }
+
+    [Parameter]
+    public EventCallback<string> DatacenterChanged { get; set; }
+
+    /// <summary>Identifier of the address (?dc=…): a datacenter, or a PBS (subscription banner), for a shareable link.</summary>
+    [Parameter]
+    public string? SelectedId { get; set; }
+
+    private IReadOnlyList<DatacenterDto> _PbsServers = [];
+    private DatacenterDto? _Pbs;
+    private NodeTuningListDto? _List;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private bool _Busy;
+    private string? _LoadedKey;
+
+    /// <summary>Governor chosen on screen for a node, not applied yet.</summary>
+    private readonly Dictionary<string, string> _Pending = new(StringComparer.Ordinal);
+
+    private bool Governor => Tool.Id == ToolIds.CpuGovernor;
+
+    /// <summary>Datacenter or PBS whose nodes are shown.</summary>
+    private DatacenterDto? Target => _Pbs ?? Datacenter;
+
+    /// <summary>Setting allowed: node maintenance on this datacenter, or "Operate the PBS"; never in "view as".</summary>
+    private bool CanAct => Target is { } target && (target.Kind == EndpointKind.Pbs
+        ? _Access.CanArm(target)
+        : _Access.CanOnDatacenter(Capabilities.NodesMaintenance, target.Id));
+
+    /// <summary>Update the script: integration management (like the key itself).</summary>
+    private bool CanUpdateScript => !_Access.IsViewingAs && _Access.Has(Capabilities.IntegrationsManage);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        if (!Governor && (await _Api.GetPbsServersAsync()).Data is { } servers)
+            _PbsServers = servers;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // PBS chosen by the address (reload, link); a datacenter in the address replaces it.
+        _Pbs = Governor ? null : _PbsServers.FirstOrDefault(p => p.Id == SelectedId) ?? (Datacenter is null ? _Pbs : null);
+        var key = $"{Tool.Id}|{Target?.Id}";
+        if (key == _LoadedKey)
+            return;
+        _LoadedKey = key;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (Target is not { } target)
+        {
+            _List = null;
+            return;
+        }
+
+        _Loading = true;
+        _Error = null;
+        StateHasChanged();
+        var response = target.Kind == EndpointKind.Pbs ? await _Api.GetPbsTuningAsync(target.Id) : await _Api.GetNodeTuningAsync(target.Id);
+        _Loading = false;
+        if (Target?.Id != target.Id)
+            return;
+        _List = response.Data;
+        _Error = response.Error;
+        _Pending.Clear();
+    }
+
+    private async Task ChooseDatacenterAsync(DatacenterDto datacenter)
+    {
+        _Pbs = null;
+        if (datacenter.Id == Datacenter?.Id)
+        {
+            _LoadedKey = null;
+            await OnParametersSetAsync();
+            return;
+        }
+
+        await DatacenterChanged.InvokeAsync(datacenter.Id);
+    }
+
+    private async Task ChoosePbsAsync(DatacenterDto pbs)
+    {
+        _Pbs = pbs;
+        if (pbs.Id != SelectedId)
+            await DatacenterChanged.InvokeAsync(pbs.Id);
+        else
+            await OnParametersSetAsync();
+    }
+
+    /// <summary>Governor chosen for a node: the one clicked on screen, otherwise the wanted one (chosen for it, or from the setting).</summary>
+    private string Chosen(NodeTuningDto row) => _Pending.TryGetValue(row.Node, out var pending) ? pending : row.WantedGovernor;
+
+    /// <summary>"Apply" offered: the chosen governor is not in place, not kept at boot, or not yet remembered for the node.</summary>
+    private bool NeedsApply(NodeTuningDto row)
+    {
+        if (!NodeTuningRules.Tunable(row.Facts))
+            return false;
+        var chosen = Chosen(row);
+        return row.Facts!.Governors.Contains(chosen) && (row.Facts.Governor != chosen || row.Facts.BootGovernor != chosen || row.WantedGovernor != chosen);
+    }
+
+    /// <summary>Nodes that deviate (wanted governor offered but not in place).</summary>
+    private List<NodeTuningDto> Deviating => _List?.Nodes.Where(n => n is { Error: null, GovernorDeviates: true }).ToList() ?? [];
+
+    /// <summary>Target of the bottom card; a PBS is itself its only "node": its name is not repeated below.</summary>
+    private static OperationTarget TargetOf(DatacenterDto target, string scope) =>
+        new(new DatacenterRef(target.Id, target.Name, target.Protection), scope == target.Name ? "" : scope, target.Kind);
+
+    private async Task ApplyAsync(NodeTuningDto row)
+    {
+        if (Target is not { } target)
+            return;
+        var governor = Chosen(row);
+        if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Profil CPU de {0}", row.Label),
+                T("Régler {0} sur « {1} » ({2}), sur tous ses cœurs, et le garder au redémarrage (service systemd posé par le script de maintenance). Ce choix est retenu pour ce nœud : la page Santé attendra ce governor.", row.Label, governor, NodeTuningRules.GovernorHint(governor)),
+                T("Appliquer"), Target: TargetOf(target, row.Label), Icon: CommandIcons.Governor)))
+            return;
+        await RunAsync(async () =>
+        {
+            var response = await _Api.SetNodeGovernorAsync(target.Id, row.Node, governor);
+            if (!response.Success || response.Data is null)
+            {
+                _Toasts.ShowError(response.Error, T("{0} : governor non réglé", row.Label));
+                return;
+            }
+
+            Replace(response.Data);
+            _Toasts.ShowSuccess(T("{0} : governor « {1} », gardé au redémarrage.", row.Label, response.Data.Facts?.Governor ?? governor), T("Profil CPU des hôtes"));
+        });
+    }
+
+    private async Task ApplyAllAsync()
+    {
+        if (Target is not { } target)
+            return;
+        var rows = Deviating;
+        // A node that follows the setting still follows it afterwards (its choice is not remembered); a node set on purpose keeps its governor.
+        var following = rows.Where(r => !r.GovernorChosen).ToList();
+        var chosen = rows.Where(r => r.GovernorChosen).ToList();
+        var message = T("Régler chaque nœud sur le governor voulu pour lui et le garder au redémarrage : ")
+                      + ObjectList.Below(rows.Select(r => $"{r.Label} → {r.WantedGovernor}"));
+        if (following.Count > 0)
+            message += "\n\n" + T("Governor des Paramètres, que ces nœuds continueront de suivre s'il change : {0}", ObjectList.Below(following.Select(r => r.Label)));
+        if (chosen.Count > 0)
+            message += "\n\n" + T("Governor choisi pour ce nœud, gardé tel quel (« revenir à celui des Paramètres » sur sa ligne pour suivre le paramètre) : {0}", ObjectList.Below(chosen.Select(r => r.Label)));
+        if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Profil CPU : {0}", Words.N(rows.Count, T("nœud"), T("nœuds"))), message,
+                T("Appliquer"), Target: TargetOf(target, ObjectList.Lines(rows.Select(r => r.Label))), Icon: CommandIcons.Governor)))
+            return;
+        await RunAsync(async () =>
+        {
+            var done = 0;
+            foreach (var row in rows)
+            {
+                var response = await _Api.SetNodeGovernorAsync(target.Id, row.Node, row.WantedGovernor, followDefault: !row.GovernorChosen);
+                if (response is { Success: true, Data: { } data })
+                {
+                    Replace(data);
+                    done++;
+                }
+                else
+                {
+                    _Toasts.ShowError(response.Error, T("{0} : governor non réglé", row.Label));
+                }
+            }
+
+            if (done > 0)
+                _Toasts.ShowSuccess(T("{0}, gardé au redémarrage.", Words.N(done, T("nœud réglé"), T("nœuds réglés"))), T("Profil CPU des hôtes"));
+        });
+    }
+
+    /// <summary>"Go back to the one from Settings": the setting's governor is applied, and the node forgets its own choice.</summary>
+    private async Task FollowDefaultAsync(NodeTuningDto row)
+    {
+        if (Target is not { } target || _List is not { } list)
+            return;
+        var governor = list.DefaultGovernor;
+        if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Profil CPU de {0}", row.Label),
+                T("Régler {0} sur « {1} », le governor des Paramètres, et le garder au redémarrage. Le choix propre au nœud est oublié : il suivra de nouveau le paramètre « Optimisations : governor CPU proposé ».", row.Label, governor),
+                T("Revenir au paramètre"), Target: TargetOf(target, row.Label), Icon: CommandIcons.Governor)))
+            return;
+        await RunAsync(async () =>
+        {
+            var response = await _Api.SetNodeGovernorAsync(target.Id, row.Node, governor, followDefault: true);
+            if (!response.Success || response.Data is null)
+            {
+                _Toasts.ShowError(response.Error, T("{0} : governor non réglé", row.Label));
+                return;
+            }
+
+            Replace(response.Data);
+            _Pending.Remove(row.Node);
+            _Toasts.ShowSuccess(T("{0} : governor « {1} », celui des Paramètres.", row.Label, response.Data.Facts?.Governor ?? governor), T("Profil CPU des hôtes"));
+        });
+    }
+
+    private async Task RemoveNagAsync(NodeTuningDto row)
+    {
+        if (Target is not { } target)
+            return;
+        if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Bandeau d'abonnement de {0}", row.Label),
+                T("Retirer le bandeau « pas d'abonnement » de l'interface de {0} : proxmoxlib.js est sauvegardé, modifié, puis l'interface du serveur est rechargée (les sessions ouvertes le restent). Il sera retiré de nouveau après chaque mise à jour lancée depuis l'application.", row.Label),
+                T("Retirer le bandeau"), Target: TargetOf(target, row.Label), Icon: CommandIcons.RemoveNag)))
+            return;
+        await RunAsync(async () =>
+        {
+            var response = target.Kind == EndpointKind.Pbs ? await _Api.RemovePbsNagAsync(target.Id) : await _Api.RemoveNodeNagAsync(target.Id, row.Node);
+            if (!response.Success || response.Data is null)
+            {
+                _Toasts.ShowError(response.Error, T("{0} : bandeau non retiré", row.Label));
+                return;
+            }
+
+            Replace(response.Data);
+            _Toasts.ShowSuccess(T("{0} : bandeau retiré (videz le cache du navigateur s'il s'affiche encore).", row.Label), T("Bandeau d'abonnement"));
+        });
+    }
+
+    private async Task UpdateScriptAsync(NodeTuningDto row)
+    {
+        if (Target is not { } target)
+            return;
+        if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Script de maintenance de {0}", row.Label),
+                T("Remplacer le script de maintenance de {0} (version {1}) par celui de l'application, par la clé SSH : le nouveau script est contrôlé sur le nœud (en-tête, version, syntaxe) avant de remplacer l'ancien.", row.Label, NodeScriptVersion.Text(row.ScriptVersion)),
+                T("Mettre à jour le script"), Target: TargetOf(target, row.Label), Icon: CommandIcons.UpdateScript)))
+            return;
+        await RunAsync(async () =>
+        {
+            var response = await _Api.UpdateNodeSshScriptAsync(target.Id, row.Node);
+            if (!response.Success || response.Data is not { } result)
+                _Toasts.ShowError(response.Error, T("{0} : script non mis à jour", row.Label));
+            else if (result.Success)
+                _Toasts.ShowSuccess(result.Message, T("Script de maintenance"));
+            else
+                _Toasts.ShowError(result.Message, T("{0} : script non mis à jour", row.Label));
+            await LoadAsync();
+        });
+    }
+
+    private void Replace(NodeTuningDto row)
+    {
+        if (_List is null)
+            return;
+        _List = _List with { Nodes = _List.Nodes.Select(n => n.Node == row.Node ? row : n).ToList() };
+        _Pending.Remove(row.Node);
+    }
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        _Busy = true;
+        try
+        {
+            await action();
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+}

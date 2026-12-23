@@ -1,0 +1,23 @@
+/* "Container options" window: two fields side by side for the fixed IPv6, "privileged" note. Tokens only. */
+
+.ctd-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; margin-top: 0.5rem; }
+
+.ctd-privileged {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    margin: 0.25rem 0 0;
+    padding: 0.7rem 0.85rem;
+    border-radius: var(--radius-10);
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    line-height: 1.4;
+}
+
+.ctd-privileged > .bi { flex: none; margin-top: 0.1rem; }
+.ctd-privileged strong { color: var(--text-primary); font-weight: 600; }
+
+@media (max-width: 520px) {
+    .ctd-pair { grid-template-columns: minmax(0, 1fr); }
+}

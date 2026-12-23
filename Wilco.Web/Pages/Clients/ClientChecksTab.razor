@@ -1,0 +1,456 @@
+@using Entities.Settings
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+
+@*
+    Checks tab of a client page: access chain drawn (users → DNS → HTTPS → firewall
+    → application VM; client's site → VPN → firewall if there is a VPN), broken link as a red dotted line with a cross;
+    availability of each service, one bar per day; then the detail the summary does not show: VM volumes, last backup
+    of each VM, firewall rules and Semaphore configuration deviations from the template, application version. Everything is read in the
+    background.
+*@
+@if (Checks is null || Checks.Pending)
+{
+    <p class="cc-empty"><LoadingSpinner Inline/> @T("Première lecture des contrôles en cours")</p>
+}
+else
+{
+    var c = Checks;
+    var chain = ClientAccessChainRules.Build(c, Detail.Vms);
+    <section class="cs-card cs-chain-card" aria-label="@T("Chaîne d'accès")">
+        <div class="cs-card-head">
+            <h2>@T("Chaîne d'accès")<span class="cs-dot">.</span></h2>
+            <span class="cs-muted">@(c.ReadAt is { } read ? T("lu à {0}", DisplayFormat.Time(read)) : "")</span>
+            @if (c.CanCheck)
+            {
+                <button type="button" class="btn btn-sm act-blue" disabled="@(Busy || c.Vpn.RunningTaskId is not null || !c.VpnTemplateFound || _Access.IsViewingAs)"
+                        title="@(c.VpnTemplateFound ? T("Lance le template Semaphore de vérification du VPN sur le pare-feu (confirmation, datacenter armé)") : T("Template introuvable dans Semaphore (Paramètres › Clients)"))"
+                        @onclick="() => OnCheck.InvokeAsync(ClientCheckScope.Vpn)">
+                    <i class="bi bi-patch-check" aria-hidden="true"></i> @T("Vérifier le VPN")
+                </button>
+            }
+        </div>
+        <div class="cs-chain @(chain.HasVpn ? "" : "cs-chain-single")">
+            <div class="cs-chain-row cs-chain-top">
+                @Node("bi-people", T("Utilisateurs"), null, ChainLinkState.Ok, null, neutral: true)
+                @Link(chain.UsersToDns, null, null)
+                @Node("bi-globe2", c.Certificate.Host ?? T("domaine inconnu"), DnsLine(c.Certificate), chain.UsersToDns, c.Certificate.DnsMessage ?? c.Certificate.Host)
+                @Link(chain.DnsToHttps, chain.DnsToHttps == ChainLinkState.Down ? T("DNS ailleurs") : null, null)
+                @Node("bi-lock", "HTTPS", CertificateLine(c.Certificate), chain.HttpsToFirewall, ClientCheckTexts.CertificateText(c.Certificate))
+                @Link(chain.HttpsToFirewall, null, null)
+            </div>
+            <div class="cs-chain-firewall">
+                <span class="cs-chain-fw-icon" aria-hidden="true"><i class="bi bi-bricks"></i></span>
+                <span class="cs-chain-name">@T("pare-feu")</span>
+            </div>
+            <div class="cs-chain-row cs-chain-app">
+                @Link(chain.FirewallToApp, null, null)
+                <span class="cs-chain-node">
+                    <span class="cs-chain-icon cs-chain-@NodeTone(chain.FirewallToApp)" aria-hidden="true">
+                        <i class="bi bi-pc-display"></i>
+                        @foreach (var service in chain.AppServices.Where(s => !s.Up))
+                        {
+                            <span class="cs-chain-badge">@service.Label ✕</span>
+                        }
+                    </span>
+                    <span class="cs-chain-name">@(chain.AppVm?.Name ?? "application")</span>
+                    @if (chain.AppServices.Where(s => s.Up).Select(s => s.Label).ToList() is { Count: > 0 } up)
+                    {
+                        <span class="cs-chain-sub cs-text-ok">@string.Join(" · ", up) ✓</span>
+                    }
+                </span>
+            </div>
+            @if (chain.HasVpn)
+            {
+                <div class="cs-chain-row cs-chain-bottom">
+                    @Node("bi-buildings", T("Site du client"), c.Vpn.PingTarget ?? c.Vpn.Peer ?? c.Network.VpnPeers.FirstOrDefault()?.Value, ChainLinkState.Ok, null, neutral: true)
+                    @Link(chain.Vpn, $"VPN · {VpnState(c.Vpn)}", c.Vpn.PingSent > 0 ? $"ping {c.Vpn.PingReceived}/{c.Vpn.PingSent}" : null, ClientCheckTexts.VpnText(c.Vpn))
+                </div>
+            }
+        </div>
+        <div class="cs-chain-legend">
+            <span><span class="cs-legend-link cs-link-ok"></span>@T("joignable")</span>
+            <span><span class="cs-legend-link cs-link-down"></span>@T("coupé")</span>
+            <span><span class="cs-legend-link cs-link-unchecked"></span>@T("non contrôlé")</span>
+        </div>
+    </section>
+
+    <section class="cs-card" aria-label="@T("Disponibilité des services")">
+        <h2>@T("Disponibilité · {0} j", _Days)<span class="cs-dot">.</span></h2>
+        @if (c.Services.State == ClientConnectorState.NotConfigured)
+        {
+            @* No source set up: the connector card and the link to the "Probe source" setting (the per-source message stays for "source set up, no probe"). *@
+            <ConnectorNotConfigured Name="@T("Le connecteur des sondes")"/>
+            <AuthorizeView Roles="@UserRoles.ManageSettings">
+                <p class="cs-muted small"><a href="@($"/settings?p={ConnectorsSettings.ProbeSourceChoice.Key}")">@T("Source des sondes")</a> (@T("Paramètres › Clients"))</p>
+            </AuthorizeView>
+        }
+        else if (c.Availability.Count == 0)
+        {
+            <p class="cs-muted">@c.Services.Message</p>
+        }
+        else
+        {
+            var labels = c.Availability.GroupBy(a => a.Family ?? a.Name).ToDictionary(g => g.Key, g => g.Count());
+            var today = DateTime.Today;
+            @foreach (var service in c.Availability)
+            {
+                var label = service.Family is { } family && labels[family] == 1 ? family : service.Name;
+                var level = ClientAvailability.Level(service.Percent, _Good, _Fair);
+                <div class="cs-uptime" title="@service.Name">
+                    <i class="bi @FamilyIcon(service.Family) cs-text-@ClientCheckTexts.LevelCss(level)" aria-hidden="true"></i>
+                    <span class="cs-uptime-label">@label</span>
+                    <span class="cs-uptime-days">
+                        @for (var i = 0; i < service.Days.Count; i++)
+                        {
+                            var day = today.AddDays(i - service.Days.Count + 1);
+                            var value = service.Days[i];
+                            <span class="cs-day cs-day-@ClientCheckTexts.LevelCss(ClientAvailability.Level(value, _Good, _Fair))"
+                                  title="@($"{day:dd/MM} : {(value is { } v ? Percent(v) : T("pas de lecture"))}")"></span>
+                        }
+                    </span>
+                    <strong class="cs-uptime-value cs-text-@ClientCheckTexts.LevelCss(level)">@(service.Percent is { } p ? Percent(p) : "—")</strong>
+                </div>
+            }
+            <div class="cs-uptime-axis"><span>@T("il y a {0} j", _Days)</span><span>@T("aujourd'hui")</span></div>
+            @* Availability month by month: one badge per month, same thresholds as the days; empty before the update. *@
+            <div class="cs-months" role="list" aria-label="@T("Disponibilité par mois")">
+                @foreach (var service in c.Availability.Where(s => s.Months.Count > 0))
+                {
+                    var label = service.Family is { } family && labels[family] == 1 ? family : service.Name;
+                    <div class="cs-months-row" role="listitem" title="@service.Name">
+                        <span class="cs-uptime-label">@label</span>
+                        <span class="cs-months-dots">
+                            @foreach (var month in service.Months)
+                            {
+                                <span class="cs-month cs-day-@ClientCheckTexts.LevelCss(ClientAvailability.Level(month.Uptime, _Good, _Fair))"
+                                      title="@($"{month.Month:MM/yyyy} : {(month.Uptime is { } v ? Percent(v) : T("pas de lecture"))}")"></span>
+                            }
+                        </span>
+                    </div>
+                }
+            </div>
+        }
+    </section>
+
+    <div class="ct-columns">
+        <section class="ct-block" aria-label="@T("Espace disque")">
+            <div class="ct-block-head">
+                <span class="cc-level cc-level-@ClientCheckTexts.LevelCss(c.Disks.Level)" aria-label="@ClientCheckTexts.LevelLabel(c.Disks.Level)"></span>
+                <h3>@T("Volumes des VM")</h3>
+                <span class="ct-muted">@T("agent QEMU · seuils {0} % et {1} %", c.Disks.WarningPercent, c.Disks.CriticalPercent)</span>
+            </div>
+            @if (c.Disks.Disks.Count == 0)
+            {
+                <p class="ct-muted">@T("Aucun volume lu.")</p>
+            }
+            <ul class="ct-disks">
+                @foreach (var disk in c.Disks.Disks)
+                {
+                    <li title="@(T("{0} utilisés sur {1}", DisplayFormat.Bytes(disk.UsedBytes), DisplayFormat.Bytes(disk.TotalBytes)) + (disk.FileSystem is { } fs ? $" · {fs}" : ""))">
+                        <span class="ct-disk-name">@disk.VmName <code>@disk.Mount</code></span>
+                        <span class="ct-bar"><span class="ct-bar-fill cc-fill-@ClientCheckTexts.LevelCss(disk.Level)" style="width:@CssLength.Percent(disk.Fraction)"></span></span>
+                        <span class="ct-disk-value cc-text-@ClientCheckTexts.LevelCss(disk.Level)">@((disk.Fraction * 100).ToString("0", CultureInfo.CurrentCulture))@DisplayFormat.PercentSign</span>
+                    </li>
+                }
+            </ul>
+            @if (c.Disks.Unread.Count > 0)
+            {
+                <p class="ct-muted"><ObjectLines Text="@T("Sans réponse de l'agent : {0}", ObjectList.Below(c.Disks.Unread))"/></p>
+            }
+        </section>
+
+        <section class="ct-block" aria-label="@T("Sauvegardes")">
+            <div class="ct-block-head">
+                <span class="cc-level cc-level-@ClientCheckTexts.LevelCss(c.Backups.Level)" aria-label="@ClientCheckTexts.LevelLabel(c.Backups.Level)"></span>
+                <h3>@T("Dernière sauvegarde de chaque VM")</h3>
+                <span class="ct-muted">@T("seuil {0}", Words.N(c.Backups.MaxAgeDays, T("jour"), T("jours")))</span>
+                <span class="ms-auto"><CsvExportButton FileName="@("sauvegardes-" + c.Code)" Build="() => BackupsCsv(c.Backups)"/></span>
+            </div>
+            @if (c.Backups.Message is { } backupMessage)
+            {
+                <p class="ct-muted">@backupMessage</p>
+            }
+            <ul class="ct-list">
+                @foreach (var vm in c.Backups.Vms)
+                {
+                    <li>
+                        <span class="cc-level cc-level-@ClientCheckTexts.LevelCss(vm.Level)" aria-label="@ClientCheckTexts.LevelLabel(vm.Level)"></span>
+                        <span class="ct-strong">@vm.VmName</span>
+                        <span class="ct-muted">
+                            @(vm.LastBackup is { } backupAt ? $"{DisplayFormat.DateTime(backupAt)} · {vm.Storage}" : vm.Expected ? T("aucune") : T("non attendue"))
+                        </span>
+                    </li>
+                }
+            </ul>
+            @if (c.Backups.Vms.Count == 0 && c.Backups.Message is null)
+            {
+                <p class="ct-muted">@T("Aucune VM à sauvegarder pour ce client.")</p>
+            }
+            @{ var restore = c.RestoreTest; }
+            <p class="ct-restore" title="@RestoreTitle(restore)">
+                <span class="cc-level cc-level-@ClientCheckTexts.LevelCss(restore.Level)" aria-label="@ClientCheckTexts.LevelLabel(restore.Level)"></span>
+                <span>@T("Dernier test de restauration :")</span>
+                <span class="cc-text-@ClientCheckTexts.LevelCss(restore.Level)">@RestoreLine(restore)</span>
+            </p>
+        </section>
+    </div>
+
+    var s = c.Firewall;
+    <section class="ct-block" aria-label="@T("Règles du pare-feu")">
+        <div class="ct-block-head">
+            <span class="cc-level cc-level-@ClientCheckTexts.LevelCss(s.Level)" aria-label="@ClientCheckTexts.LevelLabel(s.Level)"></span>
+            <h3>@T("Règles du pare-feu")</h3>
+            <span class="ct-muted">
+                @ClientCheckTexts.FirewallText(s)
+                @if (s.CheckedAt is { } at)
+                {
+                    <span>@(" " + T("· lues le {0} (tâche Semaphore n° {1})", DisplayFormat.DateTime(at), s.TaskId))</span>
+                }
+            </span>
+            <span class="cc-spacer"></span>
+            @if (c.CanCheck)
+            {
+                <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(Busy || s.RunningTaskId is not null || !c.FirewallTemplateFound || _Access.IsViewingAs)"
+                        title="@(c.FirewallTemplateFound ? T("Lance le template Semaphore de lecture des règles sur le pare-feu (confirmation, datacenter armé)") : T("Template introuvable dans Semaphore (Paramètres › Clients)"))"
+                        @onclick="() => OnCheck.InvokeAsync(ClientCheckScope.Firewall)">
+                    <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Relire les règles")
+                </button>
+            }
+        </div>
+        @* Never read: the message is already in the block header (FirewallText), not twice. *@
+        @if (s.Message is { } firewallMessage && s.Level != ClientCheckLevel.Unknown)
+        {
+            <p class="ct-muted">@firewallMessage</p>
+        }
+        @if (s.Rules.Count > 0)
+        {
+            <div class="table-responsive">
+                <table class="table table-sm ct-table">
+                    <thead><tr><th>@T("Action")</th><th>@T("Source")</th><th>@T("Destination")</th><th>@T("Proto")</th><th>@T("Ports")</th><th>@T("Place")</th></tr></thead>
+                    <tbody>
+                    @foreach (var rule in s.Rules)
+                    {
+                        <tr class="cn-rule-@rule.Status.ToString().ToLowerInvariant()" title="@(rule.Expected is { } expected ? T("Modèle : {0}", expected) : rule.Line)">
+                            <td>@rule.Action</td>
+                            <td><code>@rule.Source</code></td>
+                            <td><code>@rule.Destination</code></td>
+                            <td>@(rule.Protocol.Length == 0 ? "—" : rule.Protocol)</td>
+                            <td>
+                                @(rule.Ports.Length == 0 ? "—" : rule.Ports)
+                                @if (rule.Expected is not null && ExpectedPorts(rule) is { } ports)
+                                {
+                                    <span class="ct-muted">@(" " + T("(modèle : {0})", ports))</span>
+                                }
+                            </td>
+                            <td class="cn-place">@Place(rule.Status)</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+            <div class="cn-legend">
+                <span class="cn-legend-item cn-rule-added">@T("ajout du client")</span>
+                <span class="cn-legend-item cn-rule-changed">@T("modifiée")</span>
+                <span class="cn-legend-item cn-rule-missing">@T("absente chez le client")</span>
+            </div>
+        }
+    </section>
+
+    <section class="ct-block" aria-label="@T("Configuration Semaphore")">
+        <div class="ct-block-head">
+            <span class="cc-level cc-level-@ClientCheckTexts.LevelCss(c.Configuration.Level)" aria-label="@ClientCheckTexts.LevelLabel(c.Configuration.Level)"></span>
+            <h3>@T("Configuration Semaphore")</h3>
+            <span class="ct-muted">
+                @ClientCheckTexts.ConfigurationText(c.Configuration)
+                @if (c.Configuration.ModelEnvironment is { } model && c.Configuration.ClientEnvironment is { } mine)
+                {
+                    <span>@(" " + T("· « {0} » comparé à « {1} », {2} (secrets jamais lus)", mine, model, Words.N(c.Configuration.Compared, T("variable"), T("variables"))))</span>
+                }
+                <span>@(" · " + ClientCheckTexts.VersionTag(c.Version))</span>
+            </span>
+        </div>
+        @if (c.Configuration.Message is { } configMessage)
+        {
+            <p class="ct-muted">@configMessage</p>
+        }
+        @if (c.Configuration.Lines.Count > 0)
+        {
+            <div class="table-responsive">
+                <table class="table table-sm ct-table">
+                    <thead><tr><th>@T("Variable")</th><th>@T("Modèle")</th><th>@T("Client")</th><th>@T("Écart@@dérive")</th></tr></thead>
+                    <tbody>
+                    @foreach (var line in c.Configuration.Lines)
+                    {
+                        <tr class="ct-drift-@line.Status.ToString().ToLowerInvariant()">
+                            <td><code>@line.Name</code></td>
+                            <td>@(line.Model ?? "—")</td>
+                            <td>@(line.Client ?? "—")</td>
+                            <td>@DriftLabel(line.Status)</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    /// <summary>All the kept copies of the client's VMs, one line per copy (backup proof for an audit).</summary>
+    private static string BackupsCsv(ClientBackupsDto backups) => CsvExport.Build(
+        backups.Vms.SelectMany(vm => vm.Copies.Select(copy => (Vm: vm, Copy: copy))),
+        [
+            new CsvColumn<(ClientBackupLineDto Vm, ClientBackupDto Copy)>(T("VM"), r => r.Vm.VmName),
+            new CsvColumn<(ClientBackupLineDto Vm, ClientBackupDto Copy)>(T("Date"), r => r.Copy.At),
+            new CsvColumn<(ClientBackupLineDto Vm, ClientBackupDto Copy)>(T("Taille"), r => r.Copy.SizeBytes is { } size ? DisplayFormat.Bytes(size) : ""),
+            new CsvColumn<(ClientBackupLineDto Vm, ClientBackupDto Copy)>(T("Stockage"), r => r.Copy.Storage)
+        ]);
+
+    private double _Good = 99.5;
+    private double _Fair = 95;
+    private long _Days = 30;
+
+    [Parameter, EditorRequired]
+    public ClientDetailDto Detail { get; set; } = null!;
+
+    [Parameter]
+    public ClientChecksDto? Checks { get; set; }
+
+    /// <summary>Check in progress, or client locked by an operation: the "Check" buttons are greyed out.</summary>
+    [Parameter]
+    public bool Busy { get; set; }
+
+    [Parameter]
+    public EventCallback<ClientCheckScope> OnCheck { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Good = SettingRules.AsDecimal(ClientsOperatorSettings.AvailabilityGoodPercent, await _Settings.GetTextAsync(ClientsOperatorSettings.AvailabilityGoodPercent));
+        _Fair = SettingRules.AsDecimal(ClientsOperatorSettings.AvailabilityFairPercent, await _Settings.GetTextAsync(ClientsOperatorSettings.AvailabilityFairPercent));
+        _Days = Checks?.Availability.FirstOrDefault()?.Days.Count ?? 30;
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (Checks?.Availability.FirstOrDefault() is { } first)
+            _Days = first.Days.Count;
+    }
+
+    /// <summary>Step of the chain: circle (colour of its incoming link), name, detail.</summary>
+    private static RenderFragment Node(string icon, string name, string? detail, ChainLinkState state, string? title, bool neutral = false) => __builder =>
+    {
+        <span class="cs-chain-node" title="@title">
+            <span class="cs-chain-icon cs-chain-@(neutral ? "neutral" : NodeTone(state))" aria-hidden="true"><i class="bi @icon"></i></span>
+            @* A host name breaks after its dots ("app.acme. / example") rather than being truncated. *@
+            <span class="cs-chain-name @(name.Contains('.') ? "cs-chain-host" : "")">
+                @foreach (var (part, index) in name.Split('.').Select((p, i) => (p, i)))
+                {
+                    @(index == 0 ? part : "." + part)<wbr/>
+                }
+            </span>
+            @if (detail is not null)
+            {
+                <span class="cs-chain-sub cs-text-@(neutral ? "unknown" : NodeTone(state))">@detail</span>
+            }
+        </span>
+    };
+
+    /// <summary>Link: solid green line (reachable), red dotted with a cross (broken), grey (not checked); labels above and below.</summary>
+    private static RenderFragment Link(ChainLinkState state, string? above, string? below, string? title = null) => __builder =>
+    {
+        <span class="cs-link cs-link-@LinkCss(state)" title="@title">
+            @if (state == ChainLinkState.Down)
+            {
+                <span class="cs-link-cross" aria-label="@T("coupé")">✕</span>
+            }
+            @if (above is not null)
+            {
+                <span class="cs-link-above cs-text-@NodeTone(state)">@above</span>
+            }
+            @if (below is not null)
+            {
+                <span class="cs-link-below">@below</span>
+            }
+        </span>
+    };
+
+    private static string LinkCss(ChainLinkState state) => state switch
+    {
+        ChainLinkState.Ok => "ok",
+        ChainLinkState.Down => "down",
+        ChainLinkState.Degraded => "degraded",
+        _ => "unchecked"
+    };
+
+    private static string NodeTone(ChainLinkState state) => state switch
+    {
+        ChainLinkState.Ok => "ok",
+        ChainLinkState.Down => "critical",
+        ChainLinkState.Degraded => "warning",
+        _ => "unknown"
+    };
+
+    private static string? DnsLine(ClientCertificateDto certificate) =>
+        certificate.DnsAddresses.Count > 0 ? $"DNS → {certificate.DnsAddresses[0]}" : certificate.Host is null ? null : T("DNS non résolu");
+
+    private static string CertificateLine(ClientCertificateDto certificate) => certificate.DaysLeft switch
+    {
+        null => T("certificat inconnu"),
+        < 0 => T("certificat expiré"),
+        { } days => T("valide {0} j", days)
+    };
+
+    private static string VpnState(ClientVpnDto vpn) => vpn.State switch
+    {
+        ClientVpnState.Up => T("établi"),
+        _ when ClientOperatorRules.VpnPingPartlyLost(vpn) => T("ping perdu"),
+        ClientVpnState.TunnelDown or ClientVpnState.PingFailed => T("coupé"),
+        ClientVpnState.Failed => T("vérification en échec"),
+        _ => T("jamais vérifié")
+    };
+
+    private static string FamilyIcon(string? family) => family?.ToUpperInvariant() switch
+    {
+        "WEB" => "bi-globe2",
+        "API" => "bi-plug",
+        "BASE" => "bi-database",
+        _ => "bi-activity"
+    };
+
+    private static string RestoreLine(ClientRestoreTestDto restore) => restore switch
+    {
+        { Days: 0 } => T("aujourd'hui"),
+        { Days: { } days } => T("il y a {0} j", days),
+        { Message: not null } => T("non suivi"),
+        _ => T("jamais testé")
+    };
+
+    private static string RestoreTitle(ClientRestoreTestDto restore) => restore switch
+    {
+        { LastSuccess: { } at } => T("Réussi le {0} (tâche Semaphore n° {1}) · orange au-delà de {2}", DisplayFormat.DateTime(at), restore.TaskId, Words.N(restore.WarningDays, T("jour"), T("jours"))),
+        { Message: { } message } => message,
+        _ => T("Aucune tâche réussie du template de test de restauration pour ce client · orange au-delà de {0}", Words.N(restore.WarningDays, T("jour"), T("jours")))
+    };
+
+    private static string Percent(double value) => (value * 100).ToString("0.#", CultureInfo.CurrentCulture) + DisplayFormat.PercentSign;
+
+    private static string DriftLabel(ConfigDriftStatus status) => status switch
+    {
+        ConfigDriftStatus.Different => T("valeur différente"),
+        ConfigDriftStatus.Missing => T("absente chez le client"),
+        _ => T("en plus du modèle")
+    };
+
+    private static string Place(ClientFirewallRuleStatus status) => status switch
+    {
+        ClientFirewallRuleStatus.Added => T("ajout du client"),
+        ClientFirewallRuleStatus.Changed => T("modifiée"),
+        ClientFirewallRuleStatus.Missing => T("absente"),
+        _ => T("modèle")
+    };
+
+    // Ports of the template rule ("ACTION SOURCE DEST PROTO PORTS" line), to compare it with those of the client.
+    private static string? ExpectedPorts(ClientFirewallRuleDto rule) =>
+        rule.Expected?.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 4 } columns ? columns[4] : null;
+}

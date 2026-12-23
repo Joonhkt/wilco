@@ -1,0 +1,10 @@
+#!/bin/sh
+# Connector command in the container: enroler, etat, revoquer-coeur, jeton-provisionnement <datacenter> (secret on standard input),
+# datacenter ajouter|retirer <id> … (token secret on standard input). Started as root (pct exec), it switches to the
+# wilco user, owner of /etc/wilco-connecteur: the service, which runs as wilco, then reads the key and the certificate.
+set -eu
+binaire=/opt/wilco-connecteur/Wilco.Connecteur.Host
+if [ "$(id -u)" -eq 0 ]; then
+    exec setpriv --reuid=wilco --regid=wilco --init-groups --no-new-privs -- "$binaire" "$@"
+fi
+exec "$binaire" "$@"

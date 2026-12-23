@@ -1,0 +1,524 @@
+@*
+    Diagram of the Network report: one column per datacenter, its gateway at the top (badges of the flows between datacenters
+    with "Open ports"), then its networks as blocks of squares (icon above the name, IP, version, cores, RAM), then, with "VMs and VLANs",
+    its VMs arranged by VLAN, each VLAN in its color; with "Hops", below the gateway, the number of hops measured towards the
+    gateway of the other datacenters and towards the PBS (the shortest path of its nodes, detail on hover). The links between datacenters
+    (declared tunnels, deduced flows) are drawn above the columns; on a narrow screen, they are listed.
+*@
+@{
+    var sites = Report.Sites.Where(s => Dc is null || s.Id == Dc).ToList();
+    var links = Dc is null ? Report.Links.Where(l => sites.Any(s => s.Id == l.FromId) && sites.Any(s => s.Id == l.ToId)).ToList() : [];
+    var drawn = links.Count > 0 && sites.Count is >= 2 and <= 4;
+    var vlans = Report.Vlans.Where(v => Dc is null || v.DatacenterId == Dc).ToList();
+    var matchedGuests = Found.Where(h => h.Kind == NetworkSearchKind.Guest).Select(h => $"{h.DatacenterId}/{h.VmId}").ToHashSet(StringComparer.Ordinal);
+    var matchedHosts = Found.Where(h => h.Kind is NetworkSearchKind.Node or NetworkSearchKind.Pbs).Select(h => HostId(h.DatacenterId, h.Name)).ToHashSet(StringComparer.Ordinal);
+    var matchedZones = Found.Where(h => h.Kind == NetworkSearchKind.Vlan).Select(h => h.Zone).OfType<string>().ToHashSet(StringComparer.Ordinal);
+}
+<section class="net-card" id="net-schema" aria-label="@T("Schéma")">
+    <div class="net-card-head">
+        <h2>@T("Schéma")</h2>
+        <button type="button" class="net-toggle @(ShowPorts ? "active" : "")" aria-pressed="@(ShowPorts ? "true" : "false")"
+                title="@T("Afficher les ports ouverts sur les passerelles, et le tableau des flux")" @onclick="() => ShowPortsChanged.InvokeAsync(!ShowPorts)">@T("Ports ouverts")</button>
+        <button type="button" class="net-toggle @(ShowVlans ? "active" : "")" aria-pressed="@(ShowVlans ? "true" : "false")"
+                title="@T("Afficher les VM sous leur datacenter, rangées par VLAN, chaque VLAN dans sa couleur")" @onclick="() => ShowVlansChanged.InvokeAsync(!ShowVlans)">@T("VM et VLAN")</button>
+        @if (Report.Routes.Count > 0)
+        {
+            <button type="button" class="net-toggle @(ShowRoutes ? "active" : "")" aria-pressed="@(ShowRoutes ? "true" : "false")"
+                    title="@T("Afficher sous chaque passerelle le nombre de sauts vers les autres datacenters et vers les PBS (traceroute par la clé SSH)")"
+                    @onclick="() => ShowRoutesChanged.InvokeAsync(!ShowRoutes)">@T("Chemin réseau")</button>
+        }
+        @if (ShowVlans && vlans.Count > 0)
+        {
+            var allOpen = vlans.All(v => _Open.Contains(NetworkSearch.ZoneKey(v)));
+            <button type="button" class="btn btn-link btn-sm" @onclick="() => SetAll(vlans, !allOpen)">@(allOpen ? T("Tout replier") : T("Tout déplier"))</button>
+        }
+        <span class="net-spacer"></span>
+        @* Short legend; the other marks on hovering the information icon. *@
+        <span class="net-legend"><i class="bi bi-hdd-rack" aria-hidden="true"></i>@T("nœud")</span>
+        <span class="net-legend"><i class="bi bi-archive" aria-hidden="true"></i>@T("PBS")</span>
+        <span class="net-legend"><i class="bi bi-pc-display net-text-warning" aria-hidden="true"></i>@T("passerelle VM")</span>
+        <span class="net-legend"><span class="net-legend-line" aria-hidden="true"></span>@T("tunnel")</span>
+        @if (Report.Links.Any(l => l.Status is NetworkTunnelStatus.Down or NetworkTunnelStatus.Absent))
+        {
+            <span class="net-legend"><span class="net-legend-line net-legend-down" aria-hidden="true"></span>@T("tunnel en panne")</span>
+        }
+        <i class="bi bi-info-circle net-legend-more" tabindex="0" role="img" aria-label="@T(LegendMore)" title="@T(LegendMore)"></i>
+    </div>
+
+    @if (ShowVlans && vlans.Any(v => v.Tag is not null))
+    {
+        <div class="net-vlan-legend">
+            <strong title="@T("Couleur attribuée d'office, modifiable ; nom repris de l'alias SDN ou donné à la main")">@T("VLAN")</strong>
+            @* The VLANs of a summarized datacenter (too many) stay out of the legend. *@
+            @foreach (var vlan in vlans.Where(v => v.Tag is not null && vlans.Count(o => o.DatacenterId == v.DatacenterId && o.Tag is not null) <= VlanThreshold)
+                          .DistinctBy(v => (v.Name, v.Color)))
+            {
+                <span class="net-legend"><span class="net-swatch" style="--vlan: @vlan.Color" aria-hidden="true"></span>@vlan.Name</span>
+            }
+        </div>
+    }
+
+    @if (links.Count > 0)
+    {
+        <ul class="net-links-list @(drawn ? "net-links-fallback" : "")" aria-label="@T("Liens entre datacenters")">
+            @foreach (var link in links)
+            {
+                <li><span class="net-link-chip @LinkClass(link)" title="@LinkTitle(link)">@LinkLabel(link)</span> @SiteName(link.FromId) ⇄ @SiteName(link.ToId)</li>
+            }
+        </ul>
+    }
+
+    <div class="net-sites @(drawn ? "net-sites-linked" : "")" style="--net-cols: @Math.Min(Math.Max(sites.Count, 1), 4)">
+        @if (drawn)
+        {
+            var arcs = links.Select(l => (Link: l, X1: Center(sites, l.FromId), X2: Center(sites, l.ToId),
+                Lift: Math.Max(6, 62 - 18 * Math.Abs(sites.FindIndex(s => s.Id == l.FromId) - sites.FindIndex(s => s.Id == l.ToId))))).ToList();
+            <svg class="net-links" aria-hidden="true" viewBox="0 0 100 70" preserveAspectRatio="none">
+                @foreach (var arc in arcs)
+                {
+                    <path d="@Fmt($"M {arc.X1} 70 C {arc.X1} {arc.Lift}, {arc.X2} {arc.Lift}, {arc.X2} 70")"
+                          class="net-link-path @LinkClass(arc.Link)" vector-effect="non-scaling-stroke"/>
+                }
+            </svg>
+            @foreach (var arc in arcs)
+            {
+                // Top of the Bézier curve: at three quarters of the lift height.
+                var top = arc.Lift + (70 - arc.Lift) / 4 - 11;
+                <span class="net-link-chip net-link-label @LinkClass(arc.Link)" style="left: @Fmt($"{(arc.X1 + arc.X2) / 2}")%; top: @(top)px"
+                      title="@($"{SiteName(arc.Link.FromId)} ⇄ {SiteName(arc.Link.ToId)}{LinkTitle(arc.Link)}")">@LinkLabel(arc.Link)</span>
+            }
+        }
+
+        @foreach (var site in sites)
+        {
+            var gateway = site.MainGateway is { } ip ? Report.Gateways.FirstOrDefault(g => g.Ip == ip) : null;
+            <div class="net-site" id="@SiteId(site.Id == "" ? null : site.Id)">
+                @if (gateway is not null)
+                {
+                    <div class="net-gateway net-gateway-@gateway.Kind.ToString().ToLowerInvariant()">
+                        <i class="bi @ReseauGatewayNature.Icon(gateway.Kind)" aria-hidden="true"></i>
+                        <strong>@(gateway.Name ?? T("passerelle inconnue"))</strong>
+                        <span class="font-mono">@gateway.Ip</span>
+                        @if (gateway.Kind == NetworkGatewayKind.Unknown)
+                        {
+                            @if (CanEdit)
+                            {
+                                <button type="button" class="btn btn-link btn-sm p-0" @onclick="() => OnAddDevice.InvokeAsync(gateway.Ip)">@T("identifier")</button>
+                            }
+                        }
+                        else
+                        {
+                            <span class="text-muted small">@gateway.Detail</span>
+                        }
+                        @if (gateway.Unifi is { } unifiText && gateway.Kind != NetworkGatewayKind.Unifi)
+                        {
+                            <span class="net-unifi-tag"><i class="bi bi-wifi" aria-hidden="true"></i> @unifiText</span>
+                        }
+                        @if (Report.Firewalls.FirstOrDefault(f => f.Access.Id == gateway.FirewallId) is { } firewall)
+                        {
+                            @if (CanEdit)
+                            {
+                                <button data-tone="none" type="button" class="net-fw-chip net-fw-@FirewallState(firewall)" title="@FirewallTitle(firewall)"
+                                        @onclick="() => OnFirewall.InvokeAsync((firewall.Access, gateway))">@FirewallText(firewall)</button>
+                            }
+                            else
+                            {
+                                <span class="net-fw-chip net-fw-@FirewallState(firewall)" title="@FirewallTitle(firewall)">@FirewallText(firewall)</span>
+                            }
+                        }
+                        else if (CanEdit && gateway.Kind != NetworkGatewayKind.Unifi)
+                        {
+                            <button type="button" class="btn btn-link btn-sm p-0" title="@T("Saisir l'accès de ce pare-feu (API REST ou SSH) pour lire ses tunnels IPsec")"
+                                    @onclick="() => OnFirewall.InvokeAsync((null, gateway))">@T("accès au pare-feu")</button>
+                        }
+                        @if (ShowPorts && gateway.Badges.Count > 0)
+                        {
+                            <span class="net-badges">
+                                @foreach (var badge in gateway.Badges)
+                                {
+                                    <span class="net-port-badge">@badge</span>
+                                }
+                            </span>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <div class="net-gateway net-gateway-none"><span class="text-muted small">@(site.Reachable ? T("aucune passerelle lue") : T("injoignable"))</span></div>
+                }
+                @if (ShowRoutes && Report.Routes.Where(r => r.FromId == site.Id).ToList() is { Count: > 0 } siteRoutes)
+                {
+                    <span class="net-connector net-connector-short" aria-hidden="true"></span>
+                    <ul class="net-routes" aria-label="@(T("Chemin réseau depuis {0}", site.Name))">
+                        @foreach (var route in siteRoutes)
+                        {
+                            <li class="net-route @(route.HopCount is null ? "net-route-miss" : "")" title="@RouteTitle(route)">
+                                <i class="bi @ReseauRouteDetail.TargetIcon(route.Target.Kind)" aria-hidden="true"></i>
+                                <span>→ @(route.Target.Kind == NetworkRouteTargetKind.Pbs ? route.Target.Name : SiteName(route.Target.DatacenterId ?? ""))</span>
+                                <strong>@(route.HopCount is { } hops ? ReseauRouteDetail.Hops(hops) : T("sans réponse"))</strong>
+                                @if (route.Ms is { } ms)
+                                {
+                                    <span class="net-route-ms">@ReseauRouteDetail.Ms(ms)</span>
+                                }
+                            </li>
+                        }
+                    </ul>
+                }
+                @if (Report.UnifiDevices.Where(d => d.DatacenterId == site.Id && d.GatewayIp is null).ToList() is { Count: > 0 } unifiDevices)
+                {
+                    <ul class="net-unifi" aria-label="@(T("Équipements UniFi de {0}", site.Name))">
+                        @foreach (var unifi in unifiDevices)
+                        {
+                            var device = unifi.Device;
+                            <li class="net-unifi-item @(device.Online ? "" : "net-unifi-off") @(UnifiMatched(Found, device.Name) ? "net-unifi-match" : "")"
+                                title="@($"{NetworkReport.UnifiKindText(device.Kind)} {device.Model} · {(device.Online ? T("en ligne") : device.State ?? T("hors ligne"))}{(device.Version is { } v ? $" · version {v}" : "")} · {Words.N(unifi.Clients, T("client"), T("clients"))}")">
+                                <i class="bi @UnifiIcon(device.Kind)" aria-hidden="true"></i>
+                                <span>@device.Name</span>
+                                <span class="font-mono">@device.Ip</span>
+                                @if (!device.Online)
+                                {
+                                    <span class="net-unifi-state">@T("hors ligne")</span>
+                                }
+                            </li>
+                        }
+                    </ul>
+                }
+                <span class="net-connector" aria-hidden="true"></span>
+
+                @foreach (var segment in site.Segments)
+                {
+                    @if (!segment.Main)
+                    {
+                        <span class="net-connector net-connector-short" aria-hidden="true"></span>
+                    }
+                    <div class="net-segment">
+                        <div class="net-segment-head">
+                            <strong><i class="bi @(segment.Main ? "bi-buildings" : "bi-geo-alt")" aria-hidden="true"></i> @segment.Title</strong>
+                            <span class="font-mono">@SegmentText(segment)</span>
+                        </div>
+                        <div class="net-squares">
+                            @foreach (var name in segment.Hosts)
+                            {
+                                var host = Report.Hosts.FirstOrDefault(h => h.Name == name && (h.DatacenterId == site.Id || (site.Id == "" && h.DatacenterId is null)));
+                                if (host is null)
+                                    continue;
+                                var hostId = HostId(host.DatacenterId, host.Name);
+                                <div class="net-square @(host.CarriesGateway ? "net-square-warning" : "") @(matchedHosts.Contains(hostId) ? "net-square-match" : "")" id="@hostId" title="@HostTitle(host)">
+                                    <i class="bi @(host.Kind == NetworkHostKind.Pbs ? "bi-archive" : "bi-hdd-rack")" aria-hidden="true"></i>
+                                    <strong>@host.Name</strong>
+                                    <span class="font-mono">@(host.Ip ?? "—")</span>
+                                    <span class="net-square-detail">@HostDetail(host)</span>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+
+                @if (ShowVlans)
+                {
+                    // Too many VLANs: a summary block (towards the VLAN block of the Network report, search and filter); only those the search finds remain.
+                    var siteVlans = vlans.Where(v => v.DatacenterId == site.Id).ToList();
+                    var tagged = siteVlans.Count(v => v.Tag is not null);
+                    var many = tagged > VlanThreshold;
+                    @if (many)
+                    {
+                        <span class="net-connector net-connector-short" aria-hidden="true"></span>
+                        <a class="net-vlan-summary" href="@($"/reports/network#site-{string.Concat(site.Id.Select(c => char.IsLetterOrDigit(c) ? c : '-'))}-vlan")"
+                           title="@T("Trop de VLAN pour le schéma : bloc VLAN du rapport Réseau (recherche)")">@tagged VLAN →</a>
+                    }
+                    @foreach (var vlan in many ? siteVlans.Where(v => matchedZones.Contains(NetworkSearch.ZoneKey(v))).ToList() : siteVlans)
+                    {
+                        var key = NetworkSearch.ZoneKey(vlan);
+                        var shown = _Expanded.Contains(key) ? vlan.Guests : vlan.Guests.Take(GuestsShown).ToList();
+                        <span class="net-connector net-connector-short" aria-hidden="true"></span>
+                        var open = _Open.Contains(key);
+                        <div class="net-vlan @(open ? "" : "net-vlan-closed") @(matchedZones.Contains(key) ? "net-vlan-match" : "")" id="@ZoneId(key)" style="--vlan: @vlan.Color">
+                            <div class="net-vlan-head">
+                                <button type="button" class="net-vlan-toggle" aria-expanded="@(open ? "true" : "false")"
+                                        title="@(open ? T("Replier la zone") : T("Déplier la zone : ses VM"))" @onclick="() => ToggleZone(key)">
+                                    <span class="net-vlan-pill">@vlan.Name@(vlan.Tag is { } tag && vlan.Name != $"VLAN {tag}" ? $" · {tag}" : "")</span>
+                                    <span class="text-muted">@Words.N(vlan.Guests.Count, "VM", T("VM@@pluriel"))</span>
+                                    <i class="bi @(open ? "bi-chevron-up" : "bi-chevron-down")" aria-hidden="true"></i>
+                                </button>
+                                @if (vlan.Network is { } network)
+                                {
+                                    <span class="font-mono" title="@(vlan.NetworkGuessed ? T("Déduit des adresses des VM : ni sous-réseau SDN, ni interface de nœud sur ce VLAN") : T("Réseau du sous-réseau SDN ou d'une interface de nœud"))">
+                                        @(vlan.NetworkGuessed ? "≈ " : "")@network
+                                    </span>
+                                }
+                                @if (vlan.Gateway is { } vlanGateway)
+                                {
+                                    <span class="net-vlan-gateway" title="@(vlan.GatewayName is null ? T("Passerelle du VLAN (inconnue : ni VM, ni nœud, ni PBS, ni appareil)") : T("Passerelle du VLAN : {0}", vlan.GatewayName))">
+                                        @T("passerelle") <span class="font-mono">@vlanGateway</span>@(vlan.GatewayName is { } gatewayName ? $" · {gatewayName}" : "")
+                                    </span>
+                                }
+                                @if (vlan.Bridges.Count > 0)
+                                {
+                                    <span class="net-vlan-bridge" title="@T("Pont par lequel ses VM sortent (VNet SDN → pont du nœud qui porte la zone)")">
+                                        <i class="bi bi-diagram-3" aria-hidden="true"></i> <span class="font-mono">@ObjectList.Values(vlan.Bridges)</span>
+                                    </span>
+                                }
+                                <span class="net-spacer"></span>
+                                <span class="text-muted small" title="@T("Pare-feu PVE des VM de la zone")">@vlan.Firewall</span>
+                                @if (CanEdit && vlan.Tag is not null)
+                                {
+                                    <button type="button" class="btn btn-outline-secondary btn-sm btn-icon" title="@T("Nommer le VLAN ou changer sa couleur")" aria-label="@T("Nommer le VLAN {0}", vlan.Name)"
+                                            @onclick="() => OnEditVlan.InvokeAsync(vlan)"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+                                }
+                            </div>
+                            @if (open)
+                            {
+                            <div class="net-squares net-squares-start">
+                                @foreach (var guest in shown)
+                                {
+                                    <a class="net-square net-square-vm @(matchedGuests.Contains($"{vlan.DatacenterId}/{guest.VmId}") ? "net-square-match" : "")" href="@AppLinks.Guest(vlan.DatacenterId, guest.VmId)"
+                                       title="@(T("{0} {1} sur {2}", guest.Type == GuestType.Lxc ? "CT" : "VM", guest.VmId, guest.Node) + (guest.Running ? "" : T(" (arrêtée)")) + (guest.Firewall ? "" : T(" · sans pare-feu PVE")))">
+                                        <i class="bi @(guest.Type == GuestType.Lxc ? "bi-box" : "bi-pc-display") @(guest.Running ? "" : "text-muted")" aria-hidden="true"></i>
+                                        <strong>@guest.Name</strong>
+                                        <span class="font-mono">@(guest.Ip ?? "—")</span>
+                                        <span class="net-square-detail">
+                                            @if (!guest.Firewall)
+                                            {
+                                                <i class="bi bi-shield-slash net-text-warning" aria-label="@T("sans pare-feu PVE")"></i>
+                                            }
+                                            @guest.Detail
+                                        </span>
+                                    </a>
+                                }
+                                @if (vlan.Guests.Count > GuestsShown)
+                                {
+                                    <button type="button" class="btn btn-link btn-sm net-more" @onclick="() => Toggle(key)">
+                                        @(_Expanded.Contains(key) ? T("Réduire") : T("+ {0} autres", vlan.Guests.Count - GuestsShown))
+                                    </button>
+                                }
+                            </div>
+                            }
+                        </div>
+                    }
+                }
+            </div>
+        }
+    </div>
+
+    @if (ShowVlans)
+    {
+        var guests = vlans.SelectMany(v => v.Guests.Select(g => (v.DatacenterId, Guest: g))).GroupBy(g => (g.DatacenterId, g.Guest.VmId))
+            .Select(g => g.Any(x => x.Guest.Firewall)).ToList();
+        var without = guests.Count(protectedVm => !protectedVm);
+        var tunnels = Report.Tunnels.Count(t => Dc is null || t.DatacenterA == Dc || t.DatacenterB == Dc);
+        var off = Dc is null ? Report.Security.FirewallOff : Report.Security.FirewallOff.Where(n => sites.Any(s => s.Name == n)).ToList();
+        <div class="net-security">
+            <strong>@T("Sécurités relevées")</strong>
+            <span class="net-chip">@T("pare-feu PVE actif sur {0} VM sur {1}", guests.Count - without, guests.Count)</span>
+            <span class="net-chip">@T("{0} VLAN séparés", vlans.Count(v => v.Tag is not null))</span>
+            <span class="net-chip">@tunnels @Words.Of(tunnels, T("tunnel déclaré"), T("tunnels déclarés"))</span>
+            @if (without > 0)
+            {
+                <span class="net-chip net-chip-warning">@T("{0} VM sans pare-feu PVE", without)</span>
+            }
+            @foreach (var name in off)
+            {
+                <span class="net-chip net-chip-warning">@T("pare-feu PVE désactivé sur {0}", name)</span>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    /// <summary>Marks outside the short legend, on hovering its information icon.</summary>
+    private const string LegendMore = "Bouclier : appareil ou pare-feu · antenne : équipement UniFi · point d'interrogation : passerelle inconnue · pointillés : flux déduits";
+
+    /// <summary>VMs shown per VLAN before "… and N more".</summary>
+    private const int GuestsShown = 24;
+
+    private readonly HashSet<string> _Expanded = new(StringComparer.Ordinal);
+
+    /// <summary>Expanded VLAN areas: all collapsed at first (the VM list is long), one by one or all at once.</summary>
+    private readonly HashSet<string> _Open = new(StringComparer.Ordinal);
+
+    [Parameter, EditorRequired]
+    public NetworkReportDto Report { get; set; } = null!;
+
+    /// <summary>Filtered datacenter, null: all.</summary>
+    [Parameter]
+    public string? Dc { get; set; }
+
+    /// <summary>Search results: highlighted, and their VLAN areas expanded.</summary>
+    [Parameter]
+    public IReadOnlyList<NetworkSearchHit> Found { get; set; } = [];
+
+    /// <summary>UniFi device found by the report search (diagram badge and row of the UniFi section highlighted).</summary>
+    internal static bool UnifiMatched(IReadOnlyList<NetworkSearchHit> found, string name) =>
+        found.Any(h => h.Kind == NetworkSearchKind.Unifi && string.Equals(h.Name, name, StringComparison.Ordinal));
+
+    [Parameter]
+    public bool ShowPorts { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> ShowPortsChanged { get; set; }
+
+    [Parameter]
+    public bool ShowVlans { get; set; }
+
+    /// <summary>Beyond this number of VLANs (setting "Network diagram: VLANs summarised beyond"), a datacenter summarizes them in one block.</summary>
+    [Parameter]
+    public int VlanThreshold { get; set; } = 40;
+
+    [Parameter]
+    public EventCallback<bool> ShowVlansChanged { get; set; }
+
+    /// <summary>Hops below each gateway: hops towards the other datacenters and the PBS.</summary>
+    [Parameter]
+    public bool ShowRoutes { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> ShowRoutesChanged { get; set; }
+
+    [Parameter]
+    public bool CanEdit { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnAddDevice { get; set; }
+
+    [Parameter]
+    public EventCallback<NetworkVlanDto> OnEditVlan { get; set; }
+
+    /// <summary>Access of a gateway's firewall: to edit (existing access) or to enter (null).</summary>
+    [Parameter]
+    public EventCallback<(NetworkFirewallDto? Access, NetworkGatewayDto Gateway)> OnFirewall { get; set; }
+
+    private IReadOnlyList<NetworkSearchHit> _Unfolded = [];
+
+    /// <summary>Identifiers of the elements "Show on the page" scrolls to.</summary>
+    internal static string ZoneId(string zone) => $"net-zone-{zone}";
+
+    internal static string HostId(string? datacenterId, string name) => $"net-host-{datacenterId}/{name}";
+
+    internal static string SiteId(string? datacenterId) => $"net-site-{datacenterId}";
+
+    /// <summary>New search: the areas of what it finds expand (and show all their VMs); they can be collapsed again afterwards.</summary>
+    protected override void OnParametersSet()
+    {
+        if (Found.SequenceEqual(_Unfolded))
+            return;
+        _Unfolded = Found;
+        foreach (var zone in Found.Select(h => h.Zone).OfType<string>().Distinct())
+        {
+            _Open.Add(zone);
+            if (Found.Any(h => h.Zone == zone && h.Kind == NetworkSearchKind.Guest))
+                _Expanded.Add(zone);
+        }
+    }
+
+    private void ToggleZone(string key)
+    {
+        if (!_Open.Remove(key))
+            _Open.Add(key);
+    }
+
+    private void SetAll(IEnumerable<NetworkVlanDto> vlans, bool open)
+    {
+        if (!open)
+        {
+            _Open.Clear();
+            return;
+        }
+
+        foreach (var vlan in vlans)
+            _Open.Add(NetworkSearch.ZoneKey(vlan));
+    }
+
+    private void Toggle(string key)
+    {
+        if (!_Expanded.Remove(key))
+            _Expanded.Add(key);
+    }
+
+    private string SiteName(string id) => Report.Sites.FirstOrDefault(s => s.Id == id)?.Name ?? id;
+
+    /// <summary>"Shortest path, from pve-01 (3 of 3 nodes reach it): 10.0.100.1 → * → 172.16.2.1 → 172.22.0.1".</summary>
+    private static string RouteTitle(NetworkRouteSummaryDto route)
+    {
+        var target = route.Target.Kind == NetworkRouteTargetKind.Pbs ? DisplayFormat.Pbs(route.Target.Name) : T("passerelle de {0}", route.Target.Name);
+        var reached = route.ReachedBy == route.Nodes
+            ? (route.Nodes > 1 ? T("les {0} nœuds relevés l'atteignent", route.Nodes) : T("le nœud relevé l'atteint"))
+            : T("{0} sur {1} l'atteignent", Words.N(route.ReachedBy, T("nœud"), T("nœuds")), route.Nodes);
+        var path = route.Hops.Count > 0 ? ReseauRouteDetail.Path(route.Hops) : T("chemin non tracé");
+        return T("{0} ({1}) depuis {2} : {3}", target, route.Target.Ip, route.Node, path) + "\n" + reached;
+    }
+
+    private static string LinkClass(NetworkLinkDto link) => link.Tunnels.Count == 0
+        ? ""
+        : link.Status switch
+        {
+            NetworkTunnelStatus.Down or NetworkTunnelStatus.Absent => "net-link-tunnel net-link-down",
+            NetworkTunnelStatus.Connecting => "net-link-tunnel net-link-connecting",
+            _ => "net-link-tunnel"
+        };
+
+    private static string LinkTitle(NetworkLinkDto link) => link.Status is { } status ? T(" · tunnel {0}", ReseauTunnels.StatusText(status)) : "";
+
+    /// <summary>ok: all its tunnels established; warn: one tunnel is not; ko: not read.</summary>
+    private static string FirewallState(NetworkFirewallStatusDto firewall) =>
+        firewall.Error is not null ? "ko" : firewall.ReadAt is null ? "wait" : firewall.TunnelsUp < firewall.Tunnels ? "warn" : "ok";
+
+    private static string FirewallText(NetworkFirewallStatusDto firewall) =>
+        firewall.Error is not null ? T("{0} · non lu", NetworkReport.FirewallKindText(firewall.Access.Kind))
+        : firewall.ReadAt is null ? T("{0} · pas encore lu", NetworkReport.FirewallKindText(firewall.Access.Kind))
+        : T("{0} · {1}/{2} tunnels établis", NetworkReport.FirewallKindText(firewall.Access.Kind), firewall.TunnelsUp, firewall.Tunnels);
+
+    private static string FirewallTitle(NetworkFirewallStatusDto firewall) =>
+        T("Pare-feu {0} ({1})", firewall.Access.Name, firewall.Method ?? firewall.Access.Address) + (firewall.Error is { } error ? $" : {error}" : "");
+
+    internal static string UnifiIcon(UnifiDeviceKind kind) => kind switch
+    {
+        UnifiDeviceKind.Gateway => "bi-router",
+        UnifiDeviceKind.Switch => "bi-hdd-network",
+        UnifiDeviceKind.AccessPoint => "bi-wifi",
+        _ => "bi-cpu"
+    };
+
+    private static string LinkLabel(NetworkLinkDto link) =>
+        link.Tunnels.Count > 0 ? $"IPsec {ObjectList.Values(link.Tunnels)}" : ObjectList.Values(link.Ports.Select(p => p.Split('/')[0]));
+
+    /// <summary>Center of a datacenter column, as a percentage of the width.</summary>
+    private static double Center(List<NetworkSiteDto> sites, string id) => (sites.FindIndex(s => s.Id == id) + 0.5) * 100.0 / sites.Count;
+
+    private static string Fmt(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>"10.40.9.0/24 · bond0 · gateway 10.40.9.1 ?" (the gateway of a network other than the main one; "?": unknown).</summary>
+    private static string SegmentText(NetworkSegmentDto segment)
+    {
+        var text = (segment.Network ?? T("réseau non lu")) + (segment.Interface is { } iface ? $" · {iface}" : "");
+        return !segment.Main && segment.Gateway is { } gateway
+            ? $"{text} · {T("passerelle {0}", gateway)}{(segment.GatewayKind == NetworkGatewayKind.Unknown ? " ?" : "")}"
+            : text;
+    }
+
+    /// <summary>"PVE 9.0 · 32 c · 256 GB", "PBS 4.2 · 38 / 48 TB".</summary>
+    private static string HostDetail(NetworkHostDto host)
+    {
+        var version = host.Version is { } v ? string.Join('.', v.Split('.').Take(2)) : null;
+        var parts = new List<string>();
+        if (version is not null)
+            parts.Add($"{(host.Kind == NetworkHostKind.Pbs ? "PBS" : "PVE")} {version}");
+        if (host.Kind == NetworkHostKind.Pbs && host.StorageTotal > 0)
+            parts.Add($"{DisplayFormat.Bytes(host.StorageUsed).Replace(' ', '\u00A0')} / {DisplayFormat.Bytes(host.StorageTotal).Replace(' ', '\u00A0')}");
+        else
+        {
+            if (host.Cores > 0)
+                parts.Add($"{host.Cores}\u00A0c");
+            if (host.MemTotal > 0)
+                parts.Add(DisplayFormat.Bytes(host.MemTotal).Replace(' ', '\u00A0'));
+        }
+
+        if (host.CarriesGateway)
+            parts.Add(T("porte la passerelle"));
+        return string.Join(" · ", parts);
+    }
+
+    private static string HostTitle(NetworkHostDto host) =>
+        host.Error is { } error
+            ? T("{0} : {1}", host.Name, error)
+            : $"{host.Name} — {host.Network ?? T("réseau non lu")}{(host.Interface is null ? "" : " " + T("sur {0}", host.Interface))}, {T("passerelle {0}", host.Gateway ?? T("aucune"))}";
+}

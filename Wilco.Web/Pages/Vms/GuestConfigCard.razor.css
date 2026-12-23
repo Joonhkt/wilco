@@ -1,0 +1,244 @@
+/* Configured resources (summary of a VM page): white card, blue edge on the left, dotted title, square pencil at the top
+   right; four blocks in 2 × 2 (processor, memory, disks, network). While editing: blue halo, modified fields highlighted. */
+
+.config-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+}
+
+/* While editing (disks, network): thin blue outline around the editable tiles; CPU and RAM has its own window. */
+.config-card.editing .config-box:not(.config-cpuram) { box-shadow: 0 0 0 1.5px var(--primary), var(--shadow-card); }
+
+.config-card-sub { flex-basis: 100%; font-size: 0.75rem; color: var(--text-muted); }
+
+.config-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; }
+
+.config-card-head h2 {
+    flex: 0 0 auto;
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.config-card-dot { color: var(--primary); }
+
+.config-card-head .config-card-edit {
+    width: 38px;
+    height: 38px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-7);
+    background: var(--bg-card);
+    color: var(--primary-text);
+}
+
+.config-card-head .config-card-edit:hover:not(:disabled) { border-color: var(--primary); background: var(--bg-card); color: var(--primary-text); }
+
+/* Four tiles of the same height (the tallest sets the others'), 4 per row from a 55 rem panel, 2 from 27 rem, otherwise one per row (like the top tiles). */
+.config-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.875rem;
+    align-items: stretch;
+}
+
+@container vm-sum (min-width: 27rem) {
+    .config-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container vm-sum (min-width: 55rem) {
+    .config-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+.config-col { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+
+/* Tile: white card (radius 14), title with its pencil, list, then the buttons at the bottom of the card. */
+.config-box { container: cfg-box / inline-size; padding: 1rem 1.1rem; border-radius: var(--radius-14); background: var(--bg-card); box-shadow: var(--shadow-card); gap: 0.5rem; }
+.config-box-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-height: 2rem; }
+.config-box-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.4rem; font-size: 0.875rem; font-weight: 600; color: var(--text-primary); }
+.config-box-title > i { margin-right: 0.1rem; color: var(--primary-text); }
+.config-box-list { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+/* The inserted CDs above, then the row of buttons (Add, Move, Insert a CD: a single line, row-fit.js). */
+.config-box-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem; margin-top: auto; padding-top: 0.5rem; }
+.config-box-actions:empty { display: none; }
+/* While editing, the buttons keep their place (the tile keeps its size) but no longer respond. */
+.config-card.editing .config-box-actions { opacity: 0.5; }
+.config-sub { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+.config-fixed { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+.config-sub + .config-sub { padding-top: 0.6rem; border-top: 1px solid var(--border-color); }
+.config-box .config-card-edit { flex: none; width: 2rem; height: 2rem; border: 1px solid var(--border-color); border-radius: var(--radius-7); background: var(--bg-card); color: var(--primary-text); }
+.config-box .config-card-edit:hover:not(:disabled) { border-color: var(--primary); background: var(--bg-card); }
+.config-more { display: flex; align-items: baseline; gap: 0.25rem; font-size: 0.75rem; color: var(--text-muted); }
+.config-all { padding: 0; font-weight: 600; }
+.config-add-btn i { margin-right: 0.3rem; }
+.config-err { color: var(--danger-text); }
+
+/* Services tile: one line per service, its name and state (active in green, failed in red). */
+.config-svc { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.8125rem; }
+.config-svc strong { font-weight: 600; overflow-wrap: anywhere; }
+.config-svc-state { flex: none; padding: 0 0.5rem; border-radius: var(--radius-pill); background: var(--success-bg); color: var(--success-text); font-size: 0.75rem; font-weight: 600; }
+.config-svc-err strong { color: var(--danger-text); }
+.config-svc-err .config-svc-state { background: var(--danger-bg); color: var(--danger-text); }
+
+.config-col-title {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.config-value { font-size: 1.125rem; font-weight: 600; line-height: 1.2; color: var(--tile-number); }
+.config-hint { font-size: 0.75rem; color: var(--text-muted); }
+.config-muted { color: var(--text-muted); }
+
+/* CPU type: discreet hint under the vCPUs, "Change" as a link (never underlined). */
+.config-cpu { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
+.config-link { padding: 0; border: 0; background: none; color: var(--primary-text); font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+.config-link:hover:not(:disabled) { text-decoration: none; color: var(--primary); }
+.config-link:disabled { color: var(--text-muted); cursor: default; }
+
+/* While editing, the tile keeps its size and place: the label stays, only the figure becomes a short field (width of its content), wrapping in the tile if needed. */
+.config-grow input,
+.config-net-edit input[type="number"] { flex: none; width: 5rem; min-width: 0; min-height: 0; height: 2.1rem; padding-block: 0; }
+
+.config-card input.changed { border-color: var(--warning); box-shadow: 0 0 0 3px var(--warning-bg); }
+
+.config-disk {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+    font-size: 0.8125rem;
+    color: var(--text-primary);
+}
+
+.config-disk + .config-disk { margin-top: 0.375rem; }
+
+/* Two lines (volume and storage, then size); text that lacks room is cut with "…" (the tooltip gives it in full), never overlapped. */
+.config-disk-name,
+.config-net-name,
+.config-net-mac { min-width: 0; overflow-wrap: anywhere; }
+.config-disk-size { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-width: 0; }
+
+/* Title of a block with a small button on the right (Disks: move): on the title line, without overflowing it. */
+
+.config-disk strong { font-weight: 600; }
+
+.config-grow { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.75rem; color: var(--text-secondary); }
+
+.config-net { display: flex; flex-direction: column; gap: 0.1rem; font-size: 0.8125rem; color: var(--text-primary); }
+.config-net + .config-net { margin-top: 0.375rem; }
+
+.config-net { min-width: 0; }
+.config-net-line { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.config-net-line > :not(.config-net-name) { flex: none; }
+.config-net-name { flex: 0 1 auto; }
+
+/* At most 3 text styles in the Network card: title (0.875 rem, 600), line (0.8125 rem), detail (0.75 rem, muted); the VLAN, the IP and the count
+   in the title take the detail style, no more pill nor "·". */
+.config-vlan {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+.config-box-title .title-count { font-size: 0.75rem; }
+.config-net-mac .config-ip { margin-inline-start: 0.5rem; }
+
+.config-firewall-on { color: var(--success-text); }
+.config-firewall-off { color: var(--text-muted); }
+
+.config-net-edit {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.375rem 0.5rem;
+    align-items: center;
+}
+
+/* Two lines in the tile: the card and its network, then the VLAN (short field) or, if the VNet carries it, the sentence that says so. */
+/* Same height as a card in read mode (name and button, then MAC address). */
+.config-net-edit { min-height: 3.35rem; align-content: center; }
+.config-net-edit > :nth-child(3) { grid-column: 2; }
+.config-net-edit .config-hint { overflow-wrap: anywhere; }
+
+/* Tile wide enough: the VLAN moves to the card's line, the tile keeps its read-mode height. */
+@container cfg-box (min-width: 19rem) {
+    .config-net-edit:not(.no-vlan) { grid-template-columns: auto minmax(0, 1fr) auto; }
+    .config-net-edit:not(.no-vlan) > :nth-child(3) { grid-column: auto; }
+}
+.config-net-edit + .config-net-edit { margin-top: 0.375rem; }
+
+.config-card-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border-color);
+}
+
+.config-card-foot .config-hint { flex: 1; min-width: 200px; }
+.config-card-foot .config-hint span + span { margin-left: 0.35rem; }
+
+@media (max-width: 639px) {
+    .config-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Network modified: the list highlighted like a modified field. */
+.config-net-edit ::deep .select.changed .select-btn { border-color: var(--warning); box-shadow: 0 0 0 3px var(--warning-bg); }
+
+/* Pending config changes: discreet orange, never red; "current → at reboot" on the line. */
+.config-card-head .att-badge {
+    margin-left: auto;
+    padding: 0.2rem 0.6rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--warning-bg);
+    color: var(--warning-text);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.att-from { color: var(--text-muted); }
+
+.att-arrow { margin: 0 0.3rem; color: var(--text-muted); font-weight: 400; }
+
+.att-new { color: var(--warning-text); font-weight: 600; }
+
+.att-cfg-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.25rem; font-size: 0.8125rem; color: var(--text-primary); }
+
+.att-cfg-line .att-k { margin-right: 0.25rem; color: var(--text-muted); font-size: 0.75rem; }
+
+.att-gone {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 0.45rem;
+    border-radius: var(--radius-6);
+    background: var(--warning-bg);
+    color: var(--warning-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.att-unread { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.75rem; font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; }
+
+.att-unread .btn { padding: 0; font-size: 0.75rem; }
+
+/* Unplugged card: orange pill and "Plug back in" button on the right of the line; "Unplug" as an icon only, discreet. */
+.config-link-down { display: inline-flex; align-items: center; gap: 0.25rem; }
+.config-nic-btn { margin-left: auto; }
+/* Add a disk / a network device: "+" and the hardware icon, no text; square (width = height of a small button), icons side by side. */
+.config-add-btn.btn-icon { gap: 0.15rem; width: var(--btn-icon-h-sm); padding: 0; }
+/* Network card: an RJ45 cable, no text, text color; struck through when the card is unplugged, straight when it is plugged. */
+/* Button frame (so it can be seen as clickable); on hover, the accent color. */
+.config-nic-btn.btn-icon { position: relative; width: 2rem; height: 2rem; padding: 0; font-size: 0.95rem; color: var(--text-primary); background: var(--bg-card);
+    border: 1px solid var(--border-color); border-radius: var(--radius-8); cursor: pointer; }
+.config-nic-btn.btn-icon:hover:not(:disabled), .config-nic-btn.btn-icon:focus-visible { border-color: var(--primary); color: var(--primary); }
+.config-nic-down::after { content: ""; position: absolute; left: 50%; top: 50%; width: 1.2rem; height: 2px; background: currentColor;
+    transform: translate(-50%, -50%) rotate(-45deg); pointer-events: none; }
+
+/* Resources: the four cards side by side, never as full-width rows. */
+
+.config-nobackup { padding: 0.0625rem 0.4rem; border-radius: var(--radius-pill); font-size: 0.6875rem; font-weight: 600; background: var(--warning-bg); color: var(--warning-text); white-space: nowrap; }

@@ -1,0 +1,49 @@
+/* In progress (home): one line per running operation or task, progress as a bar (track always visible), failures as a link. */
+.ongoing-list { display: flex; flex-direction: column; gap: 0.85rem; margin: 0; padding: 0; list-style: none; }
+
+.ongoing-line { display: flex; align-items: flex-start; gap: 0.25rem; }
+
+.ongoing-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.ongoing-item:hover .ongoing-name { color: var(--primary-text); }
+.ongoing-item:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: var(--radius-4); }
+
+.ongoing-row { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; font-size: 0.85rem; }
+
+/* The name wraps, never cut. */
+.ongoing-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+strong.ongoing-name { font-weight: 600; }
+
+.ongoing-meta { flex: 0 0 auto; color: var(--text-muted); font-weight: 500; }
+
+.ongoing-primary { color: var(--pill-active-text, var(--primary)); }
+.ongoing-warning { color: var(--warning); }
+
+.ongoing-track { display: block; height: 6px; border-radius: 3px; background: var(--bar-track); }
+.ongoing-fill { display: block; height: 100%; border-radius: inherit; background: var(--primary); transition: width var(--transition-slow); }
+.ongoing-fill-waiting { background: var(--warning); }
+
+.ongoing-empty { margin: 0; font-size: 0.85rem; color: var(--text-secondary); }
+.ongoing-empty i { color: var(--success); }
+
+/* Recent failures: a button to the failed tasks of the Tasks page. */
+.ongoing-failures {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-top: 0.85rem;
+}

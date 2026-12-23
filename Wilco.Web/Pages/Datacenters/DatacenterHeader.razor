@@ -1,0 +1,558 @@
+@using Wilco.Pages.Infrastructure
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IToastService _Toasts
+
+@*
+    Header of a datacenter page, as a card: back, icon, name, worst state pill (click: the datacenter's Health), "N nodes · Proxmox VE x",
+    "See the N VMs in the Inventory", copyable address; on the right arming, Read again and "⋯" (Proxmox, access addresses,
+    Tools, Datacenter options: Options tab). Big buttons: Back up… ▾ and Add to HA… ▾ (preset inventory, "preset"), then Bulk actions ▾
+    (Ceph, SDN
+    and "Add a storage" are in the page's tabs: a single access).
+    A single row of buttons: the "Administration ▾" menu gathers maintenance, rebalancing, updates, evacuation, "SSH script"
+    (SshScriptDialog of the page),
+    Restart, Full shutdown (ClusterPowerDialog) and certificates (AllNodesDialog).
+*@
+@{
+    var o = Overview;
+    var id = o.Datacenter.Id;
+    var t = o.Totals;
+    var running = DatacenterSheetRules.MassPower(Guests).Running;
+    var start = DatacenterSheetRules.MassStart(Guests);
+    var primary = o.Datacenter.EntryPoints.FirstOrDefault()?.Url ?? o.Datacenter.ApiUrl;
+    var active = o.Datacenter.ActiveUrl;
+    var entry = DatacenterPlanRules.EntryLabel(active);
+    var packages = Nodes is null ? 0 : DatacenterSheetRules.Updates(Nodes.Nodes).Packages;
+    // Node versions ("9.0.10 to 9.0.11" when they differ), not only that of the entry node.
+    var version = DatacenterSheetRules.PveVersions(Nodes?.Nodes.Select(n => n.PveVersion) ?? [], o.Version);
+    var worst = Points is null ? null : DatacenterSheetRules.Worst(Points);
+}
+<section class="sheet-head dhd" aria-label="@T("En-tête du datacenter")">
+    <div class="sheet-head-top">
+        <a class="sheet-back" href="@AppLinks.Datacenters" title="@T("Retour aux datacenters")" aria-label="@T("Retour aux datacenters")">
+            <i class="bi bi-arrow-left" aria-hidden="true"></i>
+        </a>
+        <span class="sheet-icon" aria-hidden="true"><i class="bi bi-buildings"></i></span>
+        <div class="sheet-identity">
+            <div class="sheet-name">
+                <h1 class="sheet-title">@o.Datacenter.Name<span class="title-accent">.</span></h1>
+                @if (o.Datacenter.Number > 0)
+                {
+                    <span class="sheet-chip dc-no-chip" title="@T("N° du datacenter, donné à l'ajout et jamais réutilisé : il entre dans le n° de ses opérations")">@T("N° {0}", o.Datacenter.Number)</span>
+                }
+                @if (worst is not null)
+                {
+                    <button type="button" class="sheet-chip dhd-state @StateCss(worst.Severity)" @onclick="OnShowPoints"
+                            title="@(Points is { Count: > 0 } ? T("Ouvrir la Santé de ce datacenter") : T("Rien à signaler par la Santé ni par les sauvegardes de la nuit"))">
+                        ● @worst.Text
+                    </button>
+                }
+                @if (o.Health.Reachable)
+                {
+                    <LiveBadge/>
+                }
+            </div>
+            <span class="sheet-meta">
+                <span>
+                    @string.Join(" · ", new[] { o.Partial ? null : Words.N(t.NodesTotal, T("nœud"), T("nœuds")), version is null ? null : T("Proxmox VE {0}", version) }.OfType<string>())
+                </span>
+                <SheetInventoryLink Href="@AppLinks.Inventory(id)" Parts="DatacenterSheetRules.InventoryParts(Guests, Docker)" Scope="@o.Datacenter.Name"/>
+                @if (entry.Length > 0)
+                {
+                    <span class="dhd-ip" title="@(T("Adresse par laquelle l'application joint le datacenter : {0}", active))">@entry <CopyButton Text="@entry" Compact Title="@T("Copier l'adresse")"/></span>
+                }
+                @if (!string.Equals(primary, active, StringComparison.Ordinal))
+                {
+                    <span class="dhd-chip" title="@T("L'URL principale ne répond pas : l'application passe par une URL de secours")">@T("URL de secours")</span>
+                }
+            </span>
+        </div>
+        <span class="sheet-actions" data-row-fit="actions">
+            <span class="rf-keep-group" data-rf-keep><ArmingControl Datacenter="o.Datacenter"/></span>
+            @* "Check rights" of the token (as on the Infrastructure card): for those who manage datacenters, whatever the state. *@
+            <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                <button type="button" class="btn btn-cmd act-blue" @onclick="() => _Rights?.OpenAsync(o.Datacenter) ?? Task.CompletedTask"
+                        title="@T("Ce que le jeton permet de faire, et les commandes qui corrigent ; rien n'est modifié")">
+                    <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier les droits")
+                </button>
+                <TokenRightsDialog @ref="_Rights"/>
+            </AuthorizeView>
+            <span class="rf-keep-group" data-rf-keep>
+            <RefreshButton OnClick="OnRefresh" Loading="@(Loading)" Title="@T("Tout relire, y compris les versions et mises à jour des nœuds")" />
+            <PageMoreMenu Commands="Commands">
+                @if (WebLinks.HasUi(o.Datacenter))
+                {
+                    <a class="vm-more-item" href="@WebLinks.Root(o.Datacenter)" target="_blank" rel="noopener" title="@T("Interface web Proxmox")">
+                        <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Proxmox")
+                    </a>
+                }
+                @foreach (var (point, index) in EntryPoints(o).Select((p, i) => (p, i)))
+                {
+                    <a class="vm-more-item" href="@point.Url" target="_blank" rel="noopener" title="@EntryTitle(point, index)">
+                        <i class="bi @EntryIcon(point)" aria-hidden="true"></i> @DatacenterPlanRules.EntryLabel(point.Url)
+                        <span class="dhd-count">@(index == 0 ? T("principale") : T("secours"))</span>
+                    </a>
+                }
+                <a class="vm-more-item" href="/tools?dc=@AppLinks.Dc(id)" title="@T("Outils sur ce datacenter")">
+                    <i class="bi bi-tools" aria-hidden="true"></i> @T("Outils")
+                </a>
+                @if (!o.Partial)
+                {
+                    <a class="vm-more-item" role="menuitem" href="@AppLinks.Datacenter(id, DatacenterOverview.OptionsTab)" title="@T("Options du cluster : migration, débits, HA, numéros, étiquettes, console")">
+                        <i class="bi bi-sliders" aria-hidden="true"></i> @T("Options du datacenter")
+                    </a>
+                }
+                @if (CanMaintain && _Silence is { Until: null })
+                {
+                    @* Intervention outside the application (switch, UPS): mail, Teams and webhooks of this datacenter muted for a while. *@
+                    @* "critical" box: clicked without closing the menu, applies to the mute chosen next. *@
+                    <button type="button" class="vm-more-item" role="menuitemcheckbox" aria-checked="@(_AllowCritical ? "true" : "false")"
+                            @onclick="() => _AllowCritical = !_AllowCritical" @onclick:stopPropagation="true"
+                            title="@T("Un nœud hors ligne, un quorum perdu ou un stockage plein sont envoyés malgré la coupure")">
+                        <i class="bi @(_AllowCritical ? "bi-check-square" : "bi-square")" aria-hidden="true"></i> @T("Laisser passer les critiques")
+                    </button>
+                    @foreach (var (choice, label) in SilenceChoices)
+                    {
+                        <button disabled="@_Sending" type="button" class="vm-more-item" role="menuitem" @onclick="() => SilenceAsync(choice)"
+                                title="@T("Mail, Teams et webhooks de ce datacenter coupés ; la Santé et les alertes à l'écran restent")">
+                            <i class="bi bi-bell-slash" aria-hidden="true"></i> @label
+                        </button>
+                    }
+                }
+            </PageMoreMenu>
+            </span>
+        </span>
+    </div>
+
+    <div class="dhd-buttons" role="group" aria-label="@T("Actions du datacenter")" data-own-enter @onkeydown="OnMenuKey">
+        @* Without the function, the action is hidden (the Inventory would show no action bar: dead end); the API checks again. *@
+        @* Maintenance of the whole cluster: first button, navy (maintenance color); opens the wizard, "The whole cluster" already chosen; same
+right as the tool. *@
+        @if (!o.Partial && CanMaintain)
+        {
+            <a class="btn-cmd na-btn @ActionTones.Css(ActionTone.Navy) dhd-maint" href="@($"/tools?dc={AppLinks.Dc(id)}&tool={ToolIds.Maintenance}&choice={E(MaintenancePlanner.ClusterChoice)}")"
+               title="@T("Maintenance de tout le cluster, un nœud après l'autre : assistant de maintenance, « Tout le cluster »")">
+                <i class="bi bi-wrench-adjustable" aria-hidden="true"></i><span>@T("Maintenance du cluster")</span>
+            </a>
+        }
+        @if (HoldsBackup)
+        {
+        <div class="dhd-split">
+            <a class="btn-cmd na-btn dhd-main dhd-backup" href="@Preset(id, "backup")" title="@T("Choisir les VM à sauvegarder dans l'inventaire")">
+                <i class="bi bi-archive" aria-hidden="true"></i><span>@T("Sauvegarder")</span>
+            </a>
+            <button type="button" class="dhd-arrow dhd-backup" aria-label="@T("Autres sauvegardes")" title="@T("Autres sauvegardes")" aria-haspopup="menu"
+                    aria-expanded="@(_Menu == "backup" ? "true" : "false")" @onclick="@(() => Toggle("backup"))">▾</button>
+            @if (_Menu == "backup")
+            {
+                <div class="menu-backdrop" @onclick="() => _Menu = null"></div>
+                <div class="vm-more-menu dhd-menu dhd-menu-left" role="menu" @onclick="() => _Menu = null">
+                    <a class="vm-more-item" role="menuitem" href="@Preset(id, "backup-failed")" title="@T("Les VM dont la sauvegarde de la nuit a échoué, cochées")">
+                        <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Relancer les échecs de la nuit")
+                        @if (FailedBackups is { } failed)
+                        {
+                            <span class="dhd-count">@failed</span>
+                        }
+                    </a>
+                    <a class="vm-more-item" role="menuitem" href="@Preset(id, "backup-missing")" title="@T("Les VM en marche sans sauvegarde récente, cochées")">
+                        <i class="bi bi-archive" aria-hidden="true"></i> @T("Sauvegarder les VM sans sauvegarde")
+                        @if (MissingBackups is { } missing)
+                        {
+                            <span class="dhd-count">@missing</span>
+                        }
+                    </a>
+                    @if (!o.Partial)
+                    {
+                        <a class="vm-more-item" role="menuitem" href="@AppLinks.Datacenter(id, DatacenterOverview.BackupsTab)" title="@T("Onglet Sauvegardes")">
+                            <i class="bi bi-calendar-check" aria-hidden="true"></i> @T("Sauvegardes programmées")
+                        </a>
+                    }
+                </div>
+            }
+        </div>
+        }
+        @if (!o.Partial && HoldsHa)
+        {
+            <div class="dhd-split">
+                <a class="btn-cmd na-btn dhd-main dhd-ha" href="@Preset(id, "ha-add")" title="@T("Choisir les VM à placer sous la haute disponibilité")">
+                    <i class="bi bi-shield-plus" aria-hidden="true"></i><span>@T("Mettre sous HA")</span>
+                </a>
+                <button type="button" class="dhd-arrow dhd-ha" aria-label="@T("Autres actions HA")" title="@T("Autres actions HA")" aria-haspopup="menu"
+                        aria-expanded="@(_Menu == "ha" ? "true" : "false")" @onclick="@(() => Toggle("ha"))">▾</button>
+                @if (_Menu == "ha")
+                {
+                    <div class="menu-backdrop" @onclick="() => _Menu = null"></div>
+                    <div class="vm-more-menu dhd-menu dhd-menu-left" role="menu" @onclick="() => _Menu = null">
+                        <a class="vm-more-item" role="menuitem" href="@Preset(id, "ha-remove")" title="@T("Les VM sous HA, à décocher de la haute disponibilité")">
+                            <i class="bi bi-shield-x" aria-hidden="true"></i> @T("Sortir des VM de la HA")
+                        </a>
+                        <a class="vm-more-item" role="menuitem" href="@AppLinks.Datacenter(id, DatacenterOverview.HaTab)" title="@T("Onglet HA : règles et nœuds préférés")">
+                            <i class="bi bi-sliders" aria-hidden="true"></i> @T("Règles : nœuds préférés")
+                        </a>
+                    </div>
+                }
+            </div>
+        }
+        <span class="dhd-spacer"></span>
+        @* A single row of buttons; the old Administration line is this menu (tools, SSH script, operations on the whole cluster). *@
+        @if (!o.Partial && CanMaintain)
+        {
+            <div class="dhd-mass dhd-adminmenu">
+                <button type="button" class="btn-cmd na-btn na-bulk" @onclick="ToggleClusterAsync" aria-haspopup="menu"
+                        aria-expanded="@(_Menu == "admin" ? "true" : "false")" title="@T("Maintenance, mises à jour, évacuation, script SSH, opérations sur tout le cluster")">
+                    <i class="bi bi-tools" aria-hidden="true"></i><span>@T("Administration ▾")</span>
+                </button>
+                @if (_Menu == "admin")
+                {
+                    <div class="menu-backdrop" @onclick="() => _Menu = null"></div>
+                    <div class="vm-more-menu dhd-menu" role="menu" @onclick="() => _Menu = null">
+                        <a class="vm-more-item act-navy" role="menuitem" href="@($"/tools?dc={AppLinks.Dc(id)}&tool={ToolIds.Maintenance}")"
+                           title="@T("Évacuer, mettre à jour et récupérer un nœud : assistant de maintenance")">
+                            <i class="bi bi-wrench-adjustable" aria-hidden="true"></i> @T("Maintenance d'un nœud")
+                        </a>
+                        <a class="vm-more-item act-green" role="menuitem" href="@($"/tools?dc={AppLinks.Dc(id)}&tool={ToolIds.Rebalance}")"
+                           title="@T("Déplacer des VM pour équilibrer la RAM entre les nœuds")">
+                            <i class="bi bi-distribute-horizontal" aria-hidden="true"></i> @T("Rééquilibrer la RAM")
+                        </a>
+                        <a class="vm-more-item act-blue" role="menuitem" href="@($"/tools?dc={AppLinks.Dc(id)}&tool={ToolIds.Maintenance}&choice={E(MaintenancePlanner.ClusterChoice)}")"
+                           title="@T("Mettre à jour tout le cluster, un nœud après l'autre : assistant de maintenance, « Tout le cluster »")">
+                            <i class="bi bi-arrow-down-circle" aria-hidden="true"></i> @T("Mettre à jour")
+                            @if (packages > 0)
+                            {
+                                <span class="dhd-count" title="@T("Paquets en attente sur les nœuds")">@Words.N(packages, T("paquet"), T("paquets"))</span>
+                            }
+                        </a>
+                        <a class="vm-more-item act-red" role="menuitem" href="@($"/tools?dc={AppLinks.Dc(id)}&tool={ToolIds.Maintenance}&ops={MaintenancePlanner.PresetEvacuate}")"
+                           title="@T("Migrer toutes les VM d'un nœud vers les autres (assistant de maintenance, mode Évacuer : choix du nœud dans l'assistant)")">
+                            <i class="bi bi-box-arrow-right" aria-hidden="true"></i> @T("Évacuer un nœud")
+                        </a>
+                        @* Page action: its window has you choose the hosts and functions (script, banner). *@
+                        <button type="button" class="vm-more-item act-blue" role="menuitem" @onclick="() => OnSshScript.InvokeAsync(SshScriptOpening.Cluster)"
+                                disabled="@_Access.IsViewingAs" title="@T("Une fenêtre : les nœuds et les fonctions à passer (script, bandeau d'abonnement), l'armement, puis Mettre à jour")">
+                            <i class="bi @CommandIcons.UpdateScript" aria-hidden="true"></i>
+                            @T("Script SSH")
+                            @if (LateScripts > 0)
+                            {
+                                <span class="dhd-count">@Words.N(LateScripts, T("nœud"), T("nœuds"))</span>
+                            }
+                        </button>
+                        <a class="vm-more-item act-yellow" role="menuitem"
+                           href="@($"/tools?dc={AppLinks.Dc(id)}&tool={ToolIds.Maintenance}&choice={E(MaintenancePlanner.ClusterChoice)}&ops={MaintenancePlanner.PresetReboot}")"
+                           title="@T("Redémarrer tous les nœuds, l'un après l'autre : chacun vidé, redémarré, attendu, ses VM ramenées")">
+                            <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Redémarrer")
+                        </a>
+                        <button type="button" class="vm-more-item act-red" role="menuitem" @onclick="() => _Power!.ShowAsync()" disabled="@_Access.IsViewingAs"
+                                title="@T("Coupure électrique : VM arrêtées dans l'ordre, Ceph en maintenance, nœuds éteints ; la même fenêtre les remet en route")">
+                            <i class="bi bi-power" aria-hidden="true"></i> @T("Arrêt complet")
+                        </button>
+                        @* Nothing to renew: greyed out, the reason in the tooltip rather than a window that only says "nothing to do". *@
+                        <DisabledReason Reason="@_CertificatesBlocked" Side="true" CssClass="why-block why-right">
+                            <button type="button" class="vm-more-item act-blue" role="menuitem" disabled="@(_CertificatesBlocked is not null)"
+                                    @onclick="() => _AllNodes?.ShowAsync() ?? Task.CompletedTask">
+                                <i class="bi bi-shield-lock" aria-hidden="true"></i> @T("Renouveler les certificats")
+                            </button>
+                        </DisabledReason>
+                    </div>
+                }
+            </div>
+        }
+        @if (DatacenterActionRules.ShowsMassMenu(HoldsPower, CanChooseInInventory))
+        {
+        <div class="dhd-mass">
+            <button type="button" class="btn-cmd na-btn na-bulk" disabled="@(start.Guests.Count + running.Count == 0)" @onclick="@(() => Toggle("mass"))"
+                    aria-haspopup="menu" aria-expanded="@(_Menu == "mass" ? "true" : "false")" title="@T("Toutes les VM du datacenter")">
+                <i class="bi bi-grid" aria-hidden="true"></i><span>@T("Actions de masse ▾")</span>
+            </button>
+            @if (_Menu == "mass")
+            {
+                <div class="menu-backdrop" @onclick="() => _Menu = null"></div>
+                <div class="vm-more-menu dhd-menu" role="menu" @onclick="() => _Menu = null">
+                    @* A busy VM included: its start waits for the end of its task; a migrating VM is left aside. *@
+                    @if (HoldsPower)
+                    {
+                    <button type="button" class="vm-more-item act-green" role="menuitem" disabled="@(!CanPower || start.Guests.Count == 0 || _Access.IsViewingAs)"
+                            title="@(MassWhy(start.Guests.Count, T("Aucune VM arrêtée")) ?? (start.Waiting.Count > 0 ? Words.N(start.Waiting.Count, T("occupée : démarrée à la fin de sa tâche"), T("occupées : démarrées à la fin de leur tâche")) : null))"
+                            @onclick="() => StartAllAsync(start)">
+                        <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Démarrer toutes") <span class="dhd-count">@Words.N(start.Guests.Count, T("arrêtée"), T("arrêtées"))</span>
+                    </button>
+                    <button type="button" class="vm-more-item act-red" role="menuitem" disabled="@(!CanPower || running.Count == 0 || _Access.IsViewingAs)"
+                            title="@MassWhy(running.Count, T("Aucune VM en marche"))"
+                            @onclick="() => PowerAsync(PowerAction.Shutdown, running)">
+                        <i class="bi bi-power" aria-hidden="true"></i> @T("Éteindre toutes") <span class="dhd-count">@T("{0} en marche", running.Count)</span>
+                    </button>
+                    }
+                    @if (CanChooseInInventory)
+                    {
+                    <a class="vm-more-item" role="menuitem" href="@AppLinks.Inventory(id)" title="@T("Cocher des VM dans l'inventaire, puis agir sur elles")">
+                        <i class="bi bi-check2-square" aria-hidden="true"></i> @T("Choisir dans l'inventaire")
+                    </a>
+                    }
+                </div>
+            }
+        </div>
+        }
+    </div>
+
+    @if (!o.Partial && CanMaintain)
+    {
+        <ClusterPowerDialog @ref="_Power" Datacenter="DatacenterRef" OnDone="OnChanged"/>
+        <AllNodesDialog @ref="_AllNodes" Datacenter="DatacenterRef"/>
+    }
+</section>
+@if (_Silence?.Until is { } silencedUntil)
+{
+    <div class="labo-banner labo-banner-warning dhd-silence" role="status">
+        <i class="bi bi-bell-slash" aria-hidden="true"></i>
+        <span>@(_Silence.AllowCritical ? T("Notifications coupées jusqu'à {0}, sauf les critiques", SilenceTime(silencedUntil)) : T("Notifications coupées jusqu'à {0}", SilenceTime(silencedUntil)))</span>
+        @if (CanMaintain)
+        {
+            <button disabled="@_Sending" type="button" class="btn btn-outline-secondary btn-sm" @onclick="RestoreAsync"><i class="bi bi-bell" aria-hidden="true"></i> @T("Rétablir")</button>
+        }
+    </div>
+}
+@if (!o.Partial && CanMaintain)
+{
+}
+
+@code {
+
+    // Notification mute of this datacenter: read when the page opens; null: not read yet.
+    private NotificationSilenceDto? _Silence;
+    private string? _SilenceDc;
+
+    // Next mute: critical events are still sent (checked by default).
+    private bool _AllowCritical = true;
+
+    private IEnumerable<(NotificationSilenceChoice Choice, string Label)> SilenceChoices =>
+    [
+        (NotificationSilenceChoice.OneHour, T("Couper les notifications 1 h")),
+        (NotificationSilenceChoice.FourHours, T("Couper les notifications 4 h")),
+        (NotificationSilenceChoice.UntilEight, T("Couper les notifications jusqu'à 8 h"))
+    ];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Overview.Datacenter.Id == _SilenceDc)
+            return;
+        _SilenceDc = Overview.Datacenter.Id;
+        // Reading of the whole datacenter only: otherwise the API refuses and records an "Access denied".
+        await _Access.EnsureLoadedAsync();
+        _Silence = _Access.ReadsWholeDatacenter(_SilenceDc) ? (await _Api.GetNotificationSilenceAsync(_SilenceDc)).Data : null;
+    }
+
+    /// <summary>"14:00" today, "tomorrow 08:00" otherwise.</summary>
+    private string SilenceTime(DateTimeOffset until)
+    {
+        var local = until.ToLocalTime();
+        // Beyond tomorrow: the date, plus "tomorrow" for any end that is not today.
+        return local.Date == DateTime.Today ? local.ToString("HH:mm", CultureInfo.CurrentCulture)
+            : local.Date == DateTime.Today.AddDays(1) ? T("demain {0}", local.ToString("HH:mm", CultureInfo.CurrentCulture))
+            : DisplayFormat.ShortDateTime(until);
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task SilenceAsync(NotificationSilenceChoice choice)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var response = await _Api.SetNotificationSilenceAsync(Overview.Datacenter.Id, new NotificationSilenceRequest { Choice = choice, AllowCritical = _AllowCritical });
+            if (response.Data is { } silence)
+                _Silence = silence;
+            else
+                _Toasts.ShowError(response.Error, T("Notifications non coupées"), T("Couper les notifications"));
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task RestoreAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var response = await _Api.ClearNotificationSilenceAsync(Overview.Datacenter.Id);
+            if (response.Data is { } silence)
+                _Silence = silence;
+            else
+                _Toasts.ShowError(response.Error, T("Notifications non rétablies"), T("Rétablir les notifications"));
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private TokenRightsDialog? _Rights;
+
+    [Parameter, EditorRequired]
+    public DatacenterOverviewDto Overview { get; set; } = null!;
+
+    /// <summary>Nodes with versions and updates, and Ceph (whole datacenter); null as long as they are not read.</summary>
+    [Parameter]
+    public DatacenterNodesDto? Nodes { get; set; }
+
+    /// <summary>VMs and containers of the datacenter, templates included.</summary>
+    [Parameter]
+    public IReadOnlyList<GuestSummary> Guests { get; set; } = [];
+
+    /// <summary>Docker containers of each host VM, counted with the Inventory objects.</summary>
+    [Parameter]
+    public IReadOnlyDictionary<(string DatacenterId, int VmId), int>? Docker { get; set; }
+
+    /// <summary>Points to look at (worst state pill); null as long as Health is not read.</summary>
+    [Parameter]
+    public IReadOnlyList<SheetPoint>? Points { get; set; }
+
+    /// <summary>Backups failed tonight, null as long as they are not read.</summary>
+    [Parameter]
+    public int? FailedBackups { get; set; }
+
+    /// <summary>Running VMs without a recent backup (those the link checks), null as long as the backups are not read.</summary>
+    [Parameter]
+    public int? MissingBackups { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<(string Command, string Explanation)> Commands { get; set; } = [];
+
+    [Parameter]
+    public bool Loading { get; set; }
+
+    /// <summary>"Read again".</summary>
+    [Parameter]
+    public EventCallback OnRefresh { get; set; }
+
+    /// <summary>After a started action (bulk VMs): the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Click on the worst state pill: the card of the points to look at.</summary>
+    [Parameter]
+    public EventCallback OnShowPoints { get; set; }
+
+    /// <summary>Open menu: "backup", "ha", "mass", "cluster" or none.</summary>
+    private string? _Menu;
+
+    /// <summary>"Full shutdown" window (or "Restart" after it).</summary>
+    private ClusterPowerDialog? _Power;
+
+    /// <summary>"Renew the certificates" window.</summary>
+    private AllNodesDialog? _AllNodes;
+
+    /// <summary>Nodes of the datacenter with an outdated SSH key script (count of the Cluster menu), 0 as long as it is not read.</summary>
+    [Parameter]
+    public int LateScripts { get; set; }
+
+    /// <summary>"SSH script" entry of the Administration menu: the page opens the shared window.</summary>
+    [Parameter]
+    public EventCallback<SshScriptOpening> OnSshScript { get; set; }
+
+    private bool CanMaintain => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Overview.Datacenter.Id) && !_Access.IsViewingAs;
+
+    private bool CanPower => _Access.CanOnDatacenter(Capabilities.VmPower, Overview.Datacenter.Id);
+
+    // Rights of the person (the one seen in "View as"): without them the action is hidden, never greyed out (DatacenterActionRules).
+    private bool HoldsBackup => _Access.HoldsInDatacenter(Capabilities.VmBackups, Overview.Datacenter.Id);
+
+    private bool HoldsHa => _Access.HoldsInDatacenter(Capabilities.VmHa, Overview.Datacenter.Id);
+
+    private bool HoldsPower => _Access.HoldsInDatacenter(Capabilities.VmPower, Overview.Datacenter.Id);
+
+    private bool CanChooseInInventory => DatacenterActionRules.CanChooseInInventory(capability => _Access.HoldsInDatacenter(capability, Overview.Datacenter.Id));
+
+    /// <summary>Reason for a greyed-out "Start all" / "Shut down all": view as, right on the whole datacenter, or nothing to do (null:
+    /// active).</summary>
+    private string? MassWhy(int count, string nothing) =>
+        _Access.IsViewingAs ? T("Lecture seule (voir comme)")
+        : !CanPower ? T("Il manque la fonction « {0} » sur tout le datacenter", FunctionCatalog.Find(Capabilities.VmPower)?.Label ?? Capabilities.VmPower)
+        : count == 0 ? nothing : null;
+
+    private void Toggle(string menu) => _Menu = _Menu == menu ? null : menu;
+
+    /// <summary>Refusal of "Renew the certificates" (no certificate to renew, operation in progress), read when the Cluster menu opens.</summary>
+    private string? _CertificatesBlocked;
+
+    /// <summary>"Cluster ▾" menu: opened, then the certificate preview read in the background (the button greys out if there is nothing to
+    /// do).</summary>
+    private async Task ToggleClusterAsync()
+    {
+        Toggle("admin");
+        if (_Menu != "admin")
+            return;
+        _CertificatesBlocked = null;
+        var preview = await _Api.GetAllNodesCertificatesAsync(Overview.Datacenter.Id);
+        _CertificatesBlocked = preview.Data?.Blocked;
+    }
+
+    /// <summary>Escape closes the open menu, like the other menus.</summary>
+    private void OnMenuKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            _Menu = null;
+    }
+
+    /// <summary>Preset inventory of the datacenter (selection and action ready: "backup", "backup-failed", "ha-add"…).</summary>
+    private static string Preset(string datacenterId, string preset) => $"{AppLinks.Inventory(datacenterId)}&preset={preset}";
+
+    private static string StateCss(HealthSeverity? severity) => severity switch
+    {
+        HealthSeverity.Critical => "dhd-state-ko",
+        HealthSeverity.Warning => "dhd-state-wa",
+        _ => "dhd-state-ok"
+    };
+
+    /// <summary>Access addresses seen by the API; with no request since it started, the configured ones (the main one first).</summary>
+    private static IReadOnlyList<EntryPointStatusDto> EntryPoints(DatacenterOverviewDto o) => o.Datacenter.EntryPoints.Count > 0
+        ? o.Datacenter.EntryPoints
+        : string.IsNullOrWhiteSpace(o.Datacenter.ApiUrl)
+            ? []
+            : [new EntryPointStatusDto { Url = o.Datacenter.ApiUrl, Active = true }, .. o.Datacenter.FallbackUrls.Select(u => new EntryPointStatusDto { Url = u })];
+
+    private static string EntryIcon(EntryPointStatusDto point) =>
+        point.DownSince is not null ? "bi-x-circle" : point.Active ? "bi-check-circle" : "bi-signpost-split";
+
+    private static string EntryTitle(EntryPointStatusDto point, int index) =>
+        T("URL {0} : {1}", (index == 0 ? T("principale") : T("de secours")), (point.DownSince is not null ? T("injoignable ({0})", point.LastError) : point.Active ? T("active") : T("en attente")));
+
+    private DatacenterRef DatacenterRef => new(Overview.Datacenter.Id, Overview.Datacenter.Name, Overview.Datacenter.Protection);
+
+    private async Task PowerAsync(PowerAction action, IReadOnlyList<GuestSummary> guests)
+    {
+        var result = await _Runner.RunBulkAsync(BulkPowerAsk.Confirm(DatacenterRef, action, guests), () => _Api.BulkPowerAsync(BulkPowerAsk.Request(action, guests, _Runner.ChosenShutdown)),
+            BulkPowerAsk.Label(action), item => BulkPowerAsk.NameOf(guests, item.VmId));
+        if (result is { Succeeded: > 0 })
+            await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>
+    ///     "Start all": one job, one step per VM; a busy VM waits for the end of its task in its step (in yellow) then
+    ///     starts, and the confirmation says so, as it does for the migrating VM left aside.
+    /// </summary>
+    private async Task StartAllAsync(MassStartPlan plan)
+    {
+        var guests = plan.Guests;
+        List<string> notes = [BulkPowerAsk.Sentence(PowerAction.Start, guests)];
+        if (plan.Waiting.Count > 0)
+            notes.Add(string.Format(CultureInfo.CurrentCulture, plan.Waiting.Count == 1 ? Messages.Ui_MassStart_Waiting : Messages.Ui_MassStart_WaitingMany,
+                ObjectList.Block(plan.Waiting.Select(g => g.Name))));
+        if (plan.LeftOut.Count > 0)
+            notes.Add(string.Format(CultureInfo.CurrentCulture, Messages.Ui_MassStart_LeftOut, ObjectList.Block(plan.LeftOut.Select(g => g.Name))));
+        var job = await _Runner.RunJobAsync(BulkPowerAsk.Confirm(DatacenterRef, PowerAction.Start, guests, string.Join("\n\n", notes)),
+            () => _Api.BulkPowerJobAsync(BulkPowerAsk.Request(PowerAction.Start, guests)), BulkPowerAsk.Label(PowerAction.Start));
+        if (job is not null)
+            await OnChanged.InvokeAsync();
+    }
+
+    private static string E(string value) => Uri.EscapeDataString(value);
+}

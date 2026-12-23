@@ -1,0 +1,105 @@
+@page "/tasks/conversations/{Id:long}"
+@attribute [Authorize(Roles = UserRoles.ExplainAlerts)]
+@inject IProxmoxApiClient _Api
+
+@*
+    "Open as a page": the same explanation as in the window, outside any window (Health,
+    Docker, client); on the left the context (object, datacenter, text sent, already masked, actions that can be offered), on the right the
+    explanation, its solutions, "It doesn't work" and the text to copy. Under the message, a console of the target (each "It doesn't work" adds one;
+    the "Open the console" / "Open the shell" button at the top too) to solve without leaving the page: the logic is that of AiExplainCard.
+    An action opens over the page in its usual window. No chat.
+*@
+<PageTitle>@T("Conversation - {app}")</PageTitle>
+
+<div class="page-header conv-head" data-row-fit="actions">
+    <a class="btn btn-icon conv-back" href="/tasks?tab=conversations" title="@T("Retour aux conversations")" aria-label="@T("Retour aux conversations")"><i class="bi bi-arrow-left" aria-hidden="true"></i></a>
+    <h1>@T("Conversation")<span class="title-dot" aria-hidden="true">.</span></h1>
+    @if (_Conversation is { } head)
+    {
+        <span class="conv-head-subject" data-rf-keep><i class="bi bi-chat-square-text" aria-hidden="true"></i> @head.Summary.Subject@(head.Summary.DatacenterName is { Length: > 0 } dc ? $" · {dc}" : "")</span>
+    }
+</div>
+
+@if (_Conversation is null && _Error is { Code: ApiErrorCodes.NotFound })
+{
+    @* Unknown conversation or outside one's rights: the same "not found" as any address. *@
+    <NotFoundScreen/>
+}
+else
+{
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@if (_Conversation is null && _Error is null)
+{
+    <LoadingSpinner/>
+}
+else if (_Conversation is { } conversation)
+{
+    <div class="conv-page">
+        <section class="tasks-card conv-context" aria-label="@T("Contexte repris")">
+            <h4 class="tw-label"><i class="bi bi-hash" aria-hidden="true"></i> @T("Contexte repris")</h4>
+            <dl class="tw-facts">
+                <dt>@T("Sujet")</dt>
+                <dd>@conversation.Summary.Subject</dd>
+                @if (conversation.Summary.Kind is { Length: > 0 } kind)
+                {
+                    <dt>@T("Type")</dt>
+                    <dd>@kind</dd>
+                }
+                @if (conversation.Target is { } target)
+                {
+                    <dt>@T("Objet")</dt>
+                    <dd>@($"{target.VmId} · {target.Name}")</dd>
+                    <dt>@T("Datacenter")</dt>
+                    <dd>@target.DatacenterName</dd>
+                }
+                <dt>@T("Demandée")</dt>
+                <dd>@DisplayFormat.DateAt(conversation.Summary.CreatedAt)</dd>
+            </dl>
+            <h4 class="tw-label"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Envoyé à l'IA")</h4>
+            <pre class="task-log tw-pre conv-sent">@conversation.Sent</pre>
+            <small class="conv-hint">@T("Adresses, noms et secrets masqués avant l'envoi.")</small>
+            @if (conversation.Actions.Count > 0)
+            {
+                <h4 class="tw-label"><i class="bi bi-gear" aria-hidden="true"></i> @T("Gestes qu'elle peut proposer")</h4>
+                <div class="conv-chips">
+                    @foreach (var action in conversation.Actions)
+                    {
+                        <span class="conv-chip"><i class="bi @AiSolutionRunner.ButtonIcon(action)" aria-hidden="true"></i> @AiSolutionRunner.Label(action)</span>
+                    }
+                </div>
+                <small class="conv-hint">@T("Ceux que vous aviez le droit de lancer sur cet objet ; les autres pistes sont des commandes à copier.")</small>
+            }
+        </section>
+        <section class="tasks-card conv-main" aria-label="@T("Explication")">
+            <AiExplainCard Conversation="conversation" Page/>
+            <small class="conv-hint"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("L'IA propose, jamais n'agit : chaque geste s'ouvre dans sa fenêtre, avec armement et audit.")</small>
+        </section>
+    </div>
+}
+}
+
+@code {
+    private AiConversationDto? _Conversation;
+    private ErrorDetail? _Error;
+
+    [Parameter]
+    public long Id { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Prerender (F5, typed address): the page and its spinner right away, the read once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var response = await _Api.GetAiConversationAsync(Id);
+        if (response is { Success: true, Data: { } data })
+            _Conversation = data;
+        else
+            (_Conversation, _Error) = (null, response.Error);
+    }
+}

@@ -1,0 +1,461 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    Window of a group of the cluster options (Options tab of a datacenter page): one per card (Migration,
+    Bandwidth limits, HA, VM numbers, Tags, Console and keyboard, Miscellaneous). "What it changes" on one line, current value and Proxmox
+    default side by
+    side under each field, "Restore the default" per field, error under the field as soon as you type; the target and arming at the bottom
+    (OperationTargetCard). The API reads the options again and only sends the changed keys of the group ("delete" for those reset to
+    default).
+*@
+<DetailDialog @ref="_Dialog" Title="@ClusterOptionsText.Title(_Group)" CssClass="cfo" CloseLabel="@T("Annuler")">
+    <TitleExtra><span class="cfo-sub">@T("Options du cluster · {0}", Datacenter.Name)</span></TitleExtra>
+    <ChildContent>
+        @if (_Open)
+        {
+            <p class="cfo-effect"><b>@T("Ce que ça change :")</b> @ClusterOptionsText.Effect(_Group)</p>
+            @switch (_Group)
+            {
+                case ClusterOptionsGroup.Migration:
+                    <span class="cfo-label">@T("Sécurité")</span>
+                    @Pills(T("Sécurité des migrations"), MigrationChoices,
+                        _Draft.MigrationType ?? ClusterOptionsRules.DefaultMigrationType, v => _Draft = _Draft with { MigrationType = v })
+                    @Compare(ClusterOptionsText.MigrationType(_Read.MigrationType), ClusterOptionsText.MigrationType(null),
+                        _Draft.MigrationType is not null, () => _Draft = _Draft with { MigrationType = null })
+                    @if (_Draft.MigrationType == "insecure")
+                    {
+                        <p class="cfo-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("En clair : la RAM et les disques passent sans chiffrement. Pour un réseau dédié et fermé seulement.")</p>
+                    }
+                    <div class="cfo-field">
+                        <span>@T("Réseau des migrations")</span>
+                        <SingleSelect AriaLabel="@T("Réseau des migrations")" TValue="string" Icon="bi-diagram-3" Options="NetworkOptions" Value="@(_Draft.MigrationNetwork ?? "")"
+                                      ValueChanged="v => _Draft = _Draft with { MigrationNetwork = v.Length > 0 ? v : null }"/>
+                    </div>
+                    <p class="cfo-hint">@T("Seuls les réseaux présents sur tous les nœuds en ligne sont proposés.")</p>
+                    @Compare(ClusterOptionsText.Network(_Read.MigrationNetwork), ClusterOptionsText.Network(null), _Draft.MigrationNetwork is not null,
+                        () => _Draft = _Draft with { MigrationNetwork = null })
+                    <div class="cfo-field">
+                        <span>@T("Réseau de la réplication")</span>
+                        <SingleSelect AriaLabel="@T("Réseau de la réplication")" TValue="string" Icon="bi-diagram-3" Options="ReplicationOptions" Value="@(_Draft.ReplicationNetwork ?? "")"
+                                      ValueChanged="v => _Draft = _Draft with { ReplicationNetwork = v.Length > 0 ? v : null }"/>
+                    </div>
+                    @Compare(ClusterOptionsText.ReplicationNetwork(_Read.ReplicationNetwork), ClusterOptionsText.ReplicationNetwork(null), _Draft.ReplicationNetwork is not null,
+                        () => _Draft = _Draft with { ReplicationNetwork = null })
+                    break;
+                case ClusterOptionsGroup.Bandwidth:
+                    @foreach (var (key, label, detail) in _Limits)
+                    {
+                        <div class="cfo-row">
+                            <label class="cfo-row-label" for="cfo-bw-@key">@label <small>@detail</small></label>
+                            <span class="cfo-input-unit">
+                                <input id="cfo-bw-@key" type="text" inputmode="decimal" class="form-control @(LimitError(key) is null ? "" : "is-invalid")"
+                                       placeholder="@T("sans limite")" value="@LimitShown(key)" @oninput="e => SetLimit(key, e.Value)"/>
+                                <span>@T("Mo/s")</span>
+                            </span>
+                            <span class="cfo-row-compare">
+                                @if (Limit(_Read, key) is > 0)
+                                {
+                                    <span>@T("Actuel : {0}", ClusterOptionsText.Limit(Limit(_Read, key)))</span>
+                                }
+                                <span>@T("défaut : {0}", ClusterOptionsText.Limit(null))</span>
+                            </span>
+                            <FormError Message="@LimitError(key)"/>
+                        </div>
+                    }
+                    break;
+                case ClusterOptionsGroup.Ha:
+                    <span class="cfo-label">@T("Arrêt d'un hôte")</span>
+                    @Pills(T("Arrêt d'un hôte"), ClusterOptionsRules.ShutdownPolicies.Select(p => (p, ClusterOptionsText.ShutdownPolicy(p), p == ClusterOptionsRules.DefaultShutdownPolicy ? T("défaut") : (string?)null)).ToArray(),
+                        _Draft.HaShutdownPolicy ?? ClusterOptionsRules.DefaultShutdownPolicy, v => _Draft = _Draft with { HaShutdownPolicy = v })
+                    <p class="cfo-hint">@ClusterOptionsText.ShutdownPolicyHint(_Draft.HaShutdownPolicy)</p>
+                    @Compare(ClusterOptionsText.ShutdownPolicy(_Read.HaShutdownPolicy), ClusterOptionsText.ShutdownPolicy(null), _Draft.HaShutdownPolicy is not null,
+                        () => _Draft = _Draft with { HaShutdownPolicy = null })
+                    <span class="cfo-label">@T("Placement des VM HA")</span>
+                    @Pills(T("Placement des VM HA"), ClusterOptionsRules.CrsModes.Select(m => (m, ClusterOptionsText.CrsMode(m), m == ClusterOptionsRules.DefaultCrsHa ? T("défaut") : (string?)null)).ToArray(),
+                        _Draft.CrsHa ?? ClusterOptionsRules.DefaultCrsHa, v => _Draft = _Draft with { CrsHa = v })
+                    <p class="cfo-hint">@ClusterOptionsText.CrsModeHint(_Draft.CrsHa)</p>
+                    @Compare(ClusterOptionsText.CrsMode(_Read.CrsHa), ClusterOptionsText.CrsMode(null), _Draft.CrsHa is not null && _Draft.CrsHa != ClusterOptionsRules.DefaultCrsHa,
+                        () => _Draft = _Draft with { CrsHa = null })
+                    <label class="cfo-check">
+                        <input type="checkbox" checked="@(_Draft.CrsAutoRebalance is true)"
+                               @onchange="e => _Draft = _Draft with { CrsAutoRebalance = e.Value is true ? true : null }"/>
+                        <span><b>@T("Rééquilibrer en continu")</b> <small>@T("HA déplace une VM quand un nœud est trop chargé (Proxmox 9.1 ou plus).")</small></span>
+                    </label>
+                    <label class="cfo-check">
+                        <input type="checkbox" checked="@(_Draft.CrsRebalanceOnStart is true)"
+                               @onchange="e => _Draft = _Draft with { CrsRebalanceOnStart = e.Value is true ? true : null }"/>
+                        <span><b>@T("Rééquilibrer au démarrage d'une VM HA")</b> <small>@T("Place la VM sur le nœud le moins chargé ; sans rééquilibrage (défaut).")</small></span>
+                    </label>
+                    <details class="cfo-advanced" open="@(_Draft.Fencing is not null && _Draft.Fencing != ClusterOptionsRules.DefaultFencing)">
+                        <summary>@T("Isolation (fencing), réglage avancé")</summary>
+                        <p class="cfo-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Le fencing matériel demande des appareils de coupure configurés sur chaque nœud : sans eux, HA ne peut plus isoler un nœud en panne.")</p>
+                        @Pills(T("Isolation"), ClusterOptionsRules.Fencings.Select(f => (f, ClusterOptionsText.Fencing(f), f == ClusterOptionsRules.DefaultFencing ? T("défaut") : (string?)null)).ToArray(),
+                            _Draft.Fencing ?? ClusterOptionsRules.DefaultFencing, v => _Draft = _Draft with { Fencing = v })
+                        @Compare(ClusterOptionsText.Fencing(_Read.Fencing), ClusterOptionsText.Fencing(null), _Draft.Fencing is not null, () => _Draft = _Draft with { Fencing = null })
+                    </details>
+                    break;
+                case ClusterOptionsGroup.NextId:
+                    <label class="cfo-field">
+                        <span>@T("Premier numéro")</span>
+                        <input type="text" inputmode="numeric" class="form-control @(IdError("lower") is null ? "" : "is-invalid")" placeholder="100"
+                               value="@IdShown("lower", _Draft.NextIdLower)" @oninput="@(e => SetId("lower", e.Value))"/>
+                    </label>
+                    <FormError Message="@IdError("lower")"/>
+                    @Compare(ClusterOptionsText.Id(_Read.NextIdLower, ClusterOptionsRules.DefaultNextIdLower), ClusterOptionsText.Id(null, ClusterOptionsRules.DefaultNextIdLower),
+                        _Draft.NextIdLower is not null, () => ResetId("lower"))
+                    <label class="cfo-field">
+                        <span>@T("Dernier numéro") <small>@T("exclu, jusqu'à 1 000 000 000")</small></span>
+                        <input type="text" inputmode="numeric" class="form-control @(IdError("upper") is null ? "" : "is-invalid")" placeholder="1000000"
+                               value="@IdShown("upper", _Draft.NextIdUpper)" @oninput="@(e => SetId("upper", e.Value))"/>
+                    </label>
+                    <FormError Message="@IdError("upper")"/>
+                    @Compare(ClusterOptionsText.Id(_Read.NextIdUpper, ClusterOptionsRules.DefaultNextIdUpper), ClusterOptionsText.Id(null, ClusterOptionsRules.DefaultNextIdUpper),
+                        _Draft.NextIdUpper is not null, () => ResetId("upper"))
+                    <p class="cfo-hint">@T("Les VM déjà numérotées hors de la plage ne bougent pas ; seule la proposition change.")</p>
+                    break;
+                case ClusterOptionsGroup.Tags:
+                    <span class="cfo-label">@T("Forme")</span>
+                    @Pills(T("Forme"), ClusterOptionsRules.TagShapes.Select(s => (s, ClusterOptionsText.TagShape(s), (string?)null)).ToArray(),
+                        _Draft.TagShape ?? ClusterOptionsRules.DefaultTagShape, v => _Draft = _Draft with { TagShape = v })
+                    @Compare(ClusterOptionsText.TagShape(_Read.TagShape), ClusterOptionsText.TagShape(null), _Draft.TagShape is not null, () => _Draft = _Draft with { TagShape = null })
+                    <span class="cfo-label">@T("Casse")</span>
+                    @Pills(T("Casse"), CaseChoices, _Draft.TagCaseSensitive is true ? "1" : "0",
+                        v => _Draft = _Draft with { TagCaseSensitive = v == "1" ? true : null })
+                    <span class="cfo-label">@T("Ordre")</span>
+                    @Pills(T("Ordre"), OrderChoices, _Draft.TagOrdering ?? ClusterOptionsRules.DefaultTagOrdering,
+                        v => _Draft = _Draft with { TagOrdering = v })
+                    <span class="cfo-label">@T("Étiquettes déclarées")</span>
+                    <div class="cfo-tags">
+                        @foreach (var tag in _Draft.RegisteredTags)
+                        {
+                            <span class="cfo-tag">@tag
+                                <button type="button" class="cfo-tag-x" aria-label="@T("Retirer {0}", tag)" title="@T("Retirer {0}", tag)" @onclick="() => RemoveTag(tag)"><i class="bi bi-x" aria-hidden="true"></i></button>
+                            </span>
+                        }
+                    </div>
+                    <div class="cfo-add">
+                        <input type="text" class="form-control @(NewTagError is null ? "" : "is-invalid")" placeholder="@T("Ajouter une étiquette")" value="@_NewTag"
+                               @oninput="e => _NewTag = e.Value?.ToString() ?? string.Empty" data-own-enter @onkeydown="OnTagKey"/>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_NewTag.Trim().Length == 0 || NewTagError is not null)" @onclick="AddTag">
+                            <i class="bi bi-tag" aria-hidden="true"></i> @T("Ajouter")
+                        </button>
+                    </div>
+                    <FormError Message="@NewTagError"/>
+                    <div class="cfo-field">
+                        <span>@T("Qui peut créer une étiquette")</span>
+                        <SingleSelect AriaLabel="@T("Qui peut créer une étiquette")" TValue="string" Icon="bi-person" Options="UserAllowOptions" Value="@(_Draft.UserTagAllow ?? ClusterOptionsRules.DefaultUserTagAllow)"
+                                      ValueChanged="v => _Draft = _Draft with { UserTagAllow = v }"/>
+                    </div>
+                    @Compare(ClusterOptionsText.UserTagAllow(_Read.UserTagAllow), ClusterOptionsText.UserTagAllow(null), _Draft.UserTagAllow is not null,
+                        () => _Draft = _Draft with { UserTagAllow = null })
+                    @if (ColorCount > 0)
+                    {
+                        <details class="cfo-advanced">
+                            <summary>@T("Couleurs ({0} réglées)", ColorCount)</summary>
+                            <p class="cfo-hint">@(_Draft.TagColorMap?.Replace(";", " · ", StringComparison.Ordinal))</p>
+                            <p class="cfo-hint">@T("Gardées telles quelles ; elles se règlent dans Proxmox.")</p>
+                        </details>
+                    }
+                    break;
+                case ClusterOptionsGroup.Console:
+                    <div class="cfo-field">
+                        <span>@T("Console")</span>
+                        <SingleSelect AriaLabel="@T("Console")" TValue="string" Icon="bi-display" Options="ConsoleOptions" Value="@(_Draft.Console ?? "")"
+                                      ValueChanged="v => _Draft = _Draft with { Console = v.Length > 0 ? v : null }"/>
+                    </div>
+                    @Compare(ClusterOptionsText.Console(_Read.Console), ClusterOptionsText.Console(null), _Draft.Console is not null, () => _Draft = _Draft with { Console = null })
+                    <div class="cfo-field">
+                        <span>@T("Clavier")</span>
+                        <SingleSelect AriaLabel="@T("Clavier")" TValue="string" Icon="bi-keyboard" Options="KeyboardOptions" Value="@(_Draft.Keyboard ?? "")"
+                                      ValueChanged="v => _Draft = _Draft with { Keyboard = v.Length > 0 ? v : null }"/>
+                    </div>
+                    <p class="cfo-hint">@T("Langue du clavier quand la VM n'impose pas la sienne.")</p>
+                    @Compare(ClusterOptionsText.Keyboard(_Read.Keyboard), ClusterOptionsText.Keyboard(null), _Draft.Keyboard is not null, () => _Draft = _Draft with { Keyboard = null })
+                    break;
+                default:
+                    <label class="cfo-field">
+                        <span>@T("Expéditeur des mails")</span>
+                        <input type="email" class="form-control @(ProxmoxValidator.EmailFrom(_Draft.EmailFrom) is null ? "" : "is-invalid")" placeholder="@T("root@nom de l'hôte")"
+                               value="@_Draft.EmailFrom" @oninput="e => _Draft = _Draft with { EmailFrom = Text(e.Value) }"/>
+                    </label>
+                    <FormError Message="@ProxmoxValidator.EmailFrom(_Draft.EmailFrom)"/>
+                    @Compare(_Read.EmailFrom ?? T("root@nom de l'hôte"), T("root@nom de l'hôte"), _Draft.EmailFrom is not null, () => _Draft = _Draft with { EmailFrom = null })
+                    <label class="cfo-field">
+                        <span>@T("Préfixe MAC")</span>
+                        <input type="text" class="form-control @(ProxmoxValidator.MacPrefix(_Draft.MacPrefix) is null ? "" : "is-invalid")" placeholder="@ClusterOptionsRules.DefaultMacPrefix"
+                               value="@_Draft.MacPrefix" @oninput="e => _Draft = _Draft with { MacPrefix = Text(e.Value) }"/>
+                    </label>
+                    <FormError Message="@ProxmoxValidator.MacPrefix(_Draft.MacPrefix)"/>
+                    @Compare(_Read.MacPrefix ?? ClusterOptionsRules.DefaultMacPrefix, ClusterOptionsRules.DefaultMacPrefix, _Draft.MacPrefix is not null,
+                        () => _Draft = _Draft with { MacPrefix = null })
+                    <label class="cfo-field">
+                        <span>@T("Tâches en parallèle") <small>@T("démarrages et arrêts en masse, par nœud")</small></span>
+                        <input type="text" inputmode="numeric" class="form-control @(IdError("workers") is null ? "" : "is-invalid")" placeholder="4"
+                               value="@IdShown("workers", _Draft.MaxWorkers)" @oninput="@(e => SetId("workers", e.Value))"/>
+                    </label>
+                    <FormError Message="@IdError("workers")"/>
+                    @Compare((_Read.MaxWorkers ?? ClusterOptionsRules.DefaultMaxWorkers).ToString(CultureInfo.CurrentCulture),
+                        ClusterOptionsRules.DefaultMaxWorkers.ToString(CultureInfo.CurrentCulture), _Draft.MaxWorkers is not null, () => ResetId("workers"))
+                    <label class="cfo-field">
+                        <span>@T("Notes du cluster") <small>@T("texte libre, gardé dans Proxmox")</small></span>
+                        <textarea class="form-control" rows="3" value="@_Draft.Description" @oninput="e => _Draft = _Draft with { Description = e.Value?.ToString() }"></textarea>
+                    </label>
+                    <FormError Message="@ProxmoxValidator.ClusterNotes(_Draft.Description)"/>
+                    <label class="cfo-field">
+                        <span>@T("Proxy HTTP") <small>@T("téléchargements de Proxmox : paquets, images, certificats")</small></span>
+                        <input type="url" class="form-control @(ProxmoxValidator.HttpProxy(_Draft.HttpProxy) is null ? "" : "is-invalid")" placeholder="http://proxy:3128"
+                               value="@_Draft.HttpProxy" @oninput="e => _Draft = _Draft with { HttpProxy = Text(e.Value) }"/>
+                    </label>
+                    <FormError Message="@ProxmoxValidator.HttpProxy(_Draft.HttpProxy)"/>
+                    @Compare(_Read.HttpProxy ?? T("sans"), T("sans"), _Draft.HttpProxy is not null, () => _Draft = _Draft with { HttpProxy = null })
+                    break;
+            }
+            <ApiErrorAlert Error="_Error"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("Options"), Passkey: PasskeyPlan.ForAudits([AuditActions.ClusterOptions], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <FooterStart>
+        @if (_Open && Reason is { } reason)
+        {
+            <span class="cfo-reason">@reason</span>
+        }
+    </FooterStart>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Invalid is not null || !Changed)" Title="@Reason" OnClick="SaveAsync">
+            <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+        </ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private static (string Key, string Label, string Detail)[] _Limits =>
+    [
+        ("default", T("Par défaut"), T("toutes les autres")), ("migration", T("Migration"), T("entre nœuds")),
+        ("move", T("Déplacement de disque"), T("d'un stockage à l'autre")), ("restore", T("Restauration"), T("depuis une sauvegarde")),
+        ("clone", T("Clone"), T("copie d'une VM"))
+    ];
+
+    private static (string, string, string?)[] MigrationChoices => [("secure", T("Sécurisée"), "SSH"), ("insecure", T("Non sécurisée"), T("en clair"))];
+
+    private static (string, string, string?)[] CaseChoices => [("0", T("Ignorée"), T("défaut")), ("1", T("Distinguée"), null)];
+
+    private static (string, string, string?)[] OrderChoices => [("alphabetical", T("Alphabétique"), T("défaut")), ("config", T("Comme saisi"), null)];
+
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private ClusterOptionsGroup _Group;
+    private ClusterOptionsDto _Dto = new();
+    private ClusterOptionsValues _Read = new();
+    private ClusterOptionsValues _Draft = new();
+    private readonly Dictionary<string, string> _Typed = new(StringComparer.Ordinal);
+    private string _NewTag = "";
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Options read again by the API after saving.</summary>
+    [Parameter]
+    public EventCallback<ClusterOptionsDto> OnSaved { get; set; }
+
+    private IReadOnlyList<SelectOption<string>> ReplicationOptions =>
+    [
+        new("", T("Celui des migrations")),
+        .. (_Read.ReplicationNetwork is { Length: > 0 } current && !_Dto.Networks.Contains(current, StringComparer.Ordinal) ? [.. _Dto.Networks, current] : _Dto.Networks)
+            .Select(n => new SelectOption<string>(n, n))
+    ];
+
+    private IReadOnlyList<SelectOption<string>> NetworkOptions =>
+    [
+        new("", T("Réseau du cluster")),
+        .. (_Read.MigrationNetwork is { Length: > 0 } current && !_Dto.Networks.Contains(current, StringComparer.Ordinal) ? [.. _Dto.Networks, current] : _Dto.Networks)
+        .Select(n => new SelectOption<string>(n, n))
+    ];
+
+    private static IReadOnlyList<SelectOption<string>> UserAllowOptions => ClusterOptionsRules.UserTagAllows.Select(a => new SelectOption<string>(a, ClusterOptionsText.UserTagAllow(a))).ToList();
+
+    private static IReadOnlyList<SelectOption<string>> ConsoleOptions =>
+        [new("", T("Automatique")), .. ClusterOptionsRules.Consoles.Select(c => new SelectOption<string>(c, ClusterOptionsText.Console(c)))];
+
+    private static IReadOnlyList<SelectOption<string>> KeyboardOptions =>
+        [new("", T("Automatique")), .. ClusterOptionsRules.Keyboards.Select(k => new SelectOption<string>(k, k))];
+
+    private int ColorCount => (_Draft.TagColorMap ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries).Length;
+
+    private bool Changed => ClusterOptionsRules.Changed(_Read, _Draft, _Group);
+
+    /// <summary>First refused field: its message under the field, and "Fix …" next to the button.</summary>
+    private (string Error, string Fix)? FirstInvalid => _Group switch
+    {
+        ClusterOptionsGroup.Bandwidth => _Limits.Where(l => LimitError(l.Key) is not null).Select(l => ((string, string)?)(LimitError(l.Key)!, T("Corrige le débit de {0}", l.Label))).FirstOrDefault(),
+        ClusterOptionsGroup.NextId => IdError("lower") is { } lower ? (lower, T("Corrige le premier numéro")) : IdError("upper") is { } upper ? (upper, T("Corrige le dernier numéro")) : null,
+        ClusterOptionsGroup.Misc => ProxmoxValidator.EmailFrom(_Draft.EmailFrom) is { } mail ? (mail, T("Corrige l'expéditeur"))
+            : ProxmoxValidator.MacPrefix(_Draft.MacPrefix) is { } mac ? (mac, T("Corrige le préfixe MAC"))
+            : IdError("workers") is { } workers ? (workers, T("Corrige les tâches en parallèle"))
+            : ProxmoxValidator.ClusterNotes(_Draft.Description) is { } notes ? (notes, T("Corrige les notes")) : null,
+        _ => null
+    };
+
+    private string? Invalid => FirstInvalid?.Error ?? ProxmoxValidator.ClusterOptions(_Draft, _Group);
+
+    /// <summary>Why the button is waiting: field to fix, nothing changed, then arming.</summary>
+    private string? Reason => FirstInvalid?.Fix ?? (Invalid is { } invalid ? invalid : !Changed ? T("Rien n'a changé") : !_Ready ? T("Arme le datacenter pour enregistrer") : null);
+
+    public async Task ShowAsync(ClusterOptionsGroup group, ClusterOptionsDto options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        (_Group, _Dto, _Read, _Draft, _NewTag) = (group, options, options.Values, options.Values, "");
+        _Typed.Clear();
+        (_Open, _Ready, _Busy, _Error) = (true, false, false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    // ------------------------------------------------------------------ Champs
+
+    /// <summary>Pill buttons of a single choice; <paramref name="choices" />: value, label, detail ("default", "SSH").</summary>
+    private RenderFragment Pills(string label, (string Value, string Label, string? Detail)[] choices, string current, Action<string> pick) =>
+        @<div class="cfo-pills" role="radiogroup" aria-label="@label">
+            @foreach (var choice in choices)
+            {
+                var on = choice.Value == current;
+                <button type="button" class="cfo-pill @(on ? "on" : "")" role="radio" aria-checked="@(on ? "true" : "false")" @onclick="() => pick(choice.Value)">
+                    @choice.Label
+                    @if (choice.Detail is { } detail)
+                    {
+                        <small>@detail</small>
+                    }
+                </button>
+            }
+        </div>;
+
+    /// <summary>"Current: X · Proxmox default: Y", and "Restore the default" when the field is not at it.</summary>
+    private RenderFragment Compare(string current, string byDefault, bool canReset, Action reset) =>
+        @<div class="cfo-compare">
+            <span>@T("Actuel : {0}", current) · @T("Défaut Proxmox : {0}", byDefault)</span>
+            @if (canReset)
+            {
+                <button type="button" class="cfo-reset" @onclick="reset"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Remettre le défaut")</button>
+            }
+        </div>;
+
+    private static string? Text(object? value) => TextRules.NullIfBlank(value?.ToString());
+
+    private static long? Limit(ClusterOptionsValues values, string key) => key switch
+    {
+        "default" => values.BwDefault,
+        "migration" => values.BwMigration,
+        "move" => values.BwMove,
+        "restore" => values.BwRestore,
+        _ => values.BwClone
+    };
+
+    private string LimitShown(string key) =>
+        _Typed.TryGetValue(key, out var typed) ? typed : ClusterConfigRules.ToMegabytes(Limit(_Draft, key))?.ToString(CultureInfo.InvariantCulture) ?? "";
+
+    /// <summary>Bandwidth refused as soon as typed ("-5", "0", "abc"): shared rule ClusterConfigRules.ValidLimitText.</summary>
+    private string? LimitError(string key) => _Typed.TryGetValue(key, out var typed) && !ClusterConfigRules.ValidLimitText(typed) ? Messages.Validation_Bwlimit : null;
+
+    private void SetLimit(string key, object? value)
+    {
+        var text = value?.ToString() ?? "";
+        _Typed[key] = text;
+        if (!ClusterConfigRules.ValidLimitText(text))
+            return;
+        var megabytes = ClusterConfigRules.TryParseLimit(text);
+        var kib = ClusterConfigRules.ToKib(megabytes, Limit(_Read, key));
+        _Draft = key switch
+        {
+            "default" => _Draft with { BwDefault = kib },
+            "migration" => _Draft with { BwMigration = kib },
+            "move" => _Draft with { BwMove = kib },
+            "restore" => _Draft with { BwRestore = kib },
+            _ => _Draft with { BwClone = kib }
+        };
+    }
+
+    private string IdShown(string key, int? value) => _Typed.TryGetValue(key, out var typed) ? typed : value?.ToString(CultureInfo.InvariantCulture) ?? "";
+
+    private static int? ParseId(string? text) =>
+        int.TryParse((text ?? "").Replace(" ", "", StringComparison.Ordinal), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
+
+    /// <summary>Number refused as soon as typed: not an integer, or outside Proxmox's bounds.</summary>
+    private string? IdError(string key)
+    {
+        var typed = _Typed.GetValueOrDefault(key);
+        var unreadable = !string.IsNullOrWhiteSpace(typed) && ParseId(typed) is null;
+        return key switch
+        {
+            "lower" => unreadable ? Messages.Validation_NextIdLower : ProxmoxValidator.NextIdLower(_Draft.NextIdLower),
+            "upper" => unreadable ? Messages.Validation_NextIdUpper : ProxmoxValidator.NextIdUpper(_Draft.NextIdUpper, _Draft.NextIdLower),
+            _ => unreadable ? Messages.Validation_MaxWorkers : ProxmoxValidator.MaxWorkers(_Draft.MaxWorkers)
+        };
+    }
+
+    private void SetId(string key, object? value)
+    {
+        var text = value?.ToString() ?? "";
+        _Typed[key] = text;
+        var number = ParseId(text);
+        _Draft = key switch
+        {
+            "lower" => _Draft with { NextIdLower = number },
+            "upper" => _Draft with { NextIdUpper = number },
+            _ => _Draft with { MaxWorkers = number }
+        };
+    }
+
+    private void ResetId(string key)
+    {
+        SetId(key, "");
+        _Typed.Remove(key);
+    }
+
+    private string? NewTagError =>
+        _NewTag.Trim() is { Length: > 0 } tag
+            ? ProxmoxValidator.GuestTag(tag) ?? (_Draft.RegisteredTags.Contains(tag, StringComparer.OrdinalIgnoreCase) ? Messages.Validation_GuestTags_Duplicate : null)
+            : null;
+
+    private void AddTag()
+    {
+        if (_NewTag.Trim() is not { Length: > 0 } tag || NewTagError is not null)
+            return;
+        _Draft = _Draft with { RegisteredTags = [.. _Draft.RegisteredTags, tag] };
+        _NewTag = "";
+    }
+
+    private void OnTagKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            AddTag();
+    }
+
+    private void RemoveTag(string tag) => _Draft = _Draft with { RegisteredTags = _Draft.RegisteredTags.Where(t => t != tag).ToList() };
+
+    // ------------------------------------------------------------------ Enregistrement
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = new ClusterOptionsRequest { Group = _Group, Values = _Draft, Seen = _Read };
+        (_Busy, _Error) = (true, null);
+        var saved = await _Runner.RunClientInFormAsync(() => _Api.SaveClusterOptionsAsync(Datacenter.Id, request), T("Options du cluster"),
+            T("Options du cluster enregistrées : {0}", ClusterOptionsText.Title(_Group)), error => _Error = error);
+        _Busy = false;
+        if (saved is null)
+            return;
+        await OnSaved.InvokeAsync(saved);
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        _Open = false;
+    }
+}

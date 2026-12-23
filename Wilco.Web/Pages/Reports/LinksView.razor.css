@@ -1,0 +1,104 @@
+.lkv-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lkv-sources-title { margin-right: 4px; font-size: 0.75rem; font-weight: 600; }
+.lkv-source {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    font-size: 0.75rem;
+}
+.lkv-source-warn { background: var(--warning-bg); color: var(--warning-text); font-weight: 600; }
+.lkv-how { font-size: 0.75rem; font-weight: 600; text-decoration: none; }
+
+/* Line style of each source: solid (VM), dashed (Docker), dotted (firewall), in gray: the color of a link no longer tells its source. */
+.lkv-line { width: 18px; border-top: 2px solid var(--text-muted); }
+.lkv-line.lkv-docker { border-top-style: dashed; }
+.lkv-line.lkv-fw { border-top-style: dotted; }
+
+.lkv-card { min-width: 0; padding: 0.375rem 0; border-radius: var(--radius-16); background: var(--bg-card); }
+.lkv-schema { padding: 1rem; overflow-x: auto; }
+.lkv-svg { display: block; font-family: inherit; }
+.lkv-col { fill: var(--text-muted); font-size: 12px; font-weight: 600; }
+.lkv-port { fill: var(--text-muted); font-size: 0.75rem; }
+.lkv-path { fill: none; stroke-width: 2; }
+.lkv-path.lkv-docker { stroke-dasharray: 6 4; }
+.lkv-path.lkv-fw { stroke-dasharray: 2 4; }
+/* Eight link colors (--lkv-c0 to --lkv-c7 tokens of proxmox.css): the line and its arrow. */
+.lkv-c0 { stroke: var(--lkv-c0); } .lkv-head-c0 { fill: var(--lkv-c0); }
+.lkv-c1 { stroke: var(--lkv-c1); } .lkv-head-c1 { fill: var(--lkv-c1); }
+.lkv-c2 { stroke: var(--lkv-c2); } .lkv-head-c2 { fill: var(--lkv-c2); }
+.lkv-c3 { stroke: var(--lkv-c3); } .lkv-head-c3 { fill: var(--lkv-c3); }
+.lkv-c4 { stroke: var(--lkv-c4); } .lkv-head-c4 { fill: var(--lkv-c4); }
+.lkv-c5 { stroke: var(--lkv-c5); } .lkv-head-c5 { fill: var(--lkv-c5); }
+.lkv-c6 { stroke: var(--lkv-c6); } .lkv-head-c6 { fill: var(--lkv-c6); }
+.lkv-c7 { stroke: var(--lkv-c7); } .lkv-head-c7 { fill: var(--lkv-c7); }
+
+.lkv-box { cursor: pointer; outline: none; }
+.lkv-box rect { fill: var(--bg-secondary); stroke: transparent; stroke-width: 1.5; }
+.lkv-box:hover rect, .lkv-box:focus-visible rect, .lkv-box-focus rect { stroke: var(--primary); }
+.lkv-box-name { fill: var(--text-primary); font-size: 13px; font-weight: 600; }
+.lkv-box-sub { fill: var(--text-muted); font-size: 0.75rem; }
+.lkv-box-web rect { fill: var(--primary-light); }
+.lkv-box-web .lkv-box-sub { fill: var(--primary); }
+.lkv-box-data rect, .lkv-box-internet rect { fill: var(--warning-bg); }
+.lkv-box-data .lkv-box-sub, .lkv-box-internet .lkv-box-sub { fill: var(--warning-text); }
+.lkv-box-remote rect { fill: var(--success-bg); }
+.lkv-box-remote .lkv-box-sub { fill: var(--success-text); }
+.lkv-box-files rect { fill: var(--info-bg); }
+.lkv-box-files .lkv-box-sub { fill: var(--info-text); }
+.lkv-hint { margin: 0.5rem 0.25rem 0; color: var(--text-muted); font-size: 0.75rem; }
+
+.lkv-card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding-right: 1.125rem; }
+.lkv-title { margin: 0.625rem 1.125rem 0.375rem; font-size: 0.9375rem; font-weight: 600; }
+.lkv-dot { color: var(--primary); }
+.lkv-count { color: var(--text-muted); font-size: 0.75rem; font-weight: 500; }
+.lkv-table-wrap { position: relative; overflow-x: auto; }
+.lkv-table { width: 100%; border-collapse: collapse; font-size: 0.75rem; }
+.lkv-table th { padding: 0.5rem 0.625rem; color: var(--text-muted); font-weight: 500; text-align: left; white-space: nowrap; }
+.lkv-table td { padding: 0.5rem 0.625rem; border-top: 1px solid var(--border-light); }
+.lkv-table th:first-child, .lkv-table td:first-child { padding-left: 1.125rem; }
+.lkv-table th:last-child, .lkv-table td:last-child { padding-right: 1.125rem; }
+.lkv-table a { text-decoration: none; }
+.lkv-right { text-align: right; white-space: nowrap; }
+.lkv-by-fw { color: var(--warning-text); }
+.lkv-by-docker { color: var(--info-text); }
+
+/* Proxmox firewall and reverse proxy. */
+.lkv-kpis { gap: 0.5rem; }
+.lkv-kpis > .lkv-kpi { flex: 0 0 auto; }
+.lkv-kpi { display: inline-flex; align-items: center; gap: 0.4em; height: 32px; padding: 0 0.875rem; border: 0; border-radius: var(--radius-pill); background: var(--bg-card); color: var(--text-primary); font-size: 0.75rem; cursor: pointer; }
+.lkv-kpi b { font-weight: 600; }
+.lkv-kpi-ok i { color: var(--success); }
+.lkv-kpi-block i { color: var(--danger); }
+.lkv-kpi-none i { color: var(--text-muted); }
+.lkv-kpi-pub i { color: var(--info); }
+.lkv-kpi-on { background: var(--primary-light); color: var(--primary-text); }
+.lkv-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 0.75rem 0.25rem; }
+.lkv-legend-t { margin-right: 2px; font-size: 0.75rem; font-weight: 600; }
+.lkv-legend-sp { margin-left: 1rem; }
+.lkv-v { display: inline-flex; align-items: center; gap: 0.35em; height: 22px; padding: 0 0.65em; border-radius: var(--radius-pill); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.lkv-v-ok { background: var(--success-bg); color: var(--success-text); }
+.lkv-v-block { background: var(--danger-bg); color: var(--danger-text); }
+.lkv-v-none { background: var(--badge-neutral-bg); color: var(--badge-neutral-text); }
+.lkv-rule { margin-left: 0.4em; color: var(--text-muted); font-size: 0.75rem; }
+.lkv-pub { display: inline-flex; align-items: center; gap: 0.35em; color: var(--info-text); font-size: 0.75rem; font-weight: 500; }
+.lkv-pub a { color: inherit; text-decoration: none; }
+.lkv-link { cursor: pointer; transition: opacity .15s; }
+.lkv-link.lkv-dim { opacity: 0.28; }
+.lkv-hit { fill: none; stroke: transparent; stroke-width: 14; }
+.lkv-path.lkv-line-sel { stroke: var(--primary); stroke-width: 3.5; }
+.lkv-pill circle { stroke: var(--bg-card); stroke-width: 2; }
+.lkv-pill-ok { fill: var(--success-text); }
+.lkv-pill-ok circle { fill: var(--success-bg); }
+.lkv-pill-block { fill: var(--danger-text); }
+.lkv-pill-block circle { fill: var(--danger-bg); }
+.lkv-pill-none { fill: var(--badge-neutral-text); }
+.lkv-pill-none circle { fill: var(--badge-neutral-bg); }
+.lkv-pill-sel circle { stroke: var(--primary); stroke-width: 2.5; }
+.lkv-third { fill: var(--info-text); font-size: 0.75rem; }
+.lkv-third-ic { fill: var(--info-text); }
+.lkv-row { cursor: pointer; }
+.lkv-sel td { background: var(--selected-bg); }

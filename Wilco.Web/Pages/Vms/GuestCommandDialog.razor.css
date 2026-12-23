@@ -1,0 +1,23 @@
+/* Run a command: the target, the command, its limits, the result. */
+.gcmd-target { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 1rem; }
+.gcmd-target-name { display: flex; flex-direction: column; min-width: 0; }
+.gcmd-state { margin-left: auto; font-size: 0.8rem; padding: 0.1rem 0.55rem; border-radius: var(--radius-pill); white-space: nowrap; }
+.gcmd-state-ok { background: var(--success-bg); color: var(--success-text); }
+.gcmd-state-off { background: var(--warning-bg); color: var(--warning-text); }
+.gcmd-field { display: flex; flex-direction: column; gap: 0.3rem; width: 100%; }
+.gcmd-label { font-weight: 600; }
+.gcmd-input { font-family: var(--font-mono); font-size: 0.85rem; resize: vertical; min-height: 4.5rem; }
+.gcmd-meta { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; font-size: 0.8rem; margin: 0.3rem 0 0.8rem; }
+.gcmd-count-over { color: var(--danger-text); font-weight: 600; }
+.gcmd-facts { display: flex; gap: 1.5rem; flex-wrap: wrap; font-size: 0.85rem; margin-bottom: 0.8rem; }
+.gcmd-note { font-size: 0.85rem; margin: 0 0 0.8rem; color: var(--text-muted); }
+.gcmd-note-warn { color: var(--warning-text); }
+.gcmd-run { display: flex; flex-direction: column; gap: 0.5rem; }
+.gcmd-run-head { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.gcmd-sent { font-family: var(--font-mono); font-size: 0.85rem; margin-right: auto; overflow-wrap: anywhere; }
+.gcmd-code { font-size: 0.8rem; font-weight: 600; padding: 0.1rem 0.5rem; border-radius: var(--radius-pill); }
+.gcmd-code-ok { background: var(--success-bg); color: var(--success-text); }
+.gcmd-code-warn { background: var(--warning-bg); color: var(--warning-text); }
+.gcmd-code-ko { background: var(--danger-bg); color: var(--danger-text); }
+.gcmd-refusal { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.75rem; border-radius: var(--radius-6); background: var(--danger-bg);
+    color: var(--danger-text); margin-bottom: 0.8rem; }

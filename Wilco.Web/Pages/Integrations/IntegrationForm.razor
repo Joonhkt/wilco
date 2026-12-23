@@ -1,0 +1,515 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Settings of an integration, opened from its tile ("Set up" button): last test, form specific to the type, Test and
+    Save buttons in the window footer. Notification channels (email, Teams, Odoo) and connectors of the Clients space (Semaphore, Guacamole, Uptime Kuma).
+*@
+<div class="integration-form">
+    <div class="integration-meta">
+        @if (Integration.LastTestAt is { } testedAt)
+        {
+            <span class="@(Integration.LastTestSuccess == true ? "text-success" : "text-danger")" title="@Integration.LastTestMessage">
+                <i class="bi @(Integration.LastTestSuccess == true ? "bi-check-circle" : "bi-x-circle")"></i>
+                @(Integration.LastTestSuccess == true ? T("Dernier test réussi le {0}", DisplayFormat.DateTime(testedAt)) : T("Dernier test en échec le {0}", DisplayFormat.DateTime(testedAt)))
+            </span>
+        }
+        else if (Integration.UpdatedAt is not null)
+        {
+            <span class="text-muted"><i class="bi bi-dash-circle"></i> @T("Réglages enregistrés jamais testés")</span>
+        }
+        @if (Integration.UpdatedAt is { } updatedAt)
+        {
+            <span class="text-muted">@T("Modifié le {0} par {1}", DisplayFormat.DateTime(updatedAt), Integration.UpdatedBy)</span>
+        }
+    </div>
+
+    @if (Integration is { LastTestSuccess: false, LastTestMessage: { } lastError })
+    {
+        <p class="integration-last-error small"><i class="bi bi-exclamation-triangle"></i> @lastError</p>
+    }
+    @if (Integration.SecretUnreadable)
+    {
+        <div class="alert alert-warning small"><i class="bi bi-key"></i> @T("Le secret enregistré ne se déchiffre plus (clé de chiffrement changée) : ressaisissez-le.")</div>
+    }
+
+    <label class="form-check form-switch integration-toggle">
+        <input type="checkbox" class="form-check-input" @bind="_Enabled" @bind:after="Touch"/>
+        <span>@EnableLabel</span>
+    </label>
+
+    <div class="rights-form">
+        @switch (Integration.Type)
+        {
+            case IntegrationType.Smtp:
+                <label class="form-label">@T("Serveur SMTP")<input class="form-control" @bind="_Url" @bind:after="Touch" placeholder="@T("smtp.office365.com")" autocomplete="off"/></label>
+                <div class="form-label">
+                    <label for="smtp-security">@T("Chiffrement")</label>
+                    <SingleSelect Icon="bi-shield-lock" TValue="SmtpSecurity" Id="smtp-security" Options="SecurityOptions" @bind-Value="_Security" @bind-Value:after="Touch"/>
+                </div>
+                <label class="form-label">@T("Port") <span class="text-muted">@T("(vide : {0})", IntegrationValidator.DefaultSmtpPort(_Security))</span>
+                    <input class="form-control" type="number" min="1" max="65535" @bind="_Port" @bind:after="Touch"/>
+                </label>
+                <label class="form-label">@T("Identifiant") <span class="text-muted">@T("(vide : sans authentification)")</span>
+                    <input class="form-control" @bind="_Username" @bind:after="Touch" autocomplete="off"/>
+                </label>
+                <label class="form-label">@T("Mot de passe")
+                    <input class="form-control" type="password" @bind="_Secret" @bind:after="Touch" autocomplete="new-password"
+                           placeholder="@(Integration.HasSecret ? T("•••••••• (laisser vide pour conserver)") : "")"/>
+                </label>
+                <label class="form-label">@T("Expéditeur")<input class="form-control" @bind="_FromAddress" @bind:after="Touch" placeholder="wilco@example.com"/></label>
+                <label class="form-label">@T("Nom de l'expéditeur")<input class="form-control" @bind="_FromName" @bind:after="Touch" placeholder="@AppIdentity.Name"/></label>
+                <label class="form-label integration-wide">@T("Destinataires de la messagerie") <span class="text-muted">@T("(une adresse par ligne ou séparées par des virgules ; reçoivent les demandes adressées aux administrateurs)")</span>
+                    <textarea class="form-control" rows="2" @bind="_Recipients" @bind:after="Touch" placeholder="it@example.com"></textarea>
+                </label>
+                @if (_Security == SmtpSecurity.None && !string.IsNullOrWhiteSpace(_Username))
+                {
+                    <p class="text-warning small integration-wide"><i class="bi bi-exclamation-triangle"></i> @T("Sans chiffrement, le mot de passe circule en clair sur le réseau.")</p>
+                }
+                @if (Integration.PublicUrlMissing)
+                {
+                    <p class="text-warning small integration-wide"><i class="bi bi-exclamation-triangle"></i> @T("Adresse de {app} non réglée : les e-mails partent sans lien.")
+                        <a class="btn btn-sm @ActionTones.Css(ActionTone.Blue)" href="@PublicAddressRules.SettingsLink"><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Régler l'adresse")</a></p>
+                }
+                break;
+
+            case IntegrationType.Teams:
+                <label class="form-label integration-wide">@T("URL du webhook") <span class="text-muted">@T("(secrète : elle suffit pour publier dans le canal)")</span>
+                    <input class="form-control" type="password" @bind="_Secret" @bind:after="Touch" autocomplete="new-password"
+                           placeholder="@(Integration.HasSecret ? T("•••••••• webhook enregistré sur {0} (laisser vide pour conserver)", Integration.Url) : T("https://example.org/workflows/abc123/triggers/manual/paths/invoke"))"/>
+                    <span class="form-text">
+                        @T("Dans Teams : menu « ••• » du canal ›") <strong>@T("Workflows")</strong> @T("› « Publier dans un canal quand une requête webhook est reçue », puis copiez l'URL donnée à la fin.")
+                    </span>
+                </label>
+                @if (Integration.HasSecret)
+                {
+                    <label class="form-check integration-wide">
+                        <input type="checkbox" class="form-check-input" @bind="_ClearSecret" @bind:after="Touch"/> @T("Retirer le webhook enregistré")
+                    </label>
+                }
+                break;
+
+            case IntegrationType.Odoo:
+                <label class="form-label">@T("URL d'Odoo")<input class="form-control" @bind="_Url" @bind:after="Touch" placeholder="https://example.odoo.com"/></label>
+                <label class="form-label">@T("Base de données")<input class="form-control" @bind="_Database" @bind:after="Touch" placeholder="@T("monentreprise")"/></label>
+                <label class="form-label">@T("Identifiant du compte technique")<input class="form-control" @bind="_Username" @bind:after="Touch" placeholder="wilco@example.com" autocomplete="off"/></label>
+                <label class="form-label">@T("Clé d'API")
+                    <input class="form-control" type="password" @bind="_Secret" @bind:after="Touch" autocomplete="new-password"
+                           placeholder="@(Integration.HasSecret ? T("•••••••• (laisser vide pour conserver)") : T("Préférences › Sécurité du compte › Nouvelle clé d'API"))"/>
+                </label>
+                <label class="form-label">@T("Modèle des tickets")<input class="form-control" @bind="_Model" @bind:after="Touch" placeholder="@IntegrationValidator.DefaultOdooModel"/></label>
+                <label class="form-label">@T("Équipe du helpdesk") <span class="text-muted">@T("(team_id, facultatif)")</span>
+                    <input class="form-control" type="number" min="1" @bind="_TeamId" @bind:after="Touch"/>
+                </label>
+                <label class="form-label">@T("Champ e-mail du demandeur") <span class="text-muted">@T("(vide : aucun)")</span>
+                    <input class="form-control" @bind="_RequesterField" @bind:after="Touch" placeholder="@IntegrationValidator.DefaultRequesterEmailField"/>
+                </label>
+                break;
+
+            case IntegrationType.Semaphore:
+                <label class="form-label">@T("URL de Semaphore")<input class="form-control" @bind="_Url" @bind:after="Touch" placeholder="https://semaphore.example.com" autocomplete="off"/></label>
+                <label class="form-label">@T("Projet par défaut") <span class="text-muted">@T("(n° de l'adresse, par exemple 1 dans /project/1/templates, facultatif)")</span>
+                    <input class="form-control" type="number" min="1" @bind="_ProjectId" @bind:after="Touch"/>
+                </label>
+                <label class="form-label integration-wide">@T("Adresse pour le navigateur") <span class="text-muted">@T("(liens de la fiche client ; vide : la même)")</span>
+                    <input class="form-control" @bind="_PublicUrl" @bind:after="Touch" placeholder="https://semaphore.example.com" autocomplete="off"/>
+                </label>
+                <label class="form-label integration-wide">@T("Jeton d'API")
+                    <input class="form-control" type="password" @bind="_Secret" @bind:after="Touch" autocomplete="new-password"
+                           placeholder="@(Integration.HasSecret ? T("•••••••• (laisser vide pour conserver)") : T("Dans Semaphore : menu du compte › Jetons d'API › Créer"))"/>
+                    <span class="form-text">
+                        @T("Jeton du compte de service de {app} dans Semaphore, membre du projet des clients avec le rôle") <strong>@T("Manager")</strong>
+                        @T("(lancer les tâches, créer et tenir à jour les environnements des clients). Le test liste les projets qu'il voit, avec leur numéro.")
+                    </span>
+                </label>
+                break;
+
+            case IntegrationType.Guacamole:
+                <label class="form-label">@T("URL de Guacamole") <span class="text-muted">@T("(avec son chemin)")</span>
+                    <input class="form-control" @bind="_Url" @bind:after="Touch" placeholder="https://outils.example.com/guacamole" autocomplete="off"/>
+                </label>
+                <label class="form-label">@T("Adresse pour le navigateur") <span class="text-muted">@T("(vide : la même)")</span>
+                    <input class="form-control" @bind="_PublicUrl" @bind:after="Touch" placeholder="https://guacamole.example.com/guacamole" autocomplete="off"/>
+                </label>
+                <label class="form-label">@T("Compte de service")<input class="form-control" @bind="_Username" @bind:after="Touch" placeholder="@T("svc-wilco")" autocomplete="off"/></label>
+                <label class="form-label">@T("Mot de passe")
+                    <input class="form-control" type="password" @bind="_Secret" @bind:after="Touch" autocomplete="new-password"
+                           placeholder="@(Integration.HasSecret ? T("•••••••• (laisser vide pour conserver)") : "")"/>
+                </label>
+                <label class="form-label">@T("Source de données") <span class="text-muted">@T("(vide : celle de la connexion)")</span>
+                    <input class="form-control" @bind="_DataSource" @bind:after="Touch" placeholder="@T("mysql, postgresql, ldap")" autocomplete="off"/>
+                </label>
+                <span class="form-text integration-wide">
+                    @T("Le compte de service lit seulement les connexions et groupes des clients. Les liens « Ouvrir » ne portent aucun jeton : chacun se connecte avec son compte Guacamole.")
+                </span>
+                break;
+
+            case IntegrationType.Gatus:
+                <span class="form-text integration-wide">@T("Gatus tourne à côté de {app} : {app} ne l'installe pas et marche sans lui.")</span>
+                <label class="form-label integration-wide">@T("Adresse de l'API de Gatus")
+                    <input class="form-control" @bind="_Url" @bind:after="Touch" placeholder="https://status.example.com" autocomplete="off"/>
+                </label>
+                <div class="form-label">@T("Hôte Docker") <span class="text-muted">@T("(facultatif)")</span>
+                    <SingleSelect Icon="bi-box-seam" TValue="string" Id="gatus-host" Filter="true" AriaLabel="@T("Hôte Docker")" Placeholder="@T("Aucun hôte")" Options="GatusHostOptions"
+                                  @bind-Value="_GatusHost" @bind-Value:after="Touch"/>
+                </div>
+                <label class="form-label integration-wide">@T("Fichier des sondes")
+                    <input class="form-control font-mono" @bind="_GatusPath" @bind:after="Touch" placeholder="/opt/gatus/config/wilco.yaml" autocomplete="off"/>
+                    <span class="form-text">@T("Seul ce fichier est écrit, sans armement : la cible est celle-ci. Sans hôte, {app} montre le YAML à copier (fiche du client, onglet Sondes).")</span>
+                </label>
+                break;
+
+            case IntegrationType.Terrakube:
+                <label class="form-label integration-wide">@T("Adresse de l'API de Terrakube")
+                    <input class="form-control" @bind="_Url" @bind:after="Touch" placeholder="https://api-terrakube.example.com" autocomplete="off"/>
+                </label>
+                <label class="form-label integration-wide">@T("Jeton")
+                    <input class="form-control" type="password" @bind="_Secret" @bind:after="Touch" autocomplete="new-password"
+                           placeholder="@(Integration.HasSecret ? T("•••••••• (laisser vide pour conserver)") : T("Dans Terrakube : Paramètres › Jetons"))"/>
+                    <span class="form-text">@T("Espaces de travail et dernier état OpenTofu des clients (VLAN, pools, machines). {app} n'écrit dans Terrakube que le réseau d'un client composé par « Composer un environnement » et ne garde de l'état que ces valeurs.")</span>
+                </label>
+                break;
+
+            case IntegrationType.UptimeKuma:
+                <label class="form-label integration-wide">@T("URL d'Uptime Kuma")
+                    <input class="form-control" @bind="_Url" @bind:after="Touch" placeholder="https://status.example.com" autocomplete="off"/>
+                </label>
+                <label class="form-label integration-wide">@T("Adresse pour le navigateur") <span class="text-muted">@T("(liens de la fiche client ; vide : la même)")</span>
+                    <input class="form-control" @bind="_PublicUrl" @bind:after="Touch" placeholder="https://status.example.com" autocomplete="off"/>
+                </label>
+                <label class="form-label integration-wide">@T("Pages de statut") <span class="text-muted">@T("(identifiants, un par ligne ou séparés par des virgules : « clients » pour l'adresse /status/clients)")</span>
+                    <textarea class="form-control" rows="2" @bind="_StatusPages" @bind:after="Touch" placeholder="@T("clients")"></textarea>
+                    <span class="form-text">
+                        @T("Pages de statut publiques : aucun compte. Seules leurs sondes sont lues (état, disponibilité, temps de réponse).")
+                    </span>
+                </label>
+                break;
+        }
+        @if (IntegrationValidator.IsConnector(Integration.Type))
+        {
+            <label class="form-check integration-wide">
+                <input type="checkbox" class="form-check-input" @bind="_SkipTls" @bind:after="Touch"/> @T("Ne pas vérifier le certificat (certificat interne non reconnu)")
+            </label>
+            @if (_SkipTls)
+            {
+                <p class="text-warning small integration-wide mb-0">
+                    <i class="bi bi-exclamation-triangle"></i> @T("Chiffré mais non authentifié : réseau interne seulement. Mieux : installer la CA interne dans le conteneur.")
+                </p>
+            }
+        }
+    </div>
+
+    <FormError Message="@_Error"/>
+    @if (_Result is { Success: true } success)
+    {
+        <div class="alert alert-success small mt-2">
+            <i class="bi bi-check-circle"></i>
+            <span>
+                @success.Message@(" ")
+                @if (success.MailboxUrl is { } mailboxUrl)
+                {
+                    <a href="@mailboxUrl" target="_blank" rel="noopener">@T("Voir le message") <i class="bi bi-box-arrow-up-right"></i></a>
+                }
+                @if (success.ReferenceUrl is { } ticketUrl)
+                {
+                    <a href="@ticketUrl" target="_blank" rel="noopener">@T("Ouvrir le ticket") <i class="bi bi-box-arrow-up-right"></i></a>
+                }
+            </span>
+        </div>
+    }
+    else if (_Result is { Success: false } failure)
+    {
+        <ApiErrorAlert Error="@ErrorDetail.FromMessage(failure.Message, failure.TechnicalDetails)" CssClass="mt-2"/>
+    }
+
+    @if (Integration.Type is IntegrationType.Smtp or IntegrationType.Odoo || _Dirty)
+    {
+        <div class="integration-actions">
+            @if (Integration.Type == IntegrationType.Smtp)
+            {
+                <input class="form-control form-control-sm integration-test-to" @bind="_TestTo" placeholder="@T("Adresse du message de test")" aria-label="@T("Adresse du message de test")"/>
+            }
+            else if (Integration.Type == IntegrationType.Odoo)
+            {
+                <label class="form-check small mb-0">
+                    <input type="checkbox" class="form-check-input" @bind="_CreateTicket"/> @T("Créer aussi un ticket de test")
+                </label>
+            }
+            @if (_Dirty)
+            {
+                <span class="text-muted small"><i class="bi bi-pencil"></i> @T("Modifications non enregistrées (le test les utilise)")</span>
+            }
+            @if (TestNotice is not null && !_NoticeDone)
+            {
+                @* "Test" on the tile without a valid address: said here, next to the field, and removed as soon as the test starts (the toast stayed displayed). *@
+                <p class="text-warning small integration-wide mb-0"><i class="bi bi-exclamation-triangle"></i> @TestNotice</p>
+            }
+        </div>
+    }
+    <DialogFooterContent InlineClass="integration-actions-end">
+        <button type="button" class="btn btn-outline-secondary btn-cmd dialog-footer-start" @onclick="TestAsync" disabled="@_Busy" title="@TestHint">
+            @if (_Busy && _Testing)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else
+            {
+                <i class="bi bi-send-check" aria-hidden="true"></i>
+            }
+            @T("Tester")
+        </button>
+        <button type="button" class="btn btn-primary dialog-footer-primary" @onclick="SaveAsync" disabled="@_Busy"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+    </DialogFooterContent>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public IntegrationDto Integration { get; set; } = null!;
+
+    /// <summary>Address of the signed-in user: recipient proposed for the test message.</summary>
+    [Parameter]
+    public string? CurrentUserEmail { get; set; }
+
+    /// <summary>Name shown in the confirmation message ("Email (SMTP): settings saved").</summary>
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    /// <summary>Opened by the tile's switch on an incomplete integration: the "turn on" box is already checked.</summary>
+    [Parameter]
+    public bool EnableOnOpen { get; set; }
+
+    /// <summary>Opened by "Test" on the tile without a valid address: why to enter a test address; removed at the first test.</summary>
+    [Parameter]
+    public string? TestNotice { get; set; }
+
+    private string? _NoticeSeen;
+    private bool _NoticeDone;
+
+    /// <summary>Settings saved: the tile updates and closes the window.</summary>
+    [Parameter]
+    public EventCallback<IntegrationDto> OnSaved { get; set; }
+
+    /// <summary>Settings read again after a test (new "last test"): the tile updates, the window stays open.</summary>
+    [Parameter]
+    public EventCallback<IntegrationDto> OnRefreshed { get; set; }
+
+    private IntegrationDto? _LoadedFrom;
+    private bool _Enabled;
+    private string _Url = "";
+    private int? _Port;
+    private string _Username = "";
+    private string _Secret = "";
+    private bool _ClearSecret;
+    private SmtpSecurity _Security = SmtpSecurity.StartTls;
+
+    private static IReadOnlyList<SelectOption<SmtpSecurity>> SecurityOptions =>
+    [
+        new(SmtpSecurity.StartTls, "STARTTLS (port 587)"), new(SmtpSecurity.Ssl, "SSL / TLS (port 465)"),
+        new(SmtpSecurity.None, T("Aucun (relais interne, port 25)"))
+    ];
+
+    private string _FromAddress = "";
+    private string _FromName = "";
+    private string _Recipients = "";
+    private string _Database = "";
+    private string _Model = "";
+    private int? _TeamId;
+    private string _RequesterField = "";
+    private int? _ProjectId;
+    private string _PublicUrl = "";
+    private string _DataSource = "";
+    private string _StatusPages = "";
+    private bool _SkipTls;
+    private string _GatusHost = "", _GatusPath = "";
+    private IReadOnlyList<DockerHostDto> _DockerHosts = [];
+    private string _TestTo = "";
+    private bool _CreateTicket;
+    private bool _Dirty;
+    private bool _Busy;
+    private bool _Testing;
+    private string? _Error;
+    private IntegrationTestResult? _Result;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Integration.Type != IntegrationType.Gatus)
+            return;
+        var overview = await _Api.GetDockerAsync();
+        if (overview.Success && overview.Data is { } data)
+            _DockerHosts = [.. data.Hosts.Where(h => h.State == DockerHostState.Connected)];
+    }
+
+    private static string HostKey(string datacenterId, int vmId) => $"{datacenterId}/{vmId}";
+
+    private (string DatacenterId, int VmId)? GatusHostParts()
+    {
+        var at = _GatusHost.LastIndexOf('/');
+        return at > 0 && int.TryParse(_GatusHost.AsSpan(at + 1), out var vm) ? (_GatusHost[..at], vm) : null;
+    }
+
+    /// <summary>Connected Docker hosts; the already configured host is still offered even if it is no longer connected.</summary>
+    private IReadOnlyList<SelectOption<string>> GatusHostOptions
+    {
+        get
+        {
+            List<SelectOption<string>> list = [new("", T("Aucun hôte"))];
+            list.AddRange(_DockerHosts.Select(h => new SelectOption<string>(HostKey(h.DatacenterId, h.VmId), $"{h.VmName} ({h.VmId})") { Hint = h.DatacenterName }));
+            if (_GatusHost.Length > 0 && list.All(o => o.Value != _GatusHost))
+                list.Add(new(_GatusHost, _GatusHost));
+            return list;
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (!ReferenceEquals(_NoticeSeen, TestNotice))
+            (_NoticeSeen, _NoticeDone) = (TestNotice, false);
+        if (ReferenceEquals(_LoadedFrom, Integration))
+            return;
+        _LoadedFrom = Integration;
+        var options = Integration.Options;
+        _Enabled = Integration.Enabled;
+        _Url = Integration.Type == IntegrationType.Teams ? "" : Integration.Url;
+        _Port = Integration.Port;
+        _Username = Integration.Username;
+        _Secret = "";
+        _ClearSecret = false;
+        _Security = options.Security;
+        _FromAddress = options.FromAddress ?? "";
+        _FromName = options.FromName ?? "";
+        _Recipients = string.Join("\n", options.ItRecipients);
+        _Database = options.Database ?? "";
+        _Model = options.Model ?? IntegrationValidator.DefaultOdooModel;
+        _TeamId = options.TeamId;
+        _RequesterField = options.RequesterEmailField ?? "";
+        _ProjectId = options.ProjectId;
+        _PublicUrl = options.PublicUrl ?? "";
+        _DataSource = options.DataSource ?? "";
+        _StatusPages = string.Join("\n", options.StatusPages);
+        _SkipTls = options.SkipTlsVerification;
+        (_GatusHost, _GatusPath) = (options.GatusDatacenterId is { Length: > 0 } dc && options.GatusVmId is { } vm ? HostKey(dc, vm) : "", options.GatusConfigPath ?? "");
+        if (string.IsNullOrEmpty(_TestTo) && CurrentUserEmail is { } email && IntegrationValidator.Email(email) is null)
+            _TestTo = email;
+        _Dirty = EnableOnOpen && !Integration.Enabled;
+        if (_Dirty)
+            _Enabled = true;
+    }
+
+    private string EnableLabel => Integration.Type switch
+    {
+        IntegrationType.Smtp => T("Envoyer les mails"),
+        IntegrationType.Teams => T("Publier dans Teams"),
+        IntegrationType.Odoo => T("Créer les tickets"),
+        IntegrationType.Semaphore => T("Utiliser Semaphore"),
+        IntegrationType.Guacamole => T("Utiliser Guacamole"),
+        IntegrationType.Terrakube => T("Lire les états OpenTofu"),
+        IntegrationType.UptimeKuma or IntegrationType.Gatus => T("Lire les sondes"),
+        _ => T("Activer")
+    };
+
+    private string TestHint => Integration.Type switch
+    {
+        IntegrationType.Smtp => T("Envoie un message de test à l'adresse indiquée"),
+        IntegrationType.Teams => T("Publie un message de test dans le canal"),
+        IntegrationType.Odoo => T("Vérifie la connexion, le modèle et ses champs (sans rien créer, sauf ticket de test coché)"),
+        IntegrationType.Semaphore => T("Liste les projets visibles avec ce jeton, et compte les templates et environnements du projet par défaut (rien n'est lancé)"),
+        IntegrationType.Guacamole => T("Se connecte avec le compte de service et compte les connexions visibles"),
+        IntegrationType.UptimeKuma => T("Lit les pages de statut et compte les sondes"),
+        IntegrationType.Gatus => T("Lit l'API de Gatus et compte les sondes"),
+        IntegrationType.Terrakube => T("Compte les espaces de travail visibles avec ce jeton (rien n'est écrit)"),
+        _ => ""
+    };
+
+    private void Touch()
+    {
+        _Dirty = true;
+        _Result = null;
+    }
+
+    private IntegrationUpsertRequest Request() => new()
+    {
+        Enabled = _Enabled,
+        Url = _Url.Trim(),
+        Port = _Port,
+        Username = _Username.Trim(),
+        Secret = string.IsNullOrWhiteSpace(_Secret) ? null : Integration.Type is IntegrationType.Smtp or IntegrationType.Guacamole ? _Secret : _Secret.Trim(),
+        ClearSecret = _ClearSecret,
+        Options = new IntegrationOptions
+        {
+            FromAddress = TextRules.NullIfBlank(_FromAddress),
+            FromName = TextRules.NullIfBlank(_FromName),
+            Security = _Security,
+            ItRecipients = IntegrationOverview.SplitList(_Recipients),
+            Database = TextRules.NullIfBlank(_Database),
+            Model = TextRules.NullIfBlank(_Model),
+            TeamId = _TeamId,
+            RequesterEmailField = TextRules.NullIfBlank(_RequesterField),
+            ProjectId = _ProjectId,
+            PublicUrl = TextRules.NullIfBlank(_PublicUrl),
+            DataSource = TextRules.NullIfBlank(_DataSource),
+            StatusPages = IntegrationOverview.SplitList(_StatusPages),
+            SkipTlsVerification = _SkipTls,
+            GatusDatacenterId = GatusHostParts()?.DatacenterId, GatusVmId = GatusHostParts()?.VmId, GatusConfigPath = TextRules.NullIfBlank(_GatusPath)
+        }
+    };
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = Request();
+        _Result = null;
+        _Error = IntegrationValidator.Settings(Integration.Type, request, Integration.HasSecret, requireComplete: request.Enabled);
+        if (_Error is not null)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SaveIntegrationAsync(Integration.Type, request);
+        _Busy = false;
+        if (response.Data is { } saved)
+        {
+            _Toasts.ShowSuccess(T("{0} : réglages enregistrés", Title));
+            await OnSaved.InvokeAsync(saved);
+        }
+        else
+            _Error = response.Error?.Message;
+    }
+
+    private async Task TestAsync()
+    {
+        var request = Request();
+        _Result = null;
+        _NoticeDone = true;
+        _Error = IntegrationValidator.Settings(Integration.Type, request, Integration.HasSecret, requireComplete: true);
+        if (_Error is null && Integration.Type == IntegrationType.Smtp && IntegrationValidator.Email(_TestTo.Trim()) is not null)
+            _Error = Messages.Validation_Integration_TestRecipient;
+        if (_Error is not null)
+            return;
+
+        _Busy = true;
+        _Testing = true;
+        var response = await _Api.TestIntegrationAsync(Integration.Type, new IntegrationTestRequest
+        {
+            Settings = request, To = Integration.Type == IntegrationType.Smtp ? _TestTo.Trim() : null, CreateTicket = _CreateTicket
+        });
+        _Busy = false;
+        _Testing = false;
+        if (response.Data is { } result)
+        {
+            _Result = result;
+            // One test ticket is enough: the box gets unchecked so that another one is not created at the next test.
+            if (result.Reference is not null)
+                _CreateTicket = false;
+            // The test of the saved settings becomes their "last test": read again to display it.
+            if (!_Dirty && (await _Api.GetIntegrationsAsync()).Data?.FirstOrDefault(i => i.Type == Integration.Type) is { } refreshed)
+            {
+                var shown = _Result;
+                await OnRefreshed.InvokeAsync(refreshed);
+                _Result = shown;
+            }
+        }
+        else
+            _Error = response.Error?.Message;
+    }
+}

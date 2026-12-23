@@ -1,0 +1,91 @@
+@* Updates of a node: reboot required, new kernel pending, packages (list refreshed every night by pve-daily-update). *@
+@{
+    var node = Detail.Node;
+}
+@if (!node.Summary.Online)
+{
+    <p class="text-muted">@T("Nœud hors ligne : ses mises à jour ne sont pas lisibles.")</p>
+}
+else
+{
+    <div class="section-header">
+        <h6><i class="bi bi-arrow-down-circle"></i> @T("Paquets en attente")</h6>
+        @if (ShowReport)
+        {
+            <a class="btn btn-outline-secondary btn-sm" href="/reports/updates?dc=@AppLinks.Dc(Detail.Datacenter.Id)"
+               title="@T("Mises à jour de tous les nœuds, rafraîchissement de la liste (apt update), évacuation pour maintenance")">
+                @T("Rapports › Mises à jour") <i class="bi bi-arrow-right" aria-hidden="true"></i>
+            </a>
+        }
+    </div>
+
+    @if (node.RebootRequired)
+    {
+        <div class="alert alert-warning">
+            <i class="bi bi-arrow-repeat"></i>
+            <span>
+                <strong>@T("Redémarrage requis")</strong> @T(": le noyau") <code>@node.InstalledKernel</code> @T("est installé, le nœud tourne encore sur") <code>@node.RunningKernel</code>@T(". Vider le nœud (évacuation), le redémarrer, puis y ramener ses VM.")
+            </span>
+        </div>
+    }
+    else if (node.KernelUpdatePending)
+    {
+        <div class="alert alert-info">
+            <i class="bi bi-clock"></i> @T("Un nouveau noyau est dans les paquets en attente : il faudra redémarrer le nœud après la mise à jour.")
+        </div>
+    }
+    @* The unreadable package list is said further down: not the same reason twice. *@
+    @if (node.FactsError is not null && node.FactsError != Detail.UpdatesError)
+    {
+        <p class="text-muted small"><i class="bi bi-exclamation-triangle"></i> @node.FactsError</p>
+    }
+
+    @if (Detail.UpdatesError is not null)
+    {
+        <p class="text-muted"><i class="bi bi-exclamation-triangle"></i> @T("Liste des mises à jour illisible : {0}", Detail.UpdatesError)</p>
+    }
+    else if (Detail.Updates.Count == 0)
+    {
+        <div class="empty-state"><i class="bi bi-check2-circle"></i><p>@T("Aucun paquet en attente.")</p></div>
+    }
+    else
+    {
+        @* The kernel first (PackageListRules), then the security fixes, then the rest; a click on a header re-sorts. *@
+        <SortableTable TItem="PackageUpdateDto" ExportFileName="@($"mises-a-jour-{node.Summary.Name}")" Items="PackageListRules.Ordered(Detail.Updates)"
+                       ColumnCount="4" ContainerCssClass="px-table-auto">
+            <Toolbar>
+                @* Copy and CSV on the same bar, above the table; a toast confirms the copy. *@
+                <CopyButton Text="@PackageListRules.CopyText(Detail.Updates)" CssClass="btn-sm" Title="@T("Copier la liste des paquets")"/>
+            </Toolbar>
+            <HeaderTemplate Context="sort">
+                @sort.Header("Paquet", p => p.Package)
+                @sort.Header("Installé", p => p.OldVersion)
+                @sort.Header("Disponible", p => p.Version)
+                @sort.Header("Description", p => p.Title)
+            </HeaderTemplate>
+            <RowTemplate Context="package">
+                <td class="fw-semibold text-nowrap">@package.Package</td>
+                <td class="text-muted">@package.OldVersion</td>
+                <td>@package.Version</td>
+                <td class="text-muted small">@package.Title</td>
+            </RowTemplate>
+        </SortableTable>
+        <div class="copy-block mt-3">
+            <pre>@Commands</pre>
+            <CopyButton Text="@Commands" Compact Title="@T("Copier les commandes")"/>
+        </div>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Link to the updates report: only for those who read the whole datacenter (the report shows nothing else).</summary>
+    [Parameter]
+    public bool ShowReport { get; set; } = true;
+
+    private string Commands =>
+        "# " + T("Sur {0}, en root, après avoir vidé le nœud de ses VM", Detail.Node.Summary.Name) + "\napt update\napt list --upgradable\napt dist-upgrade\n" +
+        "# " + T("Nouveau noyau : redémarrer, puis vérifier") + "\npveversion -v";
+}

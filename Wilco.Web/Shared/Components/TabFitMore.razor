@@ -1,0 +1,101 @@
+@*
+    "⋯" button of a tab bar that adjusts itself: to be placed last in the data-tab-fit container, whose entries
+    carry data-fit-item and their label .tab-fit-label. wwwroot/js/tab-fit.js shows the button when entries no longer fit and
+    switches the bar to icons only if fewer than three fit; the menu only lists the hidden entries (the open entry stays visible).
+
+    Usage: <TabFitMore Items="tabs" Current="@current" OnSelect="Select"/>  (SheetTab.Href: link; otherwise OnSelect receives the key).
+*@
+@implements IAsyncDisposable
+<div class="tab-fit-more" role="presentation" @ref="_Root">
+    <DropdownMenu MenuClass="tab-fit-menu" MenuLabel="@T("Autres onglets")">
+        <Trigger Context="menu">
+            <button type="button" class="tab-fit-morebtn" @onclick="menu.Toggle" aria-haspopup="menu" aria-expanded="@menu.Expanded"
+                    title="@T("Autres onglets")" aria-label="@T("Autres onglets")">
+                <i class="bi bi-three-dots" aria-hidden="true"></i>
+            </button>
+        </Trigger>
+        <ChildContent>
+            @for (var i = 0; i < Items.Count; i++)
+            {
+                var tab = Items[i];
+                var index = i;
+                var active = tab.Key == Current;
+                if (tab.Href is { } href)
+                {
+                    <a class="vm-more-item @(active ? "active" : null)" data-fit-index="@index" role="menuitem" href="@href" aria-current="@(active ? "page" : null)" data-replace="@Replace">
+                        <i class="bi @tab.Icon" aria-hidden="true"></i><span>@T(tab.Label)</span>
+                        @Badge(tab)
+                    </a>
+                }
+                else
+                {
+                    <button type="button" class="vm-more-item @(active ? "active" : null)" data-fit-index="@index" role="menuitem" @onclick="() => OnSelect.InvokeAsync(tab.Key)">
+                        <i class="bi @tab.Icon" aria-hidden="true"></i><span>@T(tab.Label)</span>
+                        @Badge(tab)
+                    </button>
+                }
+            }
+        </ChildContent>
+    </DropdownMenu>
+</div>
+
+@code {
+    /// <summary>All the entries of the bar, in the same order as its data-fit-item elements.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<SheetTab> Items { get; set; } = [];
+
+    /// <summary>Key of the open entry.</summary>
+    [Parameter]
+    public string? Current { get; set; }
+
+    /// <summary>Click on an entry without an address: its key.</summary>
+    [Parameter]
+    public EventCallback<string> OnSelect { get; set; }
+
+    /// <summary>The link replaces the address (data-replace of theme.js), like the tabs of the bar.</summary>
+    [Parameter]
+    public bool Replace { get; set; }
+
+    private ElementReference _Root;
+
+    private bool _Observing;
+
+    [Inject]
+    private IJSRuntime Js { get; set; } = default!;
+
+    private static RenderFragment? Badge(SheetTab tab) => tab.Badge is null
+        ? null
+        : @<span class="tab-fit-badge @(tab.BadgeTone is { } tone ? $"tab-fit-badge-{tone}" : null)" title="@tab.BadgeTitle">@tab.Badge</span>;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+
+        // Only once: measuring and choosing are done in the browser, at each change of width, size or content.
+        try
+        {
+            await Js.TryVoidAsync("tabFit.observe", _Root);
+            _Observing = true;
+        }
+        catch (Exception e) when (e is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
+        {
+            // Circuit closed or static rendering: the bar stays whole, clipped.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (!_Observing)
+            return;
+
+        try
+        {
+            await Js.TryVoidAsync("tabFit.stop", _Root);
+        }
+        catch (Exception e) when (e is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
+        {
+            // Circuit already closed: the browser has freed everything.
+        }
+    }
+}

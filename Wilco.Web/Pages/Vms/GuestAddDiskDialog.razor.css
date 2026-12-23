@@ -1,0 +1,2 @@
+/* "Advanced" boxes of the disk: just below the size. */
+.add-disk-options { margin-top: 0.5rem; padding: 0.625rem 0.75rem; border: 1px solid var(--border-color); border-radius: var(--radius-10); background: var(--bg-secondary); }

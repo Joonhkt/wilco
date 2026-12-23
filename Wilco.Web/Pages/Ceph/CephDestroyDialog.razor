@@ -1,0 +1,138 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Destroy" a pool or a CephFS (trash icon of a line of the Pools tab), a single window: refused as long as a VM
+    has a disk on it or a storage declares the CephFS (the list and what to do); otherwise what goes away, the name to type, and the
+    destruction allowed in Ceph for the time of the action. Rules: CephManageRules (the API rereads everything).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="cdd" Title="@(_FileSystem ? T("Détruire le CephFS {0}", _Name) : T("Détruire le pool {0}", _Name))" TitleIcon="bi-trash">
+    <ChildContent>
+        @if (_Plan is { } plan)
+        {
+            @if (plan.Refusal is { } refusal)
+            {
+                <div class="cdd-refused">
+                    <p>@refusal</p>
+                </div>
+                @if (plan.Storages.Count > 0 || plan.Vms.Count > 0)
+                {
+                    <ul class="cdd-list">
+                        @foreach (var storage in plan.Storages)
+                        {
+                            <li><span class="font-mono">@storage</span><span>@T("stockage")</span></li>
+                        }
+                        @if (plan.Vms.Count > 0)
+                        {
+                            <li><span>@ObjectList.Values(plan.Vms.Take(3))@(plan.Vms.Count > 3 ? "…" : "")</span><span>@Words.N(plan.Vms.Count, T("VM"), T("VM@@pluriel"))</span></li>
+                        }
+                    </ul>
+                }
+            }
+            else
+            {
+                <div class="cdd-refused">
+                    @if (plan.FileSystem)
+                    {
+                        <p>@T("Détruire le CephFS « {0} » efface ses pools ({1}) et tout ce qu'ils contiennent : {2}.", plan.Name, ObjectList.Values(plan.Pools), DisplayFormat.Bytes(plan.BytesUsed))</p>
+                        @if (plan.Mds.Count > 0)
+                        {
+                            <p>@T("{0} seront arrêtés. Les ISO et gabarits qui s'y trouvent disparaissent.", Words.N(plan.Mds.Count, T("serveur de métadonnées"), T("serveurs de métadonnées")))</p>
+                        }
+                    }
+                    else
+                    {
+                        <p>@T("Les données du pool {0} sont perdues pour toujours : {1}, aucun disque de VM ne l'utilise.", plan.Name, DisplayFormat.Bytes(plan.BytesUsed))</p>
+                    }
+                    <p>@T("Proxmox exige l'option « destruction autorisée » : {app} la pose le temps de l'opération, puis la retire.")</p>
+                </div>
+                @if (!plan.FileSystem && plan.Storages.Count > 0)
+                {
+                    <label class="cdd-check">
+                        <input type="checkbox" checked="@_RemoveStorages" @onchange="e => _RemoveStorages = e.Value is true"/>
+                        @T("Supprimer aussi le stockage associé")
+                    </label>
+                    <p class="cdd-hint">@T("Retire l'entrée « {0} » du stockage de Proxmox.", ObjectList.Values(plan.Storages))</p>
+                }
+                <label class="form-label" for="cdd-confirm">@(plan.FileSystem ? T("Pour confirmer, taper le nom du CephFS") : T("Pour confirmer, taper le nom du pool"))</label>
+                <input id="cdd-confirm" class="form-control font-mono" @bind="_Confirm" @bind:event="oninput" placeholder="@plan.Name" autocomplete="off"/>
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, plan.FileSystem ? T("CephFS {0}", plan.Name) : T("pool {0}", plan.Name), Passkey: PasskeyPlan.ForTool(plan.FileSystem ? ToolIds.CephFsDestroy : ToolIds.CephPoolDestroy)))"
+                                     ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+        else if (_Error is { } error)
+        {
+            <p class="cdd-hint">@error</p>
+        }
+        else
+        {
+            <LoadingSpinner/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Plan is { Refusal: null } current)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(CephManageRules.Refusal(current, Request) is not null)" Tone="ActionTone.Red" OnClick="RunAsync">
+                <i class="bi bi-trash" aria-hidden="true"></i> @(current.FileSystem ? T("Détruire") : T("Détruire le pool"))
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CephDestroyPlanDto? _Plan;
+    private string _Name = "";
+    private bool _FileSystem;
+    private string _Confirm = "";
+    private bool _RemoveStorages;
+    private string? _Error;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Job launched: the page rereads Ceph when it ends.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private CephDestroyRequest Request => new() { Confirm = _Confirm.Trim(), RemoveStorages = _RemoveStorages };
+
+    public async Task ShowAsync(string name, bool fileSystem)
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_Name, _FileSystem, _Plan, _Confirm, _RemoveStorages, _Error, _Busy, _Ready) = (name, fileSystem, null, "", false, null, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var response = await _Api.GetCephDestroyPlanAsync(Datacenter.Id, name, fileSystem);
+        if (ct.IsCancellationRequested)
+            return;
+        (_Plan, _Error) = (response.Data, response.Data is null ? response.Error?.Message ?? T("Ceph illisible.") : null);
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.DestroyCephAsync(Datacenter.Id, _Name, _FileSystem, Request),
+            _FileSystem ? T("Détruire le CephFS {0}", _Name) : T("Détruire le pool {0}", _Name));
+        _Busy = false;
+        if (job is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+}

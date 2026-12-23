@@ -1,0 +1,205 @@
+@page "/reports/walls"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+@inject IToastService _Toasts
+@inject AccessState _Access
+@inject PublicSettingsState _PublicSettings
+@using Entities.Settings
+
+<PageTitle>@T("Écrans muraux - {app}")</PageTitle>
+
+@*
+    Wall screens: the list of walls, each with its address. "New" creates an empty wall and opens its configurator;
+    "Duplicate" copies one; "Delete" removes it (the main wall, address /wall, stays). Writing requires the right to configure dashboards.
+*@
+<div class="wl-head">
+    <a class="sheet-back" href="/reports" title="@T("Retour aux rapports")" aria-label="@T("Retour aux rapports")"><i class="bi bi-arrow-left" aria-hidden="true"></i></a>
+    <h1 class="wl-title">@T("Écrans muraux")<span class="wl-dot" aria-hidden="true">.</span></h1>
+    @if (_Walls is not null)
+    {
+        <span class="wl-count">@Words.N(_Walls.Count, T("mur"), T("murs")) · @T("chacun a sa propre adresse")</span>
+    }
+    <span class="wl-spacer"></span>
+    <DisabledReason Reason="@WriteReason">
+        <button type="button" class="btn btn-primary btn-sm" disabled="@(!_CanWrite || _Busy)" @onclick="() => _Creating = !_Creating">
+            <i class="bi bi-display" aria-hidden="true"></i> @T("Nouveau mur")
+        </button>
+    </DisabledReason>
+    <TrashLink Kind="@TrashKinds.Wall" Watch="@_Walls?.Count"/>
+</div>
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+@if (_Creating)
+{
+    <form class="wl-new" @onsubmit="CreateAsync" @onsubmit:preventDefault="true">
+        <label class="wl-field">
+            <span>@T("Titre du mur")</span>
+            <input type="text" class="form-control form-control-sm" maxlength="80" @bind="_NewTitle" @bind:event="oninput" placeholder="@T("Télé du local technique")" autofocus/>
+        </label>
+        <span class="wl-field wl-field-name">
+            <span>@T("Adresse")</span>
+            <code>@(string.IsNullOrEmpty(NewName) ? "/wall/…" : $"/wall/{NewName}")</code>
+        </span>
+        <button type="submit" class="btn btn-primary btn-sm" disabled="@(_Busy || !WallDefaults.IsValidName(NewName))"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Créer")</button>
+        <button type="button" class="btn btn-sm" data-tone="none" @onclick="() => _Creating = false"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+    </form>
+}
+
+@if (_Walls is null && _Error is null)
+{
+    <LoadingSpinner/>
+}
+else if (_Walls is not null)
+{
+    <ul class="wl-list" aria-label="@T("Écrans muraux")">
+        @foreach (var wall in _Walls)
+        {
+            var path = WallDefaults.Path(wall.Name, wall.IsMain);
+            <li class="wl-row">
+                <span class="wl-ico" aria-hidden="true"><i class="bi bi-tv"></i></span>
+                <span class="wl-name">
+                    <strong>@(string.IsNullOrWhiteSpace(wall.Title) ? wall.Name : wall.Title)</strong>
+                    @if (wall.IsMain)
+                    {
+                        <small>@T("Le mur actuel, adresse inchangée")</small>
+                    }
+                </span>
+                <a class="wl-link" href="@path" target="_blank" rel="noopener" title="@T("Ouvrir l'écran dans un nouvel onglet")"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @path</a>
+                <span class="wl-meta">@Words.N(wall.Blocks.Count, T("bloc"), T("blocs"))@(_Screens.GetValueOrDefault(wall.Id) is > 0 and var screens ? $" · {Words.N(screens, T("écran"), T("écrans"))}" : "")</span>
+                <span class="wl-meta">@DisplayFormat.ShortDateTime(wall.UpdatedAt)</span>
+                <span class="wl-actions">
+                    <a class="btn btn-sm btn-cmd act-blue" href="/reports/walls/@wall.Name"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Régler")</a>
+                    <DisabledReason Reason="@WriteReason">
+                        <button type="button" class="btn btn-sm btn-cmd" data-tone="none" disabled="@(!_CanWrite || _Busy)" @onclick="() => DuplicateAsync(wall)">
+                            <i class="bi bi-copy" aria-hidden="true"></i> @T("Dupliquer")
+                        </button>
+                    </DisabledReason>
+                    <DisabledReason Reason="@DeleteReason(wall)">
+                        <button type="button" class="btn btn-sm btn-cmd act-red" disabled="@(DeleteReason(wall) is not null || _Busy)" @onclick="() => DeleteAsync(wall)">
+                            <i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")
+                        </button>
+                    </DisabledReason>
+                </span>
+            </li>
+        }
+    </ul>
+    <p class="wl-note">@T("Le mur Principal garde l'adresse /wall et ne peut pas être supprimé. Chaque autre mur s'ouvre sur /wall/ suivi de son nom.")</p>
+}
+
+@code {
+    private IReadOnlyList<WallDto>? _Walls;
+    private int _UndoSeconds = (int)SettingRules.DefaultInteger(DashboardSettings.UndoSeconds);
+    // Active display links per wall ("2 screens").
+    private IReadOnlyDictionary<int, int> _Screens = new Dictionary<int, int>();
+    private ErrorDetail? _Error;
+    private bool _CanWrite;
+    private bool _Busy;
+    private bool _Creating;
+    private string _NewTitle = "";
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    private string NewName => WallDefaults.Slug(_NewTitle);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        var user = _AuthenticationState is null ? new System.Security.Claims.ClaimsPrincipal() : (await _AuthenticationState).User;
+        _CanWrite = _Access.Ui(user).InAny(UserRoles.ManageDashboards) && !_Access.IsViewingAs;
+        if ((await _PublicSettings.GetValuesAsync()) is { } values)
+            _UndoSeconds = (int)SettingRules.IntegerOf(DashboardSettings.UndoSeconds, values);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetWallsAsync();
+        (_Walls, _Error) = response.Success ? (response.Data, null) : (_Walls, response.Error);
+        if ((await _Api.GetWallLinkCountsAsync()).Data is { } screens)
+            _Screens = screens;
+    }
+
+    private string? DeleteReason(WallDto wall) =>
+        wall.IsMain ? T("Le mur principal garde l'adresse /wall : il ne se supprime pas.") : WriteReason;
+
+    // "View as": read-only, as in the configurator (the buttons stayed enabled, the API refused).
+    private string? WriteReason => _CanWrite ? null
+        : _Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly
+        : T("Il faut le droit de régler les tableaux de bord.");
+
+    private async Task CreateAsync()
+    {
+        if (_Busy || !WallDefaults.IsValidName(NewName))
+            return;
+        _Busy = true;
+        try
+        {
+            var response = await _Api.CreateWallAsync(new WallSaveRequest(NewName, _NewTitle.Trim(), null, true, []));
+            if (response.Data is { } created)
+                _Navigation.NavigateTo($"/reports/walls/{created.Name}");
+            else
+                _Toasts.ShowError(response.Error, T("Mur non créé."));
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+
+    private async Task DuplicateAsync(WallDto wall)
+    {
+        // Double click: the second arrives before the button is greyed out.
+        if (_Busy)
+            return;
+        _Busy = true;
+        try
+        {
+            var response = await _Api.DuplicateWallAsync(wall.Name);
+            if (response.Data is { } copy)
+                _Navigation.NavigateTo($"/reports/walls/{copy.Name}");
+            else
+                _Toasts.ShowError(response.Error, T("Mur non dupliqué."));
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+
+    /// <summary>
+    ///     Undo rather than confirm: the wall goes to the trash right away and "Cancel" restores it during the delay set in
+    ///     Settings; after that delay, it can still be restored from Administration › Trash. No arming, nothing on Proxmox.
+    /// </summary>
+    private async Task DeleteAsync(WallDto wall)
+    {
+        if (_Busy)
+            return;
+        _Busy = true;
+        var response = await _Api.DeleteWallAsync(wall.Name);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Toasts.ShowError(response.Error, T("Mur non supprimé."));
+            return;
+        }
+
+        _Toasts.ShowUndo(T("Mur « {0} » mis à la corbeille.", wall.Title.Length > 0 ? wall.Title : wall.Name), () => UndoAsync(wall.Name),
+            TimeSpan.FromSeconds(_UndoSeconds));
+        await LoadAsync();
+    }
+
+    /// <summary>"Cancel": the last wall of this name moved to the trash comes back (as "nom-restaure" if the name has been taken again in the meantime).</summary>
+    private async Task UndoAsync(string name)
+    {
+        var trash = await _Api.GetTrashAsync();
+        var item = trash.Data?.FirstOrDefault(i => i.Kind == TrashKinds.Wall && i.Name == name);
+        var response = item is null ? null : await _Api.RestoreTrashItemAsync(item.Id);
+        if (response is not { Success: true })
+            await InvokeAsync(() => _Toasts.ShowError(response?.Error, T("Mur non restauré : voyez Administration › Corbeille.")));
+        await InvokeAsync(LoadAsync);
+        await InvokeAsync(StateHasChanged);
+    }
+}

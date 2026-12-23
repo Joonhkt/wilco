@@ -1,0 +1,6 @@
+.dmt-right {
+    border-radius: var(--radius-8);
+    padding: .6rem 1rem;
+    background: var(--warning-bg);
+    color: var(--warning-text);
+}

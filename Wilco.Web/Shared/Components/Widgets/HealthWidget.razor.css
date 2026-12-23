@@ -1,0 +1,44 @@
+/* To handle: content of the navy panel (.dash-widget-marine frame, proxmox.css). Big figures in the accent colors of the sign-in
+   panel: coral (critical), yellow (warning), aqua green (information); same values in both themes. */
+.todo { display: flex; flex: 1; flex-direction: column; gap: 1rem; }
+
+.todo-counts { display: flex; flex-direction: column; gap: 0.75rem; }
+.todo-wide .todo-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.todo-count { display: flex; align-items: center; gap: 0.85rem; color: var(--marine-text); text-decoration: none; }
+.todo-count i { font-size: 1.906rem; line-height: 1; }
+.todo-count strong { font-size: var(--tile-figure-size); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.todo-count span { font-size: 0.85rem; color: var(--marine-muted); }
+.todo-count:hover span { color: var(--marine-text); }
+.todo-count:focus-visible { outline: 2px solid var(--marine-focus); outline-offset: 3px; border-radius: var(--radius-4); }
+
+.todo-critical { color: var(--login-accent-clients); }
+/* No critical point: the zero stays neutral, not red. */
+.todo-zero { color: var(--text-muted); }
+.todo-warning { color: var(--login-accent-labo); }
+.todo-info { color: var(--login-accent-infra); }
+
+.todo-ok { margin: 0; font-size: 0.85rem; color: var(--marine-muted); }
+.todo-ok i { color: var(--login-accent-infra); }
+
+.todo-list { display: flex; flex-direction: column; gap: 0.4rem; margin: 0; padding: 0; list-style: none; font-size: 0.85rem; }
+.todo-list li { display: flex; align-items: baseline; gap: 0.45rem; min-width: 0; }
+.todo-list a { min-width: 0; overflow: hidden; color: var(--marine-text); text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+.todo-list a:hover { color: var(--marine-text); opacity: 0.8; }
+.todo-list small { flex: 0 0 auto; color: var(--marine-muted); }
+
+.todo .btn.btn-primary.todo-open {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    margin-top: auto;
+    min-height: var(--btn-h);
+    border-color: var(--marine-button);
+    background: var(--marine-button);
+    color: var(--on-primary, var(--marine-text));
+}
+
+.todo .btn.btn-primary.todo-open:hover { border-color: var(--marine-button-hover); background: var(--marine-button-hover); }
+
+.todo-foot { font-size: 0.75rem; color: var(--marine-muted); }

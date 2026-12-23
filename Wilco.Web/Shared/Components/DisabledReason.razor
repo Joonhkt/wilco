@@ -1,0 +1,43 @@
+@*
+    Reason for a greyed-out button: on hover over the whole button (or on keyboard focus), a light tooltip below it says what
+    is blocking; laid over the page, it shifts nothing. Without a reason (active button), the button is rendered alone, with no wrapper.
+
+    Usage :
+        <DisabledReason Reason="@(free ? null : "Aucun disque libre sur pve-demo1")">
+            <button type="button" class="btn btn-secondary" disabled="@(!free)" @onclick="AddDisksAsync"><i class="bi bi-device-hdd" aria-hidden="true"></i> Ajouter des disques</button>
+        </DisabledReason>
+*@
+@if (string.IsNullOrWhiteSpace(Reason))
+{
+    @ChildContent
+}
+else
+{
+    @* The greyed-out button gets neither hover nor focus (pointer-events: none): the wrapper takes them and carries the reason for screen readers. *@
+    <span class="why-wrap @(Above ? "why-above" : "") @(Side ? "why-side" : "") @CssClass" tabindex="0" aria-label="@Reason">
+        @ChildContent
+        <span class="why-tip" role="tooltip">@Reason</span>
+    </span>
+}
+
+@code {
+    /// <summary>What is blocking, in one short sentence; null or empty: the button is active, no tooltip.</summary>
+    [Parameter]
+    public string? Reason { get; set; }
+
+    /// <summary>The button (or group of buttons) concerned.</summary>
+    [Parameter, EditorRequired]
+    public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>Tooltip above the button rather than below: button placed at the bottom of the screen (bulk action bar).</summary>
+    [Parameter]
+    public bool Above { get; set; }
+
+    /// <summary>Tooltip to the right of the button rather than below: a menu opens right under it (Certificates).</summary>
+    [Parameter]
+    public bool Side { get; set; }
+
+    /// <summary>Class of the wrapper (full width in a dialog footer, for example).</summary>
+    [Parameter]
+    public string? CssClass { get; set; }
+}

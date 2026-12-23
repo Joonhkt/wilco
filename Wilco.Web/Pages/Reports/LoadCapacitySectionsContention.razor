@@ -1,0 +1,97 @@
+@* Capacity › Contention: curve of CPU pressure (PSI "some") per node, then the most affected VMs; zoomed scale written, threshold line. Without a measurement read (Contention null): average and peak bars per node. *@
+@{
+    var contention = Capacity.Contention;
+    var threshold = Capacity.Thresholds.ContentionPercent;
+    var nodes = contention?.Nodes.Where(n => n.Points.Count >= 2).ToList() ?? [];
+    var vms = contention?.Vms ?? [];
+    var trace = contention is null ? "" : LoadCapacitySectionRules.Trace(contention.Trace);
+    var hosts = Dc.Hosts.Where(h => h.Cpu.Average is not null || h.Cpu.Peak is not null).ToList();
+    var max = contention is null
+        ? LoadCapacitySectionRules.ZoomMax(threshold, hosts.Select(h => h.Cpu.Peak ?? h.Cpu.Average ?? 0).DefaultIfEmpty(0).Max())
+        : LoadCapacitySectionRules.ZoomMax(threshold, nodes.SelectMany(n => n.Points).Concat(vms.Select(v => v.Max ?? v.P95 ?? 0)).DefaultIfEmpty(0).Max());
+    var cf = LoadCapacitySectionRules.Cf(Capacity);
+}
+<LoadCapacitySectionsBox Title="@T("Contention")" Sub="@T("pression CPU par nœud, puis VM les plus touchées")">
+    @if (contention is null)
+    {
+        @if (hosts.Count == 0)
+        {
+            <EmptyState Icon="bi-inbox" Title="@T("Pas de mesure de pression CPU (disponible à partir de Proxmox VE 9).")" AdditionalClass="empty-state-compact"/>
+        }
+        else
+        {
+            @foreach (var host in hosts)
+            {
+                var tone = host.Cpu.Average > threshold ? "bad" : host.Cpu.Peak > threshold ? "warn" : "ok";
+                <LoadCapacitySectionsBar Label="@host.Node" Value="host.Cpu.Average" Ghost="host.Cpu.Peak" Marker="threshold" MarkerTip="@T("Seuil {0} %", threshold)" Max="max" Tone="@tone"
+                                         Text="@T("moyenne {0} %, pic {1} %", LoadReportDisplay.Number(host.Cpu.Average), LoadReportDisplay.Number(host.Cpu.Peak))"
+                                         Tip="@LoadCapacitySectionRules.Trace(Dc, LoadCapacitySectionRules.SourceName(LoadSource.NodeRrd) + " (PSI cpu)", cf)"/>
+            }
+            <p class="lr-note">@T("Échelle zoomée de 0 à {0} %, seuil {1} %. Barre pleine : moyenne ; ombre : pic.", LoadReportDisplay.Number(max, 0), threshold)</p>
+        }
+    }
+    else if (nodes.Count == 0 && vms.Count == 0)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Pas de mesure de pression CPU (disponible à partir de Proxmox VE 9).")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        @foreach (var node in nodes)
+        {
+            <div class="lcc-node" title="@trace">
+                <div class="lcc-head">
+                    <span class="lcs-label">@node.Node</span>
+                    <span class="lcs-text" title="@trace">@T("p95 {0} %, pic {1} %", LoadReportDisplay.Number(node.P95), LoadReportDisplay.Number(node.Points.Max()))</span>
+                </div>
+                <svg class="lcc-chart" viewBox="0 0 900 84" role="img" aria-label="@T("Pression CPU de {0} dans le temps", node.Node)">
+                    <text x="@(Left - 6)" y="@Y(0, max)" text-anchor="end" class="lcs-axis">0</text>
+                    <text x="@(Left - 6)" y="@(Top + 4)" text-anchor="end" class="lcs-axis">@LoadReportDisplay.Number(max, 0) %</text>
+                    <g class="lcs-l-threads"><line x1="@Left" x2="@Right" y1="@Y(threshold, max)" y2="@Y(threshold, max)"/><title>@T("Seuil de contention (Paramètres, Interface, Charge)")</title></g>
+                    <polyline class="lcc-line" points="@Points(node.Points, max)"><title>@T("Pression CPU de {0}", node.Node) (@trace)</title></polyline>
+                    @if (contention.Trace.From is { } from && contention.Trace.To is { } to)
+                    {
+                        <g><text x="@Left" y="80" class="lcs-axis">@LoadReportDisplay.At(from)</text><text x="@Right" y="80" text-anchor="end" class="lcs-axis">@LoadReportDisplay.At(to)</text></g>
+                    }
+                </svg>
+            </div>
+        }
+        @if (nodes.Count > 0)
+        {
+            @* The threshold label is written here, outside the chart: in the drawing it covered the curve and got cut off. *@
+            <div class="lcs-legend"><span><i class="lcs-sw lcc-sw-threshold"></i>@T("Seuil {0} %", threshold)</span></div>
+            <p class="lr-note">@T("Échelle zoomée de 0 à {0} %, seuil {1} %.", LoadReportDisplay.Number(max, 0), threshold)</p>
+        }
+        @if (vms.Count > 0)
+        {
+            <h4 class="lcs-subtitle">@T("VM les plus touchées")</h4>
+            @foreach (var vm in vms)
+            {
+                var tone = vm.P95 > threshold ? "bad" : vm.P95 > threshold / 2d ? "warn" : "ok";
+                <LoadCapacitySectionsBar Label="@(vm.Name + " (" + vm.Node + ")")" Value="vm.P95" Ghost="vm.Max" Marker="threshold" MarkerTip="@T("Seuil {0} %", threshold)" Max="max" Tone="@tone"
+                                         Text="@T("p95 {0} %, pic {1} %", LoadReportDisplay.Number(vm.P95), LoadReportDisplay.Number(vm.Max))"
+                                         Tip="@(T("Moyenne {0} %", LoadReportDisplay.Number(vm.Average)) + ". " + trace)"/>
+            }
+            <p class="lr-note">@T("Barre pleine : p95 ; ombre : pic. Échelle zoomée de 0 à {0} %.", LoadReportDisplay.Number(max, 0))</p>
+        }
+    }
+</LoadCapacitySectionsBox>
+
+@code {
+    private const double Left = 48;
+    private const double Right = 892;
+    private const double Top = 10;
+    private const double Bottom = 66;
+
+    [Parameter, EditorRequired]
+    public LoadDatacenterDto Dc { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public LoadCapacityDto Capacity { get; set; } = null!;
+
+    private static double YNum(double value, double max) => LoadCapacitySectionRules.Y(value, max, Top, Bottom);
+
+    private static string Y(double value, double max) => YNum(value, max).ToString("0.#", CultureInfo.InvariantCulture);
+
+    private static string Points(IReadOnlyList<double> points, double max) =>
+        string.Join(" ", points.Select((value, i) => (Left + i * (Right - Left) / (points.Count - 1)).ToString("0.#", CultureInfo.InvariantCulture) + "," + Y(value, max)));
+}

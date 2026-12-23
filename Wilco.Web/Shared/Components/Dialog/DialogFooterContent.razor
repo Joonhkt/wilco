@@ -1,0 +1,24 @@
+@*
+    Buttons that a wizard or a form places in the footer of the window containing it, on the Close line: a single row,
+    always visible. Outside a window, they stay in place, in a block of the given class.
+*@
+@if (Slot is not null)
+{
+    <SectionContent SectionId="Slot">@ChildContent</SectionContent>
+}
+else
+{
+    <div class="@InlineClass">@ChildContent</div>
+}
+
+@code {
+    [CascadingParameter]
+    public DetailDialog.FooterSlot? Slot { get; set; }
+
+    /// <summary>Class of the block that carries the buttons outside a window ("setup-nav"…).</summary>
+    [Parameter]
+    public string? InlineClass { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

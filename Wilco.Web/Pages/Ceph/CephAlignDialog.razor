@@ -1,0 +1,312 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject IJSRuntime _Js
+
+@*
+    "Align" (no. 32·81), a single window: the node whose Ceph is behind (from which version to which), what
+    will be done step by step (Ceph packages, then monitor, manager and OSDs restarted one by one), the reason for a refusal if there is
+    one (Ceph not healthy, monitor out of quorum), then the target and the arming at the bottom (OperationTargetCard). The plan is
+    computed here, revalidated by the API: CephAlignRules.
+    Restart (Tools › Ceph, "Restart Ceph on a node"): the same window with the choice of node, Ceph's answer for each
+    family of daemons (stop possible, refused, not checked), the order on one line, then the target and the arming; plan read by the API
+    (restart-plan).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="cad" Title="@Title" OnClose="OnClosed">
+    <ChildContent>
+        @if (Restart)
+        {
+            @RestartForm
+        }
+        else if (Plan is { } plan)
+        {
+            <p class="cad-lead"><strong>@Words.Labeled(plan.Node, $"{plan.From} → {plan.To}")</strong></p>
+            <p class="text-muted">@Summary(plan) · @T("les VM restent en marche")</p>
+            @if (Reasons.Count > 0)
+            {
+                <div class="alert alert-danger">
+                    <i class="bi bi-x-octagon" aria-hidden="true"></i>
+                    <ul class="cad-reasons">
+                        @foreach (var reason in Reasons)
+                        {
+                            <li>@reason</li>
+                        }
+                    </ul>
+                </div>
+            }
+
+            <ol class="cad-steps">
+                <li>@T("Maintenance Ceph (noout) le temps de l'opération")</li>
+                <li>@T("Paquets Ceph de {0} : {1} → {2}", plan.Node, plan.From, plan.To)<small>@T("apt, sans redémarrer le nœud")</small></li>
+                @if (plan.HasMonitor || plan.HasManager)
+                {
+                    <li>@(plan.HasMonitor && plan.HasManager ? T("Redémarrer le moniteur, puis le manager") : plan.HasMonitor ? T("Redémarrer le moniteur") : T("Redémarrer le manager"))</li>
+                }
+                @if (plan.Osds.Count > 0)
+                {
+                    <li>@(plan.Osds.Count == 1 ? T("Redémarrer l'OSD") : T("Redémarrer les {0} OSD un par un", plan.Osds.Count))<small>@T("chacun attend que les PG redeviennent sains")</small></li>
+                }
+                <li>@T("Fin de la maintenance, contrôle : {0} partout", plan.To)</li>
+            </ol>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("Ceph · nœud {0}", plan.Node), Passkey: PasskeyPlan.ForTool(ToolIds.CephAlign)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (Restart)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Tone="ActionTone.Yellow" Blocked="@(_Restart is not { CanRestart: true } || _Loading || MissingRight?.Invoke(_DcId) is not null)" OnClick="RunRestartAsync">
+                <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Redémarrer Ceph")
+            </ArmedSubmit>
+        }
+        else
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Tone="ActionTone.Yellow" Blocked="@(Plan is null || Reasons.Count > 0)" OnClick="RunAsync">
+                <i class="bi bi-arrow-up-circle" aria-hidden="true"></i> @T("Aligner {0}", _Node)
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private string _Node = "";
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+
+    /// <summary>Datacenter of "Align" (Ceph page).</summary>
+    [Parameter]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Ceph state reread: the plan and the reasons for a refusal come from it (the page rereads it while the window is open).</summary>
+    [Parameter]
+    public CephOverviewDto Overview { get; set; } = null!;
+
+    /// <summary>"Restart Ceph on a node" (Tools › Ceph) rather than "Align".</summary>
+    [Parameter]
+    public bool Restart { get; set; }
+
+    /// <summary>Datacenters offered in Restart mode (those of the Tools page).</summary>
+    [Parameter]
+    public IReadOnlyList<DatacenterDto> Datacenters { get; set; } = [];
+
+    /// <summary>Reason to grey out the button (feature missing on the datacenter), otherwise null.</summary>
+    [Parameter]
+    public Func<string?, string?>? MissingRight { get; set; }
+
+    /// <summary>Job launched: the page rereads Ceph (and again when it ends).</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private string Title => Restart ? T("Redémarrer Ceph sur un nœud") : T("Aligner Ceph · {0}", _Node);
+
+    private CephAlignPlan? Plan => _Open ? CephAlignRules.Plan(Overview, _Node) : null;
+
+    /// <summary>Reasons to refuse, all of them; empty when the plan no longer exists (the node was aligned in the meantime).</summary>
+    private IReadOnlyList<string> Reasons => _Open ? CephAlignRules.Refusals(Overview, _Node) : [];
+
+    private static string Summary(CephAlignPlan plan) => ObjectList.Values(new[]
+    {
+        plan.HasMonitor ? $"1 {T("moniteur")}" : null,
+        plan.HasManager ? "1 manager" : null,
+        plan.Osds.Count > 0 ? $"{plan.Osds.Count} OSD" : null
+    }.OfType<string>());
+
+    public async Task ShowAsync(string node)
+    {
+        _Busy = false;
+        (_Node, _Open, _Busy, _Ready) = (node, true, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.AlignCephAsync(Datacenter.Id, new CephAlignRequest { Node = _Node }), Title);
+        _Busy = false;
+        if (job is null)
+            return;
+        _FromPage = false;
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    // --- Restart Ceph on a node ---
+
+    private string? _DcId;
+    private IReadOnlyList<string> _Nodes = [];
+    private CephRestartPlanDto? _Restart;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private int _Read;
+
+    private DatacenterDto? RestartDc => Datacenters.FirstOrDefault(d => d.Id == _DcId);
+
+    /// <summary>Opens the window on the datacenter of the page (otherwise the only one); the node is chosen in the window, or comes from the
+    /// link (Ceph menu of a node).</summary>
+    public async Task OpenRestartAsync(string? datacenterId, string? node = null, bool fromPage = false)
+    {
+        _Busy = false;
+        _FromPage = fromPage;
+        (_Ready, _Open, _Node, _Restart, _Error, _Nodes, _Loading) = (false, true, "", null, null, [], false);
+        // A plan still being read at the previous closing is not shown on reopening.
+        _Read++;
+        _DcId = Datacenters.Any(d => d.Id == datacenterId) ? datacenterId : Datacenters.Count == 1 ? Datacenters[0].Id : null;
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await LoadNodesAsync();
+        if (!string.IsNullOrEmpty(node) && _Nodes.Contains(node, StringComparer.Ordinal))
+            await ChooseNodeAsync(node);
+    }
+
+    private async Task ChooseDatacenterAsync(string? id)
+    {
+        // A plan still being read for the previous node is no longer shown (nor the button enabled on the other datacenter).
+        (_DcId, _Node, _Restart, _Nodes, _Loading, _Ready) = (id, "", null, [], false, false);
+        _Read++;
+        await LoadNodesAsync();
+    }
+
+    /// <summary>Nodes that carry a Ceph daemon (OSD, monitor, manager), read from the Ceph view.</summary>
+    private async Task LoadNodesAsync()
+    {
+        if (_DcId is not { } dc)
+            return;
+        var response = await _Api.GetCephOverviewAsync(dc, false);
+        if (dc != _DcId)
+            return;
+        _Error = response.Error;
+        if (response.Data is { } o)
+            _Nodes = [.. o.Hosts.Where(h => h.Osds.Count > 0).Select(h => h.Name).Concat(o.Monitors.Select(m => m.Name))
+                .Concat(o.Managers.Standbys).Append(o.Managers.Active ?? "").Where(n => n.Length > 0).Distinct().Order(StringComparer.Ordinal)];
+        StateHasChanged();
+    }
+
+    private async Task ChooseNodeAsync(string? node)
+    {
+        if (_DcId is not { } dc || string.IsNullOrEmpty(node))
+            return;
+        (_Node, _Loading, _Restart, _Ready) = (node, true, null, false);
+        var read = ++_Read;
+        var response = await _Api.GetCephRestartPlanAsync(dc, node);
+        if (read != _Read)
+            return;
+        (_Loading, _Error, _Restart) = (false, response.Error, response.Data);
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunRestartAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_DcId is not { } dc || _Restart is not { CanRestart: true })
+            return;
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.RestartCephNodeAsync(dc, new CephRestartRequest { Node = _Node }), T("Redémarrer Ceph"));
+        _Busy = false;
+        if (job is null)
+            return;
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    /// <summary>"mon.pve1, mgr.pve1, 6 OSD, mds.pve1": the OSDs counted at their place in the order.</summary>
+    private static string PlanLine(CephRestartPlanDto plan)
+    {
+        var osds = plan.Services.Count(s => s.StartsWith("osd.", StringComparison.Ordinal));
+        var items = plan.Services.Where(s => !s.StartsWith("osd.", StringComparison.Ordinal) || s == plan.Services.First(o => o.StartsWith("osd.", StringComparison.Ordinal)))
+            .Select(s => s.StartsWith("osd.", StringComparison.Ordinal) ? $"{osds} OSD" : s);
+        return T("{0} : un par un", ObjectList.Values(items));
+    }
+
+    private static string MdsYes(CephRestartPlanDto plan) =>
+        !plan.MdsActive ? T("MDS : en secours") : plan.MdsStandby ? T("MDS : actif, secours prêt") : T("MDS : actif, sans secours");
+
+    private RenderFragment StopLine(CephRestartStopDto stop, string family, string yes, bool warn = false) =>
+        @<li class="@(stop.Answer == CephStopAnswer.Yes && !warn ? "cad-ok" : "cad-warn")">
+            <i class="bi @(stop.Answer == CephStopAnswer.Unknown ? "bi-question-circle" : stop.Answer == CephStopAnswer.Yes && !warn ? "bi-check-circle" : "bi-exclamation-triangle")" aria-hidden="true"></i>
+            @(stop.Answer == CephStopAnswer.Yes || warn ? yes : stop.Answer == CephStopAnswer.No ? T("{0} : arrêt refusé", family) : T("{0} : arrêt sûr non vérifié", family))
+            @if (stop.Answer != CephStopAnswer.Yes && stop.Text is { } said)
+            {
+                <small>@said</small>
+            }
+        </li>;
+
+    private RenderFragment RestartForm => @<div>
+        <div class="cad-pick">
+            @if (Datacenters.Count > 1)
+            {
+                <SingleSelect TValue="string" Id="cad-dc" Icon="bi-hdd-network" Options="@(Datacenters.Select(d => new SelectOption<string>(d.Id, d.Name)).ToList())" Value="@(_DcId ?? "")"
+                              ValueChanged="@(id => ChooseDatacenterAsync(id))" AriaLabel="@T("Datacenter")" Placeholder="@T("Choisir un datacenter")"/>
+            }
+            <SingleSelect TValue="string" Id="cad-node" Icon="bi-hdd-rack" Options="@(_Nodes.Select(n => new SelectOption<string>(n, n)).ToList())" Value="@_Node"
+                          ValueChanged="@(n => ChooseNodeAsync(n))" AriaLabel="@T("Nœud")" Placeholder="@T("Nœud")"/>
+        </div>
+        @if (MissingRight?.Invoke(_DcId) is { } missing)
+        {
+            <div class="alert alert-warning" role="status"><i class="bi bi-person-lock" aria-hidden="true"></i> @missing</div>
+        }
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Loading)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Restart is { } rp && RestartDc is { } dc)
+        {
+            <ul class="cad-stops">
+                @if (rp.Monitor is { } mon)
+                {
+                    @StopLine(mon, T("Moniteur"), T("Moniteur : arrêt possible"))
+                }
+                @if (rp.Osds is { } osds)
+                {
+                    @StopLine(osds, "OSD", T("OSD ({0}) : arrêt possible", rp.Services.Count(s => s.StartsWith("osd.", StringComparison.Ordinal))))
+                }
+                @if (rp.Mds is { } mds)
+                {
+                    @StopLine(mds, "MDS", MdsYes(rp), rp.MdsActive && !rp.MdsStandby)
+                }
+            </ul>
+            @if (rp.Services.Count > 0)
+            {
+                <p class="text-muted">@PlanLine(rp)</p>
+            }
+            @if (rp.Refusals.Count > 0)
+            {
+                <div class="alert alert-danger">
+                    <i class="bi bi-x-octagon" aria-hidden="true"></i>
+                    <ul class="cad-reasons">
+                        @foreach (var reason in rp.Refusals)
+                        {
+                            <li>@reason</li>
+                        }
+                    </ul>
+                </div>
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("Ceph · nœud {0}", rp.Node), Passkey: PasskeyPlan.ForTool(ToolIds.CephRestart)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </div>;
+
+    /// <summary>Opened by a link from another page (page of a node): Cancel goes back there instead of leaving the Tools page.</summary>
+    private bool _FromPage;
+
+    private async Task OnClosed()
+    {
+        _Open = false;
+        if (!_FromPage)
+            return;
+        _FromPage = false;
+        await _Js.TryVoidAsync("historyHelper.back");
+    }
+}

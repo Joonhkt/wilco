@@ -1,0 +1,70 @@
+@*
+    RAM per hour: each online node hour by hour over 24 h (the maximum of the hour, DashboardCharts.HourlyRam computation), from light
+    blue to dark blue, orange above the RAM threshold.
+*@
+@{
+    var dc = Board.DatacenterOf(Widget);
+    var now = DateTimeOffset.UtcNow;
+    var nodes = Board.Data.NodesOf(dc);
+}
+@if (Board.Data.Dashboard(dc) is null || (nodes.Count > 0 && nodes.All(n => !Board.Data.NodeDays.ContainsKey(DashboardData.NodeKey(n.DatacenterId, n.Name)))))
+{
+    <LoadingSpinner Inline/>
+}
+else if (Board.Data.Dashboard(dc) is { Success: false } failed)
+{
+    @* Failed dashboard reading: its error, never "No online node". *@
+    <ApiErrorAlert Error="failed.Error"/>
+}
+else if (nodes.Count == 0)
+{
+    <div class="chart-empty">@T("Aucun nœud en ligne.")</div>
+}
+else
+{
+    var rows = nodes.Select(n => (Node: n,
+        Cells: Board.Data.NodeDays.GetValueOrDefault(DashboardData.NodeKey(n.DatacenterId, n.Name))?.Data is { } data
+            ? DashboardCharts.HourlyRam(data, now)
+            : new double?[24])).ToList();
+    var hot = rows.Where(r => r.Cells.Any(c => c >= Board.RamThreshold)).Select(r => r.Node.Name).ToList();
+    <div class="hm" role="img"
+         aria-label="@(T("RAM de chaque nœud heure par heure sur 24 h") + (hot.Count == 0 ? "" : T(", au-delà de {0} : {1}", DisplayFormat.WholePercent(Board.RamThreshold), ObjectList.Values(hot))))">
+        @foreach (var (node, cells) in rows)
+        {
+            <a class="hm-name" href="@AppLinks.Node(node.DatacenterId, node.Name)">@node.Name</a>
+            @for (var i = 0; i < cells.Count; i++)
+            {
+                var hour = now.AddHours(i - cells.Count).ToLocalTime().ToString("HH", CultureInfo.InvariantCulture);
+                <span class="hm-cell @Level(cells[i])" title="@($"{node.Name} · {hour} h : {(cells[i] is { } v ? DisplayFormat.WholePercent(v) : T("pas de mesure"))}")"></span>
+            }
+        }
+    </div>
+    <div class="hm-legend">
+        <span>@T("moins")</span>
+        @for (var level = 1; level <= 5; level++)
+        {
+            <i class="hm-cell hm-@level" aria-hidden="true"></i>
+        }
+        <span>@T("plus")</span>
+        <i class="hm-cell hm-hot" aria-hidden="true"></i>
+        <span>@T("au-delà de {0}", DisplayFormat.WholePercent(Board.RamThreshold))</span>
+        <span class="hm-spacer"></span>
+        <span>@T("il y a 24 h → maintenant")</span>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    // Five shades below the threshold (by fifth of the threshold), orange above.
+    private string Level(double? value) => value switch
+    {
+        null => "",
+        var v when v >= Board.RamThreshold => "hm-hot",
+        var v => $"hm-{Math.Clamp((int)(v.Value / Board.RamThreshold * 5) + 1, 1, 5)}"
+    };
+}

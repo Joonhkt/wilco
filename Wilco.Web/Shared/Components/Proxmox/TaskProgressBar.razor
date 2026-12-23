@@ -1,0 +1,43 @@
+@*
+    Progress of a running task read from its log (TaskProgressParser): bar (animated as long as the fraction is unknown) and text
+    "phase · % · speed · time left" (GuestSheetRules.ProgressText). Log window and task banner; a VM page has
+    its own banner. A restore (Progress.Restore) additionally shows one bar per disk: "scsi0 · 32.0 GB", its share, and the icon
+    of a finished disk (the overall figure is weighted by size, the remaining steps are in the text). A running migration or move
+    always has its bar: with nothing readable, animated track and last line of the log.
+*@
+@if (Progress is { } progress && (GuestSheetRules.ProgressText(progress, TaskType) ?? (GuestSheetRules.IsCopyTask(TaskType) ? "" : null)) is { } text)
+{
+    <span class="task-progress @CssClass" role="status">
+        <span class="task-progress-track @(progress.Fraction is null ? "indeterminate" : "")" aria-hidden="true">
+            <span class="task-progress-fill" style="width:@CssLength.Progress(progress.Fraction)"></span>
+        </span>
+        <span class="task-progress-text">@text</span>
+        @if (progress.Restore is { Disks.Count: > 1 } restore)
+        {
+            <span class="task-restore-disks">
+                @for (var i = 0; i < restore.Disks.Count; i++)
+                {
+                    var disk = restore.Disks[i];
+                    var done = disk.State == RestoreDiskState.Done;
+                    <span class="task-restore-disk @(done ? "done" : "")">
+                        <span class="task-restore-disk-name"><i class="bi @(done ? "bi-check2-circle" : "bi-hdd")" aria-hidden="true"></i> @GuestSheetRules.RestoreDiskText(disk, i + 1)</span>
+                        <span class="task-progress-track" aria-hidden="true"><span class="task-progress-fill" style="width:@CssLength.Progress(disk.Fraction)"></span></span>
+                        <span class="task-restore-disk-percent">@GuestSheetRules.WholePercent(disk.Fraction)</span>
+                    </span>
+                }
+            </span>
+        }
+    </span>
+}
+
+@code {
+    [Parameter]
+    public TaskProgress? Progress { get; set; }
+
+    /// <summary>Proxmox type of the task (qmigrate…): the phase is only named for a migration.</summary>
+    [Parameter]
+    public string? TaskType { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+}

@@ -1,0 +1,878 @@
+@page "/lab/settings"
+@attribute [Authorize(Roles = UserRoles.ManageLabo)]
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject IDialogService _Dialogs
+@inject AccessState _Access
+@inject PublicSettingsState _PublicSettings
+
+@*
+    Lab settings: the life of an environment as a timeline (lifetime, reminder, delay before deletion,
+    extensions, request to administrators), the day (reset to the clean state, shutdown), the capacity safeguards on the actual RAM of the
+    cluster, where to create environments, the options, then the quotas per role as tiles. The environment models have moved to the
+    Templates and models page.
+*@
+
+<PageTitle>@T("Réglages du labo - {app}")</PageTitle>
+
+<div class="page-header" data-row-fit="actions">
+    <h1 class="labo-h1">@T("Réglages du labo")<span class="labo-dot" aria-hidden="true">.</span></h1>
+    @if (_Settings is not null)
+    {
+        <div class="header-actions" data-row-fit="actions" data-rf-keep>
+            <DisabledReason Reason="@VlanBlock">
+                <button class="btn btn-primary" disabled="@(_Saving || _Access.IsViewingAs || VlanBlock is not null)" @onclick="SaveSettingsAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer les réglages")</button>
+            </DisabledReason>
+        </div>
+    }
+</div>
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+@if (_Settings is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    var dc = _Datacenters.FirstOrDefault(d => d.Id == _Settings.DatacenterId);
+    var saved = _Datacenters.FirstOrDefault(d => d.Id == _SavedDatacenterId);
+    var life = LaboLifeline.Compute(_LifetimeDays, _GraceDays, _ReminderDays, _ExtensionDays, _MaxExtensions);
+    <FormError Message="@(_SettingsError ?? NumbersError)"/>
+    <div class="lr-layout">
+        <div class="lr-main">
+            <section class="card-section lr-card" aria-labelledby="lr-life-title">
+                <h2 class="lr-title" id="lr-life-title">@T("Vie d'un environnement")<span class="labo-dot" aria-hidden="true">.</span></h2>
+                <div class="lr-life">
+                    <div class="lr-life-marks">
+                        @* Creation and reminder within the width of the lifetime: the reminder slides between the two labels, never over them. *@
+                        <span class="lr-life-span" style="width:@CssLength.FromPercent(life.Lifetime, 2)">
+                            <span class="lr-mark" title="@T("Création de l'environnement")"><i class="bi bi-play-fill lr-ico-start" aria-hidden="true"></i><span>@T("Création")</span></span>
+                            <span class="lr-life-room" style="flex-grow:@Share(life.Reminder)" aria-hidden="true"></span>
+                            <span class="lr-mark lr-mark-center" title="@T("Rappel avant expiration : mail au propriétaire, date en orange (0 : pas de rappel avant)")">
+                                <i class="bi bi-bell-fill lr-ico-reminder" aria-hidden="true"></i>
+                                <label class="lr-mini">@T("Rappel J-")<input type="number" min="0" max="30" @bind="_ReminderDays" @bind:event="oninput" aria-label="@T("Rappel avant expiration (jours)")"/></label>
+                            </span>
+                            <span class="lr-life-room" style="flex-grow:@Share(100 - life.Reminder)" aria-hidden="true"></span>
+                        </span>
+                        <span class="lr-mark lr-mark-edge" style="left:@CssLength.FromPercent(life.Lifetime, 2)" title="@T("Expiration : VM éteintes")"><i class="bi bi-stop-fill" aria-hidden="true"></i><span>@T("Expiration")</span></span>
+                        <span class="lr-mark lr-mark-edge" style="left:@CssLength.FromPercent(life.Lifetime + life.Grace, 2)" title="@T("Suppression automatique : VM arrêtées puis détruites")"><i class="bi bi-trash-fill lr-ico-delete" aria-hidden="true"></i><span>@T("Suppression")</span></span>
+                    </div>
+                    <div class="lr-life-bar">
+                        <div class="lr-life-lifetime" style="flex-basis:@CssLength.FromPercent(life.Lifetime, 2)" title="@T("Durée de vie, plafonnée par la durée maximale du rôle")">
+                            <label><span class="visually-hidden">@T("Durée de vie (jours)")</span><input type="number" min="1" max="365" @bind="_LifetimeDays" @bind:event="oninput"/> @T("j")</label>
+                        </div>
+                        <div class="lr-life-grace" style="flex-basis:@CssLength.FromPercent(life.Grace, 2)" title="@T("Délai avant suppression d'un expiré")">
+                            <label>+<span class="visually-hidden">@T("Délai avant suppression (jours)")</span><input type="number" min="0" max="90" @bind="_GraceDays" @bind:event="oninput"/> @T("j")</label>
+                        </div>
+                        <div class="lr-life-rest"></div>
+                    </div>
+                    <div class="lr-life-ext">
+                        <div class="lr-life-ext-label" style="flex-basis:@CssLength.FromPercent(life.Lifetime, 2)">@T("Prolongations")</div>
+                        @for (var i = 0; i < life.Tiles; i++)
+                        {
+                            var number = i + 1;
+                            <div class="lr-life-tile" style="flex-basis:@CssLength.FromPercent(life.Tile, 2)"
+                                 title="@(life.Grouped ? T("{0} prolongations en libre-service, à partir de l'expiration", _MaxExtensions) : T("Prolongation en libre-service n° {0}, à partir de l'expiration", number))">
+                                <i class="bi bi-person-fill" aria-hidden="true"></i>
+                                @if (i == 0)
+                                {
+                                    @if (life.Grouped)
+                                    {
+                                        <span>@T("{0} ×", _MaxExtensions)</span>
+                                    }
+                                    <label>+<span class="visually-hidden">@T("Durée d'une prolongation (jours)")</span><input type="number" min="1" max="365" @bind="_ExtensionDays" @bind:event="oninput"/> @T("j")</label>
+                                }
+                                else
+                                {
+                                    <span>@T("+{0} j", _ExtensionDays)</span>
+                                }
+                            </div>
+                        }
+                        <div class="lr-life-request" title="@T("Au-delà : demande aux administrateurs (mail, ticket Odoo, Teams), accordée ou refusée dans Demandes de prolongation")">
+                            <i class="bi bi-envelope-paper-fill" aria-hidden="true"></i>
+                            <span>@T("Demande aux administrateurs")</span>
+                            @if (life.Tiles == 0)
+                            {
+                                <label>+<span class="visually-hidden">@T("Durée d'une prolongation (jours)")</span><input type="number" min="1" max="365" @bind="_ExtensionDays" @bind:event="oninput"/> @T("j")</label>
+                            }
+                        </div>
+                    </div>
+                </div>
+                <div class="lr-foot">
+                    <label class="lr-inline" title="@T("Prolongations qu'une personne fait elle-même ; au-delà, elle demande aux administrateurs (0 : toute prolongation se demande)")">
+                        <input class="form-control" type="number" min="0" max="12" @bind="_MaxExtensions" @bind:event="oninput" aria-label="@T("Prolongations en libre-service")"/>
+                        @T("prolongations")
+                    </label>
+                    <span class="lr-inline" title="@T("En plus du mail au propriétaire, chaque rappel part dans le canal Teams réglé (Intégrations)")">
+                        <button type="button" class="lr-switch" role="switch" aria-checked="@Aria(_ReminderTeams)" aria-label="@T("Rappels aussi dans Teams")"
+                                @onclick="() => _ReminderTeams = !_ReminderTeams"><span class="lr-switch-thumb"></span></button>
+                        <i class="bi bi-microsoft-teams" aria-hidden="true"></i> @T("Rappels aussi dans Teams")
+                    </span>
+                </div>
+            </section>
+
+            <section class="card-section lr-card" aria-labelledby="lr-day-title">
+                <h2 class="lr-title" id="lr-day-title">@T("Une journée")<span class="labo-dot" aria-hidden="true">.</span></h2>
+                <div class="lr-day">
+                    <div class="lr-day-marks @(HoursClose(_ResetHour, _ShutdownHour) ? "lr-day-marks-stacked" : "")">
+                        <span class="lr-day-mark lr-day-mark-reset" style="left:@CssLength.FromPercent(Math.Clamp(LaboDay.Percent(_ResetHour), 6, 94), 2)"
+                              title="@T("Retour à l'état propre la nuit, pour les environnements qui l'ont demandé, puis VM éteintes")">
+                            <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
+                            <input type="number" min="0" max="23" @bind="_ResetHour" @bind:event="oninput" aria-label="@T("Retour à l'état propre la nuit (heure)")"/> @T("h")
+                        </span>
+                        <span class="lr-day-mark lr-day-mark-shutdown" style="left:@CssLength.FromPercent(Math.Clamp(LaboDay.Percent(_ShutdownHour), 6, 94), 2)"
+                              title="@T("Extinction automatique, tous les soirs, week-end compris")">
+                            <i class="bi bi-moon-stars-fill" aria-hidden="true"></i>
+                            <input type="number" min="0" max="23" @bind="_ShutdownHour" @bind:event="oninput" aria-label="@T("Extinction du soir (heure)")"/> @T("h")
+                        </span>
+                    </div>
+                    <div class="lr-day-bar" style="background:@DayGradient()" role="img"
+                         aria-label="@(T("Journée de 0 h à 24 h : retour à l'état propre à {0} h, extinction à {1} h", _ResetHour, _ShutdownHour))">
+                        <span class="lr-day-knob lr-day-knob-reset" style="left:@CssLength.FromPercent(LaboDay.Percent(_ResetHour), 2)"></span>
+                        <span class="lr-day-knob lr-day-knob-shutdown" style="left:@CssLength.FromPercent(LaboDay.Percent(_ShutdownHour), 2)"></span>
+                    </div>
+                    <div class="lr-day-scale" aria-hidden="true"><span>@T("0 h")</span><span>@T("4 h")</span><span>@T("8 h")</span><span>@T("12 h")</span><span>@T("16 h")</span><span>@T("20 h")</span><span>@T("24 h")</span></div>
+                </div>
+            </section>
+
+            <section class="card-section lr-card" aria-labelledby="lr-caps-title">
+                <div class="lr-head">
+                    <h2 class="lr-title" id="lr-caps-title">@T("Garde-fous")<span class="labo-dot" aria-hidden="true">.</span></h2>
+                    <span class="lr-hint" title="@T("Vérifiés avant chaque clone (« Créer » grisé, avec la raison). RAM comptée : nœuds, VM du labo éteintes, créations en cours. Une VM va sur le nœud le plus libre si son template est sur un stockage partagé, sinon sur celui du template.")">@T("avant chaque création")</span>
+                </div>
+                @if (_CapacityLoading)
+                {
+                    <p class="lr-warning" role="status"><LoadingSpinner Inline/> @T("Lecture de la capacité du cluster")</p>
+                }
+                else if (_CapacityError is { } capacityError)
+                {
+                    <p class="lr-warning lr-danger" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Capacité du cluster illisible : {0}", capacityError.Message)</p>
+                }
+                <div class="lr-caps">
+                    @{ var cluster = _Capacity is null ? (double?)null : LaboCapacity.ClusterPercent(_Capacity); }
+                    <div class="lr-cap-row">
+                        <span class="lr-cap-label"><i class="bi bi-memory" aria-hidden="true"></i> @T("Cluster")</span>
+                        <div class="lr-cap-gauge">
+                            <div class="lr-cap-track" role="img" aria-label="@(cluster is { } c ? T("RAM du cluster {0:0.#} %, plafond {1} %", c, _ClusterMax) : T("Plafond {0} %", _ClusterMax))">
+                                @if (cluster is { } clusterUsed)
+                                {
+                                    <div class="lr-cap-fill @LaboFleet.CapLevel(clusterUsed, _ClusterMax, _GaugeWarning)" style="width:@CssLength.FromPercent(clusterUsed, 2)"></div>
+                                }
+                            </div>
+                            <input type="range" class="lr-cap-range" min="0" max="100" @bind="_ClusterMax" @bind:event="oninput" @bind:after="ClampCaps"
+                                   aria-label="@T("Plafond de RAM du cluster (%)")" title="@T("Plafond du cluster : glisser pour régler")"/>
+                        </div>
+                        <label class="lr-cap-input"><span class="visually-hidden">@T("RAM utilisée max du cluster (%)")</span><input class="form-control" type="number" min="10" max="100" @bind="_ClusterMax" @bind:event="oninput"/> %</label>
+                    </div>
+
+                    @{ var nodes = _Capacity?.Nodes ?? []; }
+                    @if (nodes.Count == 0)
+                    {
+                        <div class="lr-cap-row">
+                            <span class="lr-cap-label"><i class="bi bi-hdd-rack" aria-hidden="true"></i> @T("Chaque nœud")</span>
+                            <div class="lr-cap-gauge">
+                                <div class="lr-cap-track" role="img" aria-label="@(T("Plafond par nœud {0} %", _NodeMax))"></div>
+                                <input type="range" class="lr-cap-range" min="0" max="100" @bind="_NodeMax" @bind:event="oninput" @bind:after="ClampCaps"
+                                       aria-label="@T("Plafond de RAM d'un nœud (%)")" title="@T("Plafond par nœud : glisser pour régler")"/>
+                            </div>
+                            <label class="lr-cap-input"><span class="visually-hidden">@T("RAM utilisée max d'un nœud (%)")</span><input class="form-control" type="number" min="10" max="100" @bind="_NodeMax" @bind:event="oninput"/> %</label>
+                        </div>
+                    }
+                    @for (var i = 0; i < nodes.Count; i++)
+                    {
+                        var node = nodes[i];
+                        var first = i == 0;
+                        var used = LaboFleet.NodePercent(node);
+                        <div class="lr-cap-row">
+                            <span class="lr-cap-label" title="@node.Name"><i class="bi bi-hdd-rack" aria-hidden="true"></i> @node.Name</span>
+                            <div class="lr-cap-gauge">
+                                <div class="lr-cap-track" role="img"
+                                     aria-label="@(node.Online ? T("{0} : {1:0.#} %, plafond {2} %", node.Name, used, _NodeMax) : T("{0} : hors ligne", node.Name))"
+                                     title="@(node.Online ? T("RAM utilisée, plus celle des VM du labo éteintes sur ce nœud : {0} / {1}", LaboUi.Memory(node.MemUsedMb + node.LaboStoppedMb), LaboUi.Memory(node.MemTotalMb)) : T("Hors ligne"))">
+                                    @if (node.Online)
+                                    {
+                                        <div class="lr-cap-fill @LaboFleet.CapLevel(used, _NodeMax, _GaugeWarning)" style="width:@CssLength.FromPercent(used, 2)"></div>
+                                    }
+                                </div>
+                                @if (first)
+                                {
+                                    <input type="range" class="lr-cap-range" min="0" max="100" @bind="_NodeMax" @bind:event="oninput" @bind:after="ClampCaps"
+                                           aria-label="@T("Plafond de RAM d'un nœud (%)")" title="@T("Plafond par nœud : glisser pour régler")"/>
+                                }
+                                else
+                                {
+                                    <span class="lr-cap-knob lr-cap-knob-muted" style="left:@CssLength.FromPercent(_NodeMax, 2)" aria-hidden="true"></span>
+                                }
+                            </div>
+                            @if (first)
+                            {
+                                <label class="lr-cap-input"><span class="visually-hidden">@T("RAM utilisée max d'un nœud (%)")</span><input class="form-control" type="number" min="10" max="100" @bind="_NodeMax" @bind:event="oninput"/> %</label>
+                            }
+                            else
+                            {
+                                <span class="lr-cap-same">@(node.Online ? T("même plafond") : T("hors ligne"))</span>
+                            }
+                        </div>
+                    }
+
+                    @{
+                        var reserved = _Capacity?.LaboReservedMb ?? 0;
+                        var clusterTotal = (_Capacity?.Nodes ?? []).Where(n => n.Online).Sum(n => n.MemTotalMb);
+                        var scale = _LaboMaxGb > 0 ? _LaboMaxGb * 1024.0 : clusterTotal;
+                        var laboShare = scale > 0 ? reserved * 100.0 / scale : 0;
+                    }
+                    <div class="lr-cap-row">
+                        <span class="lr-cap-label"><i class="bi bi-eyedropper" aria-hidden="true"></i> @T("Labo")</span>
+                        <div class="lr-cap-gauge">
+                            <div class="lr-cap-track" role="img"
+                                 aria-label="@(_LaboMaxGb > 0 ? T("RAM réservée par le labo : {0} sur {1} Go", LaboUi.Memory(reserved), _LaboMaxGb) : T("RAM réservée par le labo : {0}, pas de plafond", LaboUi.Memory(reserved)))">
+                                @if (_Capacity is not null)
+                                {
+                                    <div class="lr-cap-fill @(_LaboMaxGb > 0 ? LaboFleet.CapLevel(laboShare, 100, _GaugeWarning) : "usage-ok")" style="width:@CssLength.FromPercent(laboShare, 2)"></div>
+                                }
+                            </div>
+                            @if (_Capacity is not null)
+                            {
+                                <span class="lr-cap-amount" style="left:@CssLength.FromPercent(Math.Clamp(laboShare, 4, 96), 2)">@LaboUi.Memory(reserved)</span>
+                            }
+                        </div>
+                        <label class="lr-cap-input" title="@T("0 : pas de plafond propre au labo, la RAM du cluster limite")"><span class="visually-hidden">@T("RAM totale max du labo (Go)")</span><input class="form-control" type="number" min="0" @bind="_LaboMaxGb" @bind:event="oninput"/> @T("Go, 0 = plafond du cluster")</label>
+                    </div>
+                </div>
+            </section>
+        </div>
+
+        <aside class="lr-aside">
+            <section class="card-section lr-card" aria-labelledby="lr-where-title">
+                <h2 class="lr-title" id="lr-where-title">@T("Emplacement")<span class="labo-dot" aria-hidden="true">.</span></h2>
+                <div class="lr-field">
+                    @if (saved is { Environments: > 0 })
+                    {
+                        @* As long as environments remain on the saved datacenter, it does not change (the API refuses too): their VMs would become orphans. *@
+                        <span>@T("Datacenter")</span>
+                        <span class="lr-locked"
+                              title="@T("{0} sur {1} : le datacenter du labo ne change pas tant qu'il en reste (leurs VM deviendraient orphelines). Supprimez-les d'abord.", Words.N(saved.Environments, T("environnement"), T("environnements")), saved.Name)">
+                            <i class="bi bi-lock-fill" aria-hidden="true"></i> @saved.Name
+                            <span class="badge @(saved.Protection == DatacenterProtection.Production ? "badge-warning" : "badge-success") ms-auto">@ProtectionLabel(saved.Protection)</span>
+                        </span>
+                    }
+                    else
+                    {
+                        <label for="labo-datacenter">@T("Datacenter")</label>
+                        <SingleSelect TValue="string" Id="labo-datacenter" Icon="bi-hdd-rack" Placeholder="@T("Choisir")" Value="@(_Settings.DatacenterId ?? "")"
+                                      ValueChanged="OnDatacenterChangedAsync"
+                                      Options="@([.. _Datacenters.Select(d => new SelectOption<string>(d.Id, $"{d.Name} ({ProtectionLabel(d.Protection)})")
+                                                {
+                                                    Hint = d.Environments > 0 ? Words.N(d.Environments, T("environnement"), T("environnements")) : null
+                                                })])"/>
+                    }
+                </div>
+                <div class="lr-pair">
+                    <label class="lr-field" title="@T("Pool Proxmox : le groupe qui range les VM du labo, créé à l'enregistrement s'il manque")">@T("Groupe des VM (pool)")<input class="form-control" @bind="_Pool"/></label>
+                    <label class="lr-field" title="@T("Pont : le réseau où se branchent les VM ; vide, celui du template")">@T("Réseau (pont)")<input class="form-control" @bind="_Bridge" placeholder="@T("vmbr0")"/></label>
+                </div>
+                <span class="form-label" id="lr-clones-title">@T("Clones")</span>
+                <div class="lr-segmented" role="radiogroup" aria-labelledby="lr-clones-title">
+                    <button type="button" role="radio" aria-checked="@Aria(_LinkedClone)" class="@(_LinkedClone ? "active" : "")"
+                            title="@T("Copies rapides (clones liés) : elles partagent le disque du template, sur son stockage")" @onclick="@(() => _CloneMode = "linked")">@T("Rapides")</button>
+                    <button type="button" role="radio" aria-checked="@Aria(!_LinkedClone)" class="@(_LinkedClone ? "" : "active")"
+                            title="@T("Copies complètes : indépendantes, sur le stockage choisi")" @onclick="@(() => _CloneMode = "full")">@T("Complètes")</button>
+                </div>
+                @if (!_LinkedClone)
+                {
+                    @* Saved storage that no longer accepts VM disks: displayed as is (not replaced without saying so). *@
+                    <div class="lr-field">
+                        <label for="labo-storage">@T("Stockage des clones")</label>
+                        <SingleSelect TValue="string" Id="labo-storage" Icon="bi-device-hdd" @bind-Value="_Storage"
+                                      Options="@([new SelectOption<string>("", T("Celui du template")), .. _Storages.Select(s => new SelectOption<string>(s, s))])"/>
+                        @if (_StoragesLoading)
+                        {
+                            <span class="lr-hint" role="status"><LoadingSpinner Inline/> @T("Lecture des stockages")</span>
+                        }
+                        else if (_StoragesError is { } storagesError)
+                        {
+                            <span class="lr-hint lr-danger" role="alert">@T("Stockages illisibles : {0}", storagesError.Message)</span>
+                        }
+                    </div>
+                }
+                <label class="lr-field" title="@T("Compte administrateur posé par cloudbase-init dans chaque clone, avec un mot de passe généré par VM")">@T("Compte des clones")<input class="form-control" @bind="_AdminUser"/></label>
+                @if (dc?.Protection == DatacenterProtection.Production)
+                {
+                    <p class="lr-warning" title="@T("Un datacenter de test évite cette étape.")">
+                        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Production : chaque personne l'arme avant d'agir.")
+                    </p>
+                }
+            </section>
+
+            <section class="card-section lr-card" aria-labelledby="lr-options-title">
+                <h2 class="lr-title" id="lr-options-title">@T("Options")<span class="labo-dot" aria-hidden="true">.</span></h2>
+                <div class="lr-option" title="@T("État propre et snapshots avec la RAM : un retour reprend Windows démarré, sans premier démarrage. Plus de place prise.")">
+                    <i class="bi bi-camera-fill lr-option-icon" aria-hidden="true"></i>
+                    <span class="lr-option-label">@T("Snapshots avec RAM")</span>
+                    <button type="button" class="lr-switch" role="switch" aria-checked="@Aria(_SnapshotWithRam)" aria-label="@T("Snapshots avec la RAM")"
+                            @onclick="() => _SnapshotWithRam = !_SnapshotWithRam"><span class="lr-switch-thumb"></span></button>
+                </div>
+                <div class="lr-option" title="@T("Chaque environnement reçoit le plus petit VLAN libre de la plage (combos AD / Entra ID isolés) ; le VLAN commun est alors ignoré")">
+                    <i class="bi bi-diagram-3-fill lr-option-icon" aria-hidden="true"></i>
+                    <span class="lr-option-label">
+                        @T("VLAN par env.")
+                        @if (_VlanPerEnvironment && _VlanStart is { } start && _VlanEnd is { } end)
+                        {
+                            <span class="lr-option-detail">@start–@end</span>
+                        }
+                    </span>
+                    <button type="button" class="lr-switch" role="switch" aria-checked="@Aria(_VlanPerEnvironment)" aria-label="@T("Un VLAN par environnement")"
+                            @onclick="() => _VlanPerEnvironment = !_VlanPerEnvironment"><span class="lr-switch-thumb"></span></button>
+                </div>
+                @if (_VlanPerEnvironment)
+                {
+                    <div class="lr-pair lr-option-more">
+                        <label class="lr-field">@T("Premier VLAN")<input class="form-control @(VlanRangeError is null ? "" : "is-invalid")" type="number" min="2" max="4094" @bind="_VlanStart" @bind:event="oninput"/></label>
+                        <label class="lr-field">@T("Dernier VLAN")<input class="form-control @(VlanRangeError is null ? "" : "is-invalid")" type="number" min="2" max="4094" @bind="_VlanEnd" @bind:event="oninput"/></label>
+                    </div>
+                    @if (VlanRangeError is { } rangeError)
+                    {
+                        <p class="lr-warning lr-danger lr-option-more" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @rangeError</p>
+                    }
+                    <p class="lr-warning lr-option-more"
+                       title="@T("Le pont porte toute la plage (VLAN aware ou trunk) ; le réseau route et sert le DHCP de chaque VLAN. Plage épuisée : création refusée.")">
+                        <i class="bi bi-info-circle" aria-hidden="true"></i> @T("VLAN portés par le pont, routés, avec DHCP.")
+                    </p>
+                }
+                else
+                {
+                    <label class="lr-field lr-option-more" title="@T("Facultatif : VLAN de tous les environnements")">@T("VLAN commun")<input class="form-control @(VlanCommonError is null ? "" : "is-invalid")" type="number" min="1" max="4094" @bind="_Vlan" @bind:event="oninput"/></label>
+                    @if (VlanCommonError is { } commonError)
+                    {
+                        <p class="lr-warning lr-danger lr-option-more" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @commonError</p>
+                    }
+                }
+                <div class="lr-option lr-option-last"
+                     title="@(T("Chaque personne ouvre ses VM dans Guacamole, sans VPN ni fichier .rdp, mot de passe déjà rempli ; compte Guacamole d'une personne : {0}", _GuacamoleAccountRule))">
+                    <i class="bi bi-display-fill lr-option-icon" aria-hidden="true"></i>
+                    <span class="lr-option-label">
+                        @T("RDP navigateur")
+                        @if (GuacamoleGroupLabel is { } group)
+                        {
+                            <span class="lr-option-detail">· @group</span>
+                        }
+                    </span>
+                    <button type="button" class="lr-switch" role="switch" aria-checked="@Aria(_GuacamoleEnabled)" aria-label="@T("RDP dans le navigateur")"
+                            disabled="@(_GuacamoleError is not null && !_GuacamoleEnabled)" @onclick="() => _GuacamoleEnabled = !_GuacamoleEnabled">
+                        <span class="lr-switch-thumb"></span>
+                    </button>
+                </div>
+                @if (_GuacamoleError?.Code == ApiErrorCodes.ConnectorNotConfigured)
+                {
+                    <ConnectorNotConfigured Name="Guacamole"/>
+                }
+                else if (_GuacamoleError is { Code: ApiErrorCodes.ConnectorUnavailable })
+                {
+                    <p class="lr-warning lr-danger" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Guacamole injoignable : groupes non lus")</p>
+                }
+                else if (_GuacamoleError is { } guacamoleError)
+                {
+                    <p class="lr-warning lr-danger"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Groupes Guacamole illisibles : {0}", guacamoleError.Message)</p>
+                }
+                else if (_GuacamoleLoading)
+                {
+                    <p class="lr-warning" role="status"><LoadingSpinner Inline/> @T("Lecture des groupes Guacamole")</p>
+                }
+                @if (_GuacamoleEnabled || !string.IsNullOrEmpty(_GuacamoleGroup))
+                {
+                    <div class="lr-field lr-option-more">
+                        <label for="labo-guacamole-group">@T("Groupe de connexions")</label>
+                        <SingleSelect TValue="string" Id="labo-guacamole-group" Icon="bi-people" Searchable="true" Placeholder="@T("Choisir un groupe")" @bind-Value="_GuacamoleGroup"
+                                      Options="GuacamoleGroupOptions"/>
+                    </div>
+                }
+            </section>
+        </aside>
+    </div>
+
+    <section class="lr-quotas" aria-labelledby="lr-quotas-title">
+        <div class="lr-head">
+            <h2 class="lr-title" id="lr-quotas-title">@T("Quotas par rôle")<span class="labo-dot" aria-hidden="true">.</span></h2>
+            <a class="lr-link" href="/lab/templates">@T("Templates et modèles") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        </div>
+        @if (_QuotasLoading)
+        {
+            <p class="lr-warning" role="status"><LoadingSpinner Inline/> @T("Lecture des quotas")</p>
+        }
+        else if (_QuotasReadError is { } quotasReadError)
+        {
+            <p class="lr-warning lr-danger" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Quotas illisibles : {0}", quotasReadError.Message)</p>
+        }
+        <div class="lr-quota-grid">
+            @foreach (var quota in _Quotas)
+            {
+                var name = quota.RoleName ?? Wilco.Pages.Rights.RightsPage.ProfileLabel(quota.Profile);
+                @if (ReferenceEquals(_EditedQuota, quota))
+                {
+                    <div class="lr-quota lr-quota-edit">
+                        <span class="lr-quota-name">@name</span>
+                        <div class="lr-quota-fields">
+                            <label>@T("Env.")<input class="form-control" type="number" min="0" max="20" @bind="quota.MaxEnvironments" @bind:event="oninput" aria-label="@T("Environnements")"/></label>
+                            <label>@T("Go")<input class="form-control" type="number" min="0" max="512" @bind="quota.MemoryGb" @bind:event="oninput" aria-label="@T("RAM (Go)")"/></label>
+                            <label>@T("Jours")<input class="form-control" type="number" min="1" max="365" @bind="quota.MaxDays" @bind:event="oninput" aria-label="@T("Durée maximale (jours)")"/></label>
+                        </div>
+                        <FormError Message="@(_QuotaError ?? QuotaTypedError(quota))"/>
+                        <div class="lr-quota-actions">
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="CancelQuotaAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                            <button type="button" class="btn btn-primary btn-sm" disabled="@(_Sending || _Access.IsViewingAs || QuotaTypedError(quota) is not null)" @onclick="SaveQuotasAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <button type="button" class="lr-quota @(quota.FollowsDefault ? "lr-quota-default" : "")" disabled="@(_EditedQuota is not null)"
+                            title="@(quota.FollowsDefault ? T("Quota par défaut des Paramètres (groupe Labo) : le modifier règle un quota propre à ce rôle, qui l'emporte toujours, même à 0") : T("Modifier le quota"))"
+                            @onclick="() => EditQuota(quota)">
+                        <span class="lr-quota-name">
+                            @name
+                            @if (quota.FollowsDefault)
+                            {
+                                <span class="badge badge-info">@T("par défaut")</span>
+                            }
+                        </span>
+                        <span class="lr-quota-values">
+                            <span title="@T("Environnements")">@T("{0} env.", quota.MaxEnvironments)</span>
+                            <span title="@T("RAM")">@T("{0} Go", quota.MemoryGb.ToString("0.#", CultureInfo.CurrentCulture))</span>
+                            <span title="@T("Durée maximale")">@T("{0} j", quota.MaxDays)</span>
+                        </span>
+                    </button>
+                }
+            }
+        </div>
+    </section>
+}
+
+@code {
+    private sealed class QuotaForm
+    {
+        public required string Profile { get; init; }
+
+        /// <summary>Name of the role (built-in or custom), given by the API.</summary>
+        public string? RoleName { get; init; }
+
+        public int MaxEnvironments { get; set; }
+        public double MemoryGb { get; set; }
+        public int MaxDays { get; set; }
+
+        /// <summary>Default quota received from the API (role without a configured quota), with its original values.</summary>
+        public LaboQuotaDto? Default { get; init; }
+
+        /// <summary>Still the default quota: no value changed, it is not configured on save.</summary>
+        public bool FollowsDefault => Default is { } d && MaxEnvironments == d.MaxEnvironments && MaxDays == d.MaxDays
+                                      && (long)Math.Round(MemoryGb * 1024) == d.MaxMemoryMb;
+    }
+
+    private LaboSettingsDto? _Settings;
+
+    /// <summary>Saved datacenter (the one holding the environments), distinct from the choice currently in the list.</summary>
+    private string? _SavedDatacenterId;
+
+    private IReadOnlyList<LaboDatacenterDto> _Datacenters = [];
+    private List<QuotaForm> _Quotas = [];
+    private IReadOnlyList<string> _Storages = [];
+
+    /// <summary>Actual RAM of the cluster, of each node and of the lab (saved datacenter), under the configured ceilings.</summary>
+    private LaboCapacityDto? _Capacity;
+
+    private ErrorDetail? _Error;
+    private string? _SettingsError;
+    private string? _QuotaError;
+
+    /// <summary>Quota tile being edited (one at a time).</summary>
+    private QuotaForm? _EditedQuota;
+
+    private string _Pool = "labo";
+    private string _CloneMode = "linked";
+
+    private bool _LinkedClone => _CloneMode == "linked";
+
+    private string _Storage = "";
+    private string? _Bridge;
+    private int? _Vlan;
+    private int _ShutdownHour = 20;
+    private int _ResetHour = 2;
+    private int _ReminderDays = 3;
+    private int _GraceDays = 7;
+    private string _AdminUser = "Administrateur";
+    private int _ClusterMax = 85;
+    private int _NodeMax = 90;
+    private int _LaboMaxGb;
+    private int _LifetimeDays = 30;
+    private int _ExtensionDays = 30;
+    private int _MaxExtensions = 2;
+    private bool _SnapshotWithRam = true;
+    private bool _ReminderTeams;
+    private bool _VlanPerEnvironment;
+    private int? _VlanStart;
+    private int? _VlanEnd;
+    private bool _Saving;
+    private bool _GuacamoleEnabled;
+    private string _GuacamoleGroup = "";
+    private IReadOnlyList<GuacamoleGroupDto> _GuacamoleGroups = [];
+    private ErrorDetail? _GuacamoleError;
+
+    // Blocks read in parallel once the settings are displayed: each has its own waiting state and error, without blocking the form.
+    private bool _GuacamoleLoading;
+    private bool _CapacityLoading;
+    private bool _QuotasLoading;
+    private bool _StoragesLoading;
+    private ErrorDetail? _CapacityError;
+    private ErrorDetail? _QuotasReadError;
+    private ErrorDetail? _StoragesError;
+
+    /// <summary>"A person's Guacamole account" rule in use (public setting), in plain words.</summary>
+    private string _GuacamoleAccountRule = "";
+
+    /// <summary>Groups read in Guacamole (path, identifier); a saved group that is no longer there says so instead of disappearing.</summary>
+    private IReadOnlyList<SelectOption<string>> GuacamoleGroupOptions =>
+    [
+        .. _GuacamoleGroups.Select(g => new SelectOption<string>(g.Identifier, g.Path) { Hint = T("n° {0}", g.Identifier) }),
+        .. string.IsNullOrEmpty(_GuacamoleGroup) || _GuacamoleGroups.Any(g => g.Identifier == _GuacamoleGroup)
+            ? Array.Empty<SelectOption<string>>()
+            : [new SelectOption<string>(_GuacamoleGroup, T("Groupe n° {0}", _GuacamoleGroup)) { Hint = _GuacamoleError is null && !_GuacamoleLoading ? T("introuvable dans Guacamole") : T("non relu") }]
+    ];
+
+    /// <summary>Short name of the chosen Guacamole group (last segment of the path), for the option line.</summary>
+    private string? GuacamoleGroupLabel =>
+        string.IsNullOrEmpty(_GuacamoleGroup) ? null
+        : _GuacamoleGroups.FirstOrDefault(g => g.Identifier == _GuacamoleGroup) is { } group ? group.Path.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? group.Path
+        : T("n° {0}", _GuacamoleGroup);
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Prerendering (F5, typed address): the page and the spinner right away, the readings once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        // Independent readings start together; the form is displayed as soon as the settings and the datacenters are read.
+        _QuotasLoading = true;
+        _GuacamoleLoading = true;
+        var gaugeTask = _PublicSettings.GetIntegerAsync(Entities.Settings.LaboSettings.GaugeWarningPercent);
+        var settingsTask = _Api.GetLaboSettingsAsync();
+        // Lab list: readable without "See the infrastructure", with the environments of each datacenter.
+        var datacentersTask = _Api.GetLaboDatacentersAsync();
+        var quotasTask = ReadQuotasAsync();
+        var guacamoleTask = LoadGuacamoleAsync();
+        _GaugeWarning = await gaugeTask;
+        var settings = await settingsTask;
+        _Error = settings.Error;
+        _Settings = settings.Data;
+        _SavedDatacenterId = _Settings?.DatacenterId;
+        _Datacenters = (await datacentersTask).Data ?? [];
+        Task capacityTask = Task.CompletedTask, storagesTask = Task.CompletedTask;
+        if (_Settings is { } s)
+        {
+            _Pool = s.Pool;
+            _CloneMode = s.LinkedClone ? "linked" : "full";
+            _Storage = s.Storage ?? "";
+            _Bridge = s.Bridge;
+            _Vlan = s.VlanTag;
+            _ShutdownHour = s.ShutdownHour;
+            _ResetHour = s.NightlyResetHour;
+            _ReminderDays = s.ReminderDays;
+            _GraceDays = s.GraceDays;
+            _AdminUser = s.AdminUser;
+            _ClusterMax = s.ClusterRamMaxPercent;
+            _NodeMax = s.NodeRamMaxPercent;
+            _LaboMaxGb = s.LaboRamMaxGb;
+            _LifetimeDays = s.LifetimeDays;
+            _ExtensionDays = s.ExtensionDays;
+            _MaxExtensions = s.MaxExtensions;
+            _SnapshotWithRam = s.SnapshotWithRam;
+            _ReminderTeams = s.ReminderTeams;
+            _VlanPerEnvironment = s.VlanPerEnvironment;
+            _VlanStart = s.VlanRangeStart;
+            _VlanEnd = s.VlanRangeEnd;
+            _GuacamoleEnabled = s.GuacamoleEnabled;
+            _GuacamoleGroup = s.GuacamoleGroup ?? "";
+            _CapacityLoading = s.DatacenterId is not null;
+            _StoragesLoading = !string.IsNullOrEmpty(s.DatacenterId);
+            capacityTask = ReadCapacityAsync();
+            storagesTask = LoadDatacenterAsync(s.DatacenterId);
+        }
+
+        StateHasChanged();
+        await Task.WhenAll(quotasTask, guacamoleTask, capacityTask, storagesTask);
+    }
+
+    /// <summary>Capacity of the saved datacenter (none while the lab is not configured); unreadable: said in its block, the ceilings remain adjustable.</summary>
+    private async Task LoadCapacityAsync()
+    {
+        var capacity = _SavedDatacenterId is null ? null : await _Api.GetLaboCapacityAsync();
+        _Capacity = capacity?.Data;
+        _CapacityError = capacity?.Error;
+    }
+
+    private async Task ReadCapacityAsync()
+    {
+        try
+        {
+            await LoadCapacityAsync();
+        }
+        finally
+        {
+            _CapacityLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>Guacamole connection groups (connector not configured or unreachable: flagged in its block, nothing blocking) and the account rule of each.</summary>
+    private async Task LoadGuacamoleAsync()
+    {
+        try
+        {
+            var groupsTask = _Api.GetLaboGuacamoleGroupsAsync();
+            var ruleTask = _PublicSettings.GetTextAsync(Entities.Settings.LaboSettings.GuacamoleAccount);
+            var groups = await groupsTask;
+            _GuacamoleGroups = groups.Data ?? [];
+            _GuacamoleError = groups.Error;
+            var rule = await ruleTask;
+            _GuacamoleAccountRule = Entities.Settings.LaboSettings.GuacamoleAccount.Choices?.FirstOrDefault(c => c.Value == rule)?.Label ?? rule;
+        }
+        finally
+        {
+            _GuacamoleLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadQuotasAsync()
+    {
+        var quotas = await _Api.GetLaboQuotasAsync();
+        _Quotas = ToForms(quotas.Data);
+        _QuotasReadError = quotas.Error;
+    }
+
+    private async Task ReadQuotasAsync()
+    {
+        try
+        {
+            await LoadQuotasAsync();
+        }
+        finally
+        {
+            _QuotasLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private static List<QuotaForm> ToForms(IReadOnlyList<LaboQuotaDto>? quotas) => (quotas ?? []).Select(q => new QuotaForm
+    {
+        Profile = q.Profile, RoleName = q.RoleName, MaxEnvironments = q.MaxEnvironments, MemoryGb = q.MaxMemoryMb / 1024.0, MaxDays = q.MaxDays,
+        Default = q.IsDefault ? q : null
+    }).ToList();
+
+    private async Task LoadDatacenterAsync(string? datacenterId)
+    {
+        _StoragesError = null;
+        if (string.IsNullOrEmpty(datacenterId))
+        {
+            _Storages = [];
+            _StoragesLoading = false;
+            return;
+        }
+
+        // List of the old datacenter removed: never selectable while the new one is being read.
+        _Storages = [];
+        _StoragesLoading = true;
+        try
+        {
+            var storages = await _Api.GetLaboStoragesAsync(datacenterId);
+            // The datacenter changed during the reading: the response for the old one is ignored entirely, the reading of the new one stays in charge.
+            if (datacenterId != _Settings?.DatacenterId)
+                return;
+            _Storages = storages.Data ?? [];
+            _StoragesError = storages.Error;
+        }
+        finally
+        {
+            if (datacenterId == _Settings?.DatacenterId)
+            {
+                _StoragesLoading = false;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private async Task OnDatacenterChangedAsync(string datacenterId)
+    {
+        _Settings = _Settings! with { DatacenterId = datacenterId is { Length: > 0 } ? datacenterId : null };
+        await LoadDatacenterAsync(_Settings.DatacenterId);
+    }
+
+    private static string ProtectionLabel(DatacenterProtection protection) => protection == DatacenterProtection.Production ? T("production") : T("test");
+
+    private static string Aria(bool value) => value ? "true" : "false";
+
+    /// <summary>Share of a free space (flex-grow), from 0 to 100.</summary>
+    private static string Share(double percent) => string.Create(CultureInfo.InvariantCulture, $"{Math.Clamp(percent, 0, 100):0.##}");
+
+    /// <summary>Share of the ceiling that turns a gauge orange (setting "Lab gauges in orange").</summary>
+    private long _GaugeWarning = 85;
+
+    /// <summary>The slider goes from 0 to 100 % to line up under the bar, but a ceiling does not go below 10 %.</summary>
+    private void ClampCaps()
+    {
+        _ClusterMax = Math.Clamp(_ClusterMax, 10, 100);
+        _NodeMax = Math.Clamp(_NodeMax, 10, 100);
+    }
+
+    /// <summary>Reset and shutdown less than 4 h apart: their fields move onto two lines.</summary>
+    private static bool HoursClose(int a, int b)
+    {
+        var distance = Math.Abs(((a % 24) + 24) % 24 - ((b % 24) + 24) % 24);
+        return Math.Min(distance, 24 - distance) < 4;
+    }
+
+    /// <summary>Gradient of the day: night and day in the theme colors, morning fade mixing the two.</summary>
+    private string DayGradient() =>
+        "linear-gradient(90deg, " + ObjectList.Values(LaboDay.Stops(_ShutdownHour, _ResetHour).Select(stop => string.Create(CultureInfo.InvariantCulture,
+            $"{DayColor(stop.Day)} {stop.Percent:0.##}%"))) + ")";
+
+    private static string DayColor(double day) => day switch
+    {
+        <= 0 => "var(--lr-night)",
+        >= 1 => "var(--lr-day)",
+        _ => string.Create(CultureInfo.InvariantCulture, $"color-mix(in srgb, var(--lr-day) {day * 100:0.#}%, var(--lr-night))")
+    };
+
+    /// <summary>VLAN of the range typed outside 2 to 4094 (or start after end): the validator's message, as soon as it is typed.</summary>
+    private string? VlanRangeError => _VlanPerEnvironment ? LaboValidator.VlanRangeTyped(_VlanStart, _VlanEnd) : null;
+
+    /// <summary>Common VLAN typed outside 1 to 4094 (empty: none).</summary>
+    private string? VlanCommonError => _VlanPerEnvironment ? null : ProxmoxValidator.VlanTag(_Vlan);
+
+    /// <summary>A number of the form typed outside its bounds (capacity, durations, hours, days): the validator's message, as soon as it is typed.</summary>
+    private string? NumbersError => _Settings is null ? null : LaboValidator.Capacity(LiveSettings()) ?? LaboValidator.Lifetime(LiveSettings()) ?? LaboValidator.Schedule(LiveSettings());
+
+    private LaboSettingsDto LiveSettings() => _Settings! with
+    {
+        ShutdownHour = _ShutdownHour, NightlyResetHour = _ResetHour, ReminderDays = _ReminderDays, GraceDays = _GraceDays,
+        ClusterRamMaxPercent = _ClusterMax, NodeRamMaxPercent = _NodeMax, LaboRamMaxGb = _LaboMaxGb, LifetimeDays = _LifetimeDays,
+        ExtensionDays = _ExtensionDays, MaxExtensions = _MaxExtensions
+    };
+
+    private string? VlanBlock => VlanRangeError ?? VlanCommonError ?? NumbersError;
+
+    /// <summary>Quota being typed outside its bounds: the validator's message, as soon as it is typed.</summary>
+    private static string? QuotaTypedError(QuotaForm q) => LaboValidator.Quota(new LaboQuotaDto
+    {
+        Profile = q.Profile, MaxEnvironments = q.MaxEnvironments, MaxMemoryMb = (long)Math.Round(q.MemoryGb * 1024), MaxDays = q.MaxDays, IsDefault = q.FollowsDefault
+    });
+
+    private async Task SaveSettingsAsync()
+    {
+        if (_Saving)
+            return;
+
+        var settings = _Settings! with
+        {
+            Pool = _Pool.Trim(), LinkedClone = _LinkedClone, Storage = _LinkedClone || string.IsNullOrEmpty(_Storage) ? null : _Storage,
+            Bridge = TextRules.NullIfBlank(_Bridge), VlanTag = _VlanPerEnvironment ? null : _Vlan, ShutdownHour = _ShutdownHour,
+            NightlyResetHour = _ResetHour, ReminderDays = _ReminderDays, GraceDays = _GraceDays, AdminUser = _AdminUser.Trim(),
+            ClusterRamMaxPercent = _ClusterMax, NodeRamMaxPercent = _NodeMax, LaboRamMaxGb = _LaboMaxGb, LifetimeDays = _LifetimeDays,
+            ExtensionDays = _ExtensionDays, MaxExtensions = _MaxExtensions, SnapshotWithRam = _SnapshotWithRam, ReminderTeams = _ReminderTeams,
+            VlanPerEnvironment = _VlanPerEnvironment, VlanRangeStart = _VlanPerEnvironment ? _VlanStart : null, VlanRangeEnd = _VlanPerEnvironment ? _VlanEnd : null,
+            GuacamoleEnabled = _GuacamoleEnabled, GuacamoleGroup = string.IsNullOrEmpty(_GuacamoleGroup) ? null : _GuacamoleGroup
+        };
+        _SettingsError = LaboValidator.Settings(settings)
+                         ?? (_Datacenters.Where(d => d.Id != settings.DatacenterId && d.Environments > 0).ToList() is { Count: > 0 } elsewhere
+                             ? T("Le datacenter du labo ne change pas tant qu'il reste des environnements ailleurs : {0} sur {1}.", elsewhere.Sum(d => d.Environments), ObjectList.Values(elsewhere.Select(d => d.Name)))
+                             : null);
+        if (_SettingsError is not null)
+            return;
+        _Saving = true;
+        var response = await _Api.SaveLaboSettingsAsync(settings);
+        // Pool missing on a production datacenter that is not armed: the confirmation offers to arm (code to copy), then the save starts again.
+        if (response.Error?.Code == ApiErrorCodes.DatacenterLocked && _Datacenters.FirstOrDefault(d => d.Id == settings.DatacenterId) is { } datacenter
+            && await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Créer le pool « {0} » ?", settings.Pool),
+                T("Le pool « {0} » n'existe pas sur {1} : l'enregistrement le crée. Le datacenter est en production : armez-le pour continuer.", settings.Pool, datacenter.Name),
+                T("Créer le pool et enregistrer"), Target: new OperationTarget(new DatacenterRef(datacenter.Id, datacenter.Name, datacenter.Protection),
+                    T("pool « {0} »", settings.Pool), Passkey: PasskeyPlan.ForAudits([AuditActions.LaboSettings, AuditActions.LaboConfigure], count: 1)))))
+            response = await _Api.SaveLaboSettingsAsync(settings);
+        _Saving = false;
+        if (response.Data is { } saved)
+        {
+            var datacenterChanged = saved.DatacenterId != _SavedDatacenterId;
+            _Settings = saved;
+            _SavedDatacenterId = saved.DatacenterId;
+            _Datacenters = (await _Api.GetLaboDatacentersAsync()).Data ?? _Datacenters;
+            _Toasts.ShowSuccess(T("Réglages du labo enregistrés"));
+            if (datacenterChanged)
+                await LoadCapacityAsync();
+            else if (_Capacity is not null)
+                _Capacity = _Capacity with
+                {
+                    ClusterRamMaxPercent = saved.ClusterRamMaxPercent, NodeRamMaxPercent = saved.NodeRamMaxPercent, LaboRamMaxMb = saved.LaboRamMaxGb * 1024L
+                };
+            // The tiles are read again: a tile left in edit mode is closed (its unsaved input is discarded), otherwise none would respond any more.
+            _EditedQuota = null;
+            _QuotaError = null;
+            await LoadQuotasAsync();
+        }
+        else
+            _SettingsError = response.Error?.Message;
+    }
+
+    private void EditQuota(QuotaForm quota)
+    {
+        _QuotaError = null;
+        _EditedQuota = quota;
+    }
+
+    /// <summary>Cancel: the tile values go back to the saved ones.</summary>
+    private async Task CancelQuotaAsync()
+    {
+        _EditedQuota = null;
+        _QuotaError = null;
+        await LoadQuotasAsync();
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task SaveQuotasAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var quotas = _Quotas.Select(q => new LaboQuotaDto
+            {
+                Profile = q.Profile, MaxEnvironments = q.MaxEnvironments, MaxMemoryMb = (long)Math.Round(q.MemoryGb * 1024), MaxDays = q.MaxDays,
+                IsDefault = q.FollowsDefault
+            }).ToList();
+            _QuotaError = quotas.Select(LaboValidator.Quota).FirstOrDefault(e => e is not null);
+            if (_QuotaError is not null)
+                return;
+            var response = await _Api.SaveLaboQuotasAsync(quotas);
+            if (response.Success)
+            {
+                _Quotas = ToForms(response.Data);
+                _EditedQuota = null;
+                _Toasts.ShowSuccess(T("Quotas enregistrés"));
+            }
+            else
+                _QuotaError = response.Error?.Message;
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+}

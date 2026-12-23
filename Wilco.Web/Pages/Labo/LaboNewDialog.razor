@@ -1,0 +1,501 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+
+@*
+    "New environment" window: what (a VM from a template, or a model with several VMs), size S, M, L
+    for a single VM, name and duration, then Create. A Linux VM is reached over SSH with my keys and the team's (editable here); Windows,
+    with the administrator account and its generated password. Quota before and after at the bottom; lab datacenter and arming in the window
+    ("one window per action"). The API checks quota, duration and capacity again.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Nouvel environnement")" CssClass="vm-dialog vm-dialog-wide lnd" CloseLabel="Annuler" OnClose="OnClosed">
+    <ChildContent>
+        @if (Accueil is { } c)
+        {
+            var selection = Selection;
+            var maxDays = LaboLifetime.MaxInitialDays(c.Settings, c.Quota);
+            var refusal = Refusal(selection, maxDays);
+            var nameError = NameError;
+            @if (!string.IsNullOrWhiteSpace(Note))
+            {
+                @* Note from "Reproduce in the lab" (a client's page): the client and their application version. *@
+                <div class="lnd-note" role="note"><i class="bi bi-sticky" aria-hidden="true"></i><strong>@Note</strong><CopyButton Text="@Note" Label="@T("Copier la note")" Compact/></div>
+            }
+
+            <div class="lnd-field">
+                <span class="vmx-label" id="lnd-what">@T("Quoi")</span>
+                @if (c.Templates.Count > 0)
+                {
+                    <PickSquares LabelledBy="lnd-what" CssClass="vmx-squares lnd-squares">
+                        @foreach (var t in c.Templates)
+                        {
+                            var blocked = Blocked(c, MemoryOf(t));
+                            <PickSquare Icon="@(LaboRules.IsLinux(t.OsType) ? "bi-terminal" : "bi-windows")" Name="@t.Name" Hint="@TemplateHint(t)" Title="@t.Name"
+                                        Selected="@(_TemplateId == t.VmId)" Disabled="@(blocked is not null)" DisabledReason="@blocked"
+                                        OnClick="() => Choose(template: t.VmId)"/>
+                        }
+                    </PickSquares>
+                }
+                @if (c.Models.Count > 0)
+                {
+                    <PickSquares Label="@T("Plusieurs VM")" CssClass="vmx-squares lnd-squares lnd-models">
+                        @foreach (var m in c.Models)
+                        {
+                            var blocked = Blocked(c, m.MemoryMb);
+                            <PickSquare Icon="bi-pc-display" Name="@m.Name" Hint="@($"{m.Vms.Count} VM · {LaboUi.Memory(m.MemoryMb)}")" Title="@m.Description"
+                                        Selected="@(_ModelId == m.Id)" Disabled="@(blocked is not null)" DisabledReason="@blocked" OnClick="() => Choose(model: m.Id)"/>
+                        }
+                    </PickSquares>
+                }
+            </div>
+
+            @if (_TemplateId > 0 && c.Sizes.Count > 0)
+            {
+                <div class="lnd-field">
+                    <span class="vmx-label" id="lnd-size">@T("Taille")</span>
+                    <PickSquares LabelledBy="lnd-size" CssClass="vmx-squares lnd-sizes">
+                        @foreach (var size in c.Sizes)
+                        {
+                            var blocked = Blocked(c, size.MemoryMb);
+                            <PickSquare Name="@size.Label" Hint="@($"{size.Cores} vCPU · {LaboUi.Memory(size.MemoryMb)}")" Selected="@(_Size == size.Size)"
+                                        Disabled="@(blocked is not null)" DisabledReason="@blocked" OnClick="() => _Size = size.Size"/>
+                        }
+                    </PickSquares>
+                </div>
+            }
+
+            @if (ShowVersion)
+            {
+                @* Version of the environment, for a wilco model only (never a bare template): the latest
+                   of each channel in one click, checked by default, or another one typed in; a second click removes the choice. *@
+                var versionError = LaboValidator.AppVersion(_Version.Trim());
+                <div class="lnd-field">
+                    <span class="vmx-label" id="lnd-version">@T("Version")</span>
+                    <div class="lnd-days" role="radiogroup" aria-labelledby="lnd-version">
+                        @foreach (var latest in c.Versions)
+                        {
+                            var on = !_OtherVersion && string.Equals(_Version, latest.Version, StringComparison.Ordinal);
+                            <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="lnd-day lnd-version @(on ? "selected" : "")"
+                                    @onclick="() => ChooseVersion(on ? null : latest.Version)">@latest.Version<ChannelPill Channel="@latest.Channel"/></button>
+                        }
+                        <button type="button" role="radio" aria-checked="@(_OtherVersion ? "true" : "false")" class="lnd-day @(_OtherVersion ? "selected" : "")"
+                                @onclick="ToggleOtherVersion">@T("Autre version")</button>
+                    </div>
+                    @if (_OtherVersion)
+                    {
+                        <input class="form-control lnd-version-input" @bind="_Version" @bind:event="oninput" placeholder="1.2.0" autocomplete="off" spellcheck="false"
+                               aria-label="@T("Autre version")" aria-invalid="@(versionError is not null ? "true" : "false")"/>
+                    }
+                    <span class="lnd-hint @(versionError is null ? "" : "lnd-error")">@(versionError ?? T("La dernière de chaque canal, en un clic."))</span>
+                </div>
+            }
+
+            <div class="lnd-row">
+                <div class="lnd-field">
+                    <label class="vmx-label" for="lnd-name">@T("Nom")</label>
+                    <input id="lnd-name" class="form-control" @bind="_Name" @bind:event="oninput" @bind:after="TouchName" placeholder="@T("test-sso")" autocomplete="off"
+                           maxlength="@LaboValidator.EnvironmentNameMaxLength" spellcheck="false" title="@T("Minuscules, chiffres et tirets ; il compose le nom des VM")"/>
+                    <span class="lnd-hint @(nameError is null ? "" : "lnd-error")"><ObjectLines Text="@(nameError ?? (VmNames is { Count: > 0 } names ? (LaboRules.NameIsCut(_Owner, _Name.Trim())
+                        ? (names.Count == 1 ? T("Nom de la VM : {0} (nom coupé, 15 caractères au plus)", names[0]) : T("Noms des VM (nom coupé, 15 caractères au plus) : {0}", ObjectList.Below(names)))
+                        : (names.Count == 1 ? T("Nom de la VM : {0}", names[0]) : T("Noms des VM : {0}", ObjectList.Below(names)))) : T("Minuscules, chiffres et tirets ; 15 caractères au plus dans le nom des VM")))"/></span>
+                </div>
+                <div class="lnd-field">
+                    <span class="vmx-label" id="lnd-days">@T("Durée")</span>
+                    <div class="lnd-days" role="radiogroup" aria-labelledby="lnd-days">
+                        @foreach (var days in Durations(maxDays))
+                        {
+                            var on = days == _Days;
+                            <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="lnd-day @(on ? "selected" : "")" @onclick="() => _Days = days">@T("{0} j", days)</button>
+                        }
+                    </div>
+                    <span class="lnd-hint">@(T("jusqu'au {0:dd/MM}, prolongeable", DateTimeOffset.Now.AddDays(_Days)))</span>
+                </div>
+            </div>
+
+            <div class="lnd-field">
+                <label class="vmx-label" for="lnd-env-note">@T("Note")</label>
+                <input id="lnd-env-note" class="form-control" @bind="_EnvNote" @bind:event="oninput" maxlength="@LaboValidator.NoteMaxLength"
+                       placeholder="@T("Pourquoi, ticket (facultatif)")" autocomplete="off"/>
+            </div>
+
+            <div class="lnd-access">
+                @if (Linux)
+                {
+                    <span><i class="bi bi-key" aria-hidden="true"></i> @KeysLabel(c) <strong>@LinuxUsers(c)</strong></span>
+                }
+                else if (selection is not null)
+                {
+                    <span><i class="bi bi-person-lock" aria-hidden="true"></i> @T("Compte") <strong>@c.Settings.AdminUser</strong>@T(", mot de passe généré pour vous seul")</span>
+                }
+                <label class="lnd-check"><input type="checkbox" class="form-check-input" @bind="_AutoShutdown"/> @T("éteint chaque soir à {0}", Hour(c.Settings.ShutdownHour))</label>
+            </div>
+
+            @* My keys: checked by default, one click removes them for this environment; managed in My account. *@
+            @if (Linux && _MyKeys.Count == 0)
+            {
+                <div class="lnd-nokey" role="note">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <span><strong>@T("Aucune clé SSH")</strong>@T(" : ")@T("sans clé, pas de connexion à la VM.") <a href="/account#cles-ssh">@T("Ajouter ma clé dans Mon compte")</a></span>
+                </div>
+            }
+            else if (Linux)
+            {
+                <div class="lnd-keys">
+                    <div class="lnd-chips">
+                        @foreach (var team in c.TeamKeys)
+                        {
+                            <span class="lnd-chip" title="@T("Clé de l'équipe, cochée d'office (Paramètres)")"><i class="bi bi-people" aria-hidden="true"></i>@team</span>
+                        }
+                        @foreach (var key in _MyKeys)
+                        {
+                            var on = !_Excluded.Contains(key.Fingerprint);
+                            <button type="button" class="lnd-chip lnd-chip-mine @(on ? "" : "lnd-chip-off")" aria-pressed="@(on ? "true" : "false")"
+                                    title="@T("Ma clé (Mon compte), cochée d'office · {0}", key.Fingerprint)" @onclick="() => ToggleKey(key.Fingerprint)">
+                                <i class="bi @(on ? "bi-check-lg" : "bi-x-lg")" aria-hidden="true"></i><i class="bi bi-person" aria-hidden="true"></i>@key.Name
+                            </button>
+                        }
+                    </div>
+                    <span class="lnd-hint">@T("Cochées d'office ; un clic les retire pour cet environnement") · <a href="/account#cles-ssh">@T("Gérer dans Mon compte")</a></span>
+                </div>
+            }
+
+            @if (selection is not null)
+            {
+                var quota = LaboHome.Project(c.Quota, UsedEnvs(c), UsedMemory(c), selection.MemoryMb);
+                <div class="lnd-quota" title="@(T("Environnements : {0} → {1} sur {2}", quota.EnvironmentsBefore, quota.EnvironmentsAfter, quota.MaxEnvironments))">
+                    <span>@T("Mon quota")</span>
+                    <div class="lnd-bar" role="img" aria-label="@(T("RAM : {0} puis {1} sur {2}", LaboUi.Memory(quota.MemoryBeforeMb), LaboUi.Memory(quota.MemoryAfterMb), LaboUi.Memory(quota.MaxMemoryMb)))">
+                        <span class="lnd-bar-fill" style="width:@CssLength.Percent(quota.MemoryBeforeFraction, 2)"></span>
+                        <span class="lnd-bar-next @(quota.MemoryOver ? "over" : "")" style="left:@CssLength.Percent(quota.MemoryBeforeFraction, 2);width:@CssLength.Percent(quota.MemoryAfterFraction - quota.MemoryBeforeFraction, 2)"></span>
+                    </div>
+                    <strong>@DisplayFormat.GbFromMb(quota.MemoryBeforeMb) → @DisplayFormat.GbFromMb(quota.MemoryAfterMb) / @LaboUi.Memory(quota.MaxMemoryMb)</strong>
+                </div>
+            }
+            @if (refusal is not null)
+            {
+                <p class="lnd-refusal" role="status"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> <ObjectLines Text="@refusal"/></p>
+            }
+
+            @if (c.Datacenter is { } datacenter)
+            {
+                <OperationTargetCard Target="TargetOf(datacenter)" ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @* Nothing to actually create (name, version, quota, capacity): button grayed out, its reason next to it (no tooltip over Cancel / Create). *@
+        @if (CreateBlocker is { } why)
+        {
+            <span class="lnd-why" role="status"><ObjectLines Text="@why"/></span>
+        }
+        <ArmedSubmit Ready="_Ready" Unavailable="@(CreateBlocker is not null)" Title="@CreateBlocker" CssClass="vm-dialog-primary" OnClick="CreateAsync"><i class="bi bi-stars" aria-hidden="true"></i> @T("Créer")</ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    /// <summary>What would be created: a model, or a VM from a template (at its size).</summary>
+    private sealed record Choice(string Name, IReadOnlyList<int> Templates, long MemoryMb);
+
+    [Parameter, EditorRequired]
+    public AccueilLaboDto? Accueil { get; set; }
+
+    /// <summary>Note from "Reproduce in the lab" (a client's page), displayed at the top.</summary>
+    [Parameter]
+    public string? Note { get; set; }
+
+    /// <summary>Version to reuse ("Reproduce in the lab"); otherwise the latest of the first channel is preselected.</summary>
+    [Parameter]
+    public string? Version { get; set; }
+
+    /// <summary>Environment launched: the page follows it in its card.</summary>
+    [Parameter]
+    public EventCallback<LaboEnvironmentDto> OnCreated { get; set; }
+
+    private DetailDialog? _Dialog;
+    private bool _Ready;
+    private long _ModelId;
+    private int _TemplateId;
+    private LaboSize _Size = LaboSize.Medium;
+    private string _Name = "";
+    private string _EnvNote = "";
+
+    // Name typed by the user: the proposed name no longer replaces it.
+    private bool _NameTouched;
+    private int _Days = 7;
+    private bool _AutoShutdown = true;
+
+    // Chosen version (empty: none); "Other version" opens the input.
+    private string _Version = "";
+    private bool _OtherVersion;
+
+    // Version chosen by the user: the default check no longer replaces it.
+    private bool _VersionTouched;
+    private bool _Busy;
+
+    // Actual VM names given by the API for _PreviewKey; _PreviewTicket discards responses that arrive too late.
+    private IReadOnlyList<string> _Preview = [];
+    private string _PreviewKey = "";
+    private int _PreviewTicket;
+    private string _Owner = "";
+    private List<LaboSshKeyDto> _MyKeys = [];
+    private readonly HashSet<string> _Excluded = new(StringComparer.Ordinal);
+
+    // "Start again": the failed environment whose choices are reused; it no longer counts in the quota and will be deleted at creation.
+    private LaboEnvironmentDto? _Replaces;
+
+    private int UsedEnvs(AccueilLaboDto c) => c.UsedEnvironments - (_Replaces is null ? 0 : 1);
+
+    private long UsedMemory(AccueilLaboDto c) => c.UsedMemoryMb - (_Replaces?.MemoryMb ?? 0);
+
+    /// <summary>Opens the window; with <paramref name="retry" />, a failed environment whose model, size, version, name and duration are reused.</summary>
+    public async Task ShowAsync(LaboEnvironmentDto? retry = null)
+    {
+        _Busy = false;
+        if (Accueil is not { } c || _Dialog is null)
+            return;
+        _Replaces = retry;
+        var maxDays = LaboLifetime.MaxInitialDays(c.Settings, c.Quota);
+        _Size = DefaultSize(c);
+        // The first template (otherwise model) that fits in the quota: "Create" is possible from the start when it can be.
+        _TemplateId = (c.Templates.FirstOrDefault(t => LaboHome.Fits(c.Quota, UsedMemory(c), MemoryOf(t))) ?? c.Templates.FirstOrDefault())?.VmId ?? 0;
+        _ModelId = _TemplateId > 0 ? 0 : (c.Models.FirstOrDefault(m => LaboHome.Fits(c.Quota, UsedMemory(c), m.MemoryMb)) ?? c.Models.FirstOrDefault())?.Id ?? 0;
+        // Template chosen: the size is reviewed with the RAM ceilings of the cluster and the nodes.
+        _Size = DefaultSize(c);
+        _Days = Durations(maxDays).Contains(7) ? 7 : maxDays;
+        _AutoShutdown = true;
+        _EnvNote = Note?.Trim() ?? "";
+        _VersionTouched = false;
+        DefaultVersion();
+        _NameTouched = false;
+        _MyKeys = [.. c.MyKeys];
+        _Excluded.Clear();
+        if (retry is not null)
+            Restore(c, retry, maxDays);
+        _Owner = (await _Access.EnsureLoadedAsync())?.DisplayName ?? "";
+        Suggest();
+        _ = RefreshPreviewAsync();
+        await _Dialog.ShowAsync();
+    }
+
+    /// <summary>Reuses the choices of a failed creation: model or template (by its name), size, duration, version, note and name.</summary>
+    private void Restore(AccueilLaboDto c, LaboEnvironmentDto env, int maxDays)
+    {
+        if (c.Models.FirstOrDefault(m => m.Name == env.ModelName) is { } model)
+            (_ModelId, _TemplateId) = (model.Id, 0);
+        else if (c.Templates.FirstOrDefault(t => t.Name == env.ModelName) is { } template)
+        {
+            (_ModelId, _TemplateId) = (0, template.VmId);
+            _Size = c.Sizes.FirstOrDefault(z => z.MemoryMb == env.MemoryMb)?.Size ?? LaboSize.Medium;
+        }
+
+        var days = (int)Math.Round((env.ExpiresAt - env.CreatedAt).TotalDays);
+        if (Durations(maxDays).Contains(days))
+            _Days = days;
+        _AutoShutdown = env.AutoShutdown;
+        _EnvNote = env.Note ?? "";
+        (_Version, _VersionTouched) = (env.AppVersion ?? "", true);
+        _OtherVersion = _Version.Length > 0 && c.Versions.All(v => v.Version != _Version);
+        (_Name, _NameTouched) = (env.Name, true);
+    }
+
+    /// <summary>
+    ///     Size checked by default: M if it fits in the quota AND under the RAM ceilings of the cluster and the nodes, otherwise the
+    ///     largest that fits, otherwise M (cluster ceilings included).
+    /// </summary>
+    private LaboSize DefaultSize(AccueilLaboDto c) =>
+        LaboHome.DefaultSize(c.Sizes, c.Quota, UsedMemory(c), memoryMb => LaboCapacity.FitsAtMemory(c.Capacity, _TemplateId, memoryMb));
+
+    private Choice? Selection
+    {
+        get
+        {
+            if (Accueil is not { } c)
+                return null;
+            if (_TemplateId > 0)
+                return c.Templates.FirstOrDefault(t => t.VmId == _TemplateId) is { } t ? new Choice(t.Name, [t.VmId], MemoryOf(t)) : null;
+            return c.Models.FirstOrDefault(m => m.Id == _ModelId) is { } m ? new Choice(m.Name, [.. m.Vms.Select(v => v.TemplateVmId)], m.MemoryMb) : null;
+        }
+    }
+
+    /// <summary>The choice includes at least one Linux VM: SSH connection with the keys.</summary>
+    private bool Linux => Accueil is { } c && Selection is { } s && s.Templates.Any(id => LaboRules.IsLinux(c.Templates.FirstOrDefault(t => t.VmId == id)?.OsType));
+
+    /// <summary>SSH account of the chosen Linux VMs: that of each template, otherwise the one from Settings ("almalinux, debian" if they differ).</summary>
+    private string LinuxUsers(AccueilLaboDto c) => Selection is not { } s
+        ? c.LinuxUser
+        : ObjectList.Values(s.Templates.Select(id => c.Templates.FirstOrDefault(t => t.VmId == id)).Where(t => LaboRules.IsLinux(t?.OsType))
+            .Select(t => LaboRules.LinuxUser(t!.CloudInitUser, c.LinuxUser)).Distinct(StringComparer.Ordinal));
+
+    /// <summary>RAM of a single VM: that of the chosen size, otherwise that of the template.</summary>
+    private long MemoryOf(LaboTemplateDto template) =>
+        Accueil is { } c && LaboRules.Size(c.Sizes, _Size) is { } size ? size.MemoryMb : template.MemoryMb;
+
+    private bool CanCreate => !_Busy && !_Access.IsViewingAs && Selection is not null && LaboValidator.EnvironmentName(_Name.Trim()) is null
+                              && !(Accueil is { } known && LaboRules.NameTaken(known.Environments.Select(e => e.Name), _Name.Trim(), _Replaces?.Name))
+                              && (!ShowVersion || LaboValidator.AppVersion(_Version.Trim()) is null)
+                              && Refusal(Selection, Accueil is { } c ? LaboLifetime.MaxInitialDays(c.Settings, c.Quota) : 0) is null;
+
+    /// <summary>
+    ///     Preview of the VM names ("ab-testsso-1"): the actual names from the API (names already taken included) when they have arrived for
+    ///     this name and this number of VMs, otherwise the local calculation without the taken names.
+    /// </summary>
+    private IReadOnlyList<string> VmNames => string.IsNullOrWhiteSpace(_Name) || Selection is not { } s
+        ? []
+        : _PreviewKey == PreviewKey(s) && _Preview.Count > 0 ? _Preview
+        : [.. Enumerable.Range(1, s.Templates.Count).Select(i => LaboRules.VmName(_Owner, _Name.Trim(), i))];
+
+    private string PreviewKey(Choice s) => $"{_Name.Trim()}|{s.Templates.Count}";
+
+    /// <summary>Asks the API for the actual VM names, after a short typing pause; a stale response is ignored.</summary>
+    private async Task RefreshPreviewAsync()
+    {
+        if (Selection is not { } s || string.IsNullOrWhiteSpace(_Name) || LaboValidator.EnvironmentName(_Name.Trim()) is not null)
+            return;
+        var key = PreviewKey(s);
+        var ticket = ++_PreviewTicket;
+        await Task.Delay(300);
+        if (ticket != _PreviewTicket)
+            return;
+        var response = await _Api.GetLaboVmNamesAsync(_Name.Trim(), s.Templates.Count);
+        if (ticket != _PreviewTicket || response.Data is not { } names)
+            return;
+        (_PreviewKey, _Preview) = (key, names);
+        StateHasChanged();
+    }
+
+    // Name still empty: "new environment" alone, never "new environment "" ".
+    private OperationTarget TargetOf(DatacenterRef datacenter) =>
+        new(datacenter, string.IsNullOrWhiteSpace(_Name) ? T("nouvel environnement") : T("nouvel environnement « {0} »", _Name.Trim()), Labo: true);
+
+    private static string TemplateHint(LaboTemplateDto t) => LaboRules.IsLinux(t.OsType) ? "Linux · SSH" : DisplayFormat.OsType(t.OsType) ?? "Windows · RDP";
+
+    /// <summary>"Connect with my 2 SSH keys, account", or by SSH key without having checked any.</summary>
+    private string KeysLabel(AccueilLaboDto c)
+    {
+        var mine = _MyKeys.Count(k => !_Excluded.Contains(k.Fingerprint));
+        return mine == 0 ? T("Connexion par clé SSH, compte")
+            : c.TeamKeys.Count == 0 ? T("Connexion avec {0}, compte", (mine == 1 ? T("ma clé SSH") : T("mes {0} clés SSH", mine)))
+            : T("Connexion avec {0} et celles de l'équipe, compte", (mine == 1 ? T("ma clé SSH") : T("mes {0} clés SSH", mine)));
+    }
+
+    private void ToggleKey(string fingerprint)
+    {
+        if (!_Excluded.Remove(fingerprint))
+            _Excluded.Add(fingerprint);
+    }
+
+    /// <summary>Why a choice is grayed out: it does not fit in the RAM left in the quota.</summary>
+    private string? Blocked(AccueilLaboDto c, long memoryMb) =>
+        LaboHome.Fits(c.Quota, UsedMemory(c), memoryMb) ? null : memoryMb > c.Quota.MaxMemoryMb ? T("dépasse mon quota") : T("il reste {0}", LaboUi.Memory(LaboHome.RemainingMemoryMb(c.Quota, UsedMemory(c))));
+
+    /// <summary>Error of the typed name (format, or already taken); null for an empty name (stated by <see cref="CreateBlocker" />).</summary>
+    private string? NameError => string.IsNullOrWhiteSpace(_Name) || Accueil is not { } c ? null
+        : LaboValidator.EnvironmentName(_Name.Trim())
+          ?? (LaboRules.NameTaken(c.Environments.Select(e => e.Name), _Name.Trim(), _Replaces?.Name) ? string.Format(CultureInfo.CurrentCulture, Messages.Error_Labo_NameExists, _Name.Trim()) : null);
+
+    /// <summary>
+    ///     Why "Create" is grayed out, live: nothing chosen, empty or invalid name, invalid version, quota, duration, capacity (the same refusal as
+    ///     the API); null when everything is fine (or while sending).
+    /// </summary>
+    private string? CreateBlocker => _Busy || Accueil is not { } c ? null
+        : Selection is null ? T("Choisissez d'abord ce que vous créez.")
+        : string.IsNullOrWhiteSpace(_Name) ? T("Donnez un nom à l'environnement.")
+        : NameError
+          ?? (ShowVersion ? LaboValidator.AppVersion(_Version.Trim()) : null)
+          ?? Refusal(Selection, LaboLifetime.MaxInitialDays(c.Settings, c.Quota));
+
+    /// <summary>Why "Create" is grayed out: quota, duration, capacity (the same refusal as the API).</summary>
+    private string? Refusal(Choice? selection, int maxDays)
+    {
+        if (selection is null || Accueil is not { } c)
+            return null;
+        var check = c.Capacity is { } capacity && LaboCapacity.Templates(capacity, selection.Templates) is { } vms
+            ? LaboCapacity.Check(capacity, _TemplateId > 0 ? [.. vms.Select(v => v with { MemoryMb = selection.MemoryMb })] : vms)
+            : null;
+        return LaboRules.CheckQuota(c.Quota, UsedEnvs(c), UsedMemory(c), selection.MemoryMb, _Days)
+               ?? (_Days > maxDays ? LaboLifetime.CheckInitialDays(c.Settings, c.Quota, _Days) : null)
+               ?? check?.Reason;
+    }
+
+    /// <summary>Offered durations: 1, 3, 7, 14 days and the profile maximum, within its limit.</summary>
+    private static IEnumerable<int> Durations(int max) => new[] { 1, 3, 7, 14, max }.Where(d => d <= max).Distinct();
+
+    private static string Hour(int hour) => $"{hour.ToString("00", CultureInfo.InvariantCulture)}:00";
+
+    private void Choose(long? model = null, int? template = null)
+    {
+        (_ModelId, _TemplateId) = template is { } t ? (0, t) : (model ?? _ModelId, 0);
+        Suggest();
+        _ = RefreshPreviewAsync();
+    }
+
+    /// <summary>
+    ///     Closing (Cancel, cross, Esc, or end of a creation): the /lab/new address becomes /lab again; without writing to
+    ///     the history, so that "Previous" does not reopen the window.
+    /// </summary>
+    private void OnClosed()
+    {
+        if (new Uri(_Navigation.Uri).AbsolutePath.TrimEnd('/').EndsWith("/lab/new", StringComparison.OrdinalIgnoreCase))
+            _Navigation.NavigateTo("/lab", replace: true);
+    }
+
+    private void TouchName()
+    {
+        _Name = LaboRules.NormalizeName(_Name);
+        _NameTouched = !string.IsNullOrWhiteSpace(_Name);
+        _ = RefreshPreviewAsync();
+    }
+
+    private void ChooseVersion(string? version) => (_Version, _OtherVersion, _VersionTouched) = (version ?? "", false, true);
+
+    private void ToggleOtherVersion() => (_Version, _OtherVersion, _VersionTouched) = _OtherVersion ? ("", false, true) : ("", true, true);
+
+    /// <summary>"Version": only for a model (several VMs, wilco), never for a single VM from a bare template.</summary>
+    private bool ShowVersion => _TemplateId == 0 && _ModelId > 0 && Accueil is { } c && (c.Versions.Count > 0 || _OtherVersion);
+
+    /// <summary>
+    ///     Default check, the same at each opening as long as the user has chosen nothing: the version to reuse ("Reproduce in the lab"),
+    ///     otherwise the latest of the first channel; applied again if the versions arrive after opening.
+    /// </summary>
+    private void DefaultVersion()
+    {
+        if (_VersionTouched || Accueil is not { } c)
+            return;
+        _Version = (string.IsNullOrWhiteSpace(Version) ? c.Versions.FirstOrDefault()?.Version : Version.Trim()) ?? "";
+        _OtherVersion = _Version.Length > 0 && c.Versions.All(v => v.Version != _Version);
+    }
+
+    protected override void OnParametersSet() => DefaultVersion();
+
+    /// <summary>Name proposed from the choice ("debian-13-1") as long as the user has not typed one.</summary>
+    private void Suggest()
+    {
+        if (!_NameTouched && Accueil is { } c && Selection is { } selection)
+            _Name = LaboRules.SuggestName(selection.Name, c.Environments.Select(e => e.Name));
+    }
+
+    private async Task CreateAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (!CanCreate || Selection is not { } selection)
+            return;
+        var name = _Name.Trim();
+        _Busy = true;
+        var result = await _Runner.RunLaboInFormAsync(() => _Api.CreateLaboEnvironmentAsync(new LaboCreateRequest
+        {
+            ModelId = _ModelId, TemplateVmId = _TemplateId > 0 ? _TemplateId : null, Name = name, Days = _Days, AutoShutdown = _AutoShutdown,
+            Size = _TemplateId > 0 ? _Size : LaboSize.Template, AppVersion = !ShowVersion || string.IsNullOrWhiteSpace(_Version) ? null : _Version.Trim(),
+            Note = TextRules.NullIfBlank(_EnvNote), ReplacesEnvironmentId = _Replaces?.Id,
+            ExcludedKeys = [.. _Excluded]
+        }), T("Création de {0} ({1})", name, selection.Name));
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnCreated.InvokeAsync(result);
+    }
+}

@@ -1,0 +1,22 @@
+/* "Install the write account" for a reverse proxy, in the window that shows it. */
+.rpa { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.75rem; }
+.rpa-line { display: flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--text-muted); font-size: 0.8125rem; }
+.rpa-hint { font-size: 0.8125rem; color: var(--text-muted); }
+.rpa-label { font-size: 0.8125rem; }
+.rpa-command summary { cursor: pointer; color: var(--text-muted); font-size: 0.8125rem; }
+.rpa-actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem; }
+.rpa-command[open] summary { margin-bottom: 0.4rem; }
+.rpa-ok { margin: 0; color: var(--success-text); }
+.rpa-err { margin: 0; color: var(--danger-text); }
+.rpa-link { font-size: 0.8125rem; font-weight: 600; }
+.rpa-title { font-weight: 600; font-size: 0.875rem; }
+.rpa-choice { display: inline-flex; align-self: flex-start; gap: 0.25rem; padding: 0.2rem; border: 1px solid var(--border-color); border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.rpa-choice > button { padding: 0.4rem 1rem; border: none; border-radius: var(--radius-pill); background: transparent; color: var(--text-primary); font: inherit; font-weight: 600; cursor: pointer; }
+.rpa-choice > button.active { background: var(--selected-bg); color: var(--primary-text); }
+.rpa-choice > button:disabled { cursor: not-allowed; opacity: 0.5; }
+/* Without a QEMU agent: light red box, clearly visible. */
+.rpa-alert { display: flex; gap: 0.6rem; align-items: flex-start; padding: 0.6rem 0.75rem; border: 1px solid var(--danger); border-radius: var(--radius-8); background: var(--danger-bg); color: var(--danger-text); font-size: 0.8125rem; }
+.rpa-alert > div { display: flex; flex-direction: column; gap: 0.25rem; }
+.rpa-accounts { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.8125rem; color: var(--text-muted); }
+/* "Edit": color of its action (act-blue), as a badge so that the tinted background does not stick to the text. */
+.rpa-accounts .rpa-link { margin-left: 0.4rem; padding: 0.1rem 0.5rem; border-radius: var(--radius-pill); text-decoration: none; }

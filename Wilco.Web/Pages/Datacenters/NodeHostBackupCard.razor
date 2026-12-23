@@ -1,0 +1,167 @@
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject IToastService _Toasts
+
+@*
+    "Host backup" of a node Summary: last copy (when, size, PBS › datastore), grid
+    of the last nights, what is kept, "Back up now" (without arming, like a VM backup) and "Restore" (a
+    three-step window, HostRestoreDialog). Rules: HostBackupRules; copies read in the PBS by the API.
+*@
+<section class="np-card hbc" aria-label="@T("Sauvegarde du nœud")">
+    <div class="np-card-head">
+        <h2 class="np-section-title">@T("Sauvegarde du nœud")</h2>
+        @if (_State is { PbsName: { } pbs } state)
+        {
+            <span class="np-note" title="@T("PBS par défaut du datacenter")">@pbs › @Store(state)</span>
+        }
+    </div>
+    @if (_Error is not null)
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    }
+    else if (_State is not { } s)
+    {
+        <LoadingSpinner Inline/>
+    }
+    else
+    {
+        <div class="hbc-last">
+            @if (s.Copies.FirstOrDefault() is { } last)
+            {
+                <span class="hbc-when">@HostBackupRules.CopyDay(last.Time, DateTimeOffset.Now, TimeZoneInfo.Local)</span>
+                <span class="text-muted">@T("à {0} · {1}", last.Time.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture), DisplayFormat.Bytes(last.Size))</span>
+            }
+            else
+            {
+                <span class="hbc-when">@T("aucune copie")</span>
+            }
+        </div>
+        @if (s.Problem is { } problem)
+        {
+            <p class="hbc-problem"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @problem</p>
+        }
+        else if (s.ReadError is { } readError)
+        {
+            <p class="hbc-problem"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @readError</p>
+        }
+        <div class="hbc-block">
+            <span class="hbc-label">@T("{0} dernières nuits", s.Nights.Count)</span>
+            <div class="hbc-nights" role="img" aria-label="@NightsLabel(s)">
+                @foreach (var night in s.Nights)
+                {
+                    <span class="hbc-night @NightClass(night.State)" title="@NightTitle(night)"></span>
+                }
+            </div>
+        </div>
+        <div class="hbc-block">
+            <span class="hbc-label">@T("Ce qui est gardé")</span>
+            <div class="np-chips">
+                @foreach (var kept in _Kept)
+                {
+                    <span class="np-chip">@kept</span>
+                }
+            </div>
+        </div>
+        <p class="hbc-hint">
+            @if (s.Nightly)
+            {
+                @(T("Chaque nuit à {0} vers le PBS par défaut du datacenter ; {1} copies gardées (Paramètres). Rien des VM : elles ont leurs sauvegardes.", s.Time, s.Keep))
+            }
+            else
+            {
+                @(T("Sauvegarde de nuit coupée (Paramètres) ; {0} copies gardées. Rien des VM : elles ont leurs sauvegardes.", s.Keep))
+            }
+        </p>
+        @if (CanAct)
+        {
+            <div class="hbc-actions">
+                <button type="button" class="btn btn-cmd @ActionTones.Css(ActionTone.Blue)" disabled="@(_Busy || s.Problem is not null)" @onclick="BackupAsync">
+                    <i class="bi bi-archive" aria-hidden="true"></i> @(_Busy ? T("Sauvegarde en cours") : T("Sauvegarder maintenant"))
+                </button>
+                <button type="button" class="btn btn-primary" disabled="@(_Busy || s.Problem is not null || s.Copies.Count == 0)"
+                        @onclick="() => _Restore!.ShowAsync(s)">
+                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Restaurer")
+                </button>
+            </div>
+        }
+    }
+</section>
+
+@if (CanAct)
+{
+    <HostRestoreDialog @ref="_Restore" Datacenter="@(new DatacenterRef(Detail.Datacenter.Id, Detail.Datacenter.Name, Detail.Datacenter.Protection))"
+                       Node="@Detail.Node.Summary.Name"/>
+}
+
+@code {
+    private static string[] _Kept => [T("configuration du cluster"), T("réseau"), T("clés SSH"), "/etc", "/root", T("tâches cron")];
+
+    private HostBackupDto? _State;
+    private ErrorDetail? _Error;
+    private bool _Busy;
+    private int? _LoadedKey;
+    private string? _LoadedNode;
+    private HostRestoreDialog? _Restore;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Changes on the Refresh button: the copies are read again.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    private bool CanAct => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Detail.Datacenter.Id) && !_Access.IsViewingAs;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == ReloadKey && _LoadedNode == Detail.Node.Summary.Name)
+            return;
+        (_LoadedKey, _LoadedNode) = (ReloadKey, Detail.Node.Summary.Name);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var response = await _Api.GetHostBackupAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        (_State, _Error) = response.Success ? (response.Data, null) : (_State, response.Error);
+    }
+
+    private async Task BackupAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var node = Detail.Node.Summary.Name;
+        var response = await _Api.BackupHostAsync(Detail.Datacenter.Id, node);
+        _Busy = false;
+        if (response is { Success: true, Data: { } state })
+        {
+            _State = state;
+            if (state.PruneError is { } prune)
+                _Toasts.ShowWarning(prune, T("Configuration de {0} sauvegardée.", node));
+            else
+                _Toasts.ShowSuccess(T("Configuration de {0} sauvegardée.", node));
+        }
+        else
+        {
+            _Toasts.ShowError(response.Error, T("Sauvegarde de {0} en échec.", node));
+        }
+    }
+
+    private static string Store(HostBackupDto s) => string.IsNullOrEmpty(s.Namespace) ? s.Datastore ?? "" : $"{s.Datastore}/{s.Namespace}";
+
+    private static string NightClass(HostBackupNightState state) => state switch
+    {
+        HostBackupNightState.Ok => "hbc-ok",
+        HostBackupNightState.Missed => "hbc-missed",
+        _ => "hbc-none"
+    };
+
+    private static string NightTitle(HostBackupNightDto night) =>
+        $"{night.Date.ToString("ddd dd/MM", CultureInfo.CurrentCulture)} : {night.State switch { HostBackupNightState.Ok => T("copie faite"), HostBackupNightState.Missed => T("pas de copie"), _ => T("rien à attendre") }}";
+
+    private static string NightsLabel(HostBackupDto s) =>
+        T("{0} nuits avec copie, {1} manquées", s.Nights.Count(n => n.State == HostBackupNightState.Ok), s.Nights.Count(n => n.State == HostBackupNightState.Missed));
+}

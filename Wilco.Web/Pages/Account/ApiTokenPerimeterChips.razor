@@ -1,0 +1,36 @@
+@*
+    Where an API/MCP key acts, as badges: "Everywhere I have rights", or its object groups (three at most, then "and N
+    others"; the rest in a tooltip); a group the person no longer has: red "lost" badge (the key no longer sees it).
+*@
+<span class="tkp-chips">
+    @if (Token.PerimeterGroups.Count == 0)
+    {
+        <span class="tkp-chip" title="@T("La clé agit partout où vous avez des droits")"><i class="bi bi-globe2" aria-hidden="true"></i> @(Owner is null ? T("Partout où j'ai des droits") : T("Partout où {0} a des droits", Owner))</span>
+    }
+    else
+    {
+        var (shown, hidden) = ApiTokenPerimeterRules.Chips(Token.PerimeterGroups);
+        @foreach (var group in shown)
+        {
+            <span class="tkp-chip @(group.Lost ? "lost" : "")" title="@(group.Lost ? T("Vous n'avez plus ce groupe d'objets : la clé ne le voit plus") : T("La clé agit seulement sur ce groupe d'objets"))"><i class="bi bi-folder2-open" aria-hidden="true"></i> @(group.Lost ? T("{0} : perdu", group.Name) : group.Name)</span>
+        }
+        @if (hidden > 0)
+        {
+            <span class="tkp-chip" title="@ObjectList.Lines(Token.PerimeterGroups.Select(g => g.Name))">@T("et {0} autres", hidden)</span>
+        }
+    }
+    @ChildContent
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public ApiTokenDto Token { get; set; } = null!;
+
+    /// <summary>Name of the person of a key seen by an administrator; null: it is mine.</summary>
+    [Parameter]
+    public string? Owner { get; set; }
+
+    /// <summary>Badges added on the same line (allowed addresses: row of buttons aligned from one key to the next).</summary>
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

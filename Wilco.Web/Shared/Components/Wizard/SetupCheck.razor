@@ -1,0 +1,59 @@
+@*
+    Badge of a wizard check: found (green tick), to fix (orange) or information (blue), and its short text;
+    the details, if any, in a tooltip.
+*@
+<span class="setup-check setup-check-@Css" title="@Title">
+    <i class="bi @Icon" aria-hidden="true"></i>
+    @if (!IsTestResult)
+    {
+        <span class="visually-hidden">@Label :</span>
+    }
+    @if (ChildContent is not null)
+    {
+        @ChildContent
+    }
+    else
+    {
+        @Text
+    }
+</span>
+
+@code {
+    [Parameter]
+    public ReadinessState State { get; set; }
+
+    [Parameter]
+    public string? Text { get; set; }
+
+    /// <summary>Details on hover (full message of a test, for example).</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>Result of a test: its message says on its own whether it succeeded, without "Found:" in front.</summary>
+    [Parameter]
+    public bool IsTestResult { get; set; }
+
+    private string Css => State switch
+    {
+        ReadinessState.Ok => "ok",
+        ReadinessState.ToFix => "fix",
+        _ => "info"
+    };
+
+    private string Icon => State switch
+    {
+        ReadinessState.Ok => "bi-check-circle-fill",
+        ReadinessState.ToFix => "bi-exclamation-circle-fill",
+        _ => "bi-info-circle-fill"
+    };
+
+    private string Label => State switch
+    {
+        ReadinessState.Ok => T("Trouvé"),
+        ReadinessState.ToFix => T("À corriger"),
+        _ => T("Information")
+    };
+}

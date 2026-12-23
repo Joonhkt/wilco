@@ -1,0 +1,103 @@
+/* "Client registry" tile: same design as the connector tiles (IntegrationTile.razor.css), shorter. */
+
+.rtile {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-width: 0;
+    padding: 1.375rem;
+    border: 2px solid transparent;
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.rtile.off { border: 2px dashed var(--input-border); }
+
+.rtile-head {
+    display: flex;
+    align-items: center;
+    gap: 0.875rem;
+}
+
+.rtile-icon {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 3.5rem;
+    height: 3.5rem;
+    border-radius: var(--radius-16);
+    background: var(--primary-light);
+    color: var(--primary);
+    font-size: 1.562rem;
+}
+
+.rtile-title {
+    flex: 1;
+    min-width: 0;
+}
+
+.rtile-name {
+    color: var(--text-primary);
+    font-size: 1.0625rem;
+    font-weight: 600;
+}
+
+.rtile-sub {
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rtile-figure {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.375rem;
+}
+
+.rtile-value {
+    color: var(--tile-number);
+    font-size: var(--tile-figure-size);
+    font-weight: 600;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+
+.rtile-unit {
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}
+
+.rtile-note {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.rtile-note-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rtile-note.success { color: var(--success-text); }
+.rtile-note.warning { color: var(--warning-text); }
+.rtile-note.danger { color: var(--danger-text); }
+
+.rtile-foot {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    margin-top: auto;
+    padding-top: 0.875rem;
+    border-top: 1px solid var(--border-light);
+}
+
+.rtile-spacer { flex: 1; }

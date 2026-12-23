@@ -1,0 +1,95 @@
+
+/* The container is the page's panel (container query, not the screen width: the Side by side page is narrower than the screen):
+   the tiles keep their normal size and are laid out 4 per row if there is room (4 × 13 rem and 3 gaps: 55 rem), otherwise 2 × 2 (27 rem), otherwise one per row; all the same size. */
+.figure-row { container: figure-row / inline-size; }
+
+.vm-figures {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.875rem;
+    margin-bottom: 0.875rem;
+}
+
+@container figure-row (min-width: 27rem) {
+    .vm-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container figure-row (min-width: 55rem) {
+    .vm-figures { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+/* StatCard tile as a grid: the round icon to the left of the big figure and its label, the bar (track visible) across the full width. */
+.vm-figures ::deep .vm-figure {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0 0.75rem;
+    padding: 1rem 1.1rem;
+    border-color: transparent;
+    border-radius: var(--radius-14);
+    box-shadow: var(--shadow-card);
+}
+
+.vm-figures ::deep .vm-figure .px-stat-icon {
+    grid-row: 1 / span 2;
+    width: var(--tile-disc-size);
+    height: var(--tile-disc-size);
+    border-radius: 50%;
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: var(--tile-icon-size);
+}
+
+.vm-figures ::deep .vm-figure .px-stat-content { display: contents; }
+
+.vm-figures ::deep .vm-figure .px-stat-value {
+    grid-column: 2;
+    align-self: end;
+    font-weight: 600;
+    line-height: 1.1;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.vm-figures ::deep .vm-figure .px-stat-label {
+    grid-column: 2;
+    align-self: start;
+    font-size: 0.75rem;
+    letter-spacing: 0.02em;
+    text-transform: none;
+    text-align: left;
+    /* The label wraps rather than being cut off ("Network · bytes/s"). */
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+/* Live curve and its line: across the full width, like the bar it replaces. */
+.vm-figures ::deep .vm-figure .px-stat-chart { grid-column: 1 / -1; margin-top: 0.6rem; }
+.vm-figures ::deep .vm-figure .px-stat-chart-note,
+.vm-figures ::deep .vm-figure .px-stat-note,
+.vm-figures ::deep .vm-figure .px-stat-caption { grid-column: 1 / -1; text-align: left; }
+
+.vm-figures ::deep .vm-figure .usage-bar-mini,
+.vm-figures ::deep .vm-figure .px-stat-bar,
+.vm-figures ::deep .vm-figure .peak-bar {
+    grid-column: 1 / -1;
+    width: 100%;
+    max-width: none;
+    margin-top: 0.75rem;
+}
+
+.vm-figures ::deep .vm-figure .usage-bar-mini { height: 6px; border-radius: 3px; }
+.vm-figures ::deep .vm-figure .px-stat-bar .usage-bar-mini { margin-top: 0; }
+.vm-figures ::deep .vm-figure .peak-bar { --peak-h: 6px; }
+.vm-figures ::deep .vm-figure .usage-bar-fill { border-radius: 3px; }
+
+.vm-figures ::deep .vm-figure.px-stat-button:hover { border-color: var(--primary); }
+
+@media (max-width: 639px) {
+    /* Tiles one under another: the curve and "Network · KB/s" keep their place. */
+    .vm-figures { gap: 0.5rem; }
+    .vm-figures ::deep .vm-figure { padding: 0.8rem; }
+    .vm-figures ::deep .vm-figure .px-stat-icon { width: var(--tile-disc-size); height: var(--tile-disc-size); font-size: var(--tile-icon-size); }
+    /* Label on two lines at most (StatCard): "RAM · 233.2 MB / 1.0 GB" is no longer clipped (390 px). */
+    .vm-figures ::deep .vm-figure .px-stat-label { white-space: normal; }
+}

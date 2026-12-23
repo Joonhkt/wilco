@@ -1,0 +1,315 @@
+@using Wilco.Pages.Vms
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject HubService _Hub
+@inject IToastService _Toasts
+@inject AccessState _Access
+@inject IDialogService _Dialogs
+@inject AiTerminalHandoff _Terminals
+
+@*
+    Actions of a node: large, the node actions in the color of their action (ActionTones)
+    — Maintenance (navy), Update (N) (blue), Evacuate (red), Rebalance RAM (green, only when the RAM of the nodes
+    is unbalanced) — then "Bulk actions ▾" on the right. Small: Shell (inside wilco); IPMI is in "Set up the host". Back from a maintenance,
+    the
+    banner "N VMs evacuated on …: Bring back, Ignore". Restart, Stop and Remove from the cluster are in the header's "⋯".
+*@
+@{
+    var d = Detail;
+    var s = d.Node.Summary;
+    // Migrate: except any locked VM (Proxmox also refuses a hibernated VM); start: a hibernated VM resumes.
+    var guests = d.Guests.Where(g => g.Lock is null).ToList();
+    var (stopped, running) = DatacenterSheetRules.MassPower(d.Guests);
+}
+<div class="na" role="group" aria-label="@T("Actions du nœud")" data-row-fit="actions">
+    @if (_Status is { ActiveJobId: { } job } status)
+    {
+        <a data-tone="none" class="na-btn na-running" href="@JobRules.PagePath(job)" title="@T("Voir l'opération")">
+            <LoadingSpinner Inline="true" />
+            <span>@T("Maintenance en cours{0}", (status.ActivePhase is { } phase ? $" : {phase}" : ""))</span>
+            @if (status.ActiveState == JobState.Waiting)
+            {
+                <span class="badge badge-warning">@T("action attendue")</span>
+            }
+        </a>
+    }
+    else if (CanMaintain && s.Online)
+    {
+        <a class="btn-cmd na-btn act-navy" href="@MaintenancePlanner.WizardPath(d.Datacenter.Id, s.Name)" title="@T("Évacuer, mettre à jour et récupérer : assistant de maintenance")">
+            <i class="bi bi-wrench-adjustable" aria-hidden="true"></i><span>@T("Maintenance")</span>
+        </a>
+        <a class="btn-cmd na-btn act-blue" href="@MaintenancePlanner.WizardPath(d.Datacenter.Id, s.Name, MaintenancePlanner.PresetUpdate)"
+           title="@T("Mettre le nœud à jour, vidé d'abord (assistant de maintenance)")">
+            <i class="bi bi-arrow-down-circle" aria-hidden="true"></i>
+            <span>
+                @T("Mettre à jour les paquets")
+                @if (UpdateCount is > 0)
+                {
+                    @(" ")<span class="na-badge" title="@T("Paquets en attente sur le nœud")">@UpdateCount</span>
+                }
+            </span>
+        </a>
+        <a class="btn-cmd na-btn act-red" href="@MaintenancePlanner.WizardPath(d.Datacenter.Id, s.Name, MaintenancePlanner.PresetEvacuate)"
+           title="@T("Vider le nœud : chaque VM vers un autre nœud (avec le contrôle du nœud vide)")">
+            <i class="bi bi-box-arrow-right" aria-hidden="true"></i><span>@T("Évacuer")</span>
+        </a>
+        @if (_RebalanceAdvised && !NodeMemberOnly)
+        {
+            <a class="btn-cmd na-btn act-green" href="@($"/tools?dc={AppLinks.Dc(d.Datacenter.Id)}&tool={ToolIds.Rebalance}")"
+               title="@T("La RAM des nœuds est déséquilibrée : déplacer des VM pour l'équilibrer")">
+                <i class="bi bi-distribute-horizontal" aria-hidden="true"></i><span>@T("Rééquilibrer la RAM")</span>
+            </a>
+        }
+    }
+    else
+    {
+        <button type="button" class="btn-cmd na-btn act-navy" disabled title="@Denied(s.Online)">
+            <i class="bi bi-wrench-adjustable" aria-hidden="true"></i><span>@T("Maintenance")</span>
+        </button>
+    }
+        @* Shell: opened inside wilco, arming required; "Node maintenance" right on the whole
+           datacenter: a node member of an object group does not see it (root on a node = root on the whole cluster). *@
+        @if (!NodeMemberOnly)
+        {
+            <button type="button" class="na-small" disabled="@(!s.Online || !CanShell)" @onclick="() => _Shell!.ShowAsync()"
+                    title="@(!s.Online ? T("Nœud hors ligne") : CanShell ? T("Shell root du nœud, ici, armement demandé") : Denied(true))">
+                <i class="bi bi-terminal" aria-hidden="true"></i> @T("Shell")
+            </button>
+        }
+        @if (d.ConsoleUrl is { } console)
+        {
+            <a class="na-small" href="@console" target="_blank" rel="noopener noreferrer" title="@(T("Console matérielle du nœud : {0}", console))">
+                <i class="bi bi-display" aria-hidden="true"></i> @T("Console")
+            </a>
+        }
+    <div class="na-mass" data-rf-keep>
+        <button type="button" class="btn-cmd na-btn na-bulk" disabled="@(!s.Online || guests.Count == 0)" @onclick="@(() => _MassOpen = !_MassOpen)"
+                aria-haspopup="menu" aria-expanded="@(_MassOpen ? "true" : "false")" title="@T("Les VM de ce nœud")">
+            <i class="bi bi-grid" aria-hidden="true"></i><span>@T("Actions de masse ▾")</span>
+        </button>
+        @if (_MassOpen)
+        {
+            var canPower = CanPower && !_Access.IsViewingAs;
+            <div class="menu-backdrop" @onclick="() => _MassOpen = false"></div>
+            <div class="vm-more-menu na-menu" role="menu" @onclick="() => _MassOpen = false">
+                <button type="button" class="vm-more-item act-green" role="menuitem" disabled="@(!canPower || stopped.Count == 0)"
+                        @onclick="() => PickAsync(PowerAction.Start, stopped)">
+                    <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Démarrer des VM")
+                </button>
+                <button type="button" class="vm-more-item act-violet" role="menuitem" disabled="@(!CanMigrate || guests.Count == 0)"
+                        @onclick="() => PickAsync(null, guests)">
+                    <i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Migrer des VM")
+                </button>
+                <button type="button" class="vm-more-item act-yellow" role="menuitem" disabled="@(!canPower || running.Count == 0)"
+                        @onclick="() => PickAsync(PowerAction.Reboot, running)">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Redémarrer des VM")
+                </button>
+                <button type="button" class="vm-more-item act-red" role="menuitem" disabled="@(!canPower || running.Count == 0)"
+                        @onclick="() => PickAsync(PowerAction.Shutdown, running)">
+                    <i class="bi bi-power" aria-hidden="true"></i> @T("Arrêter des VM")
+                </button>
+                <span class="vm-more-separator" role="separator"></span>
+                <span class="vm-more-caption" role="presentation">@T("Toutes les VM du nœud")</span>
+                <button type="button" class="vm-more-item act-green" role="menuitem" disabled="@(!canPower || stopped.Count == 0)"
+                        @onclick="() => StartAllAsync(stopped)">
+                    <i class="bi bi-play-fill" aria-hidden="true"></i> @BulkPowerAsk.AllOf(stopped.Count, T("Démarrer la VM arrêtée"), T("Démarrer les {0}", Words.N(stopped.Count, T("VM arrêtée@@épithète"), T("VM arrêtées@@épithète"))))
+                </button>
+                <button type="button" class="vm-more-item act-violet" role="menuitem" disabled="@(!CanMigrate || guests.Count == 0)"
+                        @onclick="() => MigrateAsync(guests)">
+                    <i class="bi bi-arrow-left-right" aria-hidden="true"></i> @BulkPowerAsk.AllOf(guests.Count, T("Migrer la VM"), T("Migrer les {0}", Words.N(guests.Count, T("VM"), T("VM@@pluriel"))))
+                </button>
+                <button type="button" class="vm-more-item act-yellow" role="menuitem" disabled="@(!canPower || running.Count == 0)"
+                        @onclick="() => PowerAsync(PowerAction.Reboot, running)">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @BulkPowerAsk.AllOf(running.Count, T("Redémarrer la VM en marche"), T("Redémarrer les {0}", Words.N(running.Count, T("VM en marche@@singulier"), T("VM en marche"))))
+                </button>
+                <button type="button" class="vm-more-item act-red" role="menuitem" disabled="@(!canPower || running.Count == 0)"
+                        @onclick="() => PowerAsync(PowerAction.Shutdown, running)">
+                    <i class="bi bi-power" aria-hidden="true"></i> @BulkPowerAsk.AllOf(running.Count, T("Arrêter la VM en marche"), T("Arrêter les {0}", Words.N(running.Count, T("VM en marche@@singulier"), T("VM en marche"))))
+                </button>
+            </div>
+        }
+    </div>
+</div>
+
+@* Back from a maintenance: a banner (not buttons of the row), only when VMs are waiting to be brought back. *@
+@if (_Status is { PendingReturn: > 0, ActiveJobId: null } back && CanMaintain)
+{
+    <div class="na-access">
+        <span class="na-return" role="status">
+            <i class="bi bi-box-arrow-in-left" aria-hidden="true"></i>
+            <span title="@NodeReceiveRules.EvacuatedTooltip(back.PendingReturnGuests)">
+                @NodeReceiveRules.EvacuatedBanner(back.PendingReturn, back.PendingReturnGuests)@(back.EvacuatedAt is { } at ? T(" le {0}", DisplayFormat.DateTime(at)) : "")@(back.EvacuatedBy is { } by ? T(" par {0}", Sidebar.DisplayName(by)) : "")
+            </span>
+            <a class="btn btn-primary btn-sm" href="@MaintenancePlanner.WizardPath(d.Datacenter.Id, s.Name, MaintenancePlanner.PresetReturn)"
+               title="@(T("Ramener sur {0} les VM qui en ont été évacuées (assistant)", s.Name))"><i class="bi bi-arrow-return-left" aria-hidden="true"></i> @T("Ramener")</a>
+            <button type="button" class="btn btn-link btn-sm na-ignore" disabled="@(_Busy || _Access.IsViewingAs)" @onclick="DismissAsync"
+                    title="@T("Les VM restent où elles sont ; noté au journal")">@T("Ignorer")</button>
+        </span>
+    </div>
+}
+
+<NodeShellDialog @ref="_Shell" Datacenter="DatacenterRef" Node="@s.Name" OnSshScript="OnSshScript"/>
+<NodeGuestsPickDialog @ref="_Pick" Datacenter="DatacenterRef" OnLaunched="OnChanged" OnMigrate="MigrateAsync"/>
+@if (_Migrating.Count > 0)
+{
+    <BulkMigrationDialog @ref="_Migration" Datacenter="DatacenterRef" Guests="_Migrating" OnLaunched="OnChanged" OnBack="BackToPickAsync"/>
+}
+
+@code {
+    private NodeMaintenanceStatusDto? _Status;
+    private string? _FollowedPhase;
+    private bool _RebalanceAdvised;
+    private bool _MassOpen;
+    private bool _Busy;
+    private NodeGuestsPickDialog? _Pick;
+    private NodeShellDialog? _Shell;
+    private BulkMigrationDialog? _Migration;
+    private IReadOnlyList<GuestSummary> _Migrating = [];
+    private string? _LoadedKey;
+
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Pending packages, shown on "Update"; null or 0: no figure.</summary>
+    [Parameter]
+    public int? UpdateCount { get; set; }
+
+    /// <summary>SSH script of the node, offered when the shell falls back to the Proxmox prompt; null: no button.</summary>
+    [Parameter]
+    public Func<Task>? OnSshScript { get; set; }
+
+    /// <summary>After a started bulk action: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private DatacenterRef DatacenterRef => new(Detail.Datacenter.Id, Detail.Datacenter.Name, Detail.Datacenter.Protection);
+
+    // Node member of an object group: the wizard of its node, like the API; the Shell stays with the whole datacenter.
+    private bool CanMaintain => _Access.CanMaintain(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+
+    private bool CanShell => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Detail.Datacenter.Id);
+
+    /// <summary>"Node maintenance" on this node only (object group), not on the whole datacenter: no Shell button.</summary>
+    private bool NodeMemberOnly => !_Access.HoldsOnDatacenter(Capabilities.NodesMaintenance, Detail.Datacenter.Id)
+                                   && _Access.Allows(Capabilities.NodesMaintenance, ScopeType.Node, AccessRules.NodeScopeId(Detail.Datacenter.Id, Detail.Node.Summary.Name),
+                                       Detail.Datacenter.Id);
+
+    private bool CanPower => _Access.CanOnDatacenter(Capabilities.VmPower, Detail.Datacenter.Id);
+
+    private bool CanMigrate => _Access.CanOnDatacenter(Capabilities.VmMigrate, Detail.Datacenter.Id) && !_Access.IsViewingAs;
+
+    private string Denied(bool online) => !online ? T("Nœud hors ligne") : _Access.IsViewingAs ? T("« Voir comme » : lecture seule") : T("Droit « Maintenance des nœuds » requis");
+
+    protected override void OnInitialized() => _Hub.JobUpdated += OnJobUpdated;
+
+    /// <summary>
+    ///     Terminal ready: a command suggested by the AI for this node ("Open in the shell of …") opens the shell, with the
+    ///     command typed without Enter; same rights as the Shell button.
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var s = Detail.Node.Summary;
+        if (_Shell is null || !s.Online || !CanShell || _Terminals.TakeShell(Detail.Datacenter.Id, s.Name) is not { } pending)
+            return;
+        await _Shell.ShowAsync(pending.Command, pending.ConversationId);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        var key = $"{Detail.Datacenter.Id}|{Detail.Node.Summary.Name}";
+        if (key == _LoadedKey)
+            return;
+        _LoadedKey = key;
+        await LoadStatusAsync();
+        // Rebalance only appears on a RAM gap between nodes (same threshold as Health); the capacity report is cached.
+        // Read with the whole datacenter only: a view limited to groups does not ask for it (refusal recorded at each opening).
+        var capacity = _Access.ReadsWholeDatacenter(Detail.Datacenter.Id) ? await _Api.GetCapacityAsync(Detail.Datacenter.Id) : null;
+        _RebalanceAdvised = capacity?.Data is { } report && CapacitySimulation.RebalanceAdvised(report);
+    }
+
+    private async Task LoadStatusAsync() =>
+        _Status = (await _Api.GetMaintenanceStatusAsync(Detail.Datacenter.Id)).Data?.FirstOrDefault(s => s.Node == Detail.Node.Summary.Name) ?? _Status;
+
+    // A maintenance, an evacuation or a return on this datacenter changes the Maintenance button and the "Bring back" banner.
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.DatacenterId != Detail.Datacenter.Id || job.Tool is not (ToolIds.Maintenance or ToolIds.Evacuate or ToolIds.ReturnGuests))
+            return;
+        var phase = JobPhases.Current(job)?.Label;
+        if (!job.IsFinished && phase == _FollowedPhase && _Status?.ActiveJobId == job.Id)
+            return;
+        _FollowedPhase = phase;
+        _ = InvokeAsync(async () =>
+        {
+            await LoadStatusAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task PickAsync(PowerAction? action, IReadOnlyList<GuestSummary> guests)
+    {
+        if (_Pick is not null)
+            await _Pick.ShowAsync(action, guests);
+    }
+
+    /// <summary>"Back" from the bulk migration: the choice of the node's VMs, with those already checked.</summary>
+    private async Task BackToPickAsync()
+    {
+        if (_Pick is not null)
+            await _Pick.ShowAsync(null, [.. Detail.Guests.Where(g => g.Lock is null)], _Migrating.Select(g => g.VmId));
+    }
+
+    private async Task MigrateAsync(IReadOnlyList<GuestSummary> guests)
+    {
+        _Migrating = guests;
+        StateHasChanged();
+        await Task.Yield();
+        if (_Migration is not null)
+            await _Migration.ShowAsync();
+    }
+
+    private async Task DismissAsync()
+    {
+        var count = _Status?.PendingReturn ?? 0;
+        if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Ignorer le retour sur {0}", Detail.Node.Summary.Name),
+                T("{0}, sans revenir sur {1}. Le bandeau disparaît ; noté au journal.", Words.N(count, T("VM évacuée reste où elle est"), T("VM évacuées restent où elles sont")), Detail.Node.Summary.Name),
+                T("Ignorer"), Icon: "bi-x-lg", Tone: ActionTone.Neutral)))
+            return;
+        _Busy = true;
+        var response = await _Api.DismissReturnAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Toasts.ShowError(response.Error, Messages.Nodes_ReturnDismiss_Failed);
+            return;
+        }
+
+        _Toasts.ShowSuccess(string.Format(CultureInfo.CurrentCulture, Messages.Nodes_ReturnDismiss_Done, response.Data));
+        await LoadStatusAsync();
+    }
+
+    /// <summary>
+    ///     "Start the N stopped VMs" of the node: a job that follows the Proxmox start order (groups, pauses) after the node's start
+    ///     delay, as when the server starts.
+    /// </summary>
+    private async Task StartAllAsync(IReadOnlyList<GuestSummary> guests)
+    {
+        var job = await _Runner.RunJobAsync(BulkPowerAsk.Confirm(DatacenterRef, PowerAction.Start, guests),
+            () => _Api.BulkPowerJobAsync(BulkPowerAsk.Request(PowerAction.Start, guests) with { WholeNode = true }), BulkPowerAsk.Label(PowerAction.Start));
+        if (job is not null)
+            await OnChanged.InvokeAsync();
+    }
+
+    private async Task PowerAsync(PowerAction action, IReadOnlyList<GuestSummary> guests)
+    {
+        var result = await _Runner.RunBulkAsync(BulkPowerAsk.Confirm(DatacenterRef, action, guests), () => _Api.BulkPowerAsync(BulkPowerAsk.Request(action, guests, _Runner.ChosenShutdown)),
+            BulkPowerAsk.Label(action), item => BulkPowerAsk.NameOf(guests, item.VmId));
+        if (result is { Succeeded: > 0 })
+            await OnChanged.InvokeAsync();
+    }
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+}

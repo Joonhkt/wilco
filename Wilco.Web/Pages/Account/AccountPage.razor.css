@@ -1,0 +1,388 @@
+/* My account: header with the sheet sizing (initials, name, roles, kind of account, info), identity and password
+   side by side, then the rights function by function. Theme tokens only: light and dark. */
+
+.account-page {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+/* ------------------------------------------------------------------ Header */
+
+/* Sizing of the object pages (sheet-head, sheet-icon, sheet-chip… from proxmox.css): only the initials, the badges and the info line are here. */
+.account-initials { font-size: 1.125rem; font-weight: 600; }
+
+.account-chip-role { background: var(--primary-light); color: var(--primary-text); text-decoration: none; }
+a.account-chip-role:hover { color: var(--primary); text-decoration: none; }
+.account-chip-kind { background: var(--badge-neutral-bg); color: var(--badge-neutral-text); }
+
+.sheet-meta code { padding: 0 0.375rem; border-radius: var(--radius-6); background: var(--bg-secondary); color: var(--text-primary); font-size: 0.75rem; }
+.sheet-meta .bi { margin-right: 0.125rem; }
+
+/* The tokens section, reached by a header shortcut, does not stick under the fixed header. */
+#jetons { scroll-margin-top: 5rem; }
+
+/* ------------------------------------------------------------------ Blocs */
+
+.account-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    /* Each card keeps its height, without a large gap under Language or under Bulk actions bar. */
+    align-items: start;
+}
+
+/* Appearance (theme and preview) on the left, Preferences on the right: about 60/40, one under the other below 1100 px. */
+.account-pair {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 1rem;
+    align-items: start;
+}
+
+.account-pref { display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem; }
+/* Three-way choices (Language, Bulk actions bar) take the width of the card: no button alone on a line. */
+.account-pref > .account-segmented { align-self: stretch; }
+
+.account-block {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-width: 0;
+    padding: 1.5rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+}
+
+.account-block-title {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    margin: 0;
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.account-block-title .bi { color: var(--primary); }
+
+.account-block .form-label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    margin: 0;
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.account-block .form-control {
+    height: 44px;
+    border-radius: var(--radius-8);
+}
+
+.account-actions {
+    display: flex;
+    justify-content: flex-end;
+}
+
+.account-warning {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--warning-text);
+}
+
+.account-managed {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}
+
+/* Language: Français | English, like the two-way choices of the Lab. */
+.account-segmented {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: var(--radius-10);
+    background: var(--bg-primary);
+}
+
+.account-segmented button {
+    flex: 1 1 6rem;
+    min-height: 2.125rem;
+    border: none;
+    border-radius: var(--radius-7);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.account-segmented button:hover:not(:disabled) { color: var(--text-primary); }
+
+.account-segmented button.active {
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.account-segmented button:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--input-focus-ring);
+}
+
+.account-hint {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+/* Email address: state to the right of the title, code to type again and "Check" on one line. */
+.account-mail-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    margin-left: auto;
+    padding: 0.15rem 0.6rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.account-mail-state.ok { background: var(--success-bg); color: var(--success-text); }
+.account-mail-state.warn { background: var(--warning-bg); color: var(--warning-text); }
+.account-block-title .account-mail-state .bi { color: inherit; }
+
+.account-code-row {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.account-code-row .form-control { flex: 1; letter-spacing: 0.2em; }
+
+#adresse-mail { scroll-margin-top: 5rem; }
+
+/* ------------------------------------------------------------------ Mes droits */
+
+.account-rights-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.account-rights-roles {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-left: auto;
+}
+
+.account-role {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 0.75rem;
+    border-radius: var(--radius-pill);
+    background: var(--brand-navy);
+    box-shadow: 0 0 0 1px var(--border-color);
+    color: var(--brand-white);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.account-rights-info {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+    cursor: help;
+}
+
+.account-functions {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 0.625rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.account-function {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem 0.75rem;
+    padding: 0.75rem 0.875rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+}
+
+.account-function > .bi { color: var(--primary); }
+
+.account-function-label {
+    flex: 1;
+    min-width: 8rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+}
+
+.account-scope {
+    padding: 0.2rem 0.5rem;
+    border-radius: var(--radius-6);
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.account-scope.scope-labo { background: var(--warning-bg); color: var(--warning-text); }
+.account-scope.scope-all { background: var(--badge-neutral-bg); color: var(--badge-neutral-text); }
+
+.account-none {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+/* ------------------------------------------------------------------ Tablet and phone */
+
+@media (max-width: 1199px) {
+    .account-columns { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 1099px) {
+    .account-pair { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 639px) {
+    .account-block { padding: 1rem; }
+    .account-rights-roles { margin-left: 0; }
+}
+
+/* Rights summary. */
+.account-rights-summary ::deep .btn { min-height: var(--btn-h-sm); }
+.account-rights-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0; font-size: 0.875rem; }
+
+/* Appearance: one card per theme, light and dark previews, the choice on a selected background. */
+/* List and preview side by side as long as the block column holds them, otherwise the preview goes below (otherwise it sticks out of the
+   frame around 1280 px). */
+.thm-split { display: flex; flex-wrap: wrap; gap: 1.5rem; align-items: flex-start; }
+.thm-split > .thm-list { flex: 1 1 9rem; min-width: 0; }
+.thm-split-prev { display: flex; flex: 1 1 360px; flex-direction: column; gap: 0.75rem; align-items: flex-start; min-width: 0; max-width: 360px; }
+.thm-apply { align-self: flex-end; }
+.thm-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+/* With the preview beside, the list fits in a narrow column: one theme per line (name, origin, tick), the preview shows the colours. */
+.thm-split .thm-list { grid-template-columns: minmax(0, 1fr); }
+.thm-split .thm-card { flex-direction: row; align-items: center; padding: 0.75rem 0.875rem; }
+.thm-split .thm-card-foot { flex: 1 1 0%; flex-wrap: wrap; min-width: 0; }
+.thm-card { display: flex; flex-direction: column; gap: 0.625rem; padding: 0.625rem; border: 0; border-radius: var(--radius-12); background: var(--bg-secondary); color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; }
+.thm-card.on { background: var(--selected-bg); }
+.thm-card:disabled { cursor: default; }
+.thm-card:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--input-focus-ring); }
+.thm-card-foot { display: flex; align-items: center; gap: 0.5rem; padding: 0 0.125rem; }
+.thm-card-name { font-size: 0.9375rem; font-weight: 600; }
+.thm-card.on .thm-card-name { color: var(--selected-text); }
+.thm-tag { padding: 0.0625rem 0.5rem; border-radius: var(--radius-pill); background: var(--bg-card); color: var(--text-muted); font-size: 0.75rem; font-weight: 600; line-height: 1.5; }
+.thm-check { margin-left: auto; color: var(--pill-active-text, var(--primary)); font-size: 1.125rem; }
+
+/* My SSH keys: at the top, over the whole width. */
+.account-block.account-keys, #notifications { grid-column: 1 / -1; }
+.account-keys-head { display: flex; align-items: center; gap: 0.5rem; }
+.account-keys-head .account-block-title { margin: 0; }
+.account-keys-count { margin-left: auto; color: var(--text-muted); font-size: 0.75rem; }
+
+/* Display size: label and list on one line, the list keeps its width. */
+.account-scale {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.account-scale-label {
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+/* Style of the CPU and RAM tiles: four thumbnails to choose from, then the switch for the details under the circle. */
+.account-tiles {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+}
+
+.account-tiles .account-scale-label i { margin-right: 0.25rem; color: var(--text-muted); }
+
+.account-tilepick {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.account-tilepick button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-10);
+    background: var(--bg-card);
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.account-tilepick button:hover:not(:disabled) { color: var(--text-primary); border-color: var(--border-focus); }
+.account-tilepick button.active { border-color: var(--selected-text); color: var(--selected-text); background: var(--selected-bg); }
+.account-tilepick button:disabled { cursor: not-allowed; opacity: 0.6; }
+.account-tilepick button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--input-focus-ring); }
+
+.account-tiles-opt {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-top: 0.5rem;
+}
+
+.account-switch {
+    position: relative;
+    flex: 0 0 auto;
+    width: 2.5rem;
+    height: 1.375rem;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-pill);
+    background: var(--input-border);
+    cursor: pointer;
+    transition: background-color var(--transition-fast, 0.15s);
+}
+
+.account-switch[aria-checked="true"] { background: var(--primary-fill); }
+.account-switch:disabled { cursor: not-allowed; opacity: 0.5; }
+.account-switch:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--input-focus-ring); }
+
+.account-switch-thumb {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 1rem;
+    height: 1rem;
+    border-radius: var(--radius-pill);
+    background: var(--on-primary);
+    transition: left var(--transition-fast, 0.15s);
+}
+
+.account-switch[aria-checked="true"] .account-switch-thumb { left: calc(100% - 1rem - 3px); }

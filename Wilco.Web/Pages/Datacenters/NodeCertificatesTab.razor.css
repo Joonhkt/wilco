@@ -1,0 +1,8 @@
+/* Certificates of a node: the card takes the whole row, the table fits in it without sideways scrolling; subject, issuer and fingerprint
+wrap
+   (never cut). */
+.node-certs { grid-column: 1 / -1; min-width: 0; }
+.node-certs-table { min-width: 0; }
+.node-certs-table table { width: 100%; table-layout: auto; }
+.node-certs-table td { overflow-wrap: anywhere; vertical-align: top; }
+.node-fingerprint { display: inline; font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 0.75rem; word-break: break-all; }

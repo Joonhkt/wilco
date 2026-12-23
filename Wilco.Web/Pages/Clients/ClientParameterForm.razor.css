@@ -1,0 +1,62 @@
+/* Short list as tiles (size S, M, L of the New client wizard): the chosen tile takes the background and weight of a selection. */
+
+.choice-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+    gap: 0.5rem;
+}
+
+.choice-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    min-height: 64px;
+    padding: 0.4rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-10);
+    background: var(--bg-input);
+    color: var(--text-muted);
+    font: inherit;
+    cursor: pointer;
+}
+
+.choice-tile:hover:not(:disabled) {
+    border-color: var(--primary);
+}
+
+.choice-tile:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--input-focus-ring);
+}
+
+.choice-tile:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+}
+
+.choice-tile-title {
+    color: var(--text-primary);
+    font-size: 1.125rem;
+    font-weight: 600;
+    line-height: 1.1;
+}
+
+.choice-tile-detail {
+    font-size: 0.75rem;
+    text-align: center;
+}
+
+.choice-tile-on {
+    padding: calc(0.4rem - 1px);
+    border: 2px solid var(--primary);
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.choice-tile-on .choice-tile-title {
+    color: var(--selected-text);
+}

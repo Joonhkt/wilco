@@ -1,0 +1,409 @@
+@implements IDisposable
+@implements IArmableTarget
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject ArmingGate _Gate
+@inject IJSRuntime _Js
+@inject HubService _Hub
+
+@*
+    Bottom of an action form ("only one window per action"): targeted datacenter recalled, inline arming if it is locked, name to
+    retype for an irreversible action. The form button acts directly when Ready is true (GuestActionRunner.*InFormAsync):
+    never a confirmation on top. Same logic as ConfirmDialog, whose styles it reuses.
+    Read-only first: locked, the card says "Read-only" and offers "Arm", the window only has "Close";
+    once "Arm" is clicked, the code is typed here and "Confirm: action" in the footer arms then acts in one go (ArmingGate); already armed,
+    "armed until 15:42" and the action directly. The API veto remains the only judge.
+    Nothing moves on clicking "Arm": the place of the code is reserved from read-only on (otc-end), the name to type is
+    shown (greyed) from read-only on.
+    Two datacenters (Also, Move: departure and arrival): a single "departure → arrival" line, a single code
+    arms those that are locked, "armed until" gives the time of the first one to lock.
+*@
+@if (Target is { } target)
+{
+    @* Step as a class (otc-phase-readonly, otc-phase-code…): the footer of a form <dialog> follows it (proxmox.css, :has). *@
+    <div @ref="_Root" class="otc otc-phase-@Phase.ToString().ToLowerInvariant()">
+        <div class="otc-target @(Production ? "otc-production" : "otc-test") @(Also is null ? "" : "otc-pair")">
+            <i class="bi bi-buildings" aria-hidden="true"></i>
+            <strong>@target.Datacenter.Name</strong>
+            <ProtectionBadge Protection="target.Datacenter.Protection"/>
+            @if (Also is { } also)
+            {
+                <i class="bi bi-arrow-right otc-arrow" aria-hidden="true"></i>
+                <i class="bi bi-buildings" aria-hidden="true"></i>
+                <strong>@also.Datacenter.Name</strong>
+                <ProtectionBadge Protection="also.Datacenter.Protection"/>
+            }
+            else
+            {
+                <span class="otc-scope"><ObjectLines Text="@target.Scope"/></span>
+            }
+            @switch (Phase)
+            {
+                case ArmingPhase.Loading:
+                    <span class="otc-end"><LoadingSpinner Inline/></span>
+                    break;
+                case ArmingPhase.ReadOnly:
+                    <span class="otc-end" title="@PairTitle">
+                        <span class="otc-ro"><i class="bi bi-lock-fill" aria-hidden="true"></i> @T("Lecture seule")</span>
+                        <button type="button" class="btn btn-primary btn-sm btn-cmd" @onclick="StartArmingAsync"><i class="bi bi-unlock" aria-hidden="true"></i>@T("Armer")</button>
+                    </span>
+                    break;
+                case ArmingPhase.Code:
+                    var locked = LockedTargets;
+                    var first = locked.FirstOrDefault() ?? target;
+                    <span class="otc-end otc-code" title="@PairTitle">
+                        <ArmingCodePrompt @ref="_Prompt" Inline="true" Id="@first.Datacenter.Id" AlsoId="@(locked.Count > 1 ? locked[1].Datacenter.Id : null)"
+                                          AlsoKind="@(locked.Count > 1 ? locked[1].Kind : EndpointKind.Pve)"
+                                          Name="@first.Datacenter.Name" Kind="first.Kind" Labo="first.Labo" Client="@first.Client" ShowCancel="false"
+                                          Plan="@first.Passkey" JobKind="@first.PasskeyJob"
+                                          OnArmed="OnArmedAsync" OnFirstArmed="OnFirstArmedAsync" ReadyChanged="OnPromptReadyAsync"/>
+                    </span>
+                    break;
+                case ArmingPhase.Armed:
+                    <span class="otc-end" title="@PairTitle">
+                        <span class="otc-armed">
+                            <i class="bi bi-unlock-fill" aria-hidden="true"></i>
+                            @(ArmedUntil is { } until ? T("armé jusqu'à {0}", DisplayFormat.Time(until)) : T("armé"))
+                        </span>
+                    </span>
+                    break;
+            }
+            @if (target.Detail is { Length: > 0 } detail)
+            {
+                <span class="otc-detail"><ObjectLines Text="@detail"/></span>
+            }
+        </div>
+        @if (HeavyTargetName is { } name)
+        {
+            <label class="otc-heavy">
+                <span>@T("Tapez") <strong>@name</strong> @T("pour confirmer")</span>
+                <input type="text" class="form-control" @bind="_Input" @bind:event="oninput" @bind:after="NotifyAsync" autocomplete="off" spellcheck="false"
+                       disabled="@(Phase == ArmingPhase.ReadOnly)" title="@(Phase == ArmingPhase.ReadOnly ? T("Armer d'abord") : null)"/>
+            </label>
+        }
+    </div>
+}
+
+@code {
+    private bool _Loading;
+    private bool _Locked;
+    private bool _CodeRequested;
+    private bool _PromptReady;
+    private DateTimeOffset? _ArmedUntil;
+    private bool _AlsoLocked;
+    private bool _AlsoArmedByDefault;
+    private DateTimeOffset? _AlsoArmedUntil;
+    private ArmingCodePrompt? _Prompt;
+    private string _Input = "";
+    private string? _ReadFor;
+    private bool? _LastReady;
+    private ArmingPhase? _LastPhase;
+    private ElementReference _Root;
+    private Timer? _ExpiryTimer;
+
+    /// <summary>Targets of the window that carries the card (DetailDialog, ConfirmDialog): their step makes the footer; null in a page.</summary>
+    [CascadingParameter]
+    private ArmingScope? Scope { get; set; }
+
+    /// <summary>Target of the action; null: nothing is shown, the action is ready.</summary>
+    [Parameter]
+    public OperationTarget? Target { get; set; }
+
+    /// <summary>
+    ///     Second datacenter of the action, armed with the first (Move: the arrival): a single "departure → arrival" line, a single code;
+    ///     null otherwise.
+    /// </summary>
+    [Parameter]
+    public OperationTarget? Also { get; set; }
+
+    /// <summary>Name to retype before acting (irreversible action), otherwise null.</summary>
+    [Parameter]
+    public string? HeavyTargetName { get; set; }
+
+    /// <summary>Ready to act: arming read again and in place (or unnecessary, or code typed), name retyped if requested.</summary>
+    [Parameter]
+    public EventCallback<bool> ReadyChanged { get; set; }
+
+    /// <summary>Step changed (read-only, code, armed): a page that sets its own buttons (compose of a stack) redraws them.</summary>
+    [Parameter]
+    public EventCallback<ArmingPhase> PhaseChanged { get; set; }
+
+    /// <summary>Datacenter locked (arming read again, not armed yet): the form can ask to arm before going further.</summary>
+    public bool Locked => _Locked || _AlsoLocked;
+
+    /// <summary>Step of the card; with two datacenters, that of both combined.</summary>
+    public ArmingPhase Phase => Target is { } target
+        ? ArmingPhases.Of(target.ArmingRequired || Also?.ArmingRequired == true, Production, _Loading, Locked, _CodeRequested, ArmedUntil is not null)
+        : ArmingPhase.None;
+
+    private bool Production => Target?.Datacenter.Protection == DatacenterProtection.Production
+                               || Also?.Datacenter.Protection == DatacenterProtection.Production;
+
+    /// <summary>End of the arming: that of the first one to lock.</summary>
+    private DateTimeOffset? ArmedUntil => new[] { _ArmedUntil, _AlsoArmedUntil }.OfType<DateTimeOffset>().Order().Cast<DateTimeOffset?>().FirstOrDefault();
+
+    /// <summary>Datacenters still locked, in order (departure, arrival).</summary>
+    private List<OperationTarget> LockedTargets =>
+        [.. new[] { _Locked ? Target : null, _AlsoLocked ? Also : null }.OfType<OperationTarget>()];
+
+    /// <summary>Two datacenters: what arming each one does, in a tooltip; null for a single one.</summary>
+    private string? PairTitle
+    {
+        get
+        {
+            if (Target is not { } target || Also is not { } also)
+                return null;
+            return Phase switch
+            {
+                ArmingPhase.ReadOnly => string.Join(Words.Semicolon, new[]
+                {
+                    T("{0} en lecture seule", Words.List([.. LockedTargets.Select(t => t.Datacenter.Name)])),
+                    _Locked ? null : Free(target, false), _AlsoLocked ? null : Free(also, _AlsoArmedByDefault)
+                }.OfType<string>()),
+                ArmingPhase.Code when LockedTargets.Count > 1 => also.Kind == EndpointKind.Pbs ? T("Un seul code arme le datacenter et le serveur PBS")
+                    : T("Un seul code arme le départ et l'arrivée"),
+                ArmingPhase.Armed when _ArmedUntil is not null && _AlsoArmedUntil is not null => T("Les deux datacenters sont armés ; l'heure est celle du premier qui se verrouille"),
+                _ => null
+            };
+
+            string Free(OperationTarget t, bool test) =>
+                test || t.Datacenter.Protection != DatacenterProtection.Production ? T("{0}, en test, n'a rien à armer", t.Datacenter.Name) : T("{0} est déjà armé", t.Datacenter.Name);
+        }
+    }
+
+    /// <summary>Name as typed (sent to the API, which compares it itself).</summary>
+    public string Typed => _Input;
+
+    public bool Ready => Target is null || (!_Loading && (!Locked || (_CodeRequested && _PromptReady))
+                                            && (HeavyTargetName is null || ConfirmNameRules.Matches(_Input, HeavyTargetName)));
+
+    /// <summary>Reads the arming again (when the form opens: it may have expired), clears the retyped name and goes back to read-only.</summary>
+    public async Task ResetAsync()
+    {
+        _Input = "";
+        _ReadFor = null;
+        _CodeRequested = false;
+        _PromptReady = false;
+        await ReadAsync();
+    }
+
+    /// <summary>Arms now if the code has been requested and typed; true if done or if there was nothing to arm.</summary>
+    /// <summary>Passkey proof of the schedule (target with <see cref="OperationTarget.PasskeyJob" />), null otherwise.</summary>
+    public PasskeyResponseRequest? SignedJob => _Prompt?.SignedJob;
+
+    public async Task<bool> ArmAsync() => Phase != ArmingPhase.Code || (_Prompt is not null && await _Prompt.ArmAsync());
+
+    /// <summary>Back to read-only: the requested code is forgotten.</summary>
+    public void CancelArming()
+    {
+        if (!_CodeRequested)
+            return;
+        (_CodeRequested, _PromptReady) = (false, false);
+        _ = InvokeAsync(async () =>
+        {
+            StateHasChanged();
+            await NotifyAsync();
+        });
+    }
+
+    Task<bool> IArmableTarget.ArmPendingAsync() => ArmAsync();
+
+    async Task<bool> IArmableTarget.InActingFormAsync()
+    {
+        try
+        {
+            return await _Js.InvokeAsync<string>("armingHelper.place", _Root) is "open" or "page";
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException)
+        {
+            // Card not displayed yet or circuit cut: it is not in the acting form.
+            return false;
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        _Gate.Add(this);
+        Scope?.Add(this);
+        if (Scope is not null)
+            Scope.Opened += OnScopeOpened;
+        _Hub.ArmingChanged += OnArmingChanged;
+    }
+
+    // Window open: the arming is read now (nothing is read with the window closed).
+    private void OnScopeOpened() => _ = InvokeAsync(async () =>
+    {
+        _ReadFor = null;
+        await ReadAsync();
+    });
+
+    /// <summary>
+    ///     Disarmed elsewhere (another tab, another window) while the card says "armed": once read again, it goes back to read-only instead
+    ///     of waiting for the API to refuse. Armed elsewhere while it says "Read-only": once read again, it turns "armed" and
+    ///     gives control back to the window, without reopening it. Arming done here leaves it alone (code requested here: nothing moves).
+    /// </summary>
+    private void OnArmingChanged(string datacenterId) => _ = InvokeAsync(async () =>
+    {
+        // Read on the render thread, no longer on the hub thread during a reading in progress.
+        var target = Target?.Datacenter.Id == datacenterId ? Target : Also?.Datacenter.Id == datacenterId ? Also : null;
+        if (_Disposed || target is null || !target.ArmingRequired || _Loading || Scope is { Closed: true })
+            return;
+        var locked = ReferenceEquals(target, Target) ? _Locked : _AlsoLocked;
+        if (locked && _CodeRequested)
+            return;
+        // Nothing changed for this datacenter (still armed, still locked): nothing moves.
+        if (await ArmingOfAsync(target) is not { } arming || arming.IsArmed != locked || _Disposed)
+            return;
+        _ReadFor = null;
+        await ReadAsync();
+    });
+
+    protected override Task OnParametersSetAsync() => ReadAsync();
+
+    private static string KeyOf(OperationTarget? t) => t is null ? "" : $"{t.Kind}/{t.Datacenter.Id}/{t.Labo}/{t.Client}/{t.ArmingRequired}";
+
+    private async Task ReadAsync()
+    {
+        // Window closed: nothing is read, opening it reads again (OnScopeOpened).
+        if (Scope is { Closed: true })
+        {
+            _ReadFor = null;
+            return;
+        }
+
+        var key = Target is { } t ? $"{KeyOf(t)}+{KeyOf(Also)}" : null;
+        if (key == _ReadFor)
+        {
+            await NotifyAsync();
+            return;
+        }
+
+        _ReadFor = key;
+        (_Locked, _CodeRequested, _PromptReady, _ArmedUntil) = (false, false, false, null);
+        (_AlsoLocked, _AlsoArmedByDefault, _AlsoArmedUntil) = (false, false, null);
+        if (Target is not { } target || (!target.ArmingRequired && Also is not { ArmingRequired: true }))
+        {
+            _Loading = false;
+            await NotifyAsync();
+            return;
+        }
+
+        _Loading = true;
+        await NotifyAsync();
+        var arming = target.ArmingRequired ? await ArmingOfAsync(target) : null;
+        var also = Also is { ArmingRequired: true } second ? await ArmingOfAsync(second) : null;
+        // Target changed (or re-read) during the reading: only the last reading counts, another datacenter's arming does not make it ready.
+        // Card closed in the meantime: no timer and no callback to a closed window.
+        if (_ReadFor != key || _Disposed)
+            return;
+        // Failed reading (API restarting, timeout): never "armed" on a missing response, the card falls back to read-only.
+        _Locked = ArmingPhases.Locked(target.ArmingRequired, arming);
+        _ArmedUntil = arming?.ArmedUntil;
+        (_AlsoLocked, _AlsoArmedByDefault, _AlsoArmedUntil) = (ArmingPhases.Locked(Also is { ArmingRequired: true }, also), also?.ArmedByDefault == true, also?.ArmedUntil);
+        _Loading = false;
+        WatchExpiry();
+        StateHasChanged();
+        await NotifyAsync();
+    }
+
+    /// <summary>
+    ///     Arming expired while the window is open: read again at its end time, the card goes back to read-only ("Arm" inline)
+    ///     instead of saying "armed" until the API refuses.
+    /// </summary>
+    private void WatchExpiry()
+    {
+        _ExpiryTimer?.Dispose();
+        _ExpiryTimer = !_Disposed && ArmingPhases.ExpiryCheck(ArmedUntil, DateTimeOffset.UtcNow) is { } delay
+            ? new Timer(_ => _ = InvokeAsync(async () =>
+            {
+                _ReadFor = null;
+                await ReadAsync();
+            }), null, delay, Timeout.InfiniteTimeSpan)
+            : null;
+    }
+
+    private async Task<ArmingStatusDto?> ArmingOfAsync(OperationTarget target) =>
+        target.Labo
+            ? (await _Api.GetLaboArmingAsync()).Data
+            : target.Client is { } client
+                ? (await _Api.GetClientArmingAsync(client)).Data
+                : target.Kind == EndpointKind.Pbs
+                    ? (await _Api.GetPbsServerAsync(target.Datacenter.Id)).Data?.Arming
+                    : (await _Api.GetDatacenterAsync(target.Datacenter.Id)).Data?.Arming;
+
+    private async Task StartArmingAsync()
+    {
+        (_CodeRequested, _PromptReady) = (true, false);
+        await NotifyAsync();
+    }
+
+    private async Task OnPromptReadyAsync(bool ready)
+    {
+        _PromptReady = ready;
+        await NotifyAsync();
+    }
+
+    private async Task OnArmedAsync(ArmingStatusDto status)
+    {
+        var locked = LockedTargets;
+        if (_Locked || Also is null)
+            (_Locked, _ArmedUntil) = (!status.IsArmed, status.ArmedUntil);
+        if (_AlsoLocked)
+            (_AlsoLocked, _AlsoArmedUntil) = (!status.IsArmed, status.ArmedUntil);
+        _CodeRequested = false;
+        WatchExpiry();
+        var at = status.ArmedUntil?.ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture);
+        if (at is not null && locked.Count > 1)
+            _Toasts.ShowInfo(string.Format(CultureInfo.CurrentCulture, Messages.Ui_ArmedPair, locked[0].Datacenter.Name, locked[1].Datacenter.Name, at));
+        else if (at is not null && (locked.FirstOrDefault() ?? Target) is { } target)
+            _Toasts.ShowInfo(string.Format(CultureInfo.CurrentCulture, target.Kind == EndpointKind.Pbs ? Messages.Ui_ArmedPbs : Messages.Ui_Armed,
+                target.Datacenter.Name, at));
+        StateHasChanged();
+        await NotifyAsync();
+    }
+
+    /// <summary>
+    ///     Pair: the first one (the target) is armed, the second one refused. The target turns armed; the code is still requested for the second
+    ///     one only, with its refusal.
+    /// </summary>
+    private async Task OnFirstArmedAsync(ArmingStatusDto status)
+    {
+        if (!_Locked || !_AlsoLocked || Target is not { } target)
+            return;
+        (_Locked, _ArmedUntil) = (!status.IsArmed, status.ArmedUntil);
+        WatchExpiry();
+        if (status.ArmedUntil?.ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture) is { } at)
+            _Toasts.ShowInfo(string.Format(CultureInfo.CurrentCulture, target.Kind == EndpointKind.Pbs ? Messages.Ui_ArmedPbs : Messages.Ui_Armed, target.Datacenter.Name, at));
+        StateHasChanged();
+        await NotifyAsync();
+    }
+
+    private async Task NotifyAsync()
+    {
+        var phase = Phase;
+        if (_LastPhase != phase)
+        {
+            _LastPhase = phase;
+            Scope?.Notify();
+            await PhaseChanged.InvokeAsync(phase);
+        }
+
+        if (_LastReady == Ready)
+            return;
+        _LastReady = Ready;
+        await ReadyChanged.InvokeAsync(Ready);
+    }
+
+    private bool _Disposed;
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _ExpiryTimer?.Dispose();
+        _Hub.ArmingChanged -= OnArmingChanged;
+        if (Scope is not null)
+            Scope.Opened -= OnScopeOpened;
+        _Gate.Remove(this);
+        Scope?.Remove(this);
+    }
+}

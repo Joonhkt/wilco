@@ -1,0 +1,64 @@
+/* Network of a node: the comment and the address mode wrap instead of being cut, and the narrower the frame,
+   the more secondary columns are hidden: MTU, then gateway and VLAN, then type, then ports. Interface, state,
+   address, ports and comment stay. */
+.net-comment, .net-addr { white-space: normal; overflow-wrap: anywhere; }
+
+@media (max-width: 1499px) {
+    .net-table ::deep th:nth-child(8),
+    .net-table ::deep td:nth-child(8) { display: none; }
+}
+
+@media (max-width: 1349px) {
+    .net-table ::deep th:nth-child(5),
+    .net-table ::deep td:nth-child(5),
+    .net-table ::deep th:nth-child(7),
+    .net-table ::deep td:nth-child(7) { display: none; }
+}
+
+@media (max-width: 999px) {
+    .net-table ::deep th:nth-child(2),
+    .net-table ::deep td:nth-child(2) { display: none; }
+}
+
+@media (max-width: 899px) {
+    .net-table ::deep th:nth-child(6),
+    .net-table ::deep td:nth-child(6) { display: none; }
+}
+
+/* Network editing: Create button, pending, application and rollback banner, management pill. */
+.net-toolbar { display: flex; justify-content: flex-end; margin-bottom: .5rem; }
+.net-create { position: relative; }
+.net-create-menu {
+    position: absolute;
+    right: 0;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    padding: .25rem;
+    border-radius: var(--radius-8);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-md);
+}
+.net-banner {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem 1rem;
+    align-items: center;
+    justify-content: space-between;
+    padding: .6rem 1rem;
+    margin-bottom: .75rem;
+    border-radius: var(--radius-8);
+}
+.net-banner-actions { display: flex; gap: .5rem; }
+.net-banner-pending { background: var(--warning-bg); color: var(--warning-text); }
+.net-banner-applied { background: var(--info-bg); color: var(--info-text); }
+.net-banner-reverted { background: var(--danger-bg); color: var(--danger-text); }
+.net-mgmt {
+    font-size: .7rem;
+    font-weight: 600;
+    padding: .05rem .4rem;
+    border-radius: var(--radius-pill);
+    background: var(--info-bg);
+    color: var(--info-text);
+}

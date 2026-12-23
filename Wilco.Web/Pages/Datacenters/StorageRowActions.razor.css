@@ -1,0 +1,6 @@
+/* Buttons at the end of the line (Edit, Enable or Disable, ⋯): on one row, packed to the right. */
+.sra-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+}

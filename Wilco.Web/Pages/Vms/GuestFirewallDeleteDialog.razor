@@ -1,0 +1,82 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Delete" a firewall rule of a VM: a single window, the rule as pills, its position, then the
+    target and arming at the bottom (OperationTargetCard); no name to type (reserved to VM deletion). The other rules keep their order.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Supprimer une règle")" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Rule is { } rule)
+        {
+            <div class="gfw-pills">
+                <span class="gfw-pill">@GuestFirewallTab.TypeText(rule)</span>
+                <span class="gfw-pill">@GuestFirewallTab.ActionText(rule)</span>
+                <span class="gfw-pill">@GuestFirewallTab.WhatText(rule)</span>
+                <span class="gfw-pill">@(GuestFirewallRules.Flow(rule, T("tous")))</span>
+            </div>
+            <p class="text-muted mb-0">@T("Règle n° {0} de {1} (#{2}). Les autres règles gardent leur ordre.", (rule.Pos + 1), Guest.Summary.Name, Guest.Summary.VmId)</p>
+        }
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Firewall))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Rule is null)" Tone="ActionTone.Red" CssClass="vm-dialog-primary" OnClick="DeleteAsync">
+            <i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer la règle")
+        </ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private bool _Busy;
+    private FirewallRuleDto? _Rule;
+    private string? _Digest;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Rule deleted: the tab is read again.</summary>
+    [Parameter]
+    public EventCallback OnDeleted { get; set; }
+
+    /// <summary>Opens the window on <paramref name="rule" />; <paramref name="digest" />: version read with the list (refused if it has changed).</summary>
+    public async Task ShowAsync(FirewallRuleDto rule, string? digest)
+    {
+        _ActionError = null;
+        _Busy = false;
+        (_Rule, _Digest, _Busy) = (rule, digest, false);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Rule is not { } rule)
+            return;
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.DeleteGuestFirewallRuleAsync(Datacenter.Id, Guest.Summary.VmId, rule.Pos, _Digest),
+            T("Règle {0} supprimée — {1}", rule.Pos + 1, Guest.Summary.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnDeleted.InvokeAsync();
+    }
+}

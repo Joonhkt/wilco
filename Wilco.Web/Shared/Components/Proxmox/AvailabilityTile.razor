@@ -1,0 +1,53 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    "Availability 30 d" (SLA) tile of the node, datacenter (the cluster) and PBS pages: the %, its colour according to the configured target (green
+    from the target up, orange below, red under the red threshold), the outages below, the details on hover; a click opens
+    Reports › Availability. Read once when the page opens, from the background readings (nothing is read from Proxmox).
+*@
+@{
+    var figures = _Row?.Days30;
+    var level = AvailabilityRules.Level(figures?.Percent, _Objective, _Critical);
+}
+<StatCard Icon="bi-heart-pulse" Value="@AvailabilityRules.Format(figures?.Percent)" Label="@T("Disponibilité 30 j")" CssClass="@($"avail-tile avail-{level} {CssClass}")"
+          Note="@(figures is null ? T("pas encore mesurée") : AvailabilityDisplay.Note(figures))"
+          Title="@(figures is null ? T("Disponibilité : pas encore mesurée") : AvailabilityDisplay.Detail(T("30 jours"), figures, _Objective))"
+          Href="@AppLinks.Availability"/>
+
+@code {
+    private AvailabilityRowDto? _Row;
+    private double _Objective = 99.9;
+    private double _Critical = 99;
+    private string? _LoadedFor;
+
+    /// <summary>Datacenter (node, cluster) or PBS server.</summary>
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = "";
+
+    [Parameter]
+    public AvailabilityKind Kind { get; set; } = AvailabilityKind.Cluster;
+
+    /// <summary>Classes added to the tile (node page: those of the VM page's row).</summary>
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    /// <summary>Name of the node (node page).</summary>
+    [Parameter]
+    public string? Node { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = $"{Kind}:{Id}:{Node}";
+        if (key == _LoadedFor)
+            return;
+        _LoadedFor = key;
+        // Information tile: a refused or failed reading leaves it at "—", the page is not affected.
+        if ((await _Api.GetAvailabilityAsync(Id)).Data is { } report)
+        {
+            (_Objective, _Critical) = (report.Objective, report.Critical);
+            _Row = report.Rows.FirstOrDefault(r => r.Kind == Kind && (Kind != AvailabilityKind.Node || r.Node == Node));
+        }
+        else
+            _Row = null;
+    }
+}

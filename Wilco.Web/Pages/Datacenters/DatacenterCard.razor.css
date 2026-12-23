@@ -1,0 +1,438 @@
+/* Datacenter card (Datacenters page): tinted roof, rings, node bricks, navy Ceph base, footer. The --dcs-* tokens
+   are set by the page (DatacentersPage.razor.css), in light and dark; no color written here. Sizes in
+   application rem (1 rem = 15 px). */
+
+.dcs-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid var(--dcs-card-border);
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+}
+
+.dcs-card-down { border-color: var(--danger); }
+
+/* ------------------------------------------------------------------ Toit */
+
+.dcs-roof {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.8rem;
+    overflow: hidden;
+    padding: 1.3333rem 1.4667rem;
+    background: var(--dcs-roof-bg);
+    color: var(--text-primary);
+}
+
+.dcs-roof-1 { --dcs-roof-bg: var(--dcs-roof-1); --dcs-roof-shape: var(--dcs-roof-1-shape); }
+.dcs-roof-2 { --dcs-roof-bg: var(--dcs-roof-2); --dcs-roof-shape: var(--dcs-roof-2-shape); }
+.dcs-roof-3 { --dcs-roof-bg: var(--dcs-roof-3); --dcs-roof-shape: var(--dcs-roof-3-shape); }
+
+.dcs-roof-shape {
+    position: absolute;
+    top: -80px;
+    right: -60px;
+    width: 170px;
+    height: 170px;
+    border-radius: 50%;
+    background: var(--dcs-roof-shape);
+}
+
+.dcs-roof-head,
+.dcs-roof-facts {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.dcs-roof-head { gap: 0.6667rem; }
+
+.dcs-roof-icon { font-size: 1.844rem; line-height: 1; }
+
+.dcs-card-title {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: 1.4667rem;
+    font-weight: 600;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+}
+
+.dcs-card-title a { color: inherit; text-decoration: none; }
+.dcs-card-title a:hover { color: var(--primary-text); }
+
+/* Health pill: white on the roof, figures of the severity. */
+.dcs-health {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3333rem;
+    height: 2rem;
+    padding: 0 0.6667rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    font-size: 0.8667rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.dcs-health:hover { text-decoration: none; filter: brightness(0.97); }
+.dcs-health-critical { color: var(--danger-text); }
+.dcs-health-critical i { color: var(--danger); }
+.dcs-health-warning { color: var(--warning-text); }
+.dcs-health-warning i { color: var(--warning); }
+.dcs-health-ok { color: var(--success-text); }
+.dcs-health-ok i { color: var(--success); }
+
+.dcs-roof-facts {
+    gap: 0.5333rem;
+    font-size: 0.8rem;
+    font-weight: 500;
+}
+
+.dcs-fact { display: inline-flex; align-items: center; gap: 0.3rem; min-width: 0; }
+/* Cluster facts (name · version · HA): a group that wraps by itself; the "·" is drawn before each fact and
+   clipped at the start of a line (offset + clip-path), never a lone "·" at the end of a line. */
+.dcs-facts {
+    display: flex;
+    flex: 1 1 8rem;
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 0.25rem;
+    min-width: 0;
+    margin-left: -1.1rem;
+    clip-path: inset(-0.5rem -0.5rem -0.5rem 1.1rem);
+}
+.dcs-facts > .dcs-fact { position: relative; margin-left: 1.1rem; }
+.dcs-fact-next::before { content: "·"; position: absolute; left: -0.68rem; color: var(--text-muted); font-weight: 500; }
+.dcs-sep { color: var(--text-muted); }
+.dcs-ok { color: var(--success); }
+.dcs-bad { color: var(--danger-text); font-weight: 600; }
+.dcs-bad > i { color: var(--danger); }
+
+/* Protection and arming as white pills on the roof, padlock only (compact ArmingControl). */
+.dcs-roof-facts ::deep .protection-badge {
+    padding: 0.2rem 0.6rem;
+    border-color: transparent;
+    background: var(--bg-card);
+    letter-spacing: 0.05em;
+}
+
+.dcs-roof-facts ::deep .arm-toggle:not(.armed),
+.dcs-roof-facts ::deep .arm-toggle.env-test {
+    border-color: transparent;
+    background: var(--bg-card);
+}
+
+.dcs-roof-facts ::deep .arm-toggle.locked { color: var(--text-primary); }
+.dcs-roof-facts ::deep button.arm-toggle.locked:hover:not(:disabled) { border-color: var(--warning); color: var(--warning-text); }
+
+/* ------------------------------------------------------------------ Unreadable statistics banner (one line under the roof) */
+
+.dcs-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5333rem 1.4667rem;
+    background: var(--warning-bg);
+    color: var(--warning-text);
+    font-size: 0.8667rem;
+}
+
+.dcs-banner > i { flex: none; color: var(--warning); }
+.dcs-banner-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.dcs-banner-link {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.dcs-banner-link:hover { color: var(--text-primary); }
+
+/* "Unreadable" in place of the two CPU and RAM bars of a node whose statistics Proxmox hides. */
+.dcs-node-unreadable {
+    color: var(--warning-text);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+/* ------------------------------------------------------------------ Corps : anneaux, briques, socle Ceph */
+
+.dcs-body {
+    display: flex;
+    flex-direction: column;
+    gap: 1.0667rem;
+    padding: 1.3333rem 1.4667rem;
+}
+
+.dcs-rings {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.5rem;
+}
+
+/* Wide card (clusters across the whole width): the nodes go on several columns rather than in a long stretched list. */
+.dcs-nodes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+    gap: 0.5rem 1rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.dcs-node {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.8rem;
+    padding: 0.8rem 0.9333rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    text-decoration: none;
+    transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.dcs-node:hover,
+.dcs-node:focus-visible {
+    border-color: var(--primary);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    text-decoration: none;
+}
+
+.dcs-node:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+.dcs-node-attention { border-color: var(--dcs-attention); }
+
+.dcs-node-offline {
+    border-color: var(--dcs-offline-border);
+    background: repeating-linear-gradient(135deg, var(--dcs-offline-a) 0 8px, var(--dcs-offline-b) 8px 16px);
+}
+
+.dcs-node-state { font-size: 0.75rem; line-height: 1; }
+.dcs-node-online .dcs-node-state { color: var(--success); }
+.dcs-node-attention .dcs-node-state { color: var(--warning); }
+.dcs-node-offline .dcs-node-state { color: var(--danger); }
+
+.dcs-node-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-width: 0;
+}
+
+.dcs-node-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+    font-size: 0.9333rem;
+    font-weight: 600;
+}
+
+.dcs-node-label { min-width: 0; overflow-wrap: anywhere; }
+.dcs-node-name > i { font-size: 0.75rem; }
+.dcs-mark { color: var(--text-muted); }
+.dcs-mark-warning { color: var(--warning); }
+.dcs-mark-info { color: var(--primary-text); }
+
+.dcs-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    padding: 0 0.375rem;
+    border-radius: var(--radius-pill);
+    background: var(--btn-soft-primary-bg);
+    color: var(--primary-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.dcs-chip-busy { background: var(--info-bg); color: var(--info-text); }
+
+/* Two small CPU and RAM bars, visible track, without figure (the detail is on hover of the brick). */
+.dcs-node-bars {
+    display: grid;
+    grid-template-columns: 1.9rem minmax(0, 1fr);
+    align-items: center;
+    gap: 0.2rem 0.375rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 500;
+}
+
+/* CPU and RAM of a node with their "24 h max" (PeakBar, global styles): load colors of the page. */
+.dcs-node-bars ::deep .dcs-peak { max-width: none; }
+.dcs-node-bars ::deep .dcs-peak .peak-fill.usage-progress { background: var(--dcs-load-ok); }
+.dcs-node-bars ::deep .dcs-peak .peak-fill.usage-warning { background: var(--dcs-load-warning); }
+.dcs-node-bars ::deep .dcs-peak .peak-fill.usage-critical { background: var(--dcs-load-critical); }
+
+.dcs-node-down {
+    color: var(--danger-text);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.dcs-node-guests {
+    font-size: 0.8667rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dcs-node-offline .dcs-node-guests { color: var(--text-muted); }
+
+/* Ceph base: navy in both themes, linked to the nodes by lines; the whole card leads to the Ceph page. */
+.dcs-ceph {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6667rem;
+    margin-top: 0.25rem;
+    padding: 0.9333rem 1.0667rem;
+    border-radius: var(--radius-12);
+    background: var(--dcs-panel-bg);
+    color: var(--dcs-panel-text);
+    text-decoration: none;
+}
+
+.dcs-ceph:hover,
+.dcs-ceph:focus-visible {
+    color: var(--dcs-panel-text);
+    text-decoration: none;
+    box-shadow: 0 0 0 2px var(--primary);
+}
+
+.dcs-ceph:focus-visible { outline: none; }
+
+.dcs-ceph-ticks {
+    position: absolute;
+    top: -9px;
+    left: 24px;
+    right: 24px;
+    height: 9px;
+    background: repeating-linear-gradient(90deg, var(--dcs-tick) 0 2px, transparent 2px 33%);
+}
+
+.dcs-ceph-head { display: flex; align-items: center; gap: 0.5rem; }
+.dcs-ceph-icon { font-size: 1.2rem; line-height: 1; }
+.dcs-ceph-title { font-weight: 600; }
+
+.dcs-ceph-value {
+    margin-left: auto;
+    font-size: 1.3333rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.dcs-tone-ok { color: var(--dcs-accent-guests); }
+.dcs-tone-warning { color: var(--dcs-accent-nodes); }
+.dcs-tone-critical { color: var(--dcs-accent-critical); }
+.dcs-tone-unknown { color: var(--dcs-panel-muted); }
+
+.dcs-ceph-bar {
+    position: relative;
+    display: block;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--dcs-panel-track);
+}
+
+.dcs-ceph-fill {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    background: var(--dcs-panel-fill);
+}
+
+.dcs-ceph-fill.dcs-tone-warning { background: var(--dcs-accent-nodes); }
+.dcs-ceph-fill.dcs-tone-critical { background: var(--dcs-accent-critical); }
+
+.dcs-ceph-marker {
+    position: absolute;
+    top: -3px;
+    width: 2px;
+    height: 12px;
+    margin-left: -1px;
+    border-radius: 1px;
+    background: var(--dcs-panel-text);
+}
+
+.dcs-ceph-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.9333rem;
+    color: var(--dcs-panel-muted);
+    font-size: 0.8rem;
+}
+
+.dcs-ceph-bad { color: var(--dcs-accent-critical); font-weight: 600; }
+.dcs-ceph-flag { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--dcs-accent-nodes); }
+
+/* ------------------------------------------------------------------ Pied : URL active, lien vers Proxmox */
+
+.dcs-card-foot {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: auto;
+    padding: 0.8rem 1.4667rem;
+    border-top: 1px solid var(--border-light);
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.dcs-card-foot-fallback { color: var(--warning-text); font-weight: 600; }
+.dcs-card-foot-fallback > i { color: var(--warning); }
+
+.dcs-foot-url {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-width: 0;
+}
+
+.dcs-foot-host {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dcs-foot-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin-left: auto;
+    color: var(--text-primary);
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.dcs-foot-link:hover { color: var(--primary-text); text-decoration: none; }
+.dcs-foot-link > i { font-size: 0.75rem; transition: transform 0.3s ease; }
+.dcs-foot-link:hover > i { transform: translate(2px, -2px); }
+
+@media (max-width: 639px) {
+    .dcs-roof,
+    .dcs-body { padding: 1rem; }
+    .dcs-card-foot { padding: 0.75rem 1rem; }
+    .dcs-rings { gap: 0.25rem; }
+}

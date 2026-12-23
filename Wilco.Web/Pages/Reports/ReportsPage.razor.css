@@ -1,0 +1,205 @@
+/* Reports header: icon badges of the reports, large title followed by an orange dot, then the report choices (clusters, export). */
+.reports-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.9rem 1.25rem;
+    margin-bottom: 1.5rem;
+}
+
+.reports-title {
+    margin: 0;
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    line-height: 1.1;
+    color: var(--text-primary);
+}
+
+.reports-dot { color: var(--primary); }
+
+.reports-about {
+    color: var(--text-muted);
+    font-size: 1.2rem;
+    cursor: help;
+}
+
+.reports-about:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+    border-radius: 50%;
+}
+
+.reports-spacer { flex: 1; }
+
+@media (max-width: 639px) {
+    .reports-spacer { display: none; }
+}
+
+/* Enlarged icons: section titles, tiles, notes, nodes and update badges, equally from one report to another. */
+.reports-body ::deep .px-section-title > i { font-size: 1.35rem; }
+.reports-body ::deep .tool-note > .bi { font-size: 1.1rem; }
+.reports-body ::deep .alert > .bi { font-size: 1.15rem; }
+
+/* ------------------------------------------------------------------ Accueil en tuiles */
+
+.rpt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-bottom: 1.4rem; }
+.rpt-read { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.8125rem; color: var(--text-muted); cursor: help; }
+
+.rpt-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+    padding: 1.4rem 1.5rem;
+    overflow: hidden;
+    border: 1px solid transparent;
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    color: var(--text-primary);
+    text-decoration: none;
+    transition: border-color var(--transition-fast);
+}
+
+.rpt-tile { position: relative; }
+.rpt-tile:hover,
+.rpt-tile:focus-within { border-color: var(--primary); color: var(--text-primary); text-decoration: none; outline: none; }
+/* Keyboard focus: an outline, like the tiles of DR capacity (the border alone was confused with hover). */
+.rpt-tile:has(.rpt-tile-cover:focus-visible) { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+/* Background link of the tile: the whole report; what is positioned above (hosts of DR capacity) stays clickable. */
+.rpt-tile-cover { position: absolute; z-index: 0; inset: 0; border-radius: inherit; }
+.rpt-tile-cover:focus-visible { outline: none; }
+
+.rpt-tile-head { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
+
+/* Services tile: figures, items to handle, breakdown by family; half of the width, next to Vulnerabilities. */
+.rpt-svc-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.375rem 0.75rem; }
+.rpt-svc-badge { padding: 3px 12px; border-radius: var(--radius-pill); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.rpt-svc-warn { background: var(--warning-bg); color: var(--warning-text); }
+.rpt-svc-bad { background: var(--danger-bg); color: var(--danger-text); }
+.rpt-svc-new { background: var(--primary-light); color: var(--pill-active-text, var(--primary)); }
+.rpt-svc-bar { display: flex; gap: 2px; height: 14px; overflow: hidden; border-radius: var(--radius-7); background: var(--border-color); }
+.rpt-svc-bar > span { display: block; height: 100%; }
+.rpt-svc-legend { display: flex; flex-wrap: wrap; gap: 0.375rem 1.125rem; color: var(--text-muted); font-size: 0.75rem; }
+.rpt-svc-legend > span { display: inline-flex; align-items: center; gap: 0.375rem; }
+.rpt-svc-key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+
+.rpt-ico {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: 50%;
+    background: var(--selected-bg);
+    color: var(--primary-text);
+    font-size: 1.312rem;
+}
+
+.rpt-tile-title { flex: 1; min-width: 0; overflow: hidden; font-size: 1.0625rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+
+.rpt-big { font-size: clamp(1.375rem, 3.4vw, 2.25rem); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.15; overflow-wrap: anywhere; }
+/* Never cut: the text wraps. */
+.rpt-sub { min-width: 0; color: var(--text-muted); font-size: 0.75rem; overflow-wrap: anywhere; }
+.rpt-pending { font-style: italic; }
+
+.rpt-tone-ok { color: var(--success-text); }
+.rpt-tone-warn { color: var(--warning-text); }
+.rpt-tone-bad { color: var(--danger-text); }
+.rpt-tone-muted { color: var(--text-muted); }
+
+/* Tiles: usage sentence, visual that fills the tile (Ceph and Network aligned in height). */
+.rpt-fill { display: flex; flex: 1 1 auto; min-height: 0; }
+.rpt-fill-center { align-items: center; justify-content: center; }
+.rpt-fill-center > ::deep .uc { width: 100%; }
+
+.rpt-ceph-state { display: flex; align-items: center; gap: 0.75rem; }
+
+.rpt-check-disc {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: 50%;
+    color: var(--on-primary);
+    font-size: 1.5rem;
+}
+
+.rpt-disc-ok { background: var(--success); }
+.rpt-disc-warn { background: var(--warning); }
+.rpt-ceph-text { display: flex; flex-direction: column; }
+.rpt-ceph-big { font-size: var(--tile-figure-size); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.rpt-ceph-sub { color: var(--text-muted); font-size: 0.8125rem; }
+.rpt-gauges { align-items: center; justify-content: center; gap: 0.6rem; }
+.rpt-gauge { display: flex; flex: 1 1 0; min-width: 0; max-width: 190px; justify-content: center; }
+.rpt-more { flex: none; padding: 0.2rem 0.6rem; border-radius: var(--radius-pill); background: var(--badge-neutral-bg); color: var(--badge-neutral-text); font-size: 0.75rem; font-weight: 600; cursor: help; }
+
+.rpt-net-fill { position: relative; min-height: 150px; }
+.rpt-net-fill > ::deep .ss { position: absolute; inset: 0; width: 100%; height: 100%; }
+.rpt-net-note { color: var(--text-muted); font-size: 0.875rem; }
+.rpt-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.65rem; color: var(--text-muted); font-size: 0.75rem; }
+.rpt-legend > span { display: inline-flex; align-items: center; gap: 0.3rem; white-space: nowrap; }
+.rpt-legend-big { margin-right: 0.4rem; font-size: 0.875rem; }
+.rpt-key { display: inline-block; width: 14px; height: 3px; border-radius: 2px; }
+.rpt-key-vpn { background: var(--success); }
+.rpt-key-direct { background: var(--primary-text); }
+.rpt-key-nego { background: repeating-linear-gradient(90deg, var(--ops-orange) 0 3px, transparent 3px 6px); }
+.rpt-key-down { background: var(--danger); }
+
+/* Toolbar of a report: "Only items to handle", "Collapse all", "Full detail" (white pills on the gray background). */
+.rpt-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin: -0.5rem 0 1.1rem; }
+
+/* "Only items to handle": the common toggle button, as a pill like its neighbors. */
+.rpt-toolbar > .facet-toggle { padding: 0.45rem 0.9rem; border-radius: var(--radius-pill); font-size: 0.8125rem; }
+.rpt-toolbar > .facet-toggle:not(.on) { background: var(--bg-card); }
+.rpt-pill-btn { border-radius: var(--radius-pill); }
+
+@media (max-width: 639px) {
+    .rpt-tile { padding: 0.875rem; }
+    .rpt-ico { display: none; }
+    .rpt-tile-title { font-size: 0.9375rem; }
+}
+
+/* Backups tile: ring of protected VMs, from 0 to 100 %, and two lines. */
+.rpt-bk { align-items: center; gap: 1rem; }
+.rpt-bk-track { fill: none; stroke: var(--border-color); stroke-width: 7; }
+.rpt-bk-arc { fill: none; stroke-width: 7; }
+.rpt-bk-ok { stroke: var(--health-healthy); }
+.rpt-bk-warn { stroke: var(--health-warning); }
+.rpt-bk-bad { stroke: var(--health-critical); }
+.rpt-bk-text { fill: var(--text-primary); font-size: 14px; font-weight: 600; }
+.rpt-bk-big { font-size: 1.125rem; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; }
+
+/* Vulnerabilities and Installed tiles: severity badges; search example. */
+.rpt-vuln-badges { flex-wrap: wrap; align-content: flex-end; gap: 6px; }
+.rpt-vuln-badges > span { font-size: 0.8125rem; padding: 4px 12px; }
+.rpt-installed { align-items: flex-end; gap: 6px; color: var(--text-muted); font-size: 0.875rem; }
+
+/* New reading in progress ("Read now"): Health banner (health-progress), task bar without a percentage (task-progress). */
+.rpt-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin: -0.75rem 0 1.25rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-8);
+    background: var(--info-bg);
+    color: var(--info-text);
+    font-size: 0.85rem;
+}
+
+.rpt-progress .task-progress-track { background: var(--bar-track); }
+.rpt-progress .task-progress-fill { width: 30%; }
+
+/* Read again and the buttons of a report placed next to it (Vulnerabilities: scan), a single group. */
+/* Load Refresh: the Read again square (refresh-btn) widened to its label. */
+.rpt-refresh-label { display: inline-flex; align-items: center; width: auto; gap: 0.4rem; padding: 0 0.9rem; font-size: 0.8125rem; white-space: nowrap; }
+/* A single line: "⋯" then icons only when space is tight (row-fit). */
+.rpt-head-actions { display: inline-flex; flex: 0 1 auto; flex-wrap: nowrap; align-items: center; gap: 0.5rem; min-width: 0; }
+
+/* Failed tile: its error and "Retry", above the tile link. */
+.rpt-tile-error { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; color: var(--warning-text); font-size: 0.8125rem; }

@@ -1,0 +1,5 @@
+/* Jobs tab of the PBS: header with "New job", row actions, remotes section. Theme tokens only. */
+.pbt-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
+.pbt-buttons { display: inline-flex; gap: 0.5rem; flex-wrap: wrap; }
+.pbt-section { margin-top: 1.5rem; }
+.pbt-actions { white-space: nowrap; text-align: right; }

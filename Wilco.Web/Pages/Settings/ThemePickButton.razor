@@ -1,0 +1,33 @@
+@*
+    "Browse" for a theme .zip: the file is read here, in this small component, before the add window opens;
+    the surrounding page can redraw without losing the chosen file.
+*@
+<label class="btn btn-secondary btn-sm thm-pick @(_Busy || Disabled ? "disabled" : "")">
+    <i class="bi bi-upload" aria-hidden="true"></i> @Label
+    <InputFile accept=".zip" disabled="@(_Busy || Disabled)" class="thm-pick-input" OnChange="PickAsync"/>
+</label>
+
+@code {
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = "";
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public long MaxBytes { get; set; }
+
+    /// <summary>Chosen file: name, size, content (null if it is too big or unreadable).</summary>
+    [Parameter]
+    public EventCallback<(string Name, long Size, byte[]? Content)> OnPicked { get; set; }
+
+    private async Task PickAsync(InputFileChangeEventArgs e)
+    {
+        _Busy = true;
+        var content = await ThemeImportDialog.LoadAsync(e.File, MaxBytes);
+        _Busy = false;
+        await OnPicked.InvokeAsync((e.File.Name, e.File.Size, content));
+    }
+}

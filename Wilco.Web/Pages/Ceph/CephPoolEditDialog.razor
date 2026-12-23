@@ -1,0 +1,149 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Edit the pool" (pencil of a line of the Pools tab), a single window: replicas, minimum to write, target
+    ratio, autoscaler; the name does not change. A warning when the copies decrease. Rules: CephManageRules (the API revalidates).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="cpe" Title="@T("Modifier le pool {0}", _Pool?.Name ?? "")" TitleIcon="bi-pencil">
+    <ChildContent>
+        @if (_Pool is { } pool)
+        {
+            <p class="cpe-hint">@T("{0} · utilisé {1}. Le nom ne change pas.", pool.Type ?? "RBD", DisplayFormat.Bytes(CephPoolRules.NetUsed(pool)))</p>
+            <div class="cpe-grid">
+                <div>
+                    <span class="form-label">@T("Réplicas (size)")</span>
+                    <div class="cpe-step">
+                        <button type="button" class="btn btn-secondary btn-icon btn-sm" aria-label="@T("Une copie de moins")" disabled="@(_Size <= 1)" @onclick="() => _Size--"><i class="bi bi-dash" aria-hidden="true"></i></button>
+                        <span class="cpe-step-value">@_Size</span>
+                        <button type="button" class="btn btn-secondary btn-icon btn-sm" aria-label="@T("Une copie de plus")" disabled="@(_Size >= 7)" @onclick="() => _Size++"><i class="bi bi-plus" aria-hidden="true"></i></button>
+                    </div>
+                </div>
+                <div>
+                    <span class="form-label">@T("Minimum pour écrire (min_size)")</span>
+                    <div class="cpe-step">
+                        <button type="button" class="btn btn-secondary btn-icon btn-sm" aria-label="@T("Un de moins")" disabled="@(_MinSize <= 1)" @onclick="() => _MinSize--"><i class="bi bi-dash" aria-hidden="true"></i></button>
+                        <span class="cpe-step-value">@_MinSize</span>
+                        <button type="button" class="btn btn-secondary btn-icon btn-sm" aria-label="@T("Un de plus")" disabled="@(_MinSize >= _Size)" @onclick="() => _MinSize++"><i class="bi bi-plus" aria-hidden="true"></i></button>
+                    </div>
+                </div>
+                <div>
+                    <label class="form-label" for="cpe-ratio">@T("Ratio cible")</label>
+                    <input id="cpe-ratio" class="form-control font-mono" @bind="_Ratio" @bind:event="oninput" placeholder="0,4" inputmode="decimal" autocomplete="off"/>
+                    <p class="cpe-hint">@T("Part du stockage que ce pool devrait prendre ; guide l'autoscaler.")</p>
+                </div>
+                <div>
+                    <span class="form-label">@T("Autoscaler")</span>
+                    <SingleSelect TValue="string" Icon="bi-sliders" AriaLabel="@T("Autoscaler")" Options="AutoscaleOptions" @bind-Value="_Autoscale"/>
+                </div>
+                <div>
+                    <span class="form-label">@T("Règle CRUSH")</span>
+                    <SingleSelect TValue="string" Icon="bi-diagram-3" AriaLabel="@T("Règle CRUSH")" Options="CephPoolRuleOptions.Of([], Rules, pool.Type, pool.CrushRule)" @bind-Value="_Rule"/>
+                </div>
+            </div>
+            @if (Request.CrushRule is { } moved)
+            {
+                <p class="cpe-warn">@T("Les données du pool ({1}) se déplacent vers la règle {0}.", moved, DisplayFormat.Bytes(CephPoolRules.NetUsed(pool) * Math.Max(1, pool.Size)))</p>
+            }
+            @if (CephManageRules.LowersCopies(Request, pool))
+            {
+                @if (_Size < pool.Size)
+                {
+                    <p class="cpe-warn">@T("Passer les réplicas de {0} à {1} libère de la place mais réduit la tolérance aux pannes.", pool.Size, _Size)</p>
+                }
+                else
+                {
+                    <p class="cpe-warn">@T("Écrire avec {0} copies au lieu de {1} : une panne de plus pendant ce temps peut perdre les dernières écritures.", _MinSize, pool.MinSize)</p>
+                }
+            }
+            @if (CephCreateRules.SingleCopyWarning(_Size, _MinSize) is { } singleCopy)
+            {
+                <p class="cpe-warn" role="status">@singleCopy</p>
+            }
+            @if (Invalid is { } invalid && _Touched)
+            {
+                <p class="cpe-error">@invalid</p>
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("pool {0}", pool.Name), Passkey: PasskeyPlan.ForTool(ToolIds.CephPoolEdit)))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Pool is not null)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Invalid is not null)" OnClick="RunAsync">
+                <i class="bi bi-check2" aria-hidden="true"></i> @T("Enregistrer")
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CephPoolDto? _Pool;
+    private int _Size;
+    private int _MinSize;
+    private string _Ratio = "";
+    private string _Autoscale = "on";
+    private string _Rule = CephCreateRules.DefaultRule;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Rules of the CRUSH map read by the page: the pool's list, each said in plain words.</summary>
+    [Parameter]
+    public IReadOnlyList<CephCrushRuleDto> Rules { get; set; } = [];
+
+    /// <summary>Job launched: the page rereads Ceph when it ends.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private static IReadOnlyList<SelectOption<string>> AutoscaleOptions =>
+        [new("on", T("Activé")), new("warn", T("Avertir seulement")), new("off", T("Désactivé"))];
+
+    private double? RatioValue =>
+        string.IsNullOrWhiteSpace(_Ratio) ? 0
+        : double.TryParse(_Ratio.Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var r) ? r : double.NaN;
+
+    private CephPoolEditRequest Request => new()
+    {
+        Size = _Size, MinSize = _MinSize, TargetRatio = RatioValue, Autoscale = _Autoscale,
+        CrushRule = _Pool is null || _Rule == (_Pool.CrushRule ?? CephCreateRules.DefaultRule) ? null : _Rule
+    };
+
+    private string? Invalid => _Pool is null ? null : CephManageRules.EditError(Request, _Pool);
+
+    // "Nothing to change" is not a reproach at opening.
+    private bool _Touched => _Pool is not null && CephManageRules.Form(Request, _Pool).Count > 0;
+
+    public async Task ShowAsync(CephPoolDto pool)
+    {
+        _Busy = false;
+        (_Pool, _Size, _MinSize, _Autoscale, _Busy, _Ready) = (pool, pool.Size, pool.MinSize, pool.Autoscale ?? "on", false, false);
+        _Rule = pool.CrushRule ?? CephCreateRules.DefaultRule;
+        _Ratio = pool.TargetRatio is > 0 ? pool.TargetRatio.Value.ToString("0.###", System.Globalization.CultureInfo.CurrentCulture) : "";
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Pool is not { } pool)
+            return;
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.EditCephPoolAsync(Datacenter.Id, pool.Name, Request), T("Modifier le pool {0}", pool.Name));
+        _Busy = false;
+        if (job is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+}

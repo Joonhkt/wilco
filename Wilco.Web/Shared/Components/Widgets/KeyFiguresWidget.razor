@@ -1,0 +1,45 @@
+@* Key figures: VMs (running), online nodes, Health points to handle, task failures over 24 h; each leads to its page. *@
+<WidgetLoad Response="Board.Data.Dashboard(Board.DatacenterOf(Widget))" Context="dashboard">
+    @{
+        var guests = dashboard.Guests.Where(g => !g.IsTemplate).ToList();
+        var totals = dashboard.Totals;
+        var dc = Board.DatacenterOf(Widget);
+        // Health points of the targeted datacenter (like the VMs, nodes and failures), all otherwise.
+        var dcName = dc is null ? null : Board.Data.NameOf(dc);
+        var findings = Board.Data.Health?.Data?.Findings.Where(f => dcName is null || string.Equals(f.DatacenterName, dcName, StringComparison.Ordinal)).ToList();
+        var warnings = findings?.Count(f => f.Severity is HealthSeverity.Warning or HealthSeverity.Critical);
+        var critical = findings?.Any(f => f.Severity == HealthSeverity.Critical) == true;
+        // All datacenters: the count of "In progress" and of Health (live and archive over the whole window). One datacenter: the loaded tasks of that one.
+        var tasks = Board.Data.Tasks?.Data?.Where(t => dc is null || t.DatacenterId == dc);
+        int? failed = dc is null && Board.Data.Failures24?.Data is { } total ? total
+            : tasks is null ? null : OngoingWork.Failures(tasks, DateTimeOffset.UtcNow.AddHours(-24));
+        // An empty scope (pool without VMs) says so, instead of "0 VM" and "0 / 0 nodes online".
+        var empty = guests.Count == 0 && totals.NodesTotal == 0;
+    }
+    <div class="tile-grid-s">
+        <a class="kf" href="/inventory">
+            <span class="kf-ico kf-blue"><i class="bi bi-pc-display" aria-hidden="true"></i></span>
+            <span class="kf-text"><strong>@guests.Count</strong><small>@(empty ? T("Ce périmètre ne couvre aucune VM") : T("VM · {0} en marche", guests.Count(g => g.IsRunning)))</small></span>
+        </a>
+        <a class="kf" href="/datacenters">
+            <span class="kf-ico @(totals.NodesOnline < totals.NodesTotal ? "kf-red" : "kf-green")"><i class="bi bi-hdd-rack" aria-hidden="true"></i></span>
+            <span class="kf-text"><strong>@(empty ? "–" : $"{totals.NodesOnline} / {totals.NodesTotal}")</strong><small>@T("nœuds en ligne")</small></span>
+        </a>
+        <a class="kf" href="/health">
+            <span class="kf-ico @(critical ? "kf-red" : "kf-orange")"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i></span>
+            <span class="kf-text"><strong>@(warnings?.ToString(CultureInfo.CurrentCulture) ?? "–")</strong><small>@Words.Of(warnings ?? 0, T("point à traiter"), T("points à traiter"))</small></span>
+        </a>
+        <a class="kf" href="@(dc is null ? AppLinks.FailedTasks : $"{AppLinks.FailedTasks}&dc={AppLinks.Dc(dc)}")">
+            <span class="kf-ico kf-red"><i class="bi bi-x-circle" aria-hidden="true"></i></span>
+            <span class="kf-text"><strong class="@(failed > 0 ? "text-danger" : "")">@(failed?.ToString(CultureInfo.CurrentCulture) ?? "–")</strong><small>@T("{0} en 24 h", Words.Of(failed ?? 0, T("échec"), T("échecs")))</small></span>
+        </a>
+    </div>
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

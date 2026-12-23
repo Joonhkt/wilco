@@ -1,0 +1,154 @@
+/* SDN page: title and buttons, pending changes banner, nodes as badges, three lists in pill tabs. */
+
+.sdn {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    min-width: 0;
+}
+
+.sdn-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+.sdn-head-id {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.sdn-title {
+    margin: 0;
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    line-height: 1;
+    color: var(--text-primary);
+}
+
+.sdn-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+.sdn-meta a {
+    color: var(--text-secondary);
+    text-decoration: none;
+}
+
+.sdn-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+/* Banner: "N pending changes" and "Apply…", or the SDN job in progress. */
+.sdn-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius-12);
+    background: var(--warning-bg);
+    color: var(--warning-text);
+}
+
+.sdn-banner > span {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.75rem;
+    flex: 1;
+    min-width: 0;
+}
+
+.sdn-banner-sub { font-size: 0.8125rem; }
+.sdn-banner-busy { background: var(--info-bg); color: var(--info-text); }
+
+/* Nodes: round badge, name, state. */
+.sdn-nodes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.sdn-node {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0.75rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-secondary);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.sdn-node small { color: var(--text-muted); font-weight: 400; }
+.sdn-dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--text-muted); }
+.sdn-node-ok .sdn-dot { background: var(--success); }
+.sdn-node-warn .sdn-dot { background: var(--warning); }
+.sdn-node-bad .sdn-dot { background: var(--danger); }
+
+/* Pill tabs: active = slightly bold on a light rounded background, without underline. */
+.sdn-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.sdn-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.4rem 0.9rem;
+    border: none;
+    border-radius: var(--radius-pill);
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 0.875rem;
+    cursor: pointer;
+}
+
+.sdn-tab:hover { background: var(--bg-hover); }
+.sdn-tab.active { background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; }
+.sdn-tab-count { color: var(--text-muted); font-size: 0.75rem; }
+/* "New VNet…": discreet, without a border ("Create a VLAN…" remains the page's main button). */
+
+.sdn-list { overflow-x: auto; }
+/* "⋯" menu open: it overflows the list (the horizontal scrolling cut it off below the last row). */
+.sdn-list:has(.sdn-menu) { overflow: visible; }
+.sdn-table { margin: 0; }
+.sdn-table th { text-align: left; }
+.sdn-table td { vertical-align: middle; }
+.sdn-empty { margin: 0; padding: 1.25rem; color: var(--text-muted); }
+.sdn-row-deleted td { color: var(--text-muted); font-style: italic; }
+
+/* Pending change of a row. */
+.sdn-badge {
+    display: inline-block;
+    padding: 0.1rem 0.55rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.sdn-badge-new { background: var(--success-bg); color: var(--success-text); }
+.sdn-badge-changed { background: var(--warning-bg); color: var(--warning-text); }
+.sdn-badge-deleted { background: var(--danger-bg); color: var(--danger-text); }
+
+.sdn-menu-wrap { position: relative; display: inline-block; }
+.sdn-menu { top: -0.25rem; right: calc(100% + 0.25rem); min-width: 9rem; white-space: nowrap; }
+
+.sdn-free-low { color: var(--warning-text); font-weight: 600; }
+
+.sdn-tabs .csv-export-btn { margin-left: auto; }

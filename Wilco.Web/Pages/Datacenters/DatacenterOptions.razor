@@ -1,0 +1,139 @@
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    Options tab of a datacenter page: the cluster options (datacenter.cfg) in seven cards (.tile-grid):
+    Migration, Bandwidth limits, HA, VM numbers, Tags, Console and keyboard, Miscellaneous. "Different from the default" pill and Proxmox
+    default
+    under each value that differs from it; "Different from the default" filter. "Edit" opens the group's window (ClusterOptionsDialog,
+    target and arming at the bottom); without the right (DevOps, IT, Proxmox), the cards are read and the button becomes a sentence.
+    WebAuthn, U2F,
+    language and consent text stay in Proxmox.
+*@
+@if (_Options is not { } options)
+{
+    @if (_Error is not null)
+    {
+        <section class="np-card dco-unread" aria-label="@T("Options illisibles")">
+            <h2 class="np-card-title"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Options illisibles")</h2>
+            <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        </section>
+    }
+    else
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    var differing = ClusterOptionsRules.Groups.Count(g => ClusterOptionsRules.Differs(options.Values, g));
+    var shown = ClusterOptionsRules.Groups.Where(g => !_DiffersOnly || ClusterOptionsRules.Differs(options.Values, g)).ToList();
+    <div class="dco">
+        <div class="dco-head">
+            <h2 class="dco-title">@T("Options du cluster")</h2>
+            <span class="dco-note">@ClusterOptionsText.Scope(NodeCount)</span>
+            <span class="dco-spacer"></span>
+            <span class="dco-count">@ClusterOptionsText.Differing(differing)</span>
+            <div class="dco-filter" role="radiogroup" aria-label="@T("Filtre des options")">
+                <button type="button" class="dco-pill @(_DiffersOnly ? "" : "on")" role="radio" aria-checked="@(_DiffersOnly ? "false" : "true")" @onclick="() => _DiffersOnly = false">@T("Tout")</button>
+                <button type="button" class="dco-pill @(_DiffersOnly ? "on" : "")" role="radio" aria-checked="@(_DiffersOnly ? "true" : "false")" @onclick="() => _DiffersOnly = true">@T("Différentes du défaut")</button>
+            </div>
+        </div>
+        @if (!CanManage)
+        {
+            <p class="dco-readonly"><i class="bi bi-eye" aria-hidden="true"></i> @T("Vous voyez les options du cluster, vous ne pouvez pas les changer.")</p>
+        }
+        @if (shown.Count == 0)
+        {
+            <div class="dco-empty">
+                <i class="bi bi-check2-circle" aria-hidden="true"></i>
+                <b>@T("Tout est au défaut")</b>
+                <span>@T("Aucune option de {0} ne s'écarte des valeurs de Proxmox. Choisissez « Tout » pour les voir.", Datacenter.Name)</span>
+            </div>
+        }
+        else
+        {
+            <div class="tile-grid">
+                @foreach (var group in shown)
+                {
+                    var differs = ClusterOptionsRules.Differs(options.Values, group);
+                    <section class="np-card dco-card" aria-label="@ClusterOptionsText.Title(group)">
+                        <div class="dco-card-head">
+                            <i class="bi @ClusterOptionsText.Icon(group) np-muted" aria-hidden="true"></i>
+                            <h3>@ClusterOptionsText.Title(group)</h3>
+                            <span class="np-chip @(differs ? "np-chip-warning" : "")">@(differs ? T("Différent du défaut") : T("Par défaut"))</span>
+                        </div>
+                        <dl class="dco-rows">
+                            @foreach (var row in ClusterOptionsText.Rows(options.Values, group))
+                            {
+                                <dt>@row.Label</dt>
+                                <dd>
+                                    <span class="@(row.Default is null ? "" : "dco-changed")">@row.Value</span>
+                                    @if (row.Default is { } byDefault)
+                                    {
+                                        <small>@T("défaut : {0}", byDefault)</small>
+                                    }
+                                </dd>
+                            }
+                        </dl>
+                        <p class="dco-hint">@ClusterOptionsText.Hint(group)</p>
+                        <div class="dco-foot">
+                            @if (CanManage)
+                            {
+                                <button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="() => _Dialog!.ShowAsync(group, options)">
+                                    <i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")
+                                </button>
+                            }
+                            else
+                            {
+                                <span class="dco-reserved">@T("Réservé à DevOps, IT et Proxmox")</span>
+                            }
+                        </div>
+                    </section>
+                }
+            </div>
+        }
+        <p class="dco-elsewhere">@T("Connexion WebAuthn et U2F, langue et texte de consentement restent dans Proxmox.")</p>
+    </div>
+    <ClusterOptionsDialog @ref="_Dialog" Datacenter="Datacenter" OnSaved="OnSaved"/>
+}
+
+@code {
+    private ClusterOptionsDto? _Options;
+    private ErrorDetail? _Error;
+    private ClusterOptionsDialog? _Dialog;
+    private bool _DiffersOnly;
+    private string? _LoadedFor;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Datacenter nodes (header sentence).</summary>
+    [Parameter]
+    public int NodeCount { get; set; }
+
+    /// <summary>Change the options: node maintenance right on this datacenter (DevOps, IT and Proxmox roles,
+    /// UserRoles.ManageClusterOptions).</summary>
+    private bool CanManage => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Datacenter.Id) && !_Access.IsViewingAs;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedFor == Datacenter.Id)
+            return;
+        _LoadedFor = Datacenter.Id;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var read = await _Api.GetClusterOptionsAsync(Datacenter.Id);
+        if (read is { Success: true, Data: { } options })
+            (_Options, _Error) = (options, null);
+        else
+            (_Options, _Error) = (null, read.Error);
+    }
+
+    /// <summary>Options read again by the API after saving: the card shows what Proxmox keeps.</summary>
+    private void OnSaved(ClusterOptionsDto options) => _Options = options;
+}

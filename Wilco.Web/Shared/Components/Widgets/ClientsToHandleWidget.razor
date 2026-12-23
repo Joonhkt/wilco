@@ -1,0 +1,38 @@
+@*
+    Clients to handle (Support): the clients with an incident or to watch, worst first, with their state as a badge; a click opens
+    the client's page. "All" leads to the clients home (filtered on the state if there is only one). Same computation as the ring (ClientSupport.State).
+*@
+<WidgetLoad Response="Board.Data.Clients" Context="accueil">
+    @{
+        var (items, total) = ClientSupport.ToHandle(accueil.Clients, WidgetContext.Integer(Widget, DashboardCatalog.CountKey, 5));
+    }
+    @if (total == 0)
+    {
+        <p class="cth-empty"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Aucun client à traiter.")</p>
+    }
+    else
+    {
+        <ul class="cth-list">
+            @foreach (var (client, level) in items)
+            {
+                <li>
+                    <a class="cth-item" href="@AppLinks.Client(client.Code)" title="@T("Ouvrir la fiche de {0}", client.Name)">
+                        <strong class="cth-name">@client.Name</strong>
+                        <span class="badge @Badge(level)">@ClientStateLinks.Label(level)</span>
+                    </a>
+                </li>
+            }
+        </ul>
+        <a class="cth-all" href="@ClientStateLinks.ToHandleLink(accueil.Clients.Select(ClientSupport.State))">@T("Tous ({0})", total)</a>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private static string Badge(ClientCheckLevel level) => level == ClientCheckLevel.Critical ? "badge-danger" : "badge-warning";
+}

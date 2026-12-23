@@ -1,0 +1,64 @@
+@* Where the RAM goes: total, N+1 reserve, used, free, as a waterfall (DashboardCharts.Waterfall computation on N+1 capacity). *@
+@{
+    var dc = Board.DatacenterOf(Widget);
+    var targets = dc is null ? Board.Data.Datacenters.Select(d => d.Datacenter.Id).ToList() : [dc];
+    var reports = targets.Select(id => Board.Data.Capacity.GetValueOrDefault(id)).ToList();
+}
+@if (targets.Count == 0)
+{
+    <div class="chart-empty">@T("Aucun datacenter.")</div>
+}
+else if (reports.Any(r => r is null))
+{
+    <LoadingSpinner/>
+}
+else if (reports.All(r => r is { Success: false } or { Data: null }))
+{
+    <ApiErrorAlert Error="reports[0]!.Error"/>
+}
+else
+{
+    var shares = reports.Where(r => r!.Data is not null).SelectMany(r => DashboardCharts.RamShares(r!.Data!.Nodes)).ToList();
+    var w = DashboardCharts.Waterfall(shares);
+    var total = Math.Max(1, w.Total);
+    var nodeCount = Words.N(shares.Count, T("nœud en ligne"), T("nœuds en ligne"));
+    <div class="wf" role="img"
+         aria-label="@T("Cascade : {0} au total, {1} réservés pour la perte d'un nœud, {2} utilisés, {3} libres", DisplayFormat.Bytes(w.Total), DisplayFormat.Bytes(w.Reserved), DisplayFormat.Bytes(w.Used), DisplayFormat.Bytes(w.Free))">
+        @Step(T("totale"), DisplayFormat.Bytes(w.Total), 0, 1, "wf-total",
+                 ChartTip.Attrs(T("RAM totale"), T("{0} ({1})", DisplayFormat.Bytes(w.Total), DisplayFormat.WholePercent(1.0)), nodeCount))
+        @Step(T("réserve N+1"), $"− {DisplayFormat.Bytes(w.Reserved)}", (double)(w.Total - w.Reserved) / total, (double)w.Reserved / total, "dw-reserved",
+                 ChartTip.Attrs(T("Réserve N+1"), T("{0} ({1} de {2})", DisplayFormat.Bytes(w.Reserved), DisplayFormat.WholePercent((double)w.Reserved / total), DisplayFormat.Bytes(w.Total)), T("reprise des VM du plus gros nœud")))
+        @Step(T("utilisée"), $"− {DisplayFormat.Bytes(w.Used)}", (double)w.Free / total, (double)w.Used / total, "dw-used",
+                 ChartTip.Attrs(T("RAM utilisée"), T("{0} ({1} de {2})", DisplayFormat.Bytes(w.Used), DisplayFormat.WholePercent((double)w.Used / total), DisplayFormat.Bytes(w.Total)), nodeCount))
+        @Step(T("libre"), DisplayFormat.Bytes(w.Free), 0, (double)w.Free / total, "wf-free",
+                 ChartTip.Attrs(T("RAM libre"), T("{0} ({1} de {2})", DisplayFormat.Bytes(w.Free), DisplayFormat.WholePercent((double)w.Free / total), DisplayFormat.Bytes(w.Total)), T("après la réserve N+1")))
+    </div>
+    @* A datacenter whose capacity cannot be read is missing from the waterfall: we say so. *@
+    var missing = targets.Where((_, i) => reports[i] is { Success: false } or { Data: null })
+        .Select(id => Board.Data.Datacenters.FirstOrDefault(d => d.Datacenter.Id == id)?.Datacenter.Name ?? id).ToList();
+    @if (missing.Count > 0)
+    {
+        <span class="text-muted small"><ObjectLines Text="@T("Capacité illisible : {0}", ObjectList.Below(missing))"/></span>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    // A step of the waterfall: its bar floats from "bottom" over "height" (fractions of total RAM), its figure above.
+    private static RenderFragment Step(string label, string value, double bottom, double height, string css, Dictionary<string, object> tip) => __builder =>
+    {
+        <div class="wf-step ctip" tabindex="0" @attributes="tip">
+            <div class="wf-track">
+                <span class="wf-bar @css" style="@($"bottom:{CssLength.Percent(bottom)};height:{CssLength.Percent(height)}")">
+                    <small class="wf-value">@value</small>
+                </span>
+            </div>
+            <small class="wf-label">@label</small>
+        </div>
+    };
+}

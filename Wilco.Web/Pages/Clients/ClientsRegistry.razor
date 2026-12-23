@@ -1,0 +1,767 @@
+@page "/clients/registry"
+@page "/clients/partners"
+@page "/clients/detected"
+@attribute [Authorize(Roles = UserRoles.ManageClientsRegistry)]
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+@inject PublicSettingsState _Settings
+@using Entities.Settings
+
+<PageTitle>@T("Registre des clients - {app}")</PageTitle>
+
+@* Client registry: title and its help on hover, five key figures clickable as filters, list
+   "active first" with the state as an icon and the page as badges (Semaphore, Guacamole, Uptime Kuma, contact). *@
+<div class="clients-registry">
+    <div class="page-header cr-head" data-row-fit="actions">
+        @* Help in the title: always beside, even on mobile. *@
+        <h1 data-rf-keep>@T("Registre des clients")<span class="cr-dot" aria-hidden="true">.</span>
+            <span class="cr-info" tabindex="0" role="note" title="@T(RegistryHelp)" aria-label="@T(RegistryHelp)"><i class="bi bi-info-circle-fill" aria-hidden="true"></i></span></h1>
+        @* Import and Add a page are those of the clients: under "Partners", "Add a partner" is in the list. *@
+        @if (!_ShowPartners && !_ShowDetected)
+        {
+            <button class="btn btn-cmd @ActionTones.Css(ActionTone.Blue) @(_ImportOpen ? "cr-pressed" : "")" @onclick="ToggleImport" disabled="@_Access.IsViewingAs"
+                    aria-expanded="@(_ImportOpen ? "true" : "false")" aria-pressed="@(_ImportOpen ? "true" : "false")"
+                    title="@T("Créer les clients depuis les pools ou Semaphore")"><i class="bi bi-box-arrow-in-down" aria-hidden="true"></i> @T("Importer")</button>
+            <button class="btn btn-primary" @onclick="() => _Form.ShowAsync(null)" disabled="@_Access.IsViewingAs"
+                    title="@T("Ajouter la fiche d'un client déjà déployé. Pour déployer un nouveau client : menu Clients › Nouveau client.")"><i class="bi bi-building-add" aria-hidden="true"></i> @T("Ajouter une fiche")</button>
+        }
+        @* Under "Partners", the displayed list has its own export: that of the clients is removed. *@
+        @if (!_ShowPartners && !_ShowDetected)
+        {
+            <CsvExportButton FileName="registre-clients" Build="BuildCsv"/>
+        }
+        <div data-rf-keep><RefreshButton OnClick="RefreshAsync" /></div>
+    </div>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @* Two badges at the top, Clients and Partners. *@
+    <div class="ci-pills cr-view-pills" role="tablist" aria-label="@T("Registre")">
+        @{
+            var onClients = !_ShowPartners && !_ShowDetected;
+        }
+        <button type="button" role="tab" class="ci-pill @(onClients ? "active" : "")" aria-selected="@(onClients ? "true" : "false")"
+                @onclick="@(() => _Navigation.NavigateTo("/clients/registry"))">@T("Clients") <span class="cr-pill-count">@(_Clients?.Count ?? 0)</span></button>
+        @* Clients recognised by the VLANs of their zones, read without writing anything. *@
+        <button type="button" role="tab" class="ci-pill @(_ShowDetected ? "active" : "")" aria-selected="@(_ShowDetected ? "true" : "false")"
+                @onclick="@(() => _Navigation.NavigateTo("/clients/detected"))">@T("Clients détectés")</button>
+        @* "Compose an environment" leads to the wizard ("Deploy a client" right). *@
+        <AuthorizeView Roles="@UserRoles.DeployClients">
+            <a class="ci-pill" href="@AppLinks.ClientCompose"><i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Composer un environnement")</a>
+        </AuthorizeView>
+        <button type="button" role="tab" class="ci-pill @(_ShowPartners ? "active" : "")" aria-selected="@(_ShowPartners ? "true" : "false")"
+                @onclick="@(() => _Navigation.NavigateTo("/clients/partners"))">@T("Partenaires") <span class="cr-pill-count">@_Partners.Count</span></button>
+    </div>
+    @if (_ShowDetected)
+    {
+        <DetectedClients @ref="_Detected" OnTaken="LoadAsync"/>
+    }
+    @if (_ShowPartners)
+    {
+        <PartnersList Partners="_Partners" Clients="@(_Clients ?? [])" Datacenters="_Datacenters" OnChanged="LoadPartnersAsync"/>
+    }
+    @* "Clients" view: keeps the page's vertical rhythm (tiles, filters, list) under the badge. *@
+    <div class="cr-clients" hidden="@(_ShowPartners || _ShowDetected)">
+
+    @if (_ImportOpen)
+    {
+        <section class="card-section client-import">
+            <div class="ci-head">
+                <h2 class="section-title"><i class="bi bi-cloud-download"></i> @T("Importer des clients")</h2>
+                <div class="ci-pills" role="tablist" aria-label="@T("Source de l'import")">
+                    <button type="button" role="tab" class="ci-pill @(_FromSemaphore ? "" : "active")" aria-selected="@(_FromSemaphore ? "false" : "true")"
+                            @onclick="() => ChooseSourceAsync(false)">@T("Depuis les pools")</button>
+                    <button type="button" role="tab" class="ci-pill @(_FromSemaphore ? "active" : "")" aria-selected="@(_FromSemaphore ? "true" : "false")"
+                            @onclick="() => ChooseSourceAsync(true)">@T("Depuis Semaphore")</button>
+                </div>
+            </div>
+            @if (!_FromSemaphore)
+            {
+                @if (_Datacenters.Count == 0)
+                {
+                    @NoClientDatacenter
+                }
+                else
+                {
+                    <PickSquares Label="@T("Datacenter à importer")" CssClass="mb-3">
+                        @foreach (var dc in _Datacenters)
+                        {
+                            <PickSquare Icon="bi-buildings-fill" Name="@dc.Name" Hint="@ToolChoiceHints.Datacenter(dc.Protection, null)" Selected="@(dc.Id == _ImportDatacenter)"
+                                        OnClick="() => ChooseImportDatacenterAsync(dc.Id)"/>
+                        }
+                    </PickSquares>
+                }
+            }
+            @if (_Previewing)
+            {
+                <LoadingSpinner Inline/>
+            }
+            <ApiErrorAlert Error="_PreviewError" OnRetry="PreviewAsync"/>
+            @if (_Preview is { } preview)
+            {
+                @switch (preview.Hint)
+                {
+                    case ClientImportHint.NoClientDatacenter:
+                        @NoClientDatacenter
+                        break;
+                    case ClientImportHint.NoPools:
+                        <p class="ci-help">@T("Aucun pool lu : le jeton Proxmox a-t-il le droit Pool.Audit ?")</p>
+                        break;
+                    case ClientImportHint.NoVms:
+                        <p class="ci-help">@T("Aucun pool client n'a de VM.")</p>
+                        break;
+                    case ClientImportHint.NoEnvironments:
+                        <p class="ci-help">@T("Aucun environnement client dans Semaphore.")</p>
+                        break;
+                }
+                @if (preview.SemaphoreError is { } semaphoreError)
+                {
+                    <p class="ci-help ci-help-warning" title="@semaphoreError">@(_FromSemaphore ? T("Semaphore illisible : {0}", semaphoreError) : T("Semaphore illisible : import des pools seuls."))</p>
+                }
+                else if (!preview.SemaphoreConfigured)
+                {
+                    <p class="ci-help">
+                        @(_FromSemaphore ? T("Semaphore n'est pas réglé.") : T("Semaphore n'est pas réglé : import des pools seuls."))
+                        <AuthorizeView Roles="@UserRoles.ManageIntegrations"><a href="@SemaphoreAssistant">@T("Assistant Semaphore")</a></AuthorizeView>
+                    </p>
+                }
+                @if (preview.Items.Count > 0)
+                {
+                    <div class="table-responsive">
+                        <table class="table table-sm align-middle">
+                            <thead>
+                            <tr>
+                                <th style="width:36px"><span class="visually-hidden">@T("Importer")</span></th>
+                                @if (_FromSemaphore)
+                                {
+                                    <th>@T("Environnement")</th>
+                                    <th>@T("Client")</th>
+                                    <th>@T("Pool")</th>
+                                }
+                                else
+                                {
+                                    <th>@T("Pool")</th>
+                                    <th>@T("Raison sociale")</th>
+                                    <th>@T("VM")</th>
+                                    <th>@T("Environnement Semaphore")</th>
+                                }
+                                <th>@T("Version")</th>
+                                <th>@T("Statut")</th>
+                            </tr>
+                            </thead>
+                            <tbody>
+                            @* Lab pool (excluded) hidden. *@
+                            @foreach (var item in preview.Items.Where(i => i.Status != ClientImportStatus.Excluded))
+                            {
+                                var key = Key(item);
+                                <tr class="@(CanImport(item) ? "" : "text-muted")">
+                                    <td>
+                                        @if (CanImport(item))
+                                        {
+                                            <input type="checkbox" class="form-check-input" checked="@_Chosen.Contains(key)" aria-label="@(T("Importer {0}", item.Name))"
+                                                   @onchange="e => Choose(key, e.Value is true)"/>
+                                        }
+                                    </td>
+                                    @if (_FromSemaphore)
+                                    {
+                                        <td>@item.SemaphoreEnvironmentName</td>
+                                        <td>@item.Name <code class="ci-code">@item.Code</code></td>
+                                        <td><code>@item.Pool</code>@(_Datacenters.Count > 1 ? $" · {item.DatacenterName}" : "")</td>
+                                    }
+                                    else
+                                    {
+                                        <td><code>@item.Pool</code>@(item.Code != item.Pool ? $" → {item.Code}" : "")</td>
+                                        <td>@item.Name</td>
+                                        <td>@item.VmCount</td>
+                                        <td>@(item.SemaphoreEnvironmentName ?? "—")</td>
+                                    }
+                                    <td>@(item.AppVersion ?? "—")</td>
+                                    <td>
+                                        <span class="badge @StatusCss(item.Status)"
+                                              title="@(item.Status == ClientImportStatus.PoolMissing ? T("Fiche créée quand même, à compléter") : null)">@item.Reason</span>
+                                    </td>
+                                </tr>
+                            }
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="d-flex gap-2 align-items-center">
+                        <button class="btn btn-primary btn-sm" @onclick="ImportAsync" disabled="@(_Chosen.Count == 0 || _Importing || _Access.IsViewingAs)">
+                            <i class="bi bi-box-arrow-in-down" aria-hidden="true"></i> @T("Importer {0}", Words.N(_Chosen.Count, T("client"), T("clients")))
+                        </button>
+                        <span class="text-muted small">@T("Seules les fiches du registre sont créées.")</span>
+                    </div>
+                }
+            }
+        </section>
+    }
+
+    @if (_Clients is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else
+    {
+        var counts = ClientBoard.Counts(_Clients);
+        var listed = ClientBoard.List(_Clients, _Filter);
+        // Chosen partner: the list, the channel badges and their "All" total start from the same set.
+        var searched = listed.Where(c => PassesPartner(c) && ClientRules.Matches(_Search, [c.Name, c.Code, c.Pool, c.DatacenterName, VersionOf(c), .. ClientRules.ChannelNames(_Channels, VersionOf(c))])).ToList();
+        var channelCounts = _Channels.Count(searched.Select(VersionOf));
+        // "No channel": a version read that belongs to no channel of the list (higher, channel removed); "No version": nothing read (the
+        // "All" total is thus the sum of the badges).
+        var withoutChannel = searched.Count(c => _Channels.Passes(VersionOf(c), AppChannels.NoChannelKey));
+        var withoutVersion = searched.Count(c => _Channels.Passes(VersionOf(c), AppChannels.NoVersionKey));
+        IReadOnlyList<ClientDto> shown = [.. searched.Where(c => _Channels.Passes(VersionOf(c), Canal))];
+        <section class="cr-tiles" data-row-fit="kpi" aria-label="@T("Chiffres clés, cliquables comme filtres")">
+            <StatCard Icon="bi-check-circle-fill" Value="@Number(counts.Active)" Label="@Words.Of(counts.Active, T("Actif"), T("Actifs"))" Title="@T("Filtrer : actifs")"
+                      OnClick="() => Toggle(ClientRegistryFilter.Active)" Pressed="@(_Filter == ClientRegistryFilter.Active)" CssClass="cr-tile cr-tile-active"/>
+            @* A single filter system: the tiles, "To complete" included; a second click on a tile goes back to all. *@
+            <StatCard Icon="bi-ui-checks" Value="@Number(counts.ToComplete)" Label="@T("À compléter")" Title="@T("Filtrer : parmi les actifs, fiches sans environnement Semaphore ou sans contact")"
+                      OnClick="() => Toggle(ClientRegistryFilter.ToComplete)" Pressed="@(_Filter == ClientRegistryFilter.ToComplete)" CssClass="cr-tile cr-tile-complete"/>
+            <StatCard Icon="bi-exclamation-triangle-fill" Value="@Number(counts.DeployFailed)" Label="@T("En échec")"
+                      Title="@T("Filtrer : déploiements en échec (relancer ou abandonner depuis la fiche)")"
+                      OnClick="() => Toggle(ClientRegistryFilter.DeployFailed)" Pressed="@(_Filter == ClientRegistryFilter.DeployFailed)"
+                      CssClass="@($"cr-tile cr-tile-failed{(counts.DeployFailed > 0 ? " cr-tile-flag" : "")}")"/>
+            <StatCard Icon="bi-pause-circle-fill" Value="@Number(counts.Disabled)" Label="@Words.Of(counts.Disabled, T("Désactivé"), T("Désactivés"))" Title="@T("Filtrer : désactivés")"
+                      OnClick="() => Toggle(ClientRegistryFilter.Disabled)" Pressed="@(_Filter == ClientRegistryFilter.Disabled)" CssClass="cr-tile cr-tile-disabled"/>
+            <StatCard Icon="bi-x-octagon-fill" Value="@Number(counts.Destroyed)" Label="@Words.Of(counts.Destroyed, T("Détruit"), T("Détruits"))"
+                      Title="@T("Filtrer : détruits (fiches gardées pour l'historique)")"
+                      OnClick="() => Toggle(ClientRegistryFilter.Destroyed)" Pressed="@(_Filter == ClientRegistryFilter.Destroyed)" CssClass="cr-tile cr-tile-destroyed"/>
+        </section>
+
+        @* "To complete" as a filter, and the missing Semaphore environments created with a single button. *@
+        var missing = _Clients.Where(c => ClientBoard.StateOf(c) == ClientRegistryState.Active && ClientBoard.Semaphore(c) == ClientFieldState.Missing).ToList();
+        var withChannel = channelCounts.Any(x => x.Count > 0) || !string.IsNullOrEmpty(Canal);
+        <div class="cr-filters" data-row-fit="filters">
+            @* "Client, code, version" search, which also finds by channel name. *@
+            <div class="search-wrapper">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input type="search" class="form-control form-control-sm search-input" placeholder="@T("Client, code, version")" @bind="_Search" @bind:event="oninput"
+                       aria-label="@T("Rechercher un client (raison sociale, code, pool, datacenter, version, canal)")" autocomplete="off"/>
+            </div>
+            @if (_Partners.Count > 0)
+            {
+                <MultiSelect Icon="bi-people" TValue="string" Label="@T("Partenaire")" AllLabel="@T("Tous les partenaires")" Options="PartnerOptions" @bind-Selected="_PartnerFilter"/>
+            }
+            @* Filter by version channel, with the count of each among the tile list; kept in
+               the address ("?channel=early-access"). *@
+            @if (withChannel)
+            {
+                var all = string.IsNullOrEmpty(Canal);
+                <div class="channel-filter" data-rf-keep role="group" aria-label="@T("Canal de la version")">
+                    <button type="button" class="channel-filter-btn @(all ? "active" : "")" aria-pressed="@(all ? "true" : "false")"
+                            @onclick="() => FilterChannel(null)">@T("Tous · {0}", searched.Count)</button>
+                    @foreach (var (each, count) in channelCounts)
+                    {
+                        var key = AppChannels.Key(each);
+                        var on = Canal == key;
+                        <button type="button" class="channel-filter-btn @(on ? "active" : "")" aria-pressed="@(on ? "true" : "false")"
+                                @onclick="() => FilterChannel(on ? null : key)">@($"{AppChannels.Label(each)} · {count}")</button>
+                    }
+                    @foreach (var (key, label, count) in new[] { (AppChannels.NoChannelKey, T("Sans canal · {0}", withoutChannel), withoutChannel),
+                                                                 (AppChannels.NoVersionKey, T("Sans version · {0}", withoutVersion), withoutVersion) })
+                    {
+                        var on = Canal == key;
+                        @if (count > 0 || on)
+                        {
+                            <button type="button" class="channel-filter-btn @(on ? "active" : "")" aria-pressed="@(on ? "true" : "false")"
+                                    @onclick="() => FilterChannel(on ? null : key)">@label</button>
+                        }
+                    }
+                </div>
+            }
+            @if (missing.Count > 0)
+            {
+                <button type="button" class="btn btn-outline-primary btn-sm cr-create-all" disabled="@(_Access.IsViewingAs || _Creating is not null || !_SemaphoreConfigured)"
+                        title="@(_SemaphoreConfigured ? null : T("Semaphore n'est pas réglé."))" @onclick="() => CreateEnvironmentsAsync(missing)"><i class="bi bi-stars" aria-hidden="true"></i> @(missing.Count > 1 ? T("Créer les {0} dans Semaphore", missing.Count) : T("Créer l'environnement dans Semaphore"))</button>
+            }
+        </div>
+        <section class="card-section cr-table" aria-label="@T("Clients du registre")">
+            <SortableTable @ref="_Table" TItem="ClientDto" Items="shown" ColumnCount="7" RowCssClass="RowCss">
+                <HeaderTemplate Context="sort">
+                    <th style="width:36px"><span class="visually-hidden">@T("État")</span></th>
+                    @sort.ExportOnly("État", c => ClientBoard.StateLabel(ClientBoard.StateOf(c)))
+                    @sort.Header("Client", c => c.Name)
+                    @sort.ExportOnly("Code", c => c.Code)
+                    @sort.Header("Partenaire", c => PartnerName(c) ?? "")
+                    @sort.Header("Datacenter · pool", c => $"{c.DatacenterName} {c.Pool}", null, c => $"{c.DatacenterName ?? T("datacenter supprimé")} · {c.Pool}")
+                    @sort.Header("Version", c => VersionOf(c), "width:190px")
+                    @sort.ExportOnly("Canal", c => AppChannels.Label(_Channels.Of(VersionOf(c))))
+                    <th title="@T("Semaphore · Guacamole · Uptime Kuma · contact")">@T("Fiche@@registre")</th>
+                    @sort.ExportOnly("Semaphore", c => c.SemaphoreEnvironmentName)
+                    @sort.ExportOnly("Guacamole", c => c.GuacamoleGroup ?? "auto")
+                    @sort.ExportOnly("Uptime Kuma", c => c.UptimeFilter ?? "auto")
+                    @sort.ExportOnly("Contact", c => c.Contact)
+                    <th style="width:160px"><span class="visually-hidden">@T("Actions")</span></th>
+                </HeaderTemplate>
+                <RowTemplate Context="c">
+                    @{
+                        var state = ClientBoard.StateOf(c);
+                    }
+                    <td>
+                        @switch (state)
+                        {
+                            case ClientRegistryState.Active:
+                                <span class="cr-state-dot" role="img" aria-label="@T("Actif")" title="@T("actif")"></span>
+                                break;
+                            case ClientRegistryState.Deploying:
+                                <i class="bi bi-hourglass-split cr-state-deploying" role="img" aria-label="@T("Déploiement en cours")"
+                                   title="@T("Déploiement en cours : la fiche devient active quand il réussit")"></i>
+                                break;
+                            case ClientRegistryState.DeployFailed:
+                                <i class="bi bi-exclamation-triangle-fill cr-state-failed" role="img" aria-label="@T("Déploiement en échec")" title="@T("Déploiement en échec")"></i>
+                                break;
+                            case ClientRegistryState.Disabled:
+                                <i class="bi bi-pause-circle-fill cr-state-disabled" role="img" aria-label="@T("Désactivé")"
+                                   title="@T("Désactivé : retiré de l'accueil, fiche, droits et historique gardés")"></i>
+                                break;
+                            default:
+                                <i class="bi bi-x-octagon-fill cr-state-destroyed" role="img" aria-label="@T("Détruit")" title="@T("Détruit")"></i>
+                                break;
+                        }
+                    </td>
+                    <td>
+                        <a class="cr-name" href="@AppLinks.Client(c.Code)">@c.Name</a>
+                        <code class="cr-code">@c.Code</code>
+                        @if (state == ClientRegistryState.DeployFailed)
+                        {
+                            <span class="cr-pill cr-pill-warning"
+                                  title="@T("Son déploiement n'a pas réussi : à relancer ou à abandonner depuis sa fiche (ou l'assistant Nouveau client), avec « Déployer un client »")">@T("déploiement en échec")</span>
+                        }
+                        else if (state == ClientRegistryState.Deploying)
+                        {
+                            <span class="cr-pill cr-pill-info" title="@T("La fiche devient active quand le déploiement réussit")">@T("déploiement en cours")</span>
+                        }
+                    </td>
+                    <td class="cr-muted">
+                        @if (PartnerOf(c) is { } partner)
+                        {
+                            <a href="@AppLinks.Partner(partner.Code)">@partner.Name</a>
+                        }
+                        else
+                        {
+                            @T("aucun")
+                        }
+                    </td>
+                    <td class="cr-muted cr-pool">@(c.DatacenterName ?? T("datacenter supprimé")) · <code>@c.Pool</code></td>
+                    <td class="cr-version" title="@(c.AppVersion is null && c.InstalledVersion is not null ? T("Lue par les contrôles (absente de la fiche)") : null)">@(VersionOf(c) ?? "—")<ChannelPill Channel="@_Channels.Of(VersionOf(c))"/></td>
+                    <td>
+                        @switch (state)
+                        {
+                            case ClientRegistryState.Destroyed:
+                                <span class="cr-note" title="@(c.DestroyedAt is { } at ? T("Environnement détruit par {0} le {1} ; fiche gardée pour l'historique", PersonNames.Display(c.DestroyedBy), DisplayFormat.Date(at)) : T("Environnement détruit par {0} ; fiche gardée pour l'historique", PersonNames.Display(c.DestroyedBy)))">
+                                    @T("détruit")@(c.DestroyedAt is { } destroyed ? $" · {DisplayFormat.Date(destroyed)}" : "")
+                                </span>
+                                break;
+                            case ClientRegistryState.DeployFailed or ClientRegistryState.Deploying:
+                                <span class="cr-note">@(c.SemaphoreEnvironmentName is { } deployEnvironment ? T("environnement {0}", deployEnvironment) : "—")</span>
+                                break;
+                            case ClientRegistryState.Disabled:
+                                <span class="cr-fiche">
+                                    <span class="cr-note">@T("désactivé")</span>
+                                    @if (ClientBoard.Semaphore(c) == ClientFieldState.Missing)
+                                    {
+                                        @Chip(ClientFieldState.Missing, "bi-play-circle-fill", T("Semaphore : pas d'environnement (réactiver le client d'abord)"))
+                                    }
+                                </span>
+                                break;
+                            default:
+                                <span class="cr-fiche">
+                                    @if (ClientBoard.Semaphore(c) == ClientFieldState.Filled)
+                                    {
+                                        @Chip(ClientFieldState.Filled, "bi-play-circle-fill", T("Semaphore : environnement {0}", c.SemaphoreEnvironmentName))
+                                    }
+                                    else
+                                    {
+                                        @Chip(ClientFieldState.Missing, "bi-play-circle-fill", T("Semaphore : pas d'environnement (bouton « Créer dans Semaphore » au-dessus)"))
+                                    }
+                                    @Chip(ClientBoard.Guacamole(c), "bi-display-fill",
+                                        ClientBoard.Guacamole(c) == ClientFieldState.Auto ? T("Guacamole : auto (groupe « {0} » ou connexions dont le nom commence par « {1}- »)", c.Name, c.Code) : T("Guacamole : groupe « {0} »", c.GuacamoleGroup))
+                                    @Chip(ClientBoard.Uptime(c), "bi-activity",
+                                        ClientBoard.Uptime(c) == ClientFieldState.Auto ? T("Uptime Kuma : auto (groupe « {0} » ou sondes dont le nom commence par « {1} »)", c.Name, c.Code) : T("Uptime Kuma : « {0} »", c.UptimeFilter))
+                                    @Chip(ClientBoard.Contact(c), "bi-person-lines-fill", ClientBoard.Contact(c) == ClientFieldState.Filled ? T("Contact : {0}", c.Contact) : T("Contact manquant"))
+                                </span>
+                                break;
+                        }
+                    </td>
+                    <td class="cr-actions">
+                        @if (state == ClientRegistryState.DeployFailed)
+                        {
+                            <a class="btn btn-outline-secondary btn-sm" href="@AppLinks.Client(c.Code)" title="@T("Relancer ou abandonner depuis la fiche du client")">@T("Reprendre") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+                        }
+                        <button class="btn btn-outline-secondary btn-sm btn-icon" @onclick="() => _Form.ShowAsync(c)" disabled="@_Access.IsViewingAs"
+                                title="@T("Compléter la fiche")" aria-label="@(T("Compléter la fiche de {0}", c.Name))">
+                            <i class="bi bi-pencil" aria-hidden="true"></i>
+                        </button>
+                        @if (state is ClientRegistryState.Active or ClientRegistryState.Disabled)
+                        {
+                            var deactivate = state == ClientRegistryState.Active;
+                            <button class="btn btn-outline-secondary btn-sm btn-icon cr-toggle @(deactivate ? "cr-toggle-on" : "")" @onclick="() => ToggleActiveAsync(c)"
+                                    disabled="@_Access.IsViewingAs" title="@(deactivate ? T("Désactiver") : T("Réactiver"))" aria-label="@($"{(deactivate ? T("Désactiver") : T("Réactiver"))} {c.Name}")">
+                                <i class="bi @(deactivate ? "bi-toggle-on" : "bi-toggle-off")" aria-hidden="true"></i>
+                            </button>
+                        }
+                    </td>
+                </RowTemplate>
+                <EmptyTemplate>
+                    @if (_Clients.Count == 0)
+                    {
+                        <span>@T("Registre vide : importez vos clients.")
+                            <AuthorizeView Roles="@UserRoles.ManageIntegrations">
+                                <a class="cr-empty-link" href="/integrations?assistant=registry">@T("Assistant registre")</a>
+                            </AuthorizeView>
+                        </span>
+                    }
+                    else
+                    {
+                        <span>@T("Aucune fiche pour ce filtre.")</span>
+                    }
+                </EmptyTemplate>
+            </SortableTable>
+            <div class="cr-foot">
+                <span>@T("{0} · actifs d'abord", Words.N(shown.Count, T("fiche"), T("fiches")))</span>
+                <span class="cr-foot-spacer"></span>
+                <span class="cr-legend"><span class="cr-swatch cr-chip-filled" aria-hidden="true"><i class="bi bi-check-lg"></i></span>@T("renseigné")</span>
+                <span class="cr-legend"><span class="cr-swatch cr-chip-auto" aria-hidden="true"><i class="bi bi-magic"></i></span>@T("auto")</span>
+                <span class="cr-legend"><span class="cr-swatch cr-chip-missing" aria-hidden="true"><i class="bi bi-exclamation-lg"></i></span>@T("manquant")</span>
+            </div>
+        </section>
+    }
+    </div>
+</div>
+
+<ClientFormDialog @ref="_Form" Datacenters="_Datacenters" OnSaved="OnSavedAsync" ReadOnly="_Access.IsViewingAs"/>
+
+@code {
+    private ClientFormDialog _Form = null!;
+    private SortableTable<ClientDto>? _Table;
+    private IReadOnlyList<ClientDto>? _Clients;
+
+    /// <summary>Key figure clicked: the list only keeps its pages (a second click removes it).</summary>
+    private ClientRegistryFilter? _Filter;
+
+    /// <summary>
+    ///     Channel filter, kept in the address ("?channel=early-access", "sans-canal", "sans-version"; all without): it survives
+    ///     reloading.
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "channel")]
+    public string? Canal { get; set; }
+
+    /// <summary>Searched text (company name, code, pool, datacenter, version, channel).</summary>
+    private string _Search = "";
+
+    /// <summary>Channels of Settings › Clients.</summary>
+    private AppChannels _Channels = AppChannels.Default;
+
+    /// <summary>Help of the register, on hovering the icon next to the title.</summary>
+    private const string RegistryHelp =
+        "Un client = un pool Proxmox d'un datacenter. Son code sert aux droits (périmètre « Un client », page Droits) ; la fiche se complète ici : environnement Semaphore, groupe Guacamole, filtre Uptime Kuma, version de l'application, contact. Un client n'est jamais supprimé : désactivé, il quitte l'accueil et garde son historique (seul un déploiement abandonné retire sa fiche). La raison sociale et la version d'une fiche passent dans son environnement Semaphore à l'enregistrement.";
+    private IReadOnlyList<DatacenterRef> _Datacenters = [];
+    private ErrorDetail? _Error;
+    private bool _ImportOpen;
+
+    /// <summary>Import from the Semaphore environments (otherwise from the pools of a datacenter).</summary>
+    private bool _FromSemaphore;
+
+    /// <summary>Semaphore wizard of the Integrations.</summary>
+    private const string SemaphoreAssistant = "/integrations?assistant=semaphore";
+
+    private string _ImportDatacenter = "";
+    private ClientImportPreviewDto? _Preview;
+    private ErrorDetail? _PreviewError;
+    private bool _Previewing;
+    private bool _Importing;
+
+    /// <summary>Page whose Semaphore environment is being created.</summary>
+    private string? _Creating;
+
+    private readonly HashSet<string> _Chosen = new(StringComparer.Ordinal);
+    private bool _Opened;
+
+    /// <summary>Page to open on arrival ("Registry sheet" from the client page).</summary>
+    [SupplyParameterFromQuery(Name = "client")]
+    public string? OpenClient { get; set; }
+
+    /// <summary>Import opened on arrival ("Import" of the register wizard).</summary>
+    [SupplyParameterFromQuery(Name = "import")]
+    public bool OpenImport { get; set; }
+
+    /// <summary>
+    ///     The three addresses ("registry", "partners", "detected") are the same page: going from one to another (menu, return from a
+    ///     deletion) the component is kept, the badge follows the address; a click on a badge changes the address, the two stay in agreement.
+    /// </summary>
+    protected override void OnParametersSet() => FollowAddress();
+
+    private string? _FollowedPath;
+
+    private void FollowAddress()
+    {
+        var path = _Navigation.ToBaseRelativePath(_Navigation.Uri).Split('?', '#')[0];
+        if (path == _FollowedPath)
+            return;
+        _FollowedPath = path;
+        var tab = ClientBoard.TabOfAddress(path);
+        (_ShowPartners, _ShowDetected) = (tab == ClientRegistryTab.Partners, tab == ClientRegistryTab.Detected);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        // "/clients/partners": same page and same right as the register, opened on the Partners badge (same refusal for whoever lacks the right).
+        FollowAddress();
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        var datacenters = await _Api.GetClientRegistryDatacentersAsync();
+        _Datacenters = datacenters.Data ?? [];
+        _Channels = await _Settings.GetAppChannelsAsync();
+        // Semaphore unreachable: the register is displayed without waiting for it, only the "Create in Semaphore" button waits for its read.
+        _ = InvokeAsync(ReadSemaphoreConfiguredAsync);
+        await LoadAsync();
+        // Empty register: the import is what there is to do first.
+        _ImportOpen = OpenImport || _Clients is { Count: 0 };
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_Opened && _Clients is not null && OpenClient is { } code && _Clients.FirstOrDefault(c => c.Code == code) is { } client)
+        {
+            _Opened = true;
+            await _Form.ShowAsync(client);
+        }
+    }
+
+    /// <summary>Semaphore set up; true as long as the read has not come back (the "Create in Semaphore" button is only greyed out on a certainty).</summary>
+    private bool _SemaphoreConfigured = true;
+
+    private async Task ReadSemaphoreConfiguredAsync()
+    {
+        _SemaphoreConfigured = (await _Api.GetClientSemaphoreEnvironmentsAsync()).Data?.Configured ?? true;
+        StateHasChanged();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetClientRegistryAsync();
+        _Error = response.Error;
+        _Clients = response.Data ?? _Clients;
+        await LoadPartnersAsync();
+    }
+
+    // --- Partners: badge, column and filter ---
+    private const string NoPartner = "-";
+    private bool _ShowPartners;
+    private bool _ShowDetected;
+    private DetectedClients? _Detected;
+
+    // A single Refresh, at the top: it also rereads the detected clients when their tab is open.
+    private async Task RefreshAsync()
+    {
+        await LoadAsync();
+        if (_ShowDetected && _Detected is not null)
+            await _Detected.ReloadAsync();
+    }
+    private IReadOnlyList<PartnerDto> _Partners = [];
+    private IReadOnlySet<string> _PartnerFilter = new HashSet<string>();
+
+    private async Task LoadPartnersAsync() => _Partners = (await _Api.GetPartnersAsync()).Data ?? _Partners;
+
+    private PartnerDto? PartnerOf(ClientDto client) => _Partners.FirstOrDefault(p => p.Clients.Contains(client.Code));
+
+    private string? PartnerName(ClientDto client) => PartnerOf(client)?.Name;
+
+    private bool PassesPartner(ClientDto client) => _PartnerFilter.Count == 0 || _PartnerFilter.Contains(PartnerOf(client)?.Code ?? NoPartner);
+
+    private IReadOnlyList<SelectOption<string>> PartnerOptions =>
+    [
+        .. _Partners.Select(p => new SelectOption<string>(p.Code, p.Name) { Count = p.Clients.Count }),
+        new(NoPartner, T("aucun")) { Count = (_Clients ?? []).Count(c => PartnerOf(c) is null) }
+    ];
+
+    private void ToggleImport() => _ImportOpen = !_ImportOpen;
+
+    private void FilterChannel(string? key) => _Navigation.NavigateTo(_Navigation.GetUriWithQueryParameter("channel", key), replace: true);
+
+    /// <summary>Version of a page: that of the register, otherwise the one read by the checks.</summary>
+    private static string? VersionOf(ClientDto client) => client.AppVersion ?? client.InstalledVersion;
+
+    private string BuildCsv() => _Table?.BuildCsv() ?? "";
+
+    private void Toggle(ClientRegistryFilter filter) => _Filter = ClientBoard.Toggle(_Filter, filter);
+
+    private static string Number(int value) => value.ToString(CultureInfo.CurrentCulture);
+
+    private static string RowCss(ClientDto client) => ClientBoard.StateOf(client) switch
+    {
+        ClientRegistryState.Disabled => "cr-row-off",
+        ClientRegistryState.Destroyed => "cr-row-off cr-row-destroyed",
+        _ => ""
+    };
+
+    /// <summary>Badge of an attachment of the page: filled in (light orange background), auto (dotted), missing (orange).</summary>
+    private static RenderFragment Chip(ClientFieldState state, string icon, string title) =>
+        @<span class="cr-chip @ChipCss(state)" role="img" title="@title" aria-label="@title"><i class="bi @icon" aria-hidden="true"></i></span>;
+
+    private static string ChipCss(ClientFieldState state) => state switch
+    {
+        ClientFieldState.Filled => "cr-chip-filled",
+        ClientFieldState.Auto => "cr-chip-auto",
+        _ => "cr-chip-missing"
+    };
+
+    /// <summary>No clients' datacenter: the setting that names them, in one click.</summary>
+    private static readonly RenderFragment NoClientDatacenter =
+        @<p class="ci-help">@T("Aucun datacenter des clients.")
+            <AuthorizeView Roles="@UserRoles.ManageSettings"><a href="@($"/settings?p={ClientsSettings.Datacenters.Key}")">@T("Paramètres")</a></AuthorizeView>
+        </p>;
+
+    // From Semaphore, the import is done by environment no.: a line without a no. cannot be checked (its key, the code, raised an exception at import).
+    private bool CanImport(ClientImportItemDto item) => item.Importable && (!_FromSemaphore || item.SemaphoreEnvironmentId is not null);
+
+    /// <summary>Key of a preview line: its pool, or its Semaphore environment.</summary>
+    private string Key(ClientImportItemDto item) =>
+        _FromSemaphore ? item.SemaphoreEnvironmentId?.ToString(CultureInfo.InvariantCulture) ?? item.Code : item.Pool;
+
+    /// <summary>"From the pools" or "From Semaphore" badge: Semaphore is read right away, the pools on the choice of datacenter.</summary>
+    private async Task ChooseSourceAsync(bool fromSemaphore)
+    {
+        if (_FromSemaphore == fromSemaphore)
+            return;
+        _FromSemaphore = fromSemaphore;
+        _Preview = null;
+        _PreviewError = null;
+        _Previewing = false;
+        _Chosen.Clear();
+        await PreviewAsync();
+    }
+
+    /// <summary>Square of a datacenter: its pools are read for the import preview.</summary>
+    private async Task ChooseImportDatacenterAsync(string id)
+    {
+        _ImportDatacenter = id;
+        await PreviewAsync();
+    }
+
+    private async Task PreviewAsync()
+    {
+        var (fromSemaphore, datacenter) = (_FromSemaphore, _ImportDatacenter);
+        if (!fromSemaphore && string.IsNullOrEmpty(datacenter))
+            return;
+        _Previewing = true;
+        _Preview = null;
+        _PreviewError = null;
+        StateHasChanged();
+        var response = fromSemaphore ? await _Api.PreviewClientSemaphoreImportAsync() : await _Api.PreviewClientImportAsync(datacenter);
+        // Source or datacenter changed during the read: the preview of the other one is read on its own side (no more old preview arriving last).
+        if (fromSemaphore != _FromSemaphore || (!fromSemaphore && datacenter != _ImportDatacenter))
+            return;
+        _Previewing = false;
+        _PreviewError = response.Error;
+        _Preview = response.Data;
+        _Chosen.Clear();
+        foreach (var item in _Preview?.Items.Where(CanImport) ?? [])
+            _Chosen.Add(Key(item));
+    }
+
+    private void Choose(string key, bool chosen)
+    {
+        if (chosen)
+            _Chosen.Add(key);
+        else
+            _Chosen.Remove(key);
+    }
+
+    private async Task ImportAsync()
+    {
+        if (_Preview is null || _Chosen.Count == 0)
+            return;
+        var source = _FromSemaphore ? "Semaphore" : T("les pools de {0}", _Preview.Datacenter?.Name);
+        if (!await _Dialogs.ConfirmAsync(T("Importer les clients"), T("Créer {0} du registre depuis {1} ?", Words.N(_Chosen.Count, T("fiche"), T("fiches")), source), T("Importer")))
+            return;
+        _Importing = true;
+        var response = _FromSemaphore
+            ? await _Api.ImportClientsFromSemaphoreAsync(new ClientSemaphoreImportRequest
+            {
+                EnvironmentIds = [.. _Chosen.Select(k => int.TryParse(k, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : (int?)null).OfType<int>()]
+            })
+            : await _Api.ImportClientsAsync(new ClientImportRequest { DatacenterId = _Preview.Datacenter?.Id ?? _ImportDatacenter, Pools = [.. _Chosen] });
+        _Importing = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Import impossible."));
+            return;
+        }
+
+        var result = response.Data;
+        var message = Words.N(result.Created.Count, T("client importé"), T("clients importés"))
+                      + (result.Skipped.Count > 0 ? T(" ; écartés : {0}", ClientImportRules.SkippedText(result.Skipped, 5)) : "") + ".";
+        if (result.Created.Count == 0 && result.Skipped.Count > 0)
+            _Toasts.ShowWarning(message);
+        else
+            _Toasts.ShowSuccess(message);
+        await LoadAsync();
+        await PreviewAsync();
+    }
+
+    private async Task ToggleActiveAsync(ClientDto client)
+    {
+        var deactivate = client.Active;
+        if (!await _Dialogs.ConfirmAsync(deactivate ? T("Désactiver {0} ?", client.Name) : T("Réactiver {0} ?", client.Name),
+                deactivate
+                    ? T("Le client quitte l'accueil et ses serveurs disparaissent du portail pour ses personnes. Sa fiche, les droits qui le visent et son historique restent ; il se réactive à tout moment.")
+                    : T("Le client revient à l'accueil des personnes qui le voient."), deactivate ? T("Désactiver") : T("Réactiver"), deactivate))
+            return;
+        // "Active" alone: nothing that another person completed in the page in the meantime is overwritten.
+        var response = await _Api.SetClientActiveAsync(client.Code, !deactivate);
+        if (!response.Success)
+        {
+            _Toasts.ShowError(response.Error, T("Enregistrement impossible."));
+            return;
+        }
+
+        _Toasts.ShowSuccess(deactivate ? T("{0} est désactivé.", client.Name) : T("{0} est réactivé.", client.Name));
+        await LoadAsync();
+    }
+
+    private async Task OnSavedAsync(ClientDto client) => await LoadAsync();
+
+    /// <summary>
+    ///     "Create the N in Semaphore": a single confirmation, then the environment of each active page that has none,
+    ///     one after the other (attached if it already exists); a single summary toast.
+    /// </summary>
+    private async Task CreateEnvironmentsAsync(IReadOnlyList<ClientDto> clients)
+    {
+        if (_Access.IsViewingAs || !await _Dialogs.ConfirmAsync(T("Environnements Semaphore ({0})", clients.Count),
+                T("Créer dans le projet Semaphore des clients, avec leurs variables, l'environnement de : {0}", ObjectList.Below(clients.Select(c => c.Code)))
+                + "\n\n" + T("Un environnement qui existe déjà sous ce nom est rattaché sans rien y écrire."), T("Créer")))
+            return;
+        var failed = new List<string>();
+        foreach (var client in clients)
+        {
+            _Creating = client.Code;
+            StateHasChanged();
+            var response = await _Api.CreateClientSemaphoreEnvironmentAsync(client.Code);
+            if (!response.Success)
+                failed.Add(T("{0} : {1}", client.Code, response.Error?.Message));
+        }
+
+        _Creating = null;
+        if (failed.Count == 0)
+            _Toasts.ShowSuccess(Words.N(clients.Count, T("environnement Semaphore prêt"), T("environnements Semaphore prêts")) + ".");
+        else
+            _Toasts.ShowError(ErrorDetail.FromMessage(string.Join(Environment.NewLine, failed)), T("{0} sur {1} non créés.", failed.Count, clients.Count));
+        await LoadAsync();
+    }
+
+    private static string StatusCss(ClientImportStatus status) => status switch
+    {
+        ClientImportStatus.New => "badge-success",
+        ClientImportStatus.PoolMissing => "badge-info",
+        ClientImportStatus.Invalid => "badge-warning",
+        _ => "badge-secondary"
+    };
+}

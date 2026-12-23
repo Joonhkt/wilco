@@ -1,0 +1,17 @@
+﻿.bj-progress { display: flex; flex-direction: column; gap: 0.4rem; }
+
+.bj-bar-global {
+    display: flex;
+    height: 10px;
+    overflow: hidden;
+    border-radius: var(--radius-5);
+    background: var(--bg-secondary);
+}
+
+.bj-seg { display: block; transition: width 0.3s ease; }
+.bj-seg-done { background: var(--success); }
+.bj-seg-running { background: var(--primary-fill); }
+.bj-seg-failed { background: var(--danger); }
+
+.bj-meta { color: var(--text-muted); font-size: 0.8125rem; }
+.bj-percent { color: var(--text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }

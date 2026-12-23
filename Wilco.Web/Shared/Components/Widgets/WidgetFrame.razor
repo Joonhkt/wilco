@@ -1,0 +1,176 @@
+@*
+    Frame of a widget: title (and fixed datacenter); in edit mode, drag-and-drop handle, ← → buttons
+    (keyboard), allowed sizes, settings and removal. The dashboard grid places the frame according to its size (12 columns, stacked on phone).
+    Look according to the type (WidgetLook): the datacenter map has no title outside edit mode and takes two rows next to the
+    narrow widgets; "To handle" is a navy panel; "To handle" and "In progress" have a title without icon, punctuated with the orange dot.
+*@
+<section class="dash-widget dash-size-@Widget.Size.ToString().ToLowerInvariant() @(Flat ? "dash-widget-flat" : "") @Look.Css(Widget.Size, Compact) @(Editing ? "dash-editing" : "") @(Dragged ? "dash-dragged" : "")"
+         draggable="@(Editing ? "true" : "false")" aria-label="@Title"
+         @ondragstart="OnDragStart" @ondragend="OnDragEnd" @ondragover:preventDefault="Editing" @ondrop="OnDrop">
+    @if (Editing || !Look.Headless)
+    {
+    <header class="dash-widget-head">
+        @if (Editing)
+        {
+            <i class="bi bi-grip-vertical dash-grip" title="@T("Glisser pour déplacer")" aria-hidden="true"></i>
+        }
+        @if (Look.Dotted)
+        {
+            <h2 class="dash-widget-title dash-widget-title-dotted">@Title<span class="dash-title-dot" aria-hidden="true">.</span></h2>
+        }
+        else
+        {
+            <h2 class="dash-widget-title"><i class="bi @Type.Icon" aria-hidden="true"></i> @Title</h2>
+        }
+        <div class="dash-widget-actions">
+            @if (Editing)
+            {
+                <button type="button" class="dash-icon-btn" title="@T("Vers le début")" aria-label="@T("Déplacer {0} vers le début", Title)" disabled="@(Index == 0)"
+                        @onclick="() => OnMove.InvokeAsync(-1)">
+                    <i class="bi bi-arrow-left"></i>
+                </button>
+                <button type="button" class="dash-icon-btn" title="@T("Vers la fin")" aria-label="@T("Déplacer {0} vers la fin", Title)" disabled="@(Index >= Count - 1)"
+                        @onclick="() => OnMove.InvokeAsync(1)">
+                    <i class="bi bi-arrow-right"></i>
+                </button>
+                <span class="dash-sizes" role="group" aria-label="@T("Taille")">
+                    @foreach (var size in Type.Sizes)
+                    {
+                        <button type="button" class="dash-size-btn @(size == Widget.Size ? "active" : "")" aria-pressed="@(size == Widget.Size ? "true" : "false")"
+                                title="@SizeTitle(size)" @onclick="() => OnResize.InvokeAsync(size)">
+                            @(size == WidgetSize.Full ? "↔" : DashboardCatalog.SizeLabel(size))
+                        </button>
+                    }
+                </span>
+                @if (Type.Settings.Count > 0)
+                {
+                    <button type="button" class="dash-icon-btn @(_Settings ? "active" : "")" title="@T("Régler le widget")" aria-expanded="@(_Settings ? "true" : "false")"
+                            @onclick="() => _Settings = !_Settings">
+                        <i class="bi bi-sliders"></i>
+                    </button>
+                }
+                <button type="button" class="dash-icon-btn dash-icon-danger" title="@T("Retirer le widget")" aria-label="@T("Retirer {0}", Title)" @onclick="OnRemove">
+                    <i class="bi bi-x-lg"></i>
+                </button>
+            }
+        </div>
+    </header>
+    }
+    @if (Editing && _Settings)
+    {
+        <div class="dash-widget-settings">
+            @foreach (var setting in Type.Settings)
+            {
+                var value = Widget.Settings.GetValueOrDefault(setting.Key) ?? setting.Default;
+                @if (setting.Kind is WidgetSettingKind.Datacenter or WidgetSettingKind.Choice)
+                {
+                    <div class="dash-setting">
+                        <span>@setting.Label</span>
+                        <SingleSelect TValue="string" AriaLabel="@setting.Label" Options="SettingOptions(setting)" Value="@value"
+                                      ValueChanged="choice => Configure(setting.Key, choice)"/>
+                    </div>
+                }
+                else
+                {
+                    <label class="dash-setting">
+                        <span>@setting.Label</span>
+                        <input type="number" class="form-control form-control-sm" min="@setting.Min" max="@setting.Max" value="@value"
+                               placeholder="@(setting.Default.Length == 0 ? T("paramètre de l'application") : setting.Default)"
+                               @onchange="e => Configure(setting.Key, e.Value)"/>
+                    </label>
+                }
+            }
+        </div>
+    }
+    <div class="dash-widget-body">
+        @ChildContent
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetType Type { get; set; } = default!;
+
+    [Parameter]
+    public string Title { get; set; } = "";
+
+    [Parameter]
+    public bool Editing { get; set; }
+
+    /// <summary>Without its own frame (gauges, load cards: their elements already have theirs).</summary>
+    [Parameter]
+    public bool Flat { get; set; }
+
+    [Parameter]
+    public int Index { get; set; }
+
+    [Parameter]
+    public int Count { get; set; }
+
+    /// <summary>Datacenters offered in the "datacenter" setting.</summary>
+    [Parameter]
+    public IReadOnlyList<DatacenterHealth> Datacenters { get; set; } = [];
+
+    [Parameter]
+    public bool Dragged { get; set; }
+
+    /// <summary>Short content (map without a visible node): a single grid row.</summary>
+    [Parameter]
+    public bool Compact { get; set; }
+
+    [Parameter]
+    public EventCallback<int> OnMove { get; set; }
+
+    [Parameter]
+    public EventCallback<WidgetSize> OnResize { get; set; }
+
+    [Parameter]
+    public EventCallback OnRemove { get; set; }
+
+    [Parameter]
+    public EventCallback<(string Key, string? Value)> OnConfigure { get; set; }
+
+    [Parameter]
+    public EventCallback OnDragStarted { get; set; }
+
+    [Parameter]
+    public EventCallback OnDragEnded { get; set; }
+
+    [Parameter]
+    public EventCallback OnDropped { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private bool _Settings;
+
+    private WidgetLook Look => WidgetLook.Of(Type.Type);
+
+    private Task OnDragStart() => Editing ? OnDragStarted.InvokeAsync() : Task.CompletedTask;
+
+    private Task OnDragEnd() => OnDragEnded.InvokeAsync();
+
+    private Task OnDrop() => Editing ? OnDropped.InvokeAsync() : Task.CompletedTask;
+
+    private Task Configure(string key, object? value) => OnConfigure.InvokeAsync((key, value?.ToString()));
+
+    // Values of a list setting: follow the tab, all datacenters or one of them; otherwise the catalog choices.
+    private IReadOnlyList<SelectOption<string>> SettingOptions(WidgetSetting setting) => setting.Kind == WidgetSettingKind.Datacenter
+        ?
+        [
+            new("", T("Suivre l'onglet choisi")), new(DashboardCatalog.AllDatacenters, T("Tous les datacenters")),
+            .. Datacenters.Select(dc => new SelectOption<string>(dc.Datacenter.Id, dc.Datacenter.Name))
+        ]
+        : [.. (setting.Choices ?? []).Select(choice => new SelectOption<string>(choice.Value, choice.Label))];
+
+    private static string SizeTitle(WidgetSize size) => size switch
+    {
+        WidgetSize.Small => T("Petit (un quart de la largeur)"),
+        WidgetSize.Medium => T("Moyen (la moitié)"),
+        WidgetSize.Large => T("Grand (trois quarts)"),
+        _ => T("Pleine largeur")
+    };
+}

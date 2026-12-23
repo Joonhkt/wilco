@@ -1,0 +1,59 @@
+@*
+    Network or Disks tile of a VM Summary: without a ring, title and subtitle on the left, throughput in large to the right of the title,
+    curve of the last 5 minutes below, then the legend of the two series. The click is carried by StatsEntry around it (the stat in the panel).
+*@
+<div class="flow-tile" title="@Hint">
+    <span class="flow-head">
+        <span class="flow-titles">
+            <span class="flow-title"><i class="bi @Icon" aria-hidden="true"></i>@Title</span>
+            <span class="flow-sub">@Subtitle</span>
+        </span>
+        <span class="flow-value" title="@ValueTitle"><strong>@Value</strong>@if (Unit.Length > 0) { <small>@Unit</small> }</span>
+    </span>
+    <span class="flow-chart">@Chart</span>
+    <span class="flow-legend">
+        <span class="flow-key"><i class="flow-dot flow-dot-1" aria-hidden="true"></i>@FirstLabel <b>@FirstValue</b></span>
+        <span class="flow-key"><i class="flow-dot flow-dot-2" aria-hidden="true"></i>@SecondLabel <b>@SecondValue</b></span>
+    </span>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    /// <summary>"1 card · 5 min", "2 disks · 5 min".</summary>
+    [Parameter]
+    public string Subtitle { get; set; } = "";
+
+    /// <summary>Throughput in large ("2.4"), its unit next to it ("MB/s").</summary>
+    [Parameter]
+    public string Value { get; set; } = "—";
+
+    [Parameter]
+    public string Unit { get; set; } = "";
+
+    [Parameter]
+    public string? ValueTitle { get; set; }
+
+    [Parameter]
+    public string? Hint { get; set; }
+
+    /// <summary>Small icon that says the measure (Bootstrap Icons), before the title.</summary>
+    [Parameter, EditorRequired]
+    public string Icon { get; set; } = "bi-activity";
+
+    [Parameter]
+    public RenderFragment? Chart { get; set; }
+
+    [Parameter]
+    public string FirstLabel { get; set; } = "";
+
+    [Parameter]
+    public string FirstValue { get; set; } = "—";
+
+    [Parameter]
+    public string SecondLabel { get; set; } = "";
+
+    [Parameter]
+    public string SecondValue { get; set; } = "—";
+}

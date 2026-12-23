@@ -1,0 +1,231 @@
+/* Datacenters page: split header (light title, summary on the navy panel), legend,
+   one card per datacenter (DatacenterCard.razor.css). All colors are tokens: the theme's, and the --dcs-* set here
+   for the page and its cards, in light then dark. */
+
+.dcs-page {
+    /* Navy panel (summary, Ceph base of the cards): navy in both themes, like the slide of the login page. */
+    --dcs-panel-bg: var(--hero-bg);
+    --dcs-panel-shape: var(--hero-shape);
+    --dcs-panel-text: var(--hero-text);
+    --dcs-panel-muted: var(--hero-muted);
+    --dcs-panel-track: color-mix(in srgb, var(--hero-text) 16%, var(--hero-bg));
+    --dcs-panel-fill: var(--login-shape-blue);
+
+    /* Colors of the three spaces (login page): nodes, VMs, critical points; tints of the card roofs, in turn. */
+    --dcs-accent-nodes: var(--login-accent-labo);
+    --dcs-accent-guests: var(--login-accent-infra);
+    --dcs-accent-critical: var(--login-accent-clients);
+    --dcs-roof-mix: 30%;
+    --dcs-roof-shape-mix: 50%;
+    --dcs-roof-1: color-mix(in srgb, var(--dcs-accent-nodes) var(--dcs-roof-mix), var(--bg-card));
+    --dcs-roof-1-shape: color-mix(in srgb, var(--dcs-accent-nodes) var(--dcs-roof-shape-mix), var(--bg-card));
+    --dcs-roof-2: color-mix(in srgb, var(--dcs-accent-guests) var(--dcs-roof-mix), var(--bg-card));
+    --dcs-roof-2-shape: color-mix(in srgb, var(--dcs-accent-guests) var(--dcs-roof-shape-mix), var(--bg-card));
+    --dcs-roof-3: color-mix(in srgb, var(--dcs-accent-critical) var(--dcs-roof-mix), var(--bg-card));
+    --dcs-roof-3-shape: color-mix(in srgb, var(--dcs-accent-critical) var(--dcs-roof-shape-mix), var(--bg-card));
+
+    /* Cards and bricks: no thin border in light (white on the grey background), theme border in dark. */
+    --dcs-hero-border: transparent;
+    --dcs-card-border: transparent;
+    --dcs-attention: var(--brand-yellow);
+    --dcs-offline-a: var(--danger-bg);
+    --dcs-offline-b: color-mix(in srgb, var(--danger-bg) 45%, var(--bg-card));
+    --dcs-offline-border: color-mix(in srgb, var(--danger) 30%, var(--bg-card));
+    --dcs-tick: var(--text-disabled);
+
+    /* Load (rings, small bars): blue, wilco yellow at 70 %, red at 90 %. */
+    --dcs-load-ok: var(--primary);
+    --dcs-load-warning: var(--brand-yellow);
+    --dcs-load-critical: var(--danger);
+    --ring-ok: var(--dcs-load-ok);
+    --ring-warning: var(--dcs-load-warning);
+    --ring-critical: var(--dcs-load-critical);
+
+    display: flex;
+    flex-direction: column;
+    gap: 1.6rem;
+}
+
+[data-theme="dark"] .dcs-page {
+    --dcs-roof-mix: 20%;
+    --dcs-roof-shape-mix: 32%;
+    --dcs-hero-border: var(--border-color);
+    --dcs-card-border: var(--border-color);
+    --dcs-offline-b: color-mix(in srgb, var(--danger-bg) 55%, var(--bg-card));
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .dcs-page {
+        --dcs-roof-mix: 20%;
+        --dcs-roof-shape-mix: 32%;
+        --dcs-hero-border: var(--border-color);
+        --dcs-card-border: var(--border-color);
+        --dcs-offline-b: color-mix(in srgb, var(--danger-bg) 55%, var(--bg-card));
+    }
+}
+
+/* ------------------------------------------------------------------ Split header */
+
+.dcs-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    overflow: hidden;
+    border: 1px solid var(--dcs-hero-border);
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+}
+
+.dcs-hero-main {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1.2rem;
+    overflow: hidden;
+    padding: 2.4rem 2.6667rem;
+}
+
+.dcs-shape {
+    position: absolute;
+    border-radius: 50%;
+    background: var(--bg-secondary);
+}
+
+.dcs-shape-top { top: -130px; left: -110px; width: 240px; height: 240px; }
+.dcs-shape-bottom { bottom: -230px; left: 60px; width: 280px; height: 280px; }
+
+.dcs-title {
+    position: relative;
+    margin: 0;
+    color: var(--text-primary);
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    line-height: 1.1;
+}
+
+.dcs-title-dot { color: var(--primary); }
+
+.dcs-hero-actions {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6667rem;
+}
+
+.dcs-hero-panel {
+    position: relative;
+    overflow: hidden;
+    padding: 2.4rem 2.6667rem;
+    background: var(--dcs-panel-bg);
+    color: var(--dcs-panel-text);
+}
+
+.dcs-panel-shape {
+    position: absolute;
+    border-radius: 50%;
+    background: var(--dcs-panel-shape);
+}
+
+.dcs-panel-shape-top { top: -220px; right: -140px; width: 420px; height: 420px; }
+.dcs-panel-shape-bottom { bottom: -230px; left: 120px; width: 300px; height: 300px; }
+
+.dcs-kpis {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: center;
+    gap: 1.6rem;
+    height: 100%;
+}
+
+.dcs-kpis > .dcs-kpi { flex: 1 1 0; min-width: 0; }
+
+/* Big figure at its column width ("112 / 127" fits without overflowing). */
+.dcs-kpi {
+    container-type: inline-size;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+    color: var(--dcs-panel-text);
+    text-decoration: none;
+}
+
+a.dcs-kpi:hover,
+a.dcs-kpi:focus-visible {
+    color: var(--dcs-panel-text);
+    text-decoration: none;
+}
+
+a.dcs-kpi:focus-visible { outline: 2px solid var(--dcs-panel-text); outline-offset: 4px; border-radius: var(--radius-4); }
+a.dcs-kpi:hover .dcs-kpi-icon { transform: scale(1.08); }
+
+.dcs-kpi-icon {
+    font-size: 2rem;
+    line-height: 1;
+    transition: transform 0.2s ease;
+}
+
+.dcs-kpi-value {
+    font-size: clamp(1.6rem, 21cqi, 2.9333rem);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.dcs-kpi-label { font-size: 1rem; font-weight: 600; }
+
+.dcs-kpi-nodes .dcs-kpi-icon,
+.dcs-kpi-nodes .dcs-kpi-value { color: var(--dcs-accent-nodes); }
+
+.dcs-kpi-guests .dcs-kpi-icon,
+.dcs-kpi-guests .dcs-kpi-value { color: var(--dcs-accent-guests); }
+
+.dcs-kpi-critical .dcs-kpi-icon,
+.dcs-kpi-critical .dcs-kpi-value { color: var(--dcs-accent-critical); }
+
+/* No critical point: the figure takes the calm color. */
+.dcs-kpi-calm .dcs-kpi-icon,
+.dcs-kpi-calm .dcs-kpi-value { color: var(--dcs-accent-guests); }
+
+/* Nothing read (restricted scope): "—" in a neutral tone. */
+.dcs-kpi-muted .dcs-kpi-icon,
+.dcs-kpi-muted .dcs-kpi-value { color: var(--dcs-panel-text); opacity: 0.6; }
+
+/* ------------------------------------------------------------------ Legend and card grid */
+
+.dcs-legend {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem 1.0667rem;
+    margin-top: -0.5333rem;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.dcs-legend-item { display: inline-flex; align-items: center; gap: 0.375rem; }
+.dcs-legend-item > i { font-size: 0.75rem; }
+.dcs-legend-online > i { color: var(--success); }
+.dcs-legend-attention > i { color: var(--warning); }
+.dcs-legend-offline > i { color: var(--danger); }
+
+/* Clusters across the full width: columns of equal size, at least one card (.tile-grid, 22rem), which share the whole
+   row; never an empty space on the right. Phone: one column (common rule of .tile-grid). */
+.dcs-grid { grid-template-columns: repeat(auto-fit, minmax(var(--tile-w), 1fr)); align-items: start; /* each cluster at its own height */ }
+
+@media (max-width: 1099px) {
+    .dcs-hero { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 639px) {
+    .dcs-grid { grid-template-columns: minmax(0, 1fr); }
+    .dcs-hero-main,
+    .dcs-hero-panel { padding: 1.5rem 1.25rem; }
+    .dcs-kpis { gap: 0.75rem; }
+    .dcs-kpi-icon { font-size: 1.375rem; }
+    .dcs-kpi-label { font-size: 0.8125rem; }
+    .dcs-legend { justify-content: flex-start; }
+}

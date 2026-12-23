@@ -1,0 +1,14 @@
+@* TEST (green): armed by default. PRODUCTION (red): locked until armed. *@
+<span class="protection-badge protection-@Protection.ToString().ToLowerInvariant() @(Neutral ? "protection-neutral" : "")"
+      title="@(Protection == DatacenterProtection.Production ? T("Production : lecture seule tant qu'il n'est pas armé") : T("Test : modifications autorisées après confirmation"))">
+    @(Protection == DatacenterProtection.Production ? "PRODUCTION" : "TEST")
+</span>
+
+@code {
+    [Parameter]
+    public DatacenterProtection Protection { get; set; }
+
+    /// <summary>Navy outline instead of red or green (client page: the state is not an alert).</summary>
+    [Parameter]
+    public bool Neutral { get; set; }
+}

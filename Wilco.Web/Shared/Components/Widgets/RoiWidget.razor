@@ -1,0 +1,54 @@
+@* Return on investment: environments created × minutes saved × hourly cost, against the monthly cost of the Lab (formula displayed). *@
+<WidgetLoad Response="Board.Data.Pilotage" Context="pilotage">
+    @{
+        var roi = pilotage.Roi;
+        var h = pilotage.Hypotheses;
+    }
+    <div class="dash-hero">
+        <div>
+            <strong class="dash-hero-value">@Format.Euros(roi.ValueSavedLast30Days)</strong>
+            <span class="dash-hero-label">@T("de temps gagné sur 30 jours ({0} h)", Format.Number(roi.HoursSavedLast30Days))</span>
+        </div>
+        <div>
+            <strong class="dash-hero-value">@(roi.Ratio is { } ratio ? $"× {Format.Number(ratio)}" : "—")</strong>
+            <span class="dash-hero-label">@T("le coût du labo ({0} par mois)", Format.Euros(roi.LaboMonthlyCost))</span>
+        </div>
+    </div>
+    <p class="dash-formula">
+        @T("{0} × {1} min ÷ 60 × {2} de l'heure", Words.N(roi.CreatedLast30Days, T("environnement créé"), T("environnements créés")), h.MinutesSavedPerEnvironment, Format.Euros(h.HourlyCost))
+        = <strong>@Format.Euros(roi.ValueSavedLast30Days)</strong>
+    </p>
+    @if (roi.Months.Count > 0)
+    {
+        <table class="table table-sm dash-table">
+            <thead>
+            <tr>
+                <th title="@T("Mois civils entiers ; le total ci-dessus porte sur les 30 derniers jours.")">@T("Mois entiers")</th>
+                <th class="text-end">@T("Créés")</th>
+                <th class="text-end">@T("Heures gagnées")</th>
+                <th class="text-end">@T("Valeur")</th>
+            </tr>
+            </thead>
+            <tbody>
+            @foreach (var month in roi.Months.TakeLast(6))
+            {
+                <tr>
+                    <td>@Format.Month(month.Month)</td>
+                    <td class="text-end">@month.Created</td>
+                    <td class="text-end">@Format.Number(month.HoursSaved)</td>
+                    <td class="text-end">@Format.Euros(month.ValueSaved)</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    }
+    <p class="dash-foot">@T("Minutes gagnées par environnement et coût horaire : Paramètres, groupe Pilotage.")</p>
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

@@ -1,0 +1,37 @@
+.side-panel-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1055; /* above the sidebar (1050), under the lists and tooltips (1060) */
+    background: var(--backdrop-color);
+}
+
+.side-panel {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1056;
+    display: flex;
+    flex-direction: column;
+    width: min(28rem, 100vw);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-lg);
+    outline: none;
+}
+
+.side-panel-head { display: flex; align-items: center; gap: 0.75rem; padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); }
+.side-panel-head h2 { flex: 1; margin: 0; font-size: 1rem; font-weight: 600; color: var(--text-primary); }
+.side-panel-close { flex: none; }
+.side-panel-body { flex: 1; overflow-y: auto; padding: 1rem 1.25rem; display: flex; flex-direction: column; gap: 0.75rem; }
+
+.side-panel-wide { width: min(36rem, 100vw); }
+@media (max-width: 900px) { .side-panel-wide { width: 100vw; } }
+
+/* Entrance: the overlay appears, the panel slides in from the right; nothing if the user reduces animations. */
+.side-panel-backdrop { animation: side-panel-fade var(--dur-base) var(--ease-out); }
+.side-panel { animation: side-panel-in var(--dur-base) var(--ease-out); }
+@keyframes side-panel-fade { from { opacity: 0; } }
+@keyframes side-panel-in { from { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) {
+    .side-panel-backdrop, .side-panel { animation: none; }
+}

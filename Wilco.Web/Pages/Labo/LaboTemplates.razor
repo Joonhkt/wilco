@@ -1,0 +1,640 @@
+@page "/lab/templates"
+@attribute [Authorize(Roles = UserRoles.ManageLabo)]
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject IDialogService _Dialogs
+@inject AccessState _Access
+@inject IJSRuntime _Js
+
+@*
+    Lab templates and models: key figures, "who sees what" matrix (one template per row, everyone,
+    each group and each person who has a row as columns; a click on a cell grants or removes access), then the
+    environment models as cards. The models are configured here (they used to be in the lab settings).
+*@
+
+<PageTitle>@T("Templates et modèles - {app}")</PageTitle>
+
+<div class="page-header lt-head" data-row-fit="actions">
+    <div class="lt-heading" data-rf-keep>
+        <h1 class="labo-h1">@T("Templates et modèles")<span class="labo-dot" aria-hidden="true">.</span></h1>
+        @if (_Page?.Datacenter is { } datacenter)
+        {
+            <span class="lt-chip" title="@T("Datacenter du labo")"><i class="bi bi-hdd-rack" aria-hidden="true"></i> @datacenter.Name</span>
+        }
+    </div>
+    <div class="header-actions" data-row-fit="actions" data-rf-keep>
+        <RefreshButton OnClick="LoadAsync" data-rf-keep />
+        @if (_Page is { Configured: true })
+        {
+            <button class="btn btn-primary" disabled="@_Access.IsViewingAs" @onclick="() => OpenAccessForm(LaboPrincipalType.Everyone)"><i class="bi bi-key" aria-hidden="true"></i> @T("Donner l'accès")</button>
+        }
+    </div>
+</div>
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+@if (_Page is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else if (!_Page.Configured)
+{
+    <div class="card-section empty-state">
+        <i class="bi bi-cone-striped"></i>
+        <p>@T("Le labo n'est pas encore réglé : choisissez d'abord son datacenter.")</p>
+        <a class="btn act-blue btn-sm" href="/lab/settings">@T("Régler le labo") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+    </div>
+}
+else
+{
+    var data = _Page;
+    var matrix = _Matrix!;
+    var toReview = matrix.Rows.Where(r => r.Review != LaboTemplateReview.None).ToList();
+    <div class="labo-tiles" data-row-fit="kpi">
+        <StatCard Icon="bi-box-seam" Value="@($"{matrix.Retained} / {matrix.Rows.Count}")" Label="@T("Templates retenus")"
+                  Title="@T("Templates retenus pour le labo, sur les templates du datacenter")"/>
+        <StatCard Icon="bi-person-check" Value="@DisplayFormat.Count(data.Lines.Count)" Label="@Words.Of(data.Lines.Count, T("Ligne d'accès"), T("Lignes d'accès"))"/>
+        <StatCard Icon="bi-boxes" Value="@DisplayFormat.Count(data.Models.Count)" Label="@Words.Of(data.Models.Count, T("Modèle@@labo"), T("Modèles@@labo"))"/>
+        <StatCard Icon="bi-exclamation-triangle-fill" Value="@DisplayFormat.Count(toReview.Count)" Label="@T("À vérifier")"
+                  CssClass="@(toReview.Count > 0 ? "px-stat-warn labo-tile-warn" : "")"
+                  Title="@(toReview.Count == 0 ? T("Rien à vérifier") : ObjectList.Lines(toReview.Select(r => $"{r.Template.Name} {ReviewText(r.Review)}")))"/>
+    </div>
+
+    @if (_FormOpen)
+    {
+        <section class="card-section lt-access-form" aria-labelledby="lt-form-title">
+            <h2 class="lt-title" id="lt-form-title">@T("Donner l'accès")<span class="labo-dot" aria-hidden="true">.</span></h2>
+            <div class="lt-access-fields">
+                <div class="lt-field">
+                    <label for="lt-template">@T("Template")</label>
+                    <SingleSelect TValue="int" Id="lt-template" Icon="bi-box-seam" Placeholder="@T("Choisir un template du datacenter")" Searchable="true" @bind-Value="_TemplateId"
+                                  Options="@([.. data.Templates.Where(t => t.Present).Select(TemplateOption)])"/>
+                </div>
+                <div class="lt-field">
+                    <label for="lt-type">@T("Qui")</label>
+                    <SingleSelect TValue="LaboPrincipalType" Id="lt-type" Icon="bi-person-badge" Options="TypeOptions" Value="_Type" ValueChanged="OnTypeChanged"/>
+                </div>
+                @if (_Type != LaboPrincipalType.Everyone)
+                {
+                    var options = _Type == LaboPrincipalType.Group ? data.Groups : data.People;
+                    <div class="lt-field">
+                        <label for="lt-principal">@(_Type == LaboPrincipalType.Group ? T("Groupe") : T("Personne"))</label>
+                        <SingleSelect TValue="string" Id="lt-principal" Icon="bi-person" Placeholder="@T("Choisir")" Searchable="true" @bind-Value="_PrincipalId"
+                                      Options="@([.. options.Select(o => new SelectOption<string>(o.Id, o.Label) { Hint = o.Detail })])"/>
+                    </div>
+                }
+                <div class="lt-access-actions">
+                    <button class="btn btn-secondary btn-sm" @onclick="CloseAccessForm"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+                    <button class="btn btn-primary btn-sm" disabled="@(_Busy || _Access.IsViewingAs)" @onclick="AddFromFormAsync"><i class="bi bi-person-check" aria-hidden="true"></i> @T("Ajouter")</button>
+                </div>
+            </div>
+            <FormError Message="@_FormError"/>
+        </section>
+    }
+
+    <section class="card-section lt-matrix-card" aria-labelledby="lt-matrix-title">
+        <div class="lt-head">
+            <h2 class="lt-title" id="lt-matrix-title">@T("Qui voit quoi")<span class="labo-dot" aria-hidden="true">.</span></h2>
+            <span class="lt-legend">
+                <span><span class="lt-swatch lt-swatch-line"></span>@T("accès direct")</span>
+                <span><span class="lt-swatch lt-swatch-included"></span>@T("via Tout le monde")</span>
+                <span><span class="lt-swatch lt-swatch-none"></span>@T("aucun")</span>
+            </span>
+            <CsvExportButton FileName="labo-acces-templates" Build="ExportLines"/>
+        </div>
+        @if (!data.Reachable)
+        {
+            <p class="text-muted mb-0" role="status">@T("Datacenter {0} injoignable", data.Datacenter?.Name ?? "")</p>
+        }
+        else if (matrix.Rows.Count == 0)
+        {
+            <p class="text-muted mb-0">@T("Aucun template sur le datacenter du labo.")</p>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="lt-matrix">
+                    <thead>
+                    <tr>
+                        <th class="lt-col-template">@T("Template")</th>
+                        <th class="lt-col-center">@T("RAM")</th>
+                        <th class="lt-col-center" title="@T("Nom et mot de passe personnalisés à la création")"><i class="bi bi-cloud-fill" role="img" aria-label="@T("Personnalisation")"></i></th>
+                        @foreach (var column in matrix.Columns)
+                        {
+                            <th class="lt-col-who @(column.Type == LaboPrincipalType.Everyone ? "lt-everyone" : "")" title="@ColumnTitle(column)">
+                                <span class="lt-who"><i class="bi @LaboUi.PrincipalIcon(column.Type)" aria-hidden="true"></i>@column.Label</span>
+                            </th>
+                        }
+                        <th class="lt-col-add" title="@T("Qui peut l'utiliser")">
+                            <button type="button" class="lt-add" disabled="@_Access.IsViewingAs" title="@T("Ajouter un groupe ou une personne")"
+                                    aria-label="@T("Ajouter un destinataire : groupe ou personne")" @onclick="() => OpenAccessForm(LaboPrincipalType.Group)">
+                                <i class="bi bi-person-plus-fill" aria-hidden="true"></i>
+                            </button>
+                        </th>
+                        <th class="lt-col-models">@T("Modèles@@labo")</th>
+                        <th class="lt-col-actions"><span class="visually-hidden">@T("Actions")</span></th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var row in matrix.Rows)
+                    {
+                        var template = row.Template;
+                        <tr class="@(row.Retained ? "" : "lt-row-out")">
+                            <td title="@TemplateTitle(row)">
+                                <span class="lt-template">
+                                    @if (row.Review.HasFlag(LaboTemplateReview.NoLine) || row.Review.HasFlag(LaboTemplateReview.Absent))
+                                    {
+                                        <i class="bi bi-exclamation-triangle-fill lt-ico-warn" role="img" aria-label="@T("À revoir")"></i>
+                                    }
+                                    else
+                                    {
+                                        <i class="bi @OsIcon(template.OsType) lt-ico-os" aria-hidden="true"></i>
+                                    }
+                                    <span class="lt-template-name">@template.Name</span>
+                                    <span class="lt-vmid">@template.VmId</span>
+                                    @if (template.Model)
+                                    {
+                                        <a class="badge badge-info" href="/isos?view=templates" title="@T("Modèle cloud-init : géré et rafraîchi dans ISO et images › Modèles")">@T("modèle@@labo")</a>
+                                    }
+                                    @if (!template.Present)
+                                    {
+                                        <span class="badge badge-danger">@T("absent du datacenter")</span>
+                                    }
+                                    else if (!row.Retained)
+                                    {
+                                        <span class="badge badge-secondary">@T("non retenu")</span>
+                                    }
+                                    else if (!row.HasLine)
+                                    {
+                                        <span class="badge badge-warning">@T("admins seulement")</span>
+                                    }
+                                </span>
+                            </td>
+                            <td class="lt-col-center lt-ram">@(template.Present ? LaboUi.Memory(template.MemoryMb) : "—")</td>
+                            <td class="lt-col-center">
+                                @if (template.Present)
+                                {
+                                    @if (template.CloudbaseInit)
+                                    {
+                                        <i class="bi bi-check-circle-fill lt-ico-ok" role="img" aria-label="@T("cloudbase-init présent")" title="@T("cloudbase-init présent")"></i>
+                                    }
+                                    else
+                                    {
+                                        <i class="bi bi-exclamation-triangle-fill lt-ico-warn" role="img" aria-label="@T("cloudbase-init absent")"
+                                           title="@T("cloudbase-init absent : ni nom de machine, ni mot de passe personnalisés")"></i>
+                                    }
+                                }
+                            </td>
+                            @foreach (var cell in row.Cells)
+                            {
+                                var column = cell.Column;
+                                <td class="lt-col-center @(column.Type == LaboPrincipalType.Everyone ? "lt-everyone" : "")">
+                                    @switch (cell.State)
+                                    {
+                                        case LaboAccessCellState.Line:
+                                            var line = cell.Line!;
+                                            <button type="button" class="lt-cell lt-cell-on" aria-pressed="true" disabled="@(_Busy || _Access.IsViewingAs)"
+                                                    aria-label="@(T("{0} voit {1} : retirer", column.Label, template.Name))"
+                                                    title="@(T("Ajouté par {0} le {1:dd/MM/yyyy} ; cliquer pour retirer", line.CreatedBy, line.CreatedAt.ToLocalTime()))"
+                                                    @onclick="() => RemoveAsync(line)">
+                                                <i class="bi bi-check-lg" aria-hidden="true"></i>
+                                            </button>
+                                            break;
+                                        case LaboAccessCellState.Included:
+                                            <span class="lt-cell lt-cell-included" title="@T("Via Tout le monde")"></span>
+                                            break;
+                                        default:
+                                            @if (template.Present)
+                                            {
+                                                <button type="button" class="lt-cell" aria-pressed="false" disabled="@(_Busy || _Access.IsViewingAs)"
+                                                        aria-label="@(row.Retained ? T("Ouvrir {0} à {1}", template.Name, AccessTarget(column)) : T("Ouvrir {0} à {1} (le retient pour le labo)", template.Name, AccessTarget(column)))"
+                                                        title="@(T("Ouvrir à {0}", AccessTarget(column)))" @onclick="() => AddAsync(template, column)"></button>
+                                            }
+                                            else
+                                            {
+                                                <span class="lt-cell lt-cell-off" title="@T("Absent du datacenter")"></span>
+                                            }
+                                            break;
+                                    }
+                                </td>
+                            }
+                            <td></td>
+                            <td>
+                                @if (row.Models.Count == 0)
+                                {
+                                    <span class="lt-none">—</span>
+                                }
+                                else
+                                {
+                                    <span class="lt-models-chip" title="@ObjectList.Lines(row.Models.Select(m => m.Name))">
+                                        @row.Models.Count @(row.Models.Count == 1 ? T("modèle@@labo") : T("modèles@@labo"))
+                                    </span>
+                                }
+                            </td>
+                            <td>
+                                @if (row.Retained && !template.Model)
+                                {
+                                    <button type="button" class="lt-more" disabled="@_Access.IsViewingAs" title="@T("Retirer du labo")"
+                                            aria-label="@(T("Retirer {0} du labo", template.Name))" @onclick="() => WithdrawAsync(template, row.Models)">
+                                        <i class="bi bi-three-dots" aria-hidden="true"></i>
+                                    </button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+
+    <section class="lt-models" aria-labelledby="lt-models-title">
+        <h2 class="lt-title" id="lt-models-title">@T("Modèles@@labo")<span class="labo-dot" aria-hidden="true">.</span></h2>
+        <div class="lt-model-grid">
+            @foreach (var model in data.Models)
+            {
+                <article class="lt-model @(_ModelForm?.Id == model.Id ? "lt-model-editing" : "")" title="@model.Description">
+                    <div class="lt-model-head">
+                        <h3 title="@model.Name">@model.Name</h3>
+                        <span class="lt-model-ram">@LaboUi.Memory(model.MemoryMb)</span>
+                    </div>
+                    <div class="lt-model-vms">
+                        @foreach (var vm in model.Vms)
+                        {
+                            var vmTemplate = data.Templates.FirstOrDefault(t => t.VmId == vm.TemplateVmId);
+                            <span class="lt-model-vm @(vmTemplate is { Present: true } ? "" : "lt-model-vm-missing")"
+                                  title="@(vmTemplate is { Present: true } ? null : T("Template absent du datacenter : le modèle ne peut pas être créé"))">
+                                <i class="bi @OsIcon(vmTemplate?.OsType)" aria-hidden="true"></i>
+                                <strong>@(string.IsNullOrWhiteSpace(vm.Role) ? TemplateName(vm.TemplateVmId) : vm.Role)</strong>
+                                <span class="lt-model-tpl">@TemplateName(vm.TemplateVmId)</span>
+                            </span>
+                        }
+                    </div>
+                    <div class="lt-model-roles">
+                        @if (model.Profiles.Count == 0)
+                        {
+                            <span class="lt-role lt-role-all">@T("Tous les rôles du labo")</span>
+                        }
+                        @foreach (var profile in model.Profiles)
+                        {
+                            <span class="lt-role">@RoleLabel(profile)</span>
+                        }
+                    </div>
+                    <div class="lt-model-actions">
+                        <button class="btn btn-link btn-sm btn-icon" title="@T("Modifier")" aria-label="@(T("Modifier le modèle {0}", model.Name))" @onclick="() => EditModel(model)">
+                            <i class="bi bi-pencil"></i>
+                        </button>
+                        <button class="btn btn-link btn-sm btn-icon text-danger" title="@T("Supprimer")" aria-label="@(T("Supprimer le modèle {0}", model.Name))"
+                                disabled="@_Access.IsViewingAs" @onclick="() => DeleteModelAsync(model)">
+                            <i class="bi bi-trash"></i>
+                        </button>
+                    </div>
+                </article>
+            }
+            <button type="button" class="lt-model-new" disabled="@(!RetainedTemplates.Any())"
+                    title="@(RetainedTemplates.Any() ? T("Une ou plusieurs VM créées ensemble") : T("Donnez d'abord l'accès à un template : il devient retenu"))"
+                    @onclick="() => EditModel(null)">@T("Nouveau modèle")</button>
+        </div>
+
+        @if (_ModelForm is not null)
+        {
+            <section class="card-section lt-model-form" aria-labelledby="lt-model-form-title">
+                <h3 class="lt-subtitle" id="lt-model-form-title">@(_ModelForm.Id is null ? T("Nouveau modèle") : T("Modifier « {0} »", _ModelForm.OriginalName))</h3>
+                <div class="lt-pair">
+                    <label class="lt-field">@T("Nom")<input class="form-control" @bind="_ModelForm.Name" placeholder="@T("Combo client / serveur + Entra ID")"/></label>
+                    <label class="lt-field">@T("Description")<input class="form-control" @bind="_ModelForm.Description"/></label>
+                </div>
+                <div class="lt-field">
+                    <span>@T("VM")</span>
+                    @foreach (var vm in _ModelForm.Vms)
+                    {
+                        <div class="lt-model-form-vm">
+                            <SingleSelect TValue="int" AriaLabel="@T("Template")" Icon="bi-box-seam" Placeholder="@T("Choisir un template")" Searchable="true" Options="TemplateOptions"
+                                          @bind-Value="vm.TemplateVmId"/>
+                            <input class="form-control" @bind="vm.Role" placeholder="@T("Rôle (ex. Serveur d'application)")" aria-label="@T("Rôle")"/>
+                            <button class="btn btn-link btn-sm btn-icon" title="@T("Retirer cette VM")" aria-label="@T("Retirer cette VM")" @onclick="() => _ModelForm.Vms.Remove(vm)"><i class="bi bi-x-lg"></i></button>
+                        </div>
+                    }
+                    <button class="btn btn-link btn-sm lt-add-vm" @onclick="AddModelVm">@T("Ajouter une VM")</button>
+                </div>
+                <div class="lt-field">
+                    <span>@T("Rôles") <span class="lt-muted">@T("(aucun coché : tous les rôles du labo)")</span></span>
+                    <ApiErrorAlert Error="_QuotasError" OnRetry="LoadAsync"/>
+                    <div class="lt-model-form-roles">
+                        @* Roles that give the lab, custom ones included (those of the quota list). *@
+                        @foreach (var quota in _Quotas)
+                        {
+                            var profile = quota.Profile;
+                            <label class="form-check">
+                                <input type="checkbox" class="form-check-input" checked="@_ModelForm.Profiles.Contains(profile)"
+                                       @onchange="() => ToggleProfile(profile)"/>
+                                @RoleLabel(profile)
+                            </label>
+                        }
+                    </div>
+                </div>
+                <FormError Message="@_ModelError"/>
+                <div class="form-actions">
+                    <button class="btn btn-secondary btn-sm" @onclick="() => _ModelForm = null"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                    <button class="btn btn-primary btn-sm" @onclick="SaveModelAsync" disabled="@(_Sending || _Access.IsViewingAs)"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer le modèle")</button>
+                </div>
+            </section>
+        }
+    </section>
+}
+
+@code {
+    private sealed class ModelVmForm
+    {
+        public int TemplateVmId { get; set; }
+        public string Role { get; set; } = "";
+    }
+
+    private sealed class ModelForm
+    {
+        public long? Id { get; init; }
+        public string OriginalName { get; init; } = "";
+        public string Name { get; set; } = "";
+        public string Description { get; set; } = "";
+        public List<ModelVmForm> Vms { get; } = [];
+        public HashSet<string> Profiles { get; } = [];
+    }
+
+    private LaboTemplateAccessPageDto? _Page;
+    private LaboAccessMatrix? _Matrix;
+    private IReadOnlyList<LaboQuotaDto> _Quotas = [];
+    private ErrorDetail? _Error;
+
+    /// <summary>Reading of the quotas (list of the models' roles) failed: shown instead of an empty list.</summary>
+    private ErrorDetail? _QuotasError;
+    private bool _FormOpen;
+    private int _TemplateId;
+    private LaboPrincipalType _Type = LaboPrincipalType.Everyone;
+    private string _PrincipalId = "";
+    private string? _FormError;
+    private bool _Busy;
+    private ModelForm? _ModelForm;
+    private string? _ModelError;
+
+    private const string Everyone = "Tout le monde";
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Prerendering (F5, typed address): the page and the spinner right away, the readings once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetLaboTemplateAccessAsync();
+        _Error = response.Error;
+        _Page = response.Data;
+        _Matrix = _Page is null ? null : LaboAccessMatrix.Build(_Page, T(Everyone));
+        // Names of the lab roles (custom ones included), for the models.
+        var quotas = await _Api.GetLaboQuotasAsync();
+        _Quotas = quotas.Data ?? [];
+        _QuotasError = quotas.Error;
+    }
+
+    private static IReadOnlyList<SelectOption<LaboPrincipalType>> TypeOptions =>
+    [
+        new(LaboPrincipalType.Everyone, T("Tout le monde (qui a le labo)")), new(LaboPrincipalType.Group, T("Un groupe")),
+        new(LaboPrincipalType.User, T("Une personne"))
+    ];
+
+    /// <summary>Templates kept for the lab: those a model can use.</summary>
+    private IEnumerable<LaboTemplateDto> RetainedTemplates => _Page?.Templates.Where(t => t.Id > 0 || t.Model) ?? [];
+
+    /// <summary>Templates kept for a model (search by name or VMID); a template absent from the datacenter says so.</summary>
+    private IReadOnlyList<SelectOption<int>> TemplateOptions =>
+    [
+        .. RetainedTemplates.Select(t => new SelectOption<int>(t.VmId, t.Name)
+        {
+            Hint = t.Present ? $"{t.VmId} · {LaboUi.Memory(t.MemoryMb)}" : T("{0} · absent du datacenter", t.VmId)
+        })
+    ];
+
+    private static SelectOption<int> TemplateOption(LaboTemplateDto t) => new(t.VmId, $"{t.VmId} · {t.Name}")
+    {
+        Hint = $"{t.Node}, {DisplayFormat.OsType(t.OsType) ?? "OS ?"}, {LaboUi.Memory(t.MemoryMb)}{(t.CloudbaseInit ? "" : ", " + T("sans cloudbase-init"))}"
+    };
+
+    private static string OsIcon(string? osType) => osType?.StartsWith("w", StringComparison.OrdinalIgnoreCase) == true ? "bi-windows" : "bi-hdd";
+
+    private static string ReviewText(LaboTemplateReview review) => ObjectList.Values(new[]
+    {
+        review.HasFlag(LaboTemplateReview.NoCloudbaseInit) ? T("sans cloudbase-init") : null,
+        review.HasFlag(LaboTemplateReview.NoLine) ? T("retenu sans ligne (visible des seuls administrateurs)") : null,
+        review.HasFlag(LaboTemplateReview.Absent) ? T("absent du datacenter") : null
+    }.OfType<string>());
+
+    private static string TemplateTitle(LaboAccessRow row)
+    {
+        var t = row.Template;
+        var parts = new List<string> { $"VMID {t.VmId}" };
+        if (t.Node is { } node)
+            parts.Add(node);
+        if (DisplayFormat.OsType(t.OsType) is { } os)
+            parts.Add(os);
+        if (row.Review != LaboTemplateReview.None)
+            parts.Add(ReviewText(row.Review));
+        return string.Join(" · ", parts);
+    }
+
+    private static string ColumnTitle(LaboAccessColumn column) => column.Type switch
+    {
+        LaboPrincipalType.Everyone => T("Tout le monde (qui a le labo)"),
+        _ => column.Detail is { } detail ? $"{column.Label} · {detail}" : column.Label
+    };
+
+    private static string AccessTarget(LaboAccessColumn column) => column.Type == LaboPrincipalType.Everyone ? T("tout le monde") : column.Label;
+
+    private string TemplateName(int vmId) => _Page?.Templates.FirstOrDefault(t => t.VmId == vmId)?.Name ?? vmId.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>Name of a role (built-in or custom), given by the quota list.</summary>
+    private string RoleLabel(string profile) =>
+        _Quotas.FirstOrDefault(q => q.Profile == profile)?.RoleName ?? Wilco.Pages.Rights.RightsPage.ProfileLabel(profile);
+
+    private string ExportLines() => CsvExport.Build(_Page?.Lines ?? [],
+    [
+        new CsvColumn<LaboTemplateAccessDto>(T("Template"), l => l.TemplateName), new("VMID", l => l.TemplateVmId),
+        new(T("Qui"), l => l.PrincipalType == LaboPrincipalType.Everyone ? T(Everyone) : l.Label),
+        new(T("Type"), l => l.PrincipalType switch { LaboPrincipalType.Everyone => T("tout le monde"), LaboPrincipalType.Group => T("groupe"), _ => T("personne") }),
+        new(T("Ajouté par"), l => l.CreatedBy), new(T("Ajouté le"), l => DisplayFormat.DateMinutes(l.CreatedAt))
+    ]);
+
+    // ------------------------------------------------------------------------------------------------ Access
+
+    private void OpenAccessForm(LaboPrincipalType type)
+    {
+        _FormOpen = true;
+        _FormError = null;
+        _Type = type;
+        _PrincipalId = "";
+    }
+
+    private void CloseAccessForm()
+    {
+        _FormOpen = false;
+        _FormError = null;
+    }
+
+    private void OnTypeChanged(LaboPrincipalType type)
+    {
+        _Type = type;
+        _PrincipalId = "";
+    }
+
+    private async Task AddFromFormAsync()
+    {
+        var request = new LaboTemplateAccessRequest
+        {
+            TemplateVmId = _TemplateId, PrincipalType = _Type, PrincipalId = _Type == LaboPrincipalType.Everyone ? "" : _PrincipalId
+        };
+        _FormError = LaboValidator.TemplateAccess(request);
+        if (_FormError is not null)
+            return;
+        _FormError = await SendAccessAsync(request);
+        if (_FormError is null)
+            _PrincipalId = "";
+    }
+
+    /// <summary>Empty cell of the matrix: opens the template to this recipient (keeps it for the lab if it was not).</summary>
+    private async Task AddAsync(LaboTemplateDto template, LaboAccessColumn column)
+    {
+        var error = await SendAccessAsync(new LaboTemplateAccessRequest
+        {
+            TemplateVmId = template.VmId, PrincipalType = column.Type, PrincipalId = column.Type == LaboPrincipalType.Everyone ? "" : column.PrincipalId
+        });
+        if (error is not null)
+            _Toasts.ShowError(error);
+    }
+
+    /// <summary>Adds a row; returns the error to display, or nothing.</summary>
+    private async Task<string?> SendAccessAsync(LaboTemplateAccessRequest request)
+    {
+        _Busy = true;
+        var response = await _Api.AddLaboTemplateAccessAsync(request);
+        _Busy = false;
+        if (response.Data is not { } line)
+            return response.Error?.Message;
+        await LoadAsync();
+        return null;
+    }
+
+    private async Task RemoveAsync(LaboTemplateAccessDto line)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Retirer l'accès de {0} à {1} ?", line.Label, line.TemplateName),
+                T("Les environnements déjà créés restent ; les modèles qui utilisent ce template ne seront plus proposés à qui ne le voit plus."), T("Retirer"), true))
+            return;
+        var response = await _Api.RemoveLaboTemplateAccessAsync(line.Id);
+        if (response.Success)
+            await LoadAsync();
+        else
+            _Toasts.ShowError(response.Error, T("Retrait de la ligne"));
+    }
+
+    private async Task WithdrawAsync(LaboTemplateDto template, IReadOnlyList<LaboModelDto> models)
+    {
+        var names = models.Select(m => m.Name).ToList();
+        if (!await _Dialogs.ConfirmAsync(T("Retirer {0} du labo ?", template.Name),
+                names.Count == 0 ? T("Le template reste dans Proxmox ; ses lignes d'accès sont retirées.")
+                : T("Le template reste dans Proxmox ; ses lignes d'accès sont retirées, et ces modèles ne pourront plus être créés : {0}", ObjectList.Below(names)), T("Retirer"), true))
+            return;
+        var response = await _Api.RemoveLaboTemplateAsync(template.Id);
+        if (response.Success)
+            await LoadAsync();
+        else
+            _Toasts.ShowError(response.Error, T("Retrait du template"));
+    }
+
+    // ------------------------------------------------------------------------------------------------ Models
+
+    // The form has just opened: on the next render it is scrolled into view, if it is below the fold.
+    private bool _RevealModelForm;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_RevealModelForm && _ModelForm is not null)
+        {
+            _RevealModelForm = false;
+            await _Js.TryVoidAsync("scrollHelper.reveal", "lt-model-form-title");
+        }
+    }
+
+    private void EditModel(LaboModelDto? model)
+    {
+        _ModelError = null;
+        _RevealModelForm = true;
+        _ModelForm = new ModelForm
+        {
+            Id = model?.Id, OriginalName = model?.Name ?? "", Name = model?.Name ?? "", Description = model?.Description ?? ""
+        };
+        foreach (var vm in model?.Vms ?? [])
+            _ModelForm.Vms.Add(new ModelVmForm { TemplateVmId = vm.TemplateVmId, Role = vm.Role });
+        foreach (var profile in model?.Profiles ?? [])
+            _ModelForm.Profiles.Add(profile);
+        if (_ModelForm.Vms.Count == 0)
+            AddModelVm();
+    }
+
+    private void AddModelVm() => _ModelForm?.Vms.Add(new ModelVmForm { TemplateVmId = RetainedTemplates.FirstOrDefault()?.VmId ?? 0 });
+
+    private void ToggleProfile(string profile)
+    {
+        if (_ModelForm is not null && !_ModelForm.Profiles.Remove(profile))
+            _ModelForm.Profiles.Add(profile);
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task SaveModelAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (_ModelForm is null)
+                return;
+            var request = new LaboModelRequest
+            {
+                Name = _ModelForm.Name.Trim(), Description = _ModelForm.Description.Trim(),
+                Vms = _ModelForm.Vms.Select(v => new LaboModelVm { TemplateVmId = v.TemplateVmId, Role = v.Role.Trim() }).ToList(), Profiles = _ModelForm.Profiles.ToList()
+            };
+            _ModelError = LaboValidator.Model(request);
+            if (_ModelError is not null)
+                return;
+            var response = await _Api.SaveLaboModelAsync(_ModelForm.Id, request);
+            if (response.Success)
+            {
+                _ModelForm = null;
+                await LoadAsync();
+            }
+            else
+                _ModelError = response.Error?.Message;
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task DeleteModelAsync(LaboModelDto model)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Supprimer le modèle {0} ?", model.Name), T("Les environnements déjà créés depuis ce modèle restent."), T("Supprimer"), true))
+            return;
+        var response = await _Api.DeleteLaboModelAsync(model.Id);
+        if (response.Success)
+            await LoadAsync();
+        else
+            _Toasts.ShowError(response.Error, T("Suppression du modèle"));
+    }
+}

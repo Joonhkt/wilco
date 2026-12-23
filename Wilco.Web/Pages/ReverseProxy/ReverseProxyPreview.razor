@@ -1,0 +1,50 @@
+@*
+    Preview of a reverse proxy change: collapsed by
+    default, "See the preview" expands the lines of each file (green added, red removed), "Hide the preview" collapses them.
+*@
+@if (Preview is { } preview)
+{
+    var changed = preview.Files.Sum(f => f.Lines.Count(l => l.Kind != DiffKind.Same));
+    <div class="rps-diff-head">
+        <button type="button" class="btn btn-link btn-sm rps-toggle" aria-expanded="@(_Open ? "true" : "false")" @onclick="() => _Open = !_Open">
+            <i class="bi @(_Open ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @(_Open ? T("Masquer l'aperçu") : T("Voir l'aperçu"))
+        </button>
+        <code>@(preview.Files.Count == 1 ? preview.Files[0].File : T("{0} fichiers", preview.Files.Count))</code>
+        <span class="rps-tag">@Summary(preview, changed)</span>
+    </div>
+    @if (_Open)
+    {
+        @foreach (var file in preview.Files)
+        {
+            @if (preview.Files.Count > 1)
+            {
+                <code class="rps-file">@file.File</code>
+            }
+            <pre class="rps-diff" aria-label="@T("Lignes qui changent")">@foreach (var line in file.Lines){<div class="@DiffCss(line.Kind)">@DiffMark(line.Kind) @line.Text</div>}</pre>
+        }
+    }
+}
+
+@code {
+    private bool _Open;
+    private ReverseProxySitePreviewDto? _Shown;
+
+    [Parameter]
+    public ReverseProxySitePreviewDto? Preview { get; set; }
+
+    /// <summary>New preview: collapsed again.</summary>
+    protected override void OnParametersSet()
+    {
+        if (!ReferenceEquals(_Shown, Preview))
+            (_Shown, _Open) = (Preview, false);
+    }
+
+    private static string Summary(ReverseProxySitePreviewDto preview, int changed) =>
+        preview.Files is [{ NewFile: true }] ? T("nouveau fichier · {0}", Words.N(changed, T("ligne"), T("lignes")))
+        : preview.Files is [{ RemovedFile: true }] ? T("fichier supprimé · {0}", Words.N(changed, T("ligne"), T("lignes")))
+        : Words.N(changed, T("ligne changée"), T("lignes changées"));
+
+    private static string DiffCss(DiffKind kind) => kind switch { DiffKind.Added => "rps-add", DiffKind.Removed => "rps-del", _ => "rps-ctx" };
+
+    private static string DiffMark(DiffKind kind) => kind switch { DiffKind.Added => "+", DiffKind.Removed => "-", _ => " " };
+}

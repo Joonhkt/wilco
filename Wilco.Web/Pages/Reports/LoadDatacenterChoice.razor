@@ -1,0 +1,91 @@
+@*
+    Load and optimization › datacenter choice (nothing is run before the choice; same choice page
+    as maintenance): the large "Choose the datacenter" square of the maintenance wizard, its list below (name, production
+    or test, description), then "Run". Nothing is read before "Run".
+*@
+<section class="mw-card mw-pick" aria-label="@T("Quel datacenter ?")">
+    <p class="mw-pick-lead">@T("La charge se lit dans l'historique de mesures de Proxmox, un datacenter à la fois : choisissez-le, puis lancez la lecture.")</p>
+    @if (Datacenters is { Count: 0 })
+    {
+        <p class="text-muted mb-0">
+            <span>@T("Aucun datacenter à afficher : aucun n'est configuré, ou vous n'en voyez qu'un pool, des VM ou des nœuds (page Droits).")</span>
+        </p>
+    }
+    else
+    {
+        <div class="mw-pick-col">
+            <button type="button" class="mw-square-btn @(Chosen is null ? "" : "mw-square-on")" aria-expanded="@(_Open ? "true" : "false")"
+                    title="@(Chosen is null ? T("Datacenter : cliquer pour le choisir") : T("Datacenter : cliquer pour en choisir un autre"))" @onclick="() => _Open = !_Open">
+                <span class="mw-square"><i class="bi bi-buildings-fill" aria-hidden="true"></i></span>
+                <b>@(Chosen?.Name ?? T("Choisir le datacenter"))</b>
+                <span class="mw-sub">datacenter</span>
+            </button>
+            @if (_Open)
+            {
+                @if (Datacenters is null)
+                {
+                    <LoadingSpinner Inline/>
+                }
+                else
+                {
+                    <ul class="mw-pick-list" aria-label="Datacenters">
+                        @foreach (var dc in Datacenters.OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase))
+                        {
+                            <li>
+                                <button type="button" class="mw-pick-item" aria-pressed="@(dc.Id == Value ? "true" : "false")" @onclick="() => ChooseAsync(dc.Id)">
+                                    <span class="mw-pick-icon"><i class="bi bi-buildings-fill" aria-hidden="true"></i></span>
+                                    <span class="mw-pick-text">
+                                        <b>@dc.Name</b>
+                                        @* Non-breaking hyphen: "(pve-demo1..3)" is never split in the middle. *@
+                                        <span>@MaintenanceWizardLabelRules.DatacenterHint(dc).Replace('-', '\u2011')</span>
+                                    </span>
+                                </button>
+                            </li>
+                        }
+                    </ul>
+                }
+            }
+        </div>
+        <DisabledReason Reason="@(Chosen is null ? T("Choisissez d'abord un datacenter") : null)">
+            <button type="button" class="btn btn-cmd @ActionTones.Css(ActionTone.Blue) ldc-launch" disabled="@(Chosen is null)" @onclick="OnLaunch">
+                <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Lancer")
+            </button>
+        </DisabledReason>
+    }
+</section>
+
+@code {
+    private bool _Open;
+
+    /// <summary>Datacenters the user reads in full; null while they are not read.</summary>
+    [Parameter]
+    public IReadOnlyList<DatacenterDto>? Datacenters { get; set; }
+
+    /// <summary>Chosen datacenter (preselected: the last one run by the user).</summary>
+    [Parameter]
+    public string? Value { get; set; }
+
+    [Parameter]
+    public EventCallback<string> ValueChanged { get; set; }
+
+    /// <summary>"Run": the reading of the chosen datacenter.</summary>
+    [Parameter]
+    public EventCallback OnLaunch { get; set; }
+
+    private DatacenterDto? Chosen => Datacenters?.FirstOrDefault(d => d.Id == Value);
+
+    protected override void OnParametersSet()
+    {
+        // Nothing preselected: the list opens by default, like the maintenance wizard.
+        if (Value is not { Length: > 0 } && Datacenters is { Count: > 0 } && !_Touched)
+            _Open = true;
+    }
+
+    private bool _Touched;
+
+    private Task ChooseAsync(string id)
+    {
+        (_Open, _Touched) = (false, true);
+        return ValueChanged.InvokeAsync(id);
+    }
+}

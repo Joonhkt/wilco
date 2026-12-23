@@ -1,0 +1,35 @@
+@*
+    Live logs (stack or container, read-only) or terminal of a container, in a window (DockerTerminalView). Closing the
+    window cuts the session; a refusal is said in the window.
+*@
+<DetailDialog @ref="_Dialog" Title="@_Title" CssClass="dk-console-dialog" OnClose="CloseAsync">
+    <ChildContent>
+        <DockerTerminalView @ref="_View"/>
+    </ChildContent>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private DockerTerminalView? _View;
+    private string _Title = "";
+
+    /// <summary>Opens the logs (stack or container) or the terminal of a container of the host.</summary>
+    public async Task OpenAsync(DockerHostDto host, DockerTargetKind kind, string name, bool terminal)
+    {
+        _Title = $"{(terminal ? T("Terminal") : T("Journaux"))} · {name} · {host.VmName}";
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_View is not null && await _View.StartAsync(host, kind, name, terminal) is { } title)
+        {
+            _Title = title;
+            StateHasChanged();
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        if (_View is not null)
+            await _View.StopAsync();
+    }
+}

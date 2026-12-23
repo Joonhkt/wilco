@@ -1,0 +1,101 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Unblock and restart" a stopped OSD, or "Restart the monitor" out of quorum (first-level troubleshooting, no. 32·61), a
+    single window: the service, its cause in plain words (read with the SSH key, classified by CephRescueRules), its log one click away,
+    what will be done step by step, then the target and the arming at the bottom (OperationTargetCard). The API rereads the cause and
+    revalidates before launching.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="csf" Title="@Title" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Item is { } item)
+        {
+            <p class="csf-lead"><strong>@Words.Labeled(item.Service, item.Node)</strong> <span class="badge badge-danger">@(item.State ?? T("arrêté"))</span></p>
+            <div class="alert alert-warning">
+                <i class="bi bi-info-circle" aria-hidden="true"></i>
+                <div>@CephRescueRules.CauseText(item.Kind, new CephFailure(item.Cause, item.BeforeQuorum))</div>
+            </div>
+            <ol class="csf-steps">
+                @if (item.Kind != "mon")
+                {
+                    <li>@T("Attendre le quorum des moniteurs")<small>@T("sinon le service retomberait sur « failed to fetch mon config »")</small></li>
+                }
+                <li>@(item.Kind == "mon" ? T("Relancer le moniteur") : T("Lever le blocage de systemd (reset-failed), puis relancer"))<small>@T("clé SSH de maintenance, armé et audité")</small></li>
+                <li>@(item.Kind == "mon" ? T("Attendre son retour dans le quorum") : T("Attendre son retour (up)"))</li>
+                <li>@T("Suivre la reconstruction : % dégradé, puis HEALTH_OK")</li>
+            </ol>
+            @if (item.Journal.Count > 0)
+            {
+                <details class="csf-journal">
+                    <summary>@T("Journal du service")</summary>
+                    <pre>@string.Join('\n', item.Journal)</pre>
+                </details>
+            }
+            <CephConsistencyBlock DatacenterId="@Datacenter.Id" Gesture="CephGesture.Unblock" @bind-Ignore="_Ignore" BlockedChanged="@(blocked => _Blocked = blocked)"
+                                  RefreshKey="@item.Service" OnLaunched="OnRepairLaunchedAsync"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, $"{item.Service} · {item.Node}", Passkey: PasskeyPlan.ForAudits([AuditActions.CephSetup, AuditActions.CephOsd], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Item is not { CanFix: true } || _Blocked)" OnClick="RunAsync">
+            <i class="bi @(_Item?.Kind == "mon" ? CommandIcons.Reboot : "bi-unlock")" aria-hidden="true"></i> @CephRescueRules.ButtonText(_Item?.Kind) @_Item?.Service
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CephFailureDto? _Item;
+    private bool _Ready;
+    private bool _Busy;
+
+    /// <summary>Ceph consistency: decision to start despite the discrepancies, action blocked by them.</summary>
+    private bool _Ignore;
+    private bool _Blocked;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Job launched: the page rereads Ceph (and again when it ends).</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private string Title => _Item is { } item ? $"{CephRescueRules.ButtonText(item.Kind)} · {item.Service}" : "";
+
+    public async Task ShowAsync(CephFailureDto item)
+    {
+        _Busy = false;
+        (_Item, _Busy, _Ready, _Ignore, _Blocked) = (item, false, false, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Item is not { } item)
+            return;
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.UnblockCephServiceAsync(Datacenter.Id, item.Service, _Ignore), Title);
+        _Busy = false;
+        if (job is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private void OnClosed() => _Item = null;
+
+    /// <summary>Consistency repair launched from the window: it closes, the page follows the job.</summary>
+    private async Task OnRepairLaunchedAsync(JobDto job)
+    {
+        await _Dialog.CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+}

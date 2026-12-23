@@ -1,0 +1,384 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    "Add a provider" wizard: the provider (guided Entra ID, Google, Keycloak, Authentik or
+    another) and the name of its button, its settings (Entra ID: what to do in the Azure portal, step by step, and the Graph
+    permission), then a test. Nothing is saved before "Finish", which waits for a successful test. The secret goes to the API, never shown again.
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Id is null ? T("Ajouter un fournisseur") : T("Modifier {0}", _ButtonName))" CssClass="unsaved-guard setup-dialog">
+    <TitleExtra><span class="channel-pill channel-pill-beta">@T("Bêta")</span></TitleExtra>
+    <ChildContent>
+        <SetupWizard Steps="_Steps" Current="_Step" Busy="_Busy" CanNext="CanNext" CanFinish="@(_Test is { Ok: true })" NextLabel="@(_Step == 1 ? T("Tester") : null)"
+                     OnPrevious="Previous" OnNext="NextAsync" OnFinish="SaveAsync">
+            @switch (_Step)
+            {
+                case 0:
+                    <span class="form-label">@T("Fournisseur")</span>
+                    <div class="spd-kinds" role="radiogroup" aria-label="@T("Fournisseur")">
+                        @foreach (var (kind, hint) in Kinds)
+                        {
+                            <button type="button" role="radio" aria-checked="@(_Kind == kind ? "true" : "false")" class="spd-kind @(_Kind == kind ? "on" : "")"
+                                    @onclick="() => ChooseKind(kind)">
+                                <i class="bi @SignInProvidersCard.ProviderIcon(kind)" aria-hidden="true"></i>
+                                <strong>@SignInProvidersCard.KindLabel(kind)</strong>
+                                <small>@hint</small>
+                            </button>
+                        }
+                    </div>
+                    <label class="form-label">@T("Nom sur le bouton")
+                        <input class="form-control" @bind="_ButtonName" @bind:event="oninput" maxlength="40"/>
+                        <span class="spd-hint">@T("Sur la page de connexion : « Se connecter avec {0} ».", _ButtonName.Trim())</span>
+                    </label>
+                    @if (_Kind == SignInProviderKind.Entra)
+                    {
+                        <p class="spd-info"><i class="bi bi-info-circle-fill" aria-hidden="true"></i>@T("Entra ID : l'assistant dit quoi faire dans le portail Azure, étape par étape, et demande la permission Graph pour « Tester un compte ».")</p>
+                    }
+                    break;
+                case 1 when _Kind == SignInProviderKind.Entra:
+                    <ol class="spd-steps">
+                        <li>
+                            <strong>@T("Inscrire {app} dans Entra ID")</strong>
+                            @RedirectRow
+                            <span class="spd-hint">@T("Portail Azure, Inscriptions d'applications, Nouvelle. Coller cette adresse de retour.")</span>
+                            @if (SignInRules.RedirectNeedsHttps(Redirect))
+                            {
+                                <span class="spd-hint spd-warn"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("Entra ID refuse une adresse en http hors localhost : servez {app} en HTTPS (reverse proxy) avant de l'inscrire.")</span>
+                            }
+                        </li>
+                        <li>
+                            <strong>@T("Locataire et application")</strong>
+                            <div class="spd-pair">
+                                <label class="form-label">@T("Locataire")
+                                    <input class="form-control" @bind="_Tenant" @bind:after="Changed" placeholder="contoso.onmicrosoft.com" autocomplete="off"/>
+                                </label>
+                                <label class="form-label">@T("Application (client)")
+                                    <input class="form-control font-mono" @bind="_ClientId" @bind:after="Changed" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off"/>
+                                </label>
+                            </div>
+                            <span class="spd-hint">@T("Les deux sont sur la page Vue d'ensemble de l'application.")</span>
+                        </li>
+                        <li>
+                            <strong>@T("Secret")</strong>
+                            @SecretField
+                            <span class="spd-hint">@T("Certificats et secrets, Nouveau. Chiffré ici, jamais réaffiché.")</span>
+                            <label class="form-label spd-expiry">@T("Expire le")
+                                <input class="form-control" type="date" @bind="_SecretExpiresOn"/>
+                                <span class="spd-hint">@T("Facultatif : la date du portail Azure. Une pastille orange prévient avant. À changer avec le secret.")</span>
+                            </label>
+                        </li>
+                        <li>
+                            <strong>@T("Groupes dans le jeton")</strong>
+                            <span class="spd-hint">@T("Configuration du jeton, Ajouter une revendication de groupes.")</span>
+                        </li>
+                        <li>
+                            <strong>@T("Permission Graph")</strong>
+                            <span class="spd-perm">
+                                <code>@ObjectList.Values(SignInRules.GraphPermissions)</code>
+                                <span class="spd-tag @(_GraphGranted ? "ok" : "")">@(_GraphGranted ? T("Accordée") : T("À accorder"))</span>
+                                @* Always there as long as the permission is missing; it needs the application to open the right page. *@
+                                @if (!_GraphGranted && ConsentUrl is { } consent)
+                                {
+                                    <a class="btn btn-secondary btn-sm" href="@consent" target="_blank" rel="noopener"><i class="bi bi-key" aria-hidden="true"></i> @T("Accorder dans Entra ID")</a>
+                                }
+                                else if (!_GraphGranted)
+                                {
+                                    <button type="button" class="btn btn-secondary btn-sm" disabled title="@T("Saisissez d'abord l'application (client)")"><i class="bi bi-key" aria-hidden="true"></i> @T("Accorder dans Entra ID")</button>
+                                }
+                            </span>
+                            <span class="spd-hint">@T("Permissions d'application, puis Accorder un consentement d'administrateur. Pour « Tester un compte » et chercher un groupe par son nom.")</span>
+                        </li>
+                    </ol>
+                    break;
+                case 1:
+                    @if (_Kind != SignInProviderKind.Google)
+                    {
+                        <label class="form-label">@T("Adresse de l'émetteur")
+                            <input class="form-control" @bind="_Issuer" @bind:after="Changed" placeholder="@IssuerPlaceholder" autocomplete="off"/>
+                            @if (IssuerHint is { } hint)
+                            {
+                                <span class="spd-hint">@hint</span>
+                            }
+                        </label>
+                    }
+                    <label class="form-label">@T("Identifiant du client")
+                        <input class="form-control" @bind="_ClientId" @bind:after="Changed" autocomplete="off"/>
+                    </label>
+                    <label class="form-label">@T("Secret")
+                        @SecretField
+                        <span class="spd-hint">@T("Chiffré, jamais réaffiché.")</span>
+                    </label>
+                    @if (_Kind != SignInProviderKind.Google)
+                    {
+                        <label class="form-label">@T("Groupes dans le jeton")
+                            <input class="form-control font-mono" @bind="_GroupsClaim" @bind:after="Changed" placeholder="groups" autocomplete="off"/>
+                            <span class="spd-hint">@T("Le nom de la revendication.")</span>
+                        </label>
+                    }
+                    <div class="form-label">
+                        <span>@T("Adresse de retour")</span>
+                        @RedirectRow
+                        <span class="spd-hint">@T("À mettre dans le client OpenID ({0}). « Tester un compte » ne marche pas ici : ses groupes ne sont connus qu'à sa 1re connexion.", _ButtonName.Trim())</span>
+                    </div>
+                    break;
+                default:
+                    @if (_Test is null)
+                    {
+                        <LoadingSpinner Inline/>
+                    }
+                    else
+                    {
+                        <p class="spd-result @(_Test.Ok ? "ok" : "bad")" role="status">
+                            <i class="bi @(_Test.Ok ? "bi-check-circle-fill" : "bi-exclamation-circle-fill")" aria-hidden="true"></i>@_Test.Summary
+                        </p>
+                        @* Address not found: the banner says it all, nothing else could be checked. *@
+                        @if (!_Test.AddressMissing)
+                        {
+                            <div class="setup-checks">
+                                @foreach (var check in _Test.Checks)
+                                {
+                                    <SetupCheck State="@(check.Ok && !check.Warning ? ReadinessState.Ok : check.Ok ? ReadinessState.Info : ReadinessState.ToFix)">
+                                        <strong>@check.Label</strong> @check.Detail
+                                    </SetupCheck>
+                                }
+                            </div>
+                        }
+                        @if (_Test.Ok && _Kind == SignInProviderKind.Entra)
+                        {
+                            <p class="spd-hint">@T("Chaque personne de ce locataire apparaît dans Droits dès sa 1re connexion, avec ses groupes, sans droit tant qu'aucun groupe n'est relié.")</p>
+                        }
+                        <div class="spd-retry">
+                            @if (_Test.AddressMissing)
+                            {
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="FixAddress"><i class="bi bi-wrench" aria-hidden="true"></i> @(_Kind == SignInProviderKind.Entra ? T("Corriger le locataire") : T("Corriger l'adresse"))</button>
+                            }
+                            else if (!_Test.Ok)
+                            {
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="ChangeSecret"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Changer le secret")</button>
+                            }
+                            @if (_Test.GraphConsentUrl is { } url)
+                            {
+                                <a class="btn btn-secondary btn-sm" href="@url" target="_blank" rel="noopener"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Accorder la permission")</a>
+                            }
+                            <button type="button" class="btn btn-secondary btn-sm" disabled="@_Busy" @onclick="TestAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Tester encore")</button>
+                        </div>
+                    }
+                    break;
+            }
+            <FormError Message="@_Error"/>
+        </SetupWizard>
+    </ChildContent>
+</DetailDialog>
+
+@code {
+    private static readonly IReadOnlyList<string> _Steps = ["Fournisseur", "Réglages", "Test"];
+
+    private DetailDialog? _Dialog;
+    private string? _Id;
+    private int _Step;
+    private bool _Busy;
+    private string? _Error;
+    private SignInTestResultDto? _Test;
+    private bool _HasSecret;
+    private bool _GraphGranted;
+    private SignInProviderKind _Kind = SignInProviderKind.Entra;
+    private string _ButtonName = SignInRules.DefaultButtonName(SignInProviderKind.Entra);
+    private string _Tenant = "";
+    private string _Issuer = "";
+    private string _ClientId = "";
+    private string _Secret = "";
+    private DateOnly? _SecretExpiresOn;
+    private string _Scopes = "";
+    private string _GroupsClaim = "";
+    private string _ReturnPath = SignInRules.ReturnPath;
+
+    /// <summary>Return address to give to the provider (public address of the server), otherwise that of the open page.</summary>
+    [Parameter]
+    public string? RedirectUri { get; set; }
+
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    [Inject]
+    private NavigationManager Navigation { get; set; } = null!;
+
+    /// <summary>Root of wilco (public address, otherwise the open page), without a trailing "/".</summary>
+    private string Root => RedirectUri is { } uri && uri.EndsWith(SignInRules.ReturnPath, StringComparison.Ordinal)
+        ? uri[..^SignInRules.ReturnPath.Length]
+        : Navigation.BaseUri.TrimEnd('/');
+
+    /// <summary>Return address registered at this provider: the English one, or the old one until the switch.</summary>
+    private string Redirect => Root + _ReturnPath;
+
+    private string EnglishRedirect => Root + SignInRules.ReturnPath;
+
+    private static IEnumerable<(SignInProviderKind Kind, string Hint)> Kinds =>
+    [
+        (SignInProviderKind.Entra, T("guidé pas à pas")), (SignInProviderKind.Google, "Google Workspace"),
+        (SignInProviderKind.Keycloak, T("adresse du realm")), (SignInProviderKind.Authentik, T("adresse de l'application")),
+        (SignInProviderKind.Other, T("tout OpenID Connect"))
+    ];
+
+    private string IssuerPlaceholder => _Kind switch
+    {
+        SignInProviderKind.Keycloak => "https://sso.example.com/realms/labo",
+        SignInProviderKind.Authentik => "https://auth.example.com/application/o/wilco",
+        _ => "https://sso.example.com"
+    };
+
+    private string? IssuerHint => _Kind switch
+    {
+        SignInProviderKind.Keycloak => T("L'adresse du realm Keycloak."),
+        SignInProviderKind.Authentik => T("L'adresse de l'application Authentik (sans « / » à la fin)."),
+        _ => T("Celle d'où se lit /.well-known/openid-configuration.")
+    };
+
+    private string? ConsentUrl => string.IsNullOrWhiteSpace(_ClientId)
+        ? null
+        : $"https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/CallAnAPI/appId/{Uri.EscapeDataString(_ClientId.Trim())}";
+
+    private bool CanNext => _Step switch
+    {
+        0 => !string.IsNullOrWhiteSpace(_ButtonName),
+        _ => true
+    };
+
+    private RenderFragment RedirectRow => __builder =>
+    {
+        <span class="spd-copy">
+            <code>@Redirect</code>
+            <CopyButton Text="@Redirect" Compact="true"/>
+        </span>
+        @if (_ReturnPath == SignInRules.LegacyReturnPath)
+        {
+            <span class="spd-hint">@T("Ancienne adresse, encore servie. Ajoutez d'abord {0} chez le fournisseur.", EnglishRedirect)</span>
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@_Busy" @onclick="UseEnglishReturnPath"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Passer à l'adresse anglaise")</button>
+        }
+    };
+
+    /// <summary>Provider saved by an older version: the English address, once added at the provider; the test redone before "Finish".</summary>
+    private void UseEnglishReturnPath()
+    {
+        _ReturnPath = SignInRules.ReturnPath;
+        Changed();
+    }
+
+    private RenderFragment SecretField => __builder =>
+    {
+        <input class="form-control" type="password" @bind="_Secret" @bind:after="Changed" autocomplete="new-password"
+               placeholder="@(_HasSecret ? T("Secret enregistré (vide : le garder)") : "")"/>
+    };
+
+    public async Task AddAsync()
+    {
+        (_Id, _Step, _Error, _Test, _HasSecret, _GraphGranted, _SecretExpiresOn) = (null, 0, null, null, false, false, null);
+        (_Kind, _ButtonName, _Tenant, _Issuer, _ClientId, _Secret, _Scopes, _GroupsClaim) =
+            (SignInProviderKind.Entra, SignInRules.DefaultButtonName(SignInProviderKind.Entra), "", "", "", "", "", "");
+        _ReturnPath = SignInRules.ReturnPath;
+        await ShowAsync();
+    }
+
+    public async Task EditAsync(SignInProviderDto provider)
+    {
+        (_Id, _Step, _Error, _Test, _HasSecret, _GraphGranted, _SecretExpiresOn) =
+            (provider.Id, 1, null, null, provider.HasSecret, provider.GraphGranted, provider.SecretExpiresOn);
+        (_Kind, _ButtonName, _Tenant, _Issuer, _ClientId, _Secret, _Scopes, _GroupsClaim) =
+            (provider.Kind, provider.ButtonName, provider.Tenant ?? "", provider.Issuer ?? "", provider.ClientId, "", provider.Scopes, provider.GroupsClaim);
+        _ReturnPath = SignInRules.StoredReturnPath(provider.ReturnPath);
+        await ShowAsync();
+    }
+
+    private async Task ShowAsync()
+    {
+        StateHasChanged();
+        await Task.Yield();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private void ChooseKind(SignInProviderKind kind)
+    {
+        // Button name following the provider as long as it has not been changed.
+        if (string.IsNullOrWhiteSpace(_ButtonName) || _ButtonName == SignInRules.DefaultButtonName(_Kind))
+            _ButtonName = SignInRules.DefaultButtonName(kind);
+        _Kind = kind;
+        Changed();
+    }
+
+    private void Changed() => (_Test, _Error) = (null, null);
+
+    private void Previous() => (_Step, _Error) = (Math.Max(0, _Step - 1), null);
+
+    private void ChangeSecret() => (_Step, _Secret, _Test) = (1, "", null);
+
+    /// <summary>Back to the settings, secret kept: only the address (or the tenant) is to be reviewed.</summary>
+    private void FixAddress() => (_Step, _Test) = (1, null);
+
+    private async Task NextAsync()
+    {
+        _Error = null;
+        if (_Step == 0)
+        {
+            _Step = 1;
+            return;
+        }
+
+        if (SignInValidator.Provider(Request(), _HasSecret) is { } error)
+        {
+            _Error = error;
+            return;
+        }
+
+        _Step = 2;
+        await TestAsync();
+    }
+
+    private async Task TestAsync()
+    {
+        (_Busy, _Test, _Error) = (true, null, null);
+        var response = await _Api.TestSignInProviderAsync(new SignInProviderTestRequest { ProviderId = _Id, Provider = Request() });
+        _Busy = false;
+        if (response.Success && response.Data is { } test)
+        {
+            _Test = test;
+            _GraphGranted = test.GraphGranted;
+        }
+        else
+        {
+            _Error = response.Error?.Message ?? T("Test impossible.");
+            _Step = 1;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        (_Busy, _Error) = (true, null);
+        var response = _Id is null ? await _Api.AddSignInProviderAsync(Request()) : await _Api.UpdateSignInProviderAsync(_Id, Request());
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Error = response.Error?.Message ?? T("Fournisseur non enregistré.");
+            return;
+        }
+
+        _Secret = "";
+        _Toasts.ShowSuccess(T("Le bouton « Se connecter avec {0} » s'affiche sur la page de connexion.", _ButtonName.Trim()));
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+
+    private SignInProviderRequest Request() => new()
+    {
+        Kind = _Kind,
+        ButtonName = _ButtonName.Trim(),
+        Tenant = _Kind == SignInProviderKind.Entra ? _Tenant.Trim() : null,
+        Issuer = _Kind is SignInProviderKind.Entra or SignInProviderKind.Google ? null : _Issuer.Trim(),
+        ClientId = _ClientId.Trim(),
+        Secret = TextRules.NullIfBlank(_Secret),
+        SecretExpiresOn = _Kind == SignInProviderKind.Entra ? _SecretExpiresOn : null,
+        Scopes = _Scopes,
+        GroupsClaim = _GroupsClaim.Trim(),
+        EnglishReturnPath = _ReturnPath == SignInRules.ReturnPath
+    };
+}

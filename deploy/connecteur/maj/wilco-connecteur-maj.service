@@ -1,0 +1,12 @@
+[Unit]
+Description=wilco connector update (signed images, maintenance window)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=WILCO_PILE=/opt/wilco-connecteur
+Environment=WILCO_MAJ_DOSSIER=/var/lib/wilco-connecteur-maj
+ExecStart=/usr/local/sbin/wilco-connecteur-maj
+# Health check included (configured timeout, 60 min at most).
+TimeoutStartSec=75min

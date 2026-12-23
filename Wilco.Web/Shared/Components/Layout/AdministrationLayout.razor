@@ -1,0 +1,111 @@
+@inherits LayoutComponentBase
+@layout MainLayout
+@implements IDisposable
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+@using System.Security.Claims
+
+@*
+    Layout of the administration pages (Settings, Integrations, Infrastructure, Permissions, Audit logs), inside the main
+    layout: their menu to the left of the content, so to the right of the sidebar. Groups and pages come from AdministrationMenu (those
+    the person can open); with no page for them ("view as", rights removed), the page is shown alone, like the Administration page
+    itself (its tiles serve as the menu), which the menu title reopens. The menu is a tab bar at the top
+    of the content, always on one line ("⋯" then icons only, tab-fit.js).
+*@
+<div class="admin-layout @(_Menu.Count == 0 || _OnOverview ? "admin-layout-alone" : "")">
+    @if (_Menu.Count > 0 && !_OnOverview)
+    {
+        <nav class="admin-menu" aria-label="@T("Menu Administration")" data-tab-fit data-tab-fit-stable>
+            @if (AdministrationMenu.HasOverview(_Menu))
+            {
+                <a class="admin-menu-title" href="@AdministrationMenu.BasePath" title="@T("Chiffres clés de l'administration")"><i class="bi bi-gear"></i> Administration</a>
+            }
+            else
+            {
+                <div class="admin-menu-title"><i class="bi bi-gear"></i> Administration</div>
+            }
+            @foreach (var group in _Menu)
+            {
+                <div class="admin-menu-group" role="group" aria-label="@group.Label">
+                    <div class="admin-menu-heading">@group.Label</div>
+                    @foreach (var entry in group.Entries)
+                    {
+                        var active = entry.Href == _Current?.Href;
+                        <a class="admin-menu-item @(active ? "active" : "")" href="@entry.Href" aria-current="@(active ? "page" : null)" title="@entry.Label" aria-label="@entry.Label" data-fit-item>
+                            <i class="bi @entry.Icon" aria-hidden="true"></i> <span class="tab-fit-label">@entry.Label</span>
+                        </a>
+                    }
+                </div>
+            }
+            @* Never on two lines: the pages that do not fit go into "⋯", then icons only. *@
+            <TabFitMore Items="_Tabs" Current="@_Current?.Href"/>
+        </nav>
+    }
+    <div class="admin-content">
+        @Body
+    </div>
+</div>
+
+@code {
+    private IReadOnlyList<AdministrationGroup> _Menu = [];
+    private AdministrationEntry? _Current;
+
+    /// <summary>The menu pages, flattened, for the bar's "⋯" menu.</summary>
+    private IReadOnlyList<SheetTab> _Tabs = [];
+
+    /// <summary>Administration page itself (key figures): shown without the menu.</summary>
+    private bool _OnOverview;
+    private ClaimsPrincipal _User = new();
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Access.Changed += OnAccessChanged;
+        _Navigation.LocationChanged += OnLocationChanged;
+        // The menu depends on the session's roles: computed before reading the rights, it shows from the first render.
+        await LoadUserAsync();
+        Update();
+        await _Access.EnsureLoadedAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await LoadUserAsync();
+        Update();
+    }
+
+    private async Task LoadUserAsync()
+    {
+        if (_AuthenticationState is not null)
+            _User = (await _AuthenticationState).User;
+    }
+
+    /// <summary>Menu of the person (or empty in "view as") and current page.</summary>
+    private void Update()
+    {
+        _Menu = AdministrationMenu.For(_Access.Ui(_User));
+        _Tabs = [.. _Menu.SelectMany(g => g.Entries).Select(e => new SheetTab(e.Href, e.Label, e.Icon, Href: e.Href))];
+        var path = "/" + _Navigation.ToBaseRelativePath(_Navigation.Uri);
+        _Current = AdministrationMenu.Find(path);
+        _OnOverview = _Current is null && AdministrationMenu.IsAdministration(path);
+    }
+
+    // "View as" started or left, rights reloaded: the menu changes; other page or other tab: the highlighted entry changes.
+    private void OnAccessChanged() => Refresh();
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => Refresh();
+
+    private void Refresh() => _ = InvokeAsync(() =>
+    {
+        Update();
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        _Access.Changed -= OnAccessChanged;
+        _Navigation.LocationChanged -= OnLocationChanged;
+    }
+}

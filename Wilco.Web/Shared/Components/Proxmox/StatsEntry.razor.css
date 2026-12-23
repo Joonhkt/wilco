@@ -1,0 +1,25 @@
+/* The tile or curve keeps its size in its grid; the whole surface opens the stat, the arrow sits in its top right corner. */
+.stats-entry-wrap { position: relative; display: grid; min-width: 0; }
+.stats-entry { position: relative; display: grid; min-width: 0; border-radius: var(--radius-14); cursor: pointer; }
+.stats-entry:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.stats-entry-arrow {
+    position: absolute;
+    top: 0.35rem;
+    right: 0.35rem;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: var(--radius-6);
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    pointer-events: none;
+}
+.stats-entry-wrap:hover .stats-entry-arrow, .stats-entry:focus-visible + .stats-entry-arrow, .stats-entry:focus-visible .stats-entry-arrow { background: var(--primary-light); color: var(--primary); }
+/* Clickable arrow when the stats page exists (host, VM): it alone leads to the full page. */
+a.stats-entry-arrow { pointer-events: auto; text-decoration: none; }
+/* 40 px click area, invisible halo: the arrow keeps its 22 px on screen. */
+a.stats-entry-arrow::after { content: ""; position: absolute; top: 50%; left: 50%; width: 40px; height: 40px; transform: translate(-50%, -50%); }
+a.stats-entry-arrow:hover, a.stats-entry-arrow:focus-visible, .stats-entry-wrap a.stats-entry-arrow:hover { background: var(--primary-fill, var(--primary)); color: var(--on-primary); }

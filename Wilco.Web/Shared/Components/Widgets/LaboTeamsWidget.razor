@@ -1,0 +1,78 @@
+@* Lab by team (group from the Permissions page, failing that the profile) or by profile: people, environments, reserved RAM, monthly cost. *@
+<WidgetLoad Response="Board.Data.Pilotage" Context="pilotage">
+    @{
+        var rows = _ByProfile ? pilotage.Profiles : pilotage.Teams;
+        var maxRam = rows.Select(r => r.RamGb).DefaultIfEmpty(0).Max();
+    }
+    <div class="dash-switch" role="group" aria-label="@T("Regrouper par")">
+        <button type="button" class="btn btn-sm @(_ByProfile ? "btn-outline-secondary" : "btn-secondary")" @onclick="() => _ByProfile = false"
+                aria-pressed="@(_ByProfile ? "false" : "true")"><i class="bi bi-people" aria-hidden="true"></i> @T("Par équipe")</button>
+        <button type="button" class="btn btn-sm @(_ByProfile ? "btn-secondary" : "btn-outline-secondary")" @onclick="() => _ByProfile = true"
+                aria-pressed="@(_ByProfile ? "true" : "false")"><i class="bi bi-person-badge" aria-hidden="true"></i> @T("Par profil")</button>
+    </div>
+    @if (rows.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucun environnement de labo en ce moment.")</div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-sm dash-table">
+                <thead>
+                <tr>
+                    <th>@(_ByProfile ? T("Profil") : T("Équipe"))</th>
+                    <th class="text-end">@T("Personnes")</th>
+                    <th class="text-end">@T("Environnements")</th>
+                    <th>@T("RAM réservée")</th>
+                    <th class="text-end">@T("Coût / mois")</th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var team in rows)
+                {
+                    <tr>
+                        <td>
+                            @team.Name
+                            @if (!_ByProfile && team.Source != TeamSource.Group)
+                            {
+                                <small class="text-muted" title="@(team.Source == TeamSource.Profile ? T("Sans groupe dans la page Droits : rangé par profil") : T("Ni groupe ni profil connus"))">
+                                    (@(team.Source == TeamSource.Profile ? T("profil") : "—"))
+                                </small>
+                            }
+                        </td>
+                        <td class="text-end">@team.People</td>
+                        <td class="text-end">@team.Environments</td>
+                        <td>
+                            <span class="dash-inline-bar" role="img" aria-label="@($"{Format.Gb(team.RamGb)}")">
+                                <span class="dash-meter"><span class="dash-meter-fill dash-series" style="width:@CssLength.Percent(maxRam == 0 ? 0 : team.RamGb / maxRam)"></span></span>
+                                <span>@Format.Gb(team.RamGb)</span>
+                            </span>
+                        </td>
+                        <td class="text-end">@Format.Euros(team.MonthlyCost)</td>
+                    </tr>
+                }
+                </tbody>
+                <tfoot>
+                <tr>
+                    <th>Total</th>
+                    <th class="text-end">@pilotage.Labo.People</th>
+                    <th class="text-end">@pilotage.Labo.Environments</th>
+                    <th>@Format.Gb(pilotage.Labo.ReservedGb)</th>
+                    <th class="text-end">@Format.Euros(pilotage.LaboMonthlyCost)</th>
+                </tr>
+                </tfoot>
+            </table>
+        </div>
+    }
+    <div class="dash-foot">@T("Coût : RAM réservée × {0} par Go et par mois (Paramètres, groupe Pilotage).", Format.Euros(pilotage.Hypotheses.RamCostPerGbMonth))</div>
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private bool _ByProfile;
+}

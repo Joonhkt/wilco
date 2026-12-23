@@ -1,0 +1,10 @@
+@* Light and dark previews of a theme, side by side. *@
+<span class="thm-pair">
+    <ThemeMini Preview="Theme.Light" Label="@T("Aperçu {0} clair", Theme.Name)"/>
+    <ThemeMini Preview="Theme.Dark" Label="@T("Aperçu {0} sombre", Theme.Name)"/>
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public ThemeDto Theme { get; set; } = null!;
+}

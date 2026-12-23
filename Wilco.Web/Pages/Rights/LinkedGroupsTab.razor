@@ -1,0 +1,854 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject IDialogService _Dialogs
+@inject AccessState _Access
+
+@*
+    "Linked groups" tab: each group of Entra ID, of the directory or of another provider, searched
+    by name, linked to a role and a scope chosen in the list. Several groups: the rights add up. "What it changes":
+    the people who already came and what they get, according to their effective rights computed by the API (direct rights, other groups,
+    Blocked which wins: the computation of "Test an account"); the others will get it at their first sign-in. A changed role or scope
+    is only saved after its "What it changes" window (LinkedGroupChangeDialog).
+*@
+@if (_Form is not null)
+{
+    <div class="lg-layout">
+        <section class="rt-card" aria-labelledby="lg-form-title">
+            <h2 class="rt-card-title" id="lg-form-title">@T("Relier un groupe")<span class="rt-dot" aria-hidden="true">.</span></h2>
+            <SingleSelect TValue="GroupDirectory" Label="@T("Annuaire")" Icon="bi-journal-bookmark" Value="_Form.Directory" ValueChanged="ChangeDirectory"
+                          Options="@([new(GroupDirectory.Staff, T("Équipe (Entra interne)")), new(GroupDirectory.Clients, T("Clients (annuaire à part)"))])"/>
+            <label class="form-label">@T("Groupe")
+                <input class="form-control" @bind="_Form.Query" @bind:event="oninput" @bind:after="SearchAsync" placeholder="@T("Nom du groupe")" autocomplete="off"/>
+            </label>
+            @if (_Searching)
+            {
+                <LoadingSpinner Inline/>
+            }
+            @if (_Form.Directory == GroupDirectory.Clients)
+            {
+                @if (_ClientResults.Count > 0)
+                {
+                    <div class="lg-results" role="listbox" aria-label="@T("Groupes trouvés")">
+                        @foreach (var group in _ClientResults)
+                        {
+                            var on = _Form.ClientGroup?.Id == group.Id;
+                            <button type="button" role="option" aria-selected="@(on ? "true" : "false")" class="lg-result @(on ? "on" : "")" @onclick="() => ChooseClientGroupAsync(group)">
+                                <strong>@if (group.Name is { } found)
+                                    {
+                                        @found
+                                    }
+                                    else
+                                    {
+                                        <span class="font-mono">@group.Id</span> <span class="lg-unknown">@T("nom inconnu")</span>
+                                    }</strong>
+                                <span>@T("Clients")</span>
+                                <span>@(LinkOf(group.Id) is not null ? T("déjà relié") : group.MemberCount is { } count ? Words.N(count, T("personne"), T("personnes")) : "")</span>
+                            </button>
+                        }
+                    </div>
+                }
+                else if (!_Searching && _Form.Query.Trim().Length >= 2 && _Form.ClientGroup is null)
+                {
+                    <p class="lg-state">@(_ClientReadable ? T("Aucun groupe trouvé dans l'annuaire des clients.") : T("Identifiant invalide : un GUID de 36 caractères, donné par l'annuaire."))</p>
+                    @if (_ClientReadable)
+                    {
+                        <span class="lg-hint">@T("Vérifiez l'orthographe, ou que l'application a le droit de lire les groupes de cet annuaire.")</span>
+                    }
+                }
+                @* A single instruction: readable directory, search by name; not connected, paste the identifier. *@
+                <span class="lg-hint">@(_ClientReadable ? T("Annuaire des clients : le nom du groupe tel que l'annuaire le donne.") : T("Annuaire des clients non connecté : collez l'identifiant du groupe."))</span>
+            }
+            else
+            {
+                @if (_Results.Count > 0)
+                {
+                    <div class="lg-results" role="listbox" aria-label="@T("Groupes trouvés")">
+                        @foreach (var group in _Results)
+                        {
+                            var on = _Form.Group?.Key == group.Key;
+                            <button type="button" role="option" aria-selected="@(on ? "true" : "false")" class="lg-result @(on ? "on" : "")" @onclick="() => ChooseAsync(group)"
+                                    disabled="@(group.LinkedGroupId is not null)">
+                                <strong>@group.Name</strong>
+                                <span>@group.SourceLabel</span>
+                                <span>@(group.LinkedGroupId is not null ? T("déjà relié") : group.PeopleCount is > 0 and var count ? Words.N(count, T("personne"), T("personnes")) : "")</span>
+                            </button>
+                        }
+                    </div>
+                }
+                else if (!_Searching && _Form.Query.Trim().Length >= 2 && _Form.Group is null)
+                {
+                    <EmptyState Icon="bi-inbox" Title="@T("Aucun groupe trouvé.")" AdditionalClass="empty-state-compact"/>
+                }
+                <span class="lg-hint">@T("Entra ID et AD : cherché par son nom. Keycloak : le nom tel qu'il arrive dans le jeton.")</span>
+            }
+            <div class="lg-pickers">
+                <SingleSelect TValue="string" Label="@T("Rôle")" Icon="bi-shield-fill-check" @bind-Value="_Form.Profile" @bind-Value:after="RefreshPreviewAsync" Options="@RoleOptions()"/>
+                <SingleSelect TValue="string" Label="@T("Périmètre")" Icon="bi-globe2" @bind-Value="_Form.Scope" @bind-Value:after="RefreshPreviewAsync"
+                              Options="@(_Form.Directory == GroupDirectory.Clients ? PortalScopeOptions() : ScopeOptions(null))"/>
+            </div>
+            @switch (ClientDirectoryGroupRules.Refusal(_Form.Directory, _Form.Profile))
+            {
+                case GroupLinkRefusal.StaffRoleOnClientsDirectory:
+                    <p class="lg-state">@T("Un groupe de l'annuaire des clients ne reçoit que les rôles du portail.")</p>
+                    <span class="lg-hint">@T("Choisissez Portail : consultation ou exploitation.")</span>
+                    break;
+                case GroupLinkRefusal.PortalRoleOnStaffDirectory:
+                    <p class="lg-state">@T("Les rôles du portail ne se relient qu'à un groupe de l'annuaire des clients.")</p>
+                    <span class="lg-hint">@T("L'équipe garde ses rôles habituels.")</span>
+                    break;
+                default:
+                    @if (_Form.ClientGroup is { } picked && LinkOf(picked.Id) is { } existing)
+                    {
+                        <p class="lg-state">@Strong(T("Ce groupe est déjà relié à **{0}** ({1}). Modifiez le lien existant dans la liste.", existing.ScopeName, PortalRoleName(existing.Role)))</p>
+                    }
+                    break;
+            }
+            <FormError Message="@_Error"/>
+            <div class="form-actions">
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="Cancel"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                <button type="button" class="btn btn-primary btn-sm" disabled="@(_Sending || _Busy || !CanLink)" @onclick="LinkAsync"><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Relier")</button>
+            </div>
+        </section>
+        <section class="rt-card" aria-labelledby="lg-change-title">
+            <h2 class="rt-card-title" id="lg-change-title">@T("Ce que ça change")<span class="rt-dot" aria-hidden="true">.</span></h2>
+            @if (_Form.Directory == GroupDirectory.Clients)
+            {
+                @if (_Form.ClientGroup is not { } picked)
+                {
+                    <EmptyState Icon="bi-inbox" Title="@T("Choisissez un groupe.")" AdditionalClass="empty-state-compact"/>
+                }
+                else if (picked.MemberCount is null)
+                {
+                    <EmptyState Icon="bi-inbox" Title="@T("Nom inconnu : les membres se lisent quand l'annuaire des clients est connecté.")" AdditionalClass="empty-state-compact"/>
+                }
+                else if (picked.MemberCount == 0)
+                {
+                    <p>@T("Personne n'est encore venu avec ce groupe.")</p>
+                    <p class="lg-hint">@T("Les membres auront le droit à leur 1re connexion au portail.")</p>
+                }
+                else
+                {
+                    <p>@Strong(T(Words.Of(picked.MemberCount.Value, "{0} membre obtient **{1}** sur **{2}**.", "{0} membres obtiennent **{1}** sur **{2}**."), picked.MemberCount.Value,
+                           RoleName(_Form.Profile), PortalScopeLabel(_Form.Scope)))</p>
+                    <ul class="lg-members">
+                        @foreach (var member in picked.Members.Take(8))
+                        {
+                            <li><strong>@member</strong><span>@(_Form.Profile == ClientDirectoryGroupRules.PortalExploitation ? T("démarrer, restaurer") : T("voir"))</span></li>
+                        }
+                    </ul>
+                    @foreach (var shared in _ClientPreview?.Shared ?? [])
+                    {
+                        <p class="lg-hint">@Strong(T("**{0}** est aussi dans **{1}** : le portail lui demandera quel client ouvrir.", shared.Person, shared.Group))</p>
+                    }
+                    @if (_ClientPreview is { Partial: true })
+                    {
+                        <p class="lg-hint">@T("Aperçu partiel : d'autres groupes reliés n'ont pas été comparés.")</p>
+                    }
+                    <p class="lg-hint">@T("Celles pas encore venues l'auront à leur 1re connexion au portail.")</p>
+                }
+            }
+            else if (_Form.Group is not { } chosen)
+            {
+                <EmptyState Icon="bi-inbox" Title="@T("Choisissez un groupe.")" AdditionalClass="empty-state-compact"/>
+            }
+            else if (_LinkPreview is null)
+            {
+                <FormError Message="@_LinkPreviewError"/>
+                @if (_LinkPreviewError is null)
+                {
+                    <LoadingSpinner Inline/>
+                }
+            }
+            else
+            {
+                // Only those the link changes count: a person already blocked (directly or through a group) gets nothing.
+                var members = _LinkPreview.People;
+                var blocks = _Form.Profile == Profiles.Bloque;
+                var touched = members.Count(p => blocks ? p.Kind == RightsChangeKind.Blocked : p.Kind is RightsChangeKind.Gains or RightsChangeKind.GainsSome);
+                @if (blocks)
+                {
+                    <p>@Strong(T(Words.Of(touched, "{0} personne déjà venue est **bloquée** : plus aucun droit, quels que soient ses autres groupes.", "{0} personnes déjà venues sont **bloquées** : plus aucun droit, quels que soient leurs autres groupes."), touched))</p>
+                }
+                else
+                {
+                    <p>@Strong(T(Words.Of(touched, "{0} personne déjà venue obtient **{1}** sur **{2}**.", "{0} personnes déjà venues obtiennent **{1}** sur **{2}**."), touched, RoleName(_Form.Profile), ScopeLabel(_Form.Scope)))</p>
+                }
+                @if (members.Count > 0)
+                {
+                    <ul class="lg-members">
+                        @foreach (var member in members.Take(8))
+                        {
+                            <li><strong>@member.DisplayName</strong><span>@LinkedGroupChangeTexts.Status(member, RoleName, Datacenters)</span></li>
+                        }
+                    </ul>
+                }
+                <p class="lg-hint">@(members.Count > 8 ? T("Et {0} autres.", members.Count - 8) + " " : "")@T("Celles pas encore venues l'auront à leur 1re connexion.")</p>
+            }
+        </section>
+    </div>
+}
+
+<section class="rt-card" aria-labelledby="lg-title">
+    <div class="lg-head">
+        <h2 class="rt-card-title" id="lg-title">@T("Groupes reliés")<span class="rt-dot" aria-hidden="true">.</span></h2>
+        <span class="lg-head-actions">
+            @if (_Groups is { } linked && (linked.Count > 0 || _ClientLinks.Count > 0))
+            {
+                <CsvExportButton FileName="groupes-relies" Build="BuildCsv"/>
+            }
+            @* "Refresh": re-reads the members of the Entra ID groups right away, without waiting for the periodic re-read. *@
+            @if (_Groups?.Any(IsEntra) == true)
+            {
+                <button type="button" class="btn btn-secondary btn-cmd" disabled="@(_Busy || _Refreshing)" @onclick="RefreshAsync">
+                    <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Rafraîchir")
+                </button>
+            }
+            @if (_Form is null)
+            {
+                <button type="button" class="btn btn-secondary" @onclick="() => Start(null)"><i class="bi bi-people" aria-hidden="true"></i> @T("Relier un groupe")</button>
+            }
+        </span>
+    </div>
+    <ApiErrorAlert Error="_LoadError" OnRetry="LoadAsync"/>
+    @if (_Refreshing)
+    {
+        <LoadingSpinner Inline/>
+    }
+    else if (_RefreshError is { } refreshError)
+    {
+        <p class="lg-note lg-note-danger" role="alert"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> <span>@refreshError</span>
+            @if (_Counts.Values.FirstOrDefault(c => c is { State: DirectoryMembersState.PermissionMissing, ConsentUrl: not null })?.ConsentUrl is { } consent)
+            {
+                <a class="btn btn-secondary" href="@consent" target="_blank" rel="noopener"><i class="bi bi-key" aria-hidden="true"></i> @T("Accorder dans Entra ID")</a>
+            }
+        </p>
+    }
+    else if (_RefreshResult is { } refreshed)
+    {
+        <p class="lg-note @(refreshed.Something ? "lg-note-ok" : "lg-note-info")" role="status"><i class="bi @(refreshed.Something ? "bi-check-lg" : "bi-info-circle-fill")" aria-hidden="true"></i> <span>@Strong(refreshed.Text)</span></p>
+    }
+    @if (_Groups is null)
+    {
+        if (_LoadError is null)
+        {
+            <LoadingSpinner Inline/>
+        }
+    }
+    else if (_Groups.Count == 0 && _ClientLinks.Count == 0)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Aucun groupe relié : les personnes venues par OpenID ou l'annuaire n'ont aucun droit tant qu'un de leurs groupes n'est pas relié.")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        <div class="rt-table-wrap">
+            <table class="rt-table lg-table">
+                <thead>
+                <tr>
+                    <th scope="col">@T("Groupe")</th>
+                    <th scope="col">@T("Annuaire")</th>
+                    <th scope="col">@T("Rôle")</th>
+                    <th scope="col">@T("Périmètre")</th>
+                    <th scope="col">@T("Personnes")</th>
+                    <th scope="col" class="rt-col-actions"><span class="visually-hidden">Actions</span></th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var group in _Groups)
+                {
+                    var first = group.Assignments.FirstOrDefault();
+                    var pending = _Pending?.Group.GroupId == group.GroupId ? _Pending.Request : null;
+                    var currentScope = first is null ? ScopeKey(ScopeType.All, null) : ScopeKey(first.ScopeType, first.ScopeId);
+                    <tr>
+                        <td class="rt-role">@group.Name</td>
+                        <td class="rt-by" title="@group.SourceLabel">@T("Équipe")</td>
+                        <td>
+                            <SingleSelect Icon="bi-person-badge" TValue="string" CssClass="w-auto" AriaLabel="@T("Rôle de {0}", group.Name)" Value="@(pending?.Profile ?? first?.Profile ?? "")" Placeholder="@T("Aucun")"
+                                          ValueChanged="@(value => ChangeAsync(group, first, value, LinkedGroupChangeRules.KeepsScope(value, first?.ScopeType ?? ScopeType.All) ? currentScope : ScopeKey(ScopeType.All, null), false))"
+                                          Options="@([.. Roles.Select(r => GrantCeilingRules.RoleOption(_Access.Current?.Grants, r))])" Disabled="@(_Busy || _Pending is not null)"/>
+                        </td>
+                        <td>
+                            <SingleSelect Icon="bi-diagram-3" TValue="string" CssClass="w-auto" AriaLabel="@T("Périmètre de {0}", group.Name)"
+                                          Value="@(pending is null ? currentScope : ScopeKey(pending.ScopeType, pending.ScopeId))"
+                                          ValueChanged="@(value => ChangeAsync(group, first, first?.Profile ?? Roles.FirstOrDefault()?.Id ?? "", value, true))"
+                                          Options="@ScopeOptions(first)" Disabled="@(_Busy || first is null || _Pending is not null)"/>
+                            @if (group.Assignments.Count > 1)
+                            {
+                                <span class="lg-more" title="@ObjectList.Values(group.Assignments.Skip(1).Select(a => RoleName(a.Profile)))">@($"+{group.Assignments.Count - 1}")</span>
+                            }
+                        </td>
+                        <td>@PeopleCell(group)</td>
+                        <td class="rt-col-actions lg-row-actions">
+                            <button type="button" class="btn btn-link btn-sm btn-icon @(_MembersOf?.GroupId == group.GroupId ? "on" : "")" title="@T("Voir les membres")"
+                                    aria-label="@T("Voir les membres de {0}", group.Name)" aria-pressed="@(_MembersOf?.GroupId == group.GroupId ? "true" : "false")"
+                                    @onclick="() => ToggleMembers(group)"><i class="bi bi-people" aria-hidden="true"></i></button>
+                            <button type="button" class="btn btn-link btn-sm btn-icon rt-remove" title="@T("Ne plus relier")" aria-label="@T("Ne plus relier {0}", group.Name)"
+                                    disabled="@_Busy" @onclick="() => UnlinkAsync(group)"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                        </td>
+                    </tr>
+                }
+                @foreach (var link in _ClientLinks)
+                {
+                    // Unknown name (directory not connected): the identifier and a badge, to tell two groups apart.
+                    var name = link.GroupName ?? link.GroupId;
+                    <tr>
+                        <td class="rt-role" title="@link.GroupId">@if (link.GroupName is not null)
+                            {
+                                @name
+                            }
+                            else
+                            {
+                                <span class="font-mono">@link.GroupId</span> <span class="lg-unknown">@T("nom inconnu")</span>
+                            }</td>
+                        <td class="rt-by">@T("Clients")</td>
+                        <td>
+                            <SingleSelect Icon="bi-person-badge" TValue="string" CssClass="w-auto" AriaLabel="@T("Rôle de {0}", name)" Value="@ClientDirectoryGroupRules.RoleId(link.Role)"
+                                          ValueChanged="@(value => UpdateClientLinkAsync(link, value, PortalScopeKey(link.ScopeType, link.ScopeCode)))"
+                                          Options="@PortalRoleOptions()" Disabled="@_Busy"/>
+                        </td>
+                        <td>
+                            <SingleSelect Icon="bi-diagram-3" TValue="string" CssClass="w-auto" AriaLabel="@T("Périmètre de {0}", name)" Value="@PortalScopeKey(link.ScopeType, link.ScopeCode)"
+                                          ValueChanged="@(value => UpdateClientLinkAsync(link, ClientDirectoryGroupRules.RoleId(link.Role), value))"
+                                          Options="@PortalScopeOptions()" Disabled="@_Busy"/>
+                        </td>
+                        <td>—</td>
+                        <td class="rt-col-actions">
+                            <button type="button" class="btn btn-link btn-sm btn-icon rt-remove" title="@T("Ne plus relier")" aria-label="@T("Ne plus relier {0}", name)"
+                                    disabled="@_Busy" @onclick="() => UnlinkClientAsync(link)"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+    <p class="lg-hint">@T("Changé ici : vaut au prochain chargement de chaque personne. Plusieurs groupes : les droits s'ajoutent.")</p>
+</section>
+
+@if (_MembersOf is { } shown)
+{
+    <section class="rt-card" aria-labelledby="lgm-title">
+        <LinkedGroupMembers Group="shown" OnClose="() => _MembersOf = null"/>
+    </section>
+}
+
+<LinkedGroupChangeDialog @ref="_ChangeDialog" Roles="Roles" Datacenters="Datacenters" OnClosed="OnChangeClosedAsync"/>
+
+@code {
+    private IReadOnlyList<LinkedGroupDto>? _Groups;
+    private ErrorDetail? _LoadError;
+    private LinkForm? _Form;
+    private IReadOnlyList<ExternalGroupDto> _Results = [];
+    private bool _Searching;
+    private bool _Busy;
+    private string? _Error;
+    private ExternalGroupDto? _Prefilled;
+    private int _SearchVersion;
+    private LinkedGroupChangeDialog? _ChangeDialog;
+    private LinkedGroupChangeDialog.LinkedGroupChange? _Pending;
+    private LinkedGroupChangeDto? _LinkPreview;
+    private string? _LinkPreviewError;
+    private int _PreviewVersion;
+    private IReadOnlyList<ClientDirectoryLinkDto> _ClientLinks = [];
+    private IReadOnlyList<PartnerChoiceDto> _Partners = [];
+    private bool _ClientReadable;
+    private IReadOnlyList<ClientDirectoryGroupDto> _ClientResults = [];
+    private ClientDirectoryPreviewDto? _ClientPreview;
+    private IReadOnlyDictionary<string, LinkedGroupDirectoryCountDto> _Counts = new Dictionary<string, LinkedGroupDirectoryCountDto>();
+    private int _CountsVersion;
+    private LinkedGroupDto? _MembersOf;
+    private bool _Refreshing;
+    private string? _RefreshError;
+    private RefreshOutcome? _RefreshResult;
+
+    /// <summary>What the line says after "Refresh": the text (bold between **), and whether there is something new (green line) or not (blue line).</summary>
+    private sealed record RefreshOutcome(string Text, bool Something);
+
+    /// <summary>Entra ID group (key = bare object identifier): the other sources are not re-read in Graph, they follow at sign-in.</summary>
+    private static bool IsEntra(LinkedGroupDto group) => SignInRules.SourceOfKey(group.Key) is null;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<RoleDto> Roles { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<DatacenterRef> Datacenters { get; set; } = [];
+
+    /// <summary>Object groups (including the default one of each datacenter): the scopes a linked group can receive.</summary>
+    [Parameter]
+    public IReadOnlyList<ObjectGroupDto> ObjectGroups { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<ClientChoiceDto> Clients { get; set; } = [];
+
+    /// <summary>Group chosen from a person's page: the form opens on it.</summary>
+    [Parameter]
+    public ExternalGroupDto? Prefill { get; set; }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private sealed class LinkForm
+    {
+        public string Query { get; set; } = "";
+        public ExternalGroupDto? Group { get; set; }
+        public string Profile { get; set; } = Profiles.SupportClient;
+        public string Scope { get; set; } = "all";
+        public GroupDirectory Directory { get; set; } = GroupDirectory.Staff;
+        public ClientDirectoryGroupDto? ClientGroup { get; set; }
+    }
+
+    /// <summary>"Link" allowed: a group chosen, no role refusal (states ④ ⑤), and not already linked for the clients' directory (state ③).</summary>
+    private bool CanLink => _Form is { } f && ClientDirectoryGroupRules.Refusal(f.Directory, f.Profile) == GroupLinkRefusal.None
+                            && (f.Directory == GroupDirectory.Clients ? f.ClientGroup is { } g && LinkOf(g.Id) is null && ParsePortalScope(f.Scope) is not null : f.Group is not null);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Prefill is not null && !ReferenceEquals(Prefill, _Prefilled))
+        {
+            _Prefilled = Prefill;
+            Start(Prefill);
+            await RefreshPreviewAsync();
+        }
+
+        if (_Groups is null)
+            await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetLinkedGroupsAsync();
+        (_Groups, _LoadError) = (response.Data ?? (response.Success ? [] : _Groups), response.Error);
+        if (_MembersOf is { } open)
+            _MembersOf = _Groups?.FirstOrDefault(g => g.GroupId == open.GroupId);
+        _ = LoadCountsAsync();
+        if ((await _Api.GetClientDirectoryGroupsAsync()).Data is { } clients)
+            (_ClientLinks, _Partners, _ClientReadable) = (clients.Links, clients.Partners, clients.DirectoryReadable);
+    }
+
+    /// <summary>Members in Entra ID, read in the background: the table shows with the people who already came, then completes.</summary>
+    private async Task LoadCountsAsync()
+    {
+        var version = ++_CountsVersion;
+        var response = await _Api.GetLinkedGroupDirectoryCountsAsync();
+        if (version != _CountsVersion || response.Data is not { } counts)
+            return;
+        _Counts = counts.ToDictionary(c => c.GroupId, StringComparer.Ordinal);
+        await InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>
+    ///     "Refresh": each linked Entra ID group is re-read right away (read-only, no code). A group that cannot be read stops
+    ///     and says why (missing permission); what was read before stays. A person it would make admin gets nothing more: the request goes to the
+    ///     other admins (list at the top of Permissions › People).
+    /// </summary>
+    private async Task RefreshAsync()
+    {
+        if (_Groups is null || _Refreshing)
+            return;
+        _Refreshing = true;
+        (_RefreshError, _RefreshResult) = (null, null);
+        var read = new List<LinkedGroupRefreshDto>();
+        foreach (var group in _Groups.Where(IsEntra))
+        {
+            var response = await _Api.RefreshLinkedGroupAsync(group.GroupId);
+            if (response is not { Success: true, Data: { } data })
+            {
+                _RefreshError = response.Error?.Message ?? T("Entra ID ne répond pas.");
+                break;
+            }
+
+            read.Add(data);
+        }
+
+        _Refreshing = false;
+        if (read.Count > 0)
+            _RefreshResult = RefreshText(read);
+        await LoadAsync();
+        // The access requests arising from the re-read arrive at the top of Permissions › People.
+        if (read.Any(r => r.Arrived.Count > 0 || r.Left.Count > 0 || r.Held.Count > 0))
+            await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>"2 new people: Paul (wilco-admins), Léa (wilco-operateurs)", those held back and the departures; otherwise "Nothing new".</summary>
+    private static RefreshOutcome RefreshText(IReadOnlyList<LinkedGroupRefreshDto> read)
+    {
+        static List<string> Names(IEnumerable<LinkedGroupRefreshDto> read, Func<LinkedGroupRefreshDto, IReadOnlyList<string>> pick) =>
+            [.. read.SelectMany(r => pick(r).Select(name => $"{name} ({r.GroupName})"))];
+
+        static string Cut(List<string> names) => names.Count <= 6
+            ? ObjectList.Values(names)
+            : ObjectList.Values(names.Take(6)) + " " + T("et {0} autres", names.Count - 6);
+
+        var arrived = Names(read, r => r.Arrived);
+        var left = Names(read, r => r.Left);
+        var held = Names(read, r => r.Held);
+        var parts = new List<string>();
+        if (arrived.Count > 0)
+            parts.Add(T(Words.Of(arrived.Count, "**{0} nouvelle personne** : {1}", "**{0} nouvelles personnes** : {1}"), arrived.Count, Cut(arrived)));
+        if (held.Count > 0)
+            parts.Add(T("En attente d'un autre admin : {0}", Cut(held)));
+        if (left.Count > 0)
+            parts.Add(T("Sortie d'un groupe : {0}", Cut(left)));
+        var at = T("Relu à {0}", DateTime.Now.ToString("HH:mm", CultureInfo.CurrentCulture));
+        return parts.Count == 0
+            ? new RefreshOutcome(T("Rien de nouveau dans {0}. {1}.", ObjectList.Values(read.Select(r => r.GroupName)), at), false)
+            : new RefreshOutcome(string.Join(". ", parts) + ". " + at + ".", true);
+    }
+
+    private void ToggleMembers(LinkedGroupDto group) => _MembersOf = _MembersOf?.GroupId == group.GroupId ? null : group;
+
+    /// <summary>
+    ///     People column: "N members in Entra · M already came"; missing Graph permission: says so and offers to grant it,
+    ///     never "0" when Entra has members; other sources (or not read yet): the people who already came.
+    /// </summary>
+    private RenderFragment PeopleCell(LinkedGroupDto group) => __builder =>
+    {
+        var came = group.PeopleCount + group.MemberCount;
+        var count = _Counts.GetValueOrDefault(group.GroupId);
+        if (count is { State: DirectoryMembersState.Read, Count: { } inEntra })
+        {
+            <span class="lg-people">@LinkedGroupMembersRules.Counts(inEntra, came)</span>
+        }
+        else if (count is { State: DirectoryMembersState.PermissionMissing })
+        {
+            <span class="lg-people lg-perm">
+                <span class="lg-state-inline"><i class="bi bi-shield-exclamation" aria-hidden="true"></i> @T("Lecture des membres non accordée")</span>
+                @if (count.ConsentUrl is { } consent)
+                {
+                    <a class="btn btn-secondary btn-sm" href="@consent" target="_blank" rel="noopener"><i class="bi bi-key" aria-hidden="true"></i> @T("Accorder dans Entra ID")</a>
+                }
+            </span>
+        }
+        else
+        {
+            <span class="lg-people">@Words.N(came, T("déjà venu"), T("déjà venus"))</span>
+        }
+    };
+
+    private void Start(ExternalGroupDto? group)
+    {
+        var profile = Roles.Any(r => r.Id == Profiles.SupportClient) ? Profiles.SupportClient : Roles.FirstOrDefault()?.Id ?? "";
+        _Form = new LinkForm { Query = group?.Name ?? "", Group = group, Profile = profile };
+        (_Results, _Error) = (group is null ? [] : [group], null);
+    }
+
+    private void Cancel() => (_Form, _Results, _ClientResults, _ClientPreview, _Error) = (null, [], [], null, null);
+
+    /// <summary>Directory changed: group forgotten, default role and scope of that directory (portal: viewing and first client).</summary>
+    private void ChangeDirectory(GroupDirectory directory)
+    {
+        if (_Form is null || _Form.Directory == directory)
+            return;
+        Start(null);
+        _Form!.Directory = directory;
+        if (directory == GroupDirectory.Clients)
+            (_Form.Profile, _Form.Scope) = (ClientDirectoryGroupRules.PortalConsultation, PortalScopeOptions().FirstOrDefault()?.Value ?? "");
+    }
+
+    private async Task ChooseClientGroupAsync(ClientDirectoryGroupDto group)
+    {
+        if (_Form is null)
+            return;
+        (_Form.ClientGroup, _Error) = (group, null);
+        await RefreshPreviewAsync();
+    }
+
+    private ClientDirectoryLinkDto? LinkOf(string groupId) => _ClientLinks.FirstOrDefault(l => string.Equals(l.GroupId, groupId, StringComparison.OrdinalIgnoreCase));
+
+    private ClientDirectoryLinkRequest? ClientRequest(string groupId, string? name, string roleId, string scope) =>
+        ClientDirectoryGroupRules.ToPortalRole(roleId) is { } role && ParsePortalScope(scope) is { } parsed
+            ? new ClientDirectoryLinkRequest { GroupId = groupId, GroupName = name, Role = role, ScopeType = parsed.Type, ScopeCode = parsed.Code }
+            : null;
+
+    private async Task UpdateClientLinkAsync(ClientDirectoryLinkDto link, string roleId, string scope)
+    {
+        if (ClientRequest(link.GroupId, link.GroupName, roleId, scope) is not { } request)
+            return;
+        _Busy = true;
+        var response = await _Api.UpdateClientDirectoryGroupAsync(link.GroupId, request);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, T("{0} non modifié.", link.GroupName ?? link.GroupId));
+        await LoadAsync();
+    }
+
+    private async Task UnlinkClientAsync(ClientDirectoryLinkDto link)
+    {
+        var name = link.GroupName ?? link.GroupId;
+        if (!await _Dialogs.ConfirmAsync(T("Ne plus relier {0} ?", name), T("Ses membres sortent du portail à la prochaine ouverture."), T("Ne plus relier"), true))
+            return;
+        _Busy = true;
+        var response = await _Api.UnlinkClientDirectoryGroupAsync(link.GroupId);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, T("{0} toujours relié.", name));
+        await LoadAsync();
+    }
+
+    private IReadOnlyList<SelectOption<string>> PortalRoleOptions() =>
+        [new(ClientDirectoryGroupRules.PortalConsultation, T("Portail : consultation")), new(ClientDirectoryGroupRules.PortalExploitation, T("Portail : exploitation"))];
+
+    /// <summary>Roles of the tab: those of the team then the two of the portal (a refusal says which goes with which directory).</summary>
+    private IReadOnlyList<SelectOption<string>> RoleOptions() => [.. Roles.Select(r => GrantCeilingRules.RoleOption(_Access.Current?.Grants, r)), .. PortalRoleOptions()];
+
+    private IReadOnlyList<SelectOption<string>> PortalScopeOptions() =>
+    [
+        .. Clients.Select(c => new SelectOption<string>(PortalScopeKey(PortalScopeType.Client, c.Code), T("Client : {0}", c.Name))),
+        .. _Partners.Select(p => new SelectOption<string>(PortalScopeKey(PortalScopeType.Partner, p.Code), T("Partenaire : {0}", p.Name)))
+    ];
+
+    private static string PortalScopeKey(PortalScopeType type, string code) => $"{(type == PortalScopeType.Partner ? "pp" : "pc")}:{code}";
+
+    private static (PortalScopeType Type, string Code)? ParsePortalScope(string key) => key.Split(':', 2) switch
+    {
+        ["pc", var code] when code.Length > 0 => (PortalScopeType.Client, code),
+        ["pp", var code] when code.Length > 0 => (PortalScopeType.Partner, code),
+        _ => null,
+    };
+
+    private string PortalScopeLabel(string key) => PortalScopeOptions().FirstOrDefault(o => o.Value == key)?.Label ?? key;
+
+    private string PortalRoleName(PortalRole role) => role == PortalRole.Exploitation ? T("Portail : exploitation") : T("Portail : consultation");
+
+    private async Task ChooseAsync(ExternalGroupDto group)
+    {
+        if (_Form is null)
+            return;
+        _Form.Group = group;
+        _Error = null;
+        await RefreshPreviewAsync();
+    }
+
+    /// <summary>"What it changes" re-read from the API for the chosen group, role and scope; an outdated response is discarded.</summary>
+    private async Task RefreshPreviewAsync()
+    {
+        var version = ++_PreviewVersion;
+        (_LinkPreview, _LinkPreviewError, _ClientPreview) = (null, null, null);
+        if (_Form?.Directory == GroupDirectory.Clients)
+        {
+            if (_Form.ClientGroup is { MemberCount: > 0 } picked && ClientRequest(picked.Id, picked.Name, ClientDirectoryGroupRules.PortalConsultation, _Form.Scope) is { } ask)
+            {
+                var preview = await _Api.PreviewClientDirectoryGroupAsync(ask);
+                if (version == _PreviewVersion)
+                    _ClientPreview = preview.Data;
+            }
+
+            return;
+        }
+
+        if (_Form?.Group is not { } group || ClientDirectoryGroupRules.Refusal(GroupDirectory.Staff, _Form.Profile) != GroupLinkRefusal.None)
+            return;
+        // Blocked is only given on "all", Infra admin on "all" or a datacenter: otherwise the scope switches to "all".
+        if (!LinkedGroupChangeRules.KeepsScope(_Form.Profile, ParseScope(_Form.Scope).Type))
+            _Form.Scope = ScopeKey(ScopeType.All, null);
+        var response = await _Api.PreviewLinkedGroupLinkAsync(Request(group.Key, group.Name, group.Source, _Form.Profile, _Form.Scope));
+        if (version != _PreviewVersion)
+            return;
+        if (response.Success)
+            _LinkPreview = response.Data ?? new LinkedGroupChangeDto();
+        else
+            _LinkPreviewError = response.Error?.Message ?? T("Aperçu indisponible.");
+    }
+
+    private async Task SearchAsync()
+    {
+        if (_Form is null)
+            return;
+        _Form.Group = null;
+        var text = _Form.Query.Trim();
+        var version = ++_SearchVersion;
+        if (text.Length < 2)
+        {
+            (_Results, _Searching) = ([], false);
+            return;
+        }
+
+        _Searching = true;
+        if (_Form.Directory == GroupDirectory.Clients)
+        {
+            _Form.ClientGroup = null;
+            var found = await _Api.SearchClientDirectoryGroupsAsync(text);
+            if (version != _SearchVersion)
+                return;
+            _Searching = false;
+            _ClientResults = found.Data?.Groups ?? [];
+            _ClientReadable = found.Data?.Readable ?? _ClientReadable;
+            return;
+        }
+
+        var response = await _Api.SearchExternalGroupsAsync(text);
+        // A more recent keystroke restarted the search: that result is discarded.
+        if (version != _SearchVersion)
+            return;
+        _Searching = false;
+        _Results = response.Data ?? [];
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task LinkAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (_Form?.Directory == GroupDirectory.Clients)
+            {
+                await LinkClientAsync();
+                return;
+            }
+
+            if (_Form?.Group is not { } group)
+                return;
+            (_Busy, _Error) = (true, null);
+            var response = await _Api.LinkGroupAsync(Request(group.Key, group.Name, group.Source, _Form.Profile, _Form.Scope));
+            _Busy = false;
+            // Blocked that would take admin away from someone: the request waits for another admin.
+            if (response.Error?.Code == ApiErrorCodes.AdminConfirmationPending)
+            {
+                _Toasts.ShowSuccess(response.Error.Message);
+                Cancel();
+                await LoadAsync();
+                await OnChanged.InvokeAsync();
+                return;
+            }
+
+            if (!response.Success)
+            {
+                _Error = response.Error?.Message ?? T("Groupe non relié.");
+                return;
+            }
+
+            Cancel();
+            await LoadAsync();
+            await OnChanged.InvokeAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task LinkClientAsync()
+    {
+        if (_Form?.ClientGroup is not { } group || ClientRequest(group.Id, group.Name, _Form.Profile, _Form.Scope) is not { } request)
+            return;
+        (_Busy, _Error) = (true, null);
+        var response = await _Api.LinkClientDirectoryGroupAsync(request);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Error = response.Error?.Message ?? T("Groupe non relié.");
+            return;
+        }
+
+        Cancel();
+        await LoadAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>Role or scope chosen in the list: nothing is changed before "Save" in "What it changes".</summary>
+    private async Task ChangeAsync(LinkedGroupDto group, AssignmentDto? first, string profile, string scope, bool scopeChanged)
+    {
+        var fromScope = first is null ? ScopeKey(ScopeType.All, null) : ScopeKey(first.ScopeType, first.ScopeId);
+        if (string.IsNullOrEmpty(profile) || _ChangeDialog is null || _Pending is not null || (profile == first?.Profile && scope == fromScope && group.Assignments.Count == 1))
+            return;
+        var request = Request(group.Key, group.Name, group.Source, profile, scope);
+        _Pending = new LinkedGroupChangeDialog.LinkedGroupChange(group, scopeChanged && profile == first?.Profile, first?.Profile ?? "", ScopeLabel(fromScope),
+            first?.ScopeType ?? ScopeType.All, profile, ScopeLabel(scope), request);
+        await _ChangeDialog.OpenAsync(_Pending);
+    }
+
+    private async Task OnChangeClosedAsync(bool saved)
+    {
+        _Pending = null;
+        if (!saved)
+            return;
+        await LoadAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task UnlinkAsync(LinkedGroupDto group)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Ne plus relier {0} ?", group.Name), T("Ses membres perdent les droits que ce groupe leur donne, au prochain chargement."), T("Ne plus relier"), true))
+            return;
+        _Busy = true;
+        var response = await _Api.DeleteGroupAsync(group.GroupId);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Toasts.ShowError(response.Error, T("{0} toujours relié.", group.Name));
+            // "Unlink" that would take admin away from someone: the request is shown at the top of Permissions.
+            if (response.Error?.Code == ApiErrorCodes.AdminConfirmationPending)
+                await OnChanged.InvokeAsync();
+            return;
+        }
+
+        await LoadAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private LinkGroupRequest Request(string key, string name, string source, string profile, string scope)
+    {
+        var (type, id, label) = ParseScope(scope);
+        return new LinkGroupRequest { Key = key, Name = name, Source = source, Profile = profile, ScopeType = type, ScopeId = id, ScopeLabel = label };
+    }
+
+    /// <summary>
+    ///     Offered scopes: all, the lab, each object group (a whole datacenter through its default group), each client (and the one
+    ///     in place if it is finer: pool, VM).
+    /// </summary>
+    private IReadOnlyList<SelectOption<string>> ScopeOptions(AssignmentDto? current)
+    {
+        List<SelectOption<string>> options =
+        [
+            new("all", T("Tout")), new("labo", T("Labo")),
+            .. ObjectGroups.Select(g => new SelectOption<string>(ScopeKey(ScopeType.Group, g.Id), g.Name)),
+            .. Clients.Select(c => new SelectOption<string>(ScopeKey(ScopeType.Client, c.Code), c.Name))
+        ];
+        if (current is not null && options.All(o => o.Value != ScopeKey(current.ScopeType, current.ScopeId)))
+            options.Add(new SelectOption<string>(ScopeKey(current.ScopeType, current.ScopeId), current.ScopeLabel ?? current.ScopeId ?? ""));
+        return options;
+    }
+
+    private static string ScopeKey(ScopeType type, string? id) => type switch
+    {
+        ScopeType.All => "all",
+        ScopeType.Labo => "labo",
+        _ => $"{type}:{id}"
+    };
+
+    private (ScopeType Type, string? Id, string? Label) ParseScope(string key)
+    {
+        if (key == "labo")
+            return (ScopeType.Labo, null, null);
+        var colon = key.IndexOf(':', StringComparison.Ordinal);
+        if (colon < 0 || !Enum.TryParse<ScopeType>(key[..colon], out var type))
+            return (ScopeType.All, null, null);
+        var id = key[(colon + 1)..];
+        return (type, id, ScopeLabel(key));
+    }
+
+    private string ScopeLabel(string key) => ScopeOptions(null).FirstOrDefault(o => o.Value == key)?.Label
+                                              ?? _Groups?.SelectMany(g => g.Assignments).FirstOrDefault(a => ScopeKey(a.ScopeType, a.ScopeId) == key)?.ScopeLabel
+                                              ?? key;
+
+    private sealed record CsvRow(string Group, string Directory, string Role, string Scope, string People);
+
+    // The table rows: team groups then client groups.
+    private string BuildCsv() => CsvExport.Build(
+        [
+            .. (_Groups ?? []).Select(g => new CsvRow(g.Name, T("Équipe"), ObjectList.Values(g.Assignments.Select(a => RoleName(a.Profile))),
+                ObjectList.Values(g.Assignments.Select(a => a.ScopeLabel ?? ScopeLabel(ScopeKey(a.ScopeType, a.ScopeId)))), (g.PeopleCount + g.MemberCount).ToString(System.Globalization.CultureInfo.CurrentCulture))),
+            .. _ClientLinks.Select(l => new CsvRow(l.GroupName ?? l.GroupId, T("Clients"), PortalRoleName(l.Role), PortalScopeLabel(PortalScopeKey(l.ScopeType, l.ScopeCode)), ""))
+        ],
+        [
+            new CsvColumn<CsvRow>(T("Groupe"), r => r.Group), new(T("Annuaire"), r => r.Directory), new(T("Rôle"), r => r.Role), new(T("Périmètre"), r => r.Scope),
+            new(T("Personnes"), r => r.People)
+        ]);
+
+    private string RoleName(string id) => ClientDirectoryGroupRules.ToPortalRole(id) is { } portal ? PortalRoleName(portal) : Roles.FirstOrDefault(r => r.Id == id)?.Name ?? id;
+
+}

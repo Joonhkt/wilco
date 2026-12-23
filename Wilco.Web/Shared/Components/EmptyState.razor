@@ -1,0 +1,30 @@
+@* Empty state: what is missing (Title), why (Reason, discreet) and the action that fixes it (ChildContent, an outline button: the solid button stays in the page bar). *@
+<div class="empty-state @AdditionalClass">
+    <i class="bi @Icon" aria-hidden="true"></i>
+    <p>@Title</p>
+    @if (!string.IsNullOrEmpty(Reason))
+    {
+        <p class="empty-state-why">@Reason</p>
+    }
+    @if (ChildContent is not null)
+    {
+        <div class="empty-state-action">@ChildContent</div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Icon { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    [Parameter]
+    public string? Reason { get; set; }
+
+    [Parameter]
+    public string? AdditionalClass { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

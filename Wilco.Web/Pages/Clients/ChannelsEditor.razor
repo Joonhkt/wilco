@@ -1,0 +1,108 @@
+@*
+    Version channels (Settings › Clients): one line per channel, in display order (register, home, page, lab); its name, its
+    colour (palette of theme tokens, readable in light and dark) and its major. Add, remove, move up, move down: the draft
+    goes into the bottom bar of the Settings page, like the other settings.
+*@
+<span class="ce-list" role="group" aria-label="@T("Canaux de versions")">
+    @for (var i = 0; i < _Rows.Count; i++)
+    {
+        var index = i;
+        var row = _Rows[index];
+        var preview = AppChannels.IsValidName(row.Name) ? new AppChannel(row.Name.Trim(), row.Color, 0) : null;
+        <span class="ce-row">
+            <span class="ce-preview">
+                @if (preview is not null)
+                {
+                    <ChannelPill Channel="@preview" CssClass="cs-channel-pill"/>
+                }
+            </span>
+            <input class="form-control form-control-sm ce-name" value="@row.Name" maxlength="@AppChannels.NameMax" aria-label="@T("Nom du canal")"
+                   placeholder="@T("Nom")" disabled="@Disabled" @oninput="e => SetName(index, e.Value?.ToString())"/>
+            <span class="ce-colors" role="radiogroup" aria-label="@T("Couleur du canal {0}", row.Name)">
+                @foreach (var color in AppChannels.Colors)
+                {
+                    var on = row.Color == color;
+                    <button type="button" role="radio" class="ce-dot ce-dot-@color @(on ? "on" : "")" aria-checked="@(on ? "true" : "false")"
+                            title="@ColorLabel(color)" aria-label="@ColorLabel(color)" disabled="@Disabled"
+                            @onclick="() => SetColor(index, color)"></button>
+                }
+            </span>
+            <label class="ce-major">
+                <span>@T("Majeure")</span>
+                <input class="form-control form-control-sm" inputmode="numeric" value="@row.Major" size="3" maxlength="3" placeholder="1"
+                       disabled="@Disabled" @oninput="e => SetMajor(index, e.Value?.ToString())"/>
+            </label>
+            <span class="ce-actions">
+                <button type="button" class="btn btn-icon btn-sm" title="@T("Monter")" aria-label="@T("Monter")" disabled="@(Disabled || index == 0)"
+                        @onclick="() => Emit(AppChannels.Move(_Rows, index, -1))"><i class="bi bi-arrow-up" aria-hidden="true"></i></button>
+                <button type="button" class="btn btn-icon btn-sm" title="@T("Descendre")" aria-label="@T("Descendre")" disabled="@(Disabled || index == _Rows.Count - 1)"
+                        @onclick="() => Emit(AppChannels.Move(_Rows, index, 1))"><i class="bi bi-arrow-down" aria-hidden="true"></i></button>
+                <button type="button" class="btn btn-icon btn-sm" title="@T("Retirer le canal : ses clients restent, sans canal")" aria-label="@T("Retirer le canal")"
+                        disabled="@Disabled" @onclick="() => Remove(index)"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+            </span>
+        </span>
+    }
+    @if (_Rows.Count < AppChannels.MaxChannels)
+    {
+        <span class="ce-row ce-add">
+            <button type="button" class="ce-add-btn" disabled="@Disabled" @onclick="Add">@T("Ajouter un canal")</button>
+        </span>
+    }
+</span>
+
+@code {
+    private IReadOnlyList<AppChannelDraft> _Rows = [];
+    private string? _Shown;
+
+    /// <summary>Value of the setting (draft of the Settings page).</summary>
+    [Parameter]
+    public string Value { get; set; } = "";
+
+    [Parameter]
+    public EventCallback<string> ValueChanged { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    // Reread only when the value changes elsewhere ("reset", save): a line being typed stays as it is.
+    protected override void OnParametersSet()
+    {
+        if (string.Equals(Value, _Shown, StringComparison.Ordinal))
+            return;
+        _Rows = AppChannels.Drafts(Value);
+        _Shown = Value;
+    }
+
+    private Task SetName(int index, string? name) => Set(index, _Rows[index] with { Name = name ?? "" });
+
+    private Task SetColor(int index, string color) => Set(index, _Rows[index] with { Color = color });
+
+    private Task SetMajor(int index, string? major) => Set(index, _Rows[index] with { Major = major ?? "" });
+
+    private Task Set(int index, AppChannelDraft row) => Emit([.. _Rows.Select((r, n) => n == index ? row : r)]);
+
+    private Task Remove(int index) => Emit([.. _Rows.Where((_, n) => n != index)]);
+
+    /// <summary>"Add a channel": next major, free colour, named after its major ("Channel 10"), to rename.</summary>
+    private Task Add() => Emit([.. _Rows, AppChannels.Next(_Rows, major => T("Canal {0}", major))]);
+
+    private Task Emit(IReadOnlyList<AppChannelDraft> rows)
+    {
+        _Rows = rows;
+        _Shown = AppChannels.Join(rows);
+        return ValueChanged.InvokeAsync(_Shown);
+    }
+
+    private static string ColorLabel(string color) => color switch
+    {
+        "gray" => T("Gris"),
+        "blue" => T("Bleu"),
+        "orange" => T("Orange"),
+        "green" => T("Vert"),
+        "violet" => T("Violet"),
+        "pink" => T("Rose"),
+        "teal" => T("Sarcelle"),
+        "red" => T("Rouge"),
+        _ => color
+    };
+}

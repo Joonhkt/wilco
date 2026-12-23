@@ -1,0 +1,137 @@
+@*
+    Texts and verdicts of a client's checks (client management), shared by the page (summary, Checks and Network tabs) and
+    the home of the Clients space: CSS class and label of a verdict, sentence of each check.
+*@
+
+@code {
+    private static CultureInfo _Culture => CultureInfo.CurrentCulture;
+
+    public static string LevelCss(ClientCheckLevel level) => SeverityTone.Word(SeverityTone.Of(level));
+
+    public static string LevelLabel(ClientCheckLevel level) => level switch
+    {
+        ClientCheckLevel.Ok => T("Bon"),
+        ClientCheckLevel.Warning => T("À surveiller"),
+        ClientCheckLevel.Critical => T("En panne"),
+        _ => T("Inconnu")
+    };
+
+    public static string KindLabel(ClientCheckKind kind) => kind switch
+    {
+        ClientCheckKind.Vpn => "VPN",
+        ClientCheckKind.Services => T("Services"),
+        ClientCheckKind.Certificate => T("Certificat"),
+        ClientCheckKind.Backups => T("Sauvegardes"),
+        ClientCheckKind.Disks => T("Disques"),
+        ClientCheckKind.Configuration => T("Configuration"),
+        ClientCheckKind.Firewall => T("Pare-feu"),
+        _ => T("Version")
+    };
+
+    public static string VpnText(ClientVpnDto vpn)
+    {
+        var text = vpn.State switch
+        {
+            ClientVpnState.Up when vpn.PingSent > 0 => vpn.PingAverageMs is { } ms ? T("tunnel établi, {0} répond ({1} ms)", vpn.PingTarget, ms.ToString("0.#", _Culture)) : T("tunnel établi, {0} répond", vpn.PingTarget),
+            ClientVpnState.Up => T("tunnel {0} établi", vpn.Tunnel),
+            ClientVpnState.PingFailed => F(Words.Of(vpn.PingReceived, T("tunnel établi, {0} : {1} réponse sur {2}"), T("tunnel établi, {0} : {1} réponses sur {2}")), vpn.PingTarget, vpn.PingReceived, vpn.PingSent),
+            ClientVpnState.TunnelDown => vpn.TunnelState is { } state ? T("coupé : tunnel {0} non établi ({1})", vpn.Tunnel, state) : T("coupé : tunnel absent sur le pare-feu"),
+            ClientVpnState.Failed => T("vérification en échec, journal sans état du tunnel"),
+            _ => vpn.Message ?? T("jamais vérifié")
+        };
+        return vpn.RunningTaskId is { } running ? T("{0} · vérification en cours (n° {1})", text, running) : text;
+    }
+
+    public static string ServicesText(ClientServicesDto services) => services.State switch
+    {
+        ClientConnectorState.NotConfigured => T("Connecteur des sondes non réglé"),
+        ClientConnectorState.Unavailable => services.Message ?? T("Sondes illisibles"),
+        _ when services.Services.Count == 0 => T("aucune sonde pour ce client"),
+        _ => T("{0} sur {1} en ligne", services.Services.Count(s => s.Status == UptimeStatus.Up), services.Services.Count)
+             + (services.Services.Where(s => s.Status == UptimeStatus.Down).Select(s => s.Name).ToList() is { Count: > 0 } down ? " · " + T("en panne : {0}", ObjectList.Values(down)) : "")
+    };
+
+    public static string CertificateText(ClientCertificateDto certificate)
+    {
+        var text = certificate.DaysLeft switch
+        {
+            null => T("expiration inconnue"),
+            < 0 => T("expiré depuis {0}", Words.N(-(certificate.DaysLeft ?? 0), T("jour"), T("jours"))),
+            0 => T("expire aujourd'hui"),
+            { } days => days > 1 ? T("expire dans {0} jours", days) : T("expire dans {0} jour", days)
+        };
+        if (certificate.Valid == false)
+            text += T(" · jugé invalide");
+        return certificate.DnsMatches switch
+        {
+            false => text + " · " + T("{0} ne pointe pas vers le client", certificate.Host),
+            true => text + " · " + T("DNS vers le client"),
+            _ => text
+        };
+    }
+
+    public static string BackupsText(ClientBackupsDto backups)
+    {
+        if (backups.Level == ClientCheckLevel.Unknown)
+            return backups.Message ?? T("sauvegardes inconnues");
+        var missing = backups.Vms.Count(v => v.Level == ClientCheckLevel.Critical);
+        var old = backups.Vms.Count(v => v.Level == ClientCheckLevel.Warning);
+        return missing + old == 0
+            ? T("toutes de moins de {0}", Words.N(backups.MaxAgeDays, T("jour"), T("jours")))
+            : ObjectList.Values(new[] { missing > 0 ? T("{0} sans sauvegarde", Words.N(missing, T("VM"), T("VM@@pluriel"))) : null, old > 0 ? T("{0} de plus de {1}", Words.N(old, T("VM"), T("VM@@pluriel")), Words.N(backups.MaxAgeDays, T("jour"), T("jours"))) : null }.OfType<string>());
+    }
+
+    public static string DisksText(ClientDisksDto disks)
+    {
+        if (disks.Disks.Count == 0)
+            return disks.Unread.Count > 0 ? T("agent QEMU sans réponse") : T("aucun volume lu");
+        var worst = disks.Disks.MaxBy(d => d.Fraction)!;
+        var share = (worst.Fraction * 100).ToString("0", _Culture);
+        return disks.Level is ClientCheckLevel.Warning or ClientCheckLevel.Critical
+            ? T("{0} {1} à {2} % (seuil {3} %)", worst.VmName, worst.Mount, share, disks.Level == ClientCheckLevel.Critical ? disks.CriticalPercent : disks.WarningPercent)
+            : disks.Disks.Count > 1 ? T("{0} volumes, le plus plein à {1} %", disks.Disks.Count, share) : T("{0} volume, le plus plein à {1} %", disks.Disks.Count, share);
+    }
+
+    public static string ConfigurationText(ClientConfigurationDto configuration)
+    {
+        if (configuration.Level == ClientCheckLevel.Unknown)
+            return configuration.Message ?? T("non comparée");
+        var drift = configuration.Lines.Count(l => l.Status != ConfigDriftStatus.Extra);
+        var extra = configuration.Lines.Count - drift;
+        return drift == 0
+            ? extra == 0 ? T("conforme au modèle") : extra > 1 ? T("conforme au modèle ({0} variables en plus)", extra) : T("conforme au modèle ({0} variable en plus)", extra)
+            : drift > 1 ? T("{0} écarts par rapport au modèle", drift) : T("{0} écart par rapport au modèle", drift);
+    }
+
+    public static string FirewallText(ClientFirewallDto firewall)
+    {
+        var text = firewall.Level == ClientCheckLevel.Unknown
+            ? firewall.Message ?? T("jamais lues")
+            : firewall.Changed + firewall.Missing == 0
+                ? firewall.Added == 0 ? T("conformes au modèle") : firewall.Added > 1 ? T("conformes au modèle, {0} règles propres au client", firewall.Added) : T("conformes au modèle, {0} règle propre au client", firewall.Added)
+                : ObjectList.Values(new[]
+                {
+                    firewall.Changed > 0 ? (firewall.Changed > 1 ? T("{0} modifiées", firewall.Changed) : T("{0} modifiée", firewall.Changed)) : null,
+                    firewall.Missing > 0 ? (firewall.Missing > 1 ? T("{0} absentes", firewall.Missing) : T("{0} absente", firewall.Missing)) : null,
+                    firewall.Added > 0 ? (firewall.Added > 1 ? T("{0} ajoutées", firewall.Added) : T("{0} ajoutée", firewall.Added)) : null
+                }.OfType<string>());
+        return firewall.RunningTaskId is { } running ? T("{0} · lecture en cours (n° {1})", text, running) : text;
+    }
+
+    public static string VersionText(ClientVersionDto version) =>
+        version.UpdateAvailable ? T("{0} · {1} disponible", version.Installed, version.Latest)
+        : version.Level == ClientCheckLevel.Ok ? T("à jour ({0})", version.Installed)
+        : version.Installed is { } installed ? T("{0} (dernière version inconnue)", installed)
+        : T("version inconnue");
+
+    /// <summary>Version in the header of the Semaphore configuration block: "v1.3.0 up to date", "v1.3.0 · v1.4.0 available", "version unknown".</summary>
+    public static string VersionTag(ClientVersionDto version)
+    {
+        if (string.IsNullOrWhiteSpace(version.Installed))
+            return T("version inconnue");
+        var installed = "v" + version.Installed;
+        return version.UpdateAvailable && !string.IsNullOrWhiteSpace(version.Latest) ? T("{0} · {1} disponible", installed, "v" + version.Latest)
+            : version.Level == ClientCheckLevel.Ok ? T("{0} à jour", installed)
+            : T("{0} (dernière version inconnue)", installed);
+    }
+}

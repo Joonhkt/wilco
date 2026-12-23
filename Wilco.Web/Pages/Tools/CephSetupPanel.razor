@@ -1,0 +1,461 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject HubService _Hub
+@implements IDisposable
+@using Wilco.Pages.Ceph
+
+@*
+    "Configure Ceph" tool, on a single page: the datacenter as squares, then a node-by-node table (Ceph state, install, monitor,
+    manager, free disks for OSDs), everything checked by default and uncheckable; the network as long as Ceph is not initialized; the pool if
+    there is none. At the bottom, the target and arming (OperationTargetCard; arming is enough, typing is reserved for deletions) and
+    "Configure Ceph", which starts a single job: the panel then switches to its follow-up (JobTree), the plan is re-read when it ends. Only one
+    Ceph operation at a time per datacenter (Configure Ceph, action on an OSD, node maintenance). Rules shared with the API:
+    CephSetupRules. ceph-setup- prefix: the global .cs-* classes of the client page would override those of the panel.
+*@
+<div class="ceph-setup">
+    <section class="mw-card" aria-label="Datacenter">
+        @if (Datacenters is null)
+        {
+            <LoadingSpinner Inline/>
+        }
+        else
+        {
+            <PickSquares Label="Datacenter">
+                @foreach (var dc in Datacenters)
+                {
+                    <PickSquare Icon="bi-buildings-fill" Name="@dc.Name" Hint="@ToolChoiceHints.Datacenter(dc.Protection, dc.Description)"
+                                Selected="@(dc.Id == Datacenter?.Id)" OnClick="() => ChooseAsync(dc)"/>
+                }
+            </PickSquares>
+        }
+    </section>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (Datacenter is not null && _Plan is null && _Error is null)
+    {
+        <LoadingSpinner/>
+    }
+    @if (_Plan is { } plan)
+    {
+        @if (plan.RunningJobId is { } running)
+        {
+            <section class="mw-card ceph-setup-running" aria-label="@T("Opération en cours")">
+                <div class="alert alert-warning mb-0">
+                    <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                    <div>
+                        @(plan.RunningIsSetup ? T("Configurer Ceph est en cours sur ce datacenter.") : T("Opération Ceph en cours : {0}.", plan.RunningJobTitle))
+                        <a href="@JobRules.PagePath(running)">@T("Voir")</a>
+                    </div>
+                </div>
+                @if (plan.RunningIsSetup && _Job is { } job && job.Id == running)
+                {
+                    <JobTree Job="job"/>
+                }
+            </section>
+        }
+        else
+        {
+        @* Ceph consistency (n° 32·71): ceph.conf, monmap, folders and services agree before any action; discrepancies are stated here with their fix. *@
+        @if (CanAct)
+        {
+            <div class="ceph-setup-ccb">
+                <CephConsistencyBlock DatacenterId="@plan.Datacenter.Id" Gesture="CephGesture.Setup" @bind-Ignore="_Ignore" BlockedChanged="@(blocked => _Blocked = blocked)"
+                                      RefreshKey="@_Loads.ToString()" OnLaunched="OnRepairLaunched"/>
+            </div>
+        }
+        <section class="mw-card" aria-label="@T("Nœuds")">
+            <div class="ceph-setup-head">
+                <RefreshButton OnClick="LoadAsync" Loading="@(_Loading)" />
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm ceph-setup-table">
+                    <thead>
+                    <tr>
+                        <th>@T("Nœud")</th>
+                        <th>Ceph</th>
+                        <th>@T("Installer")</th>
+                        <th title="@T("Moniteur (MON)")">@T("Moniteur")</th>
+                        <th title="Manager (MGR)">Manager</th>
+                        <th title="@T("Un OSD par disque coché ; le disque est effacé")">@T("Disques")</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var node in plan.Nodes)
+                    {
+                        var usable = node.State is not (CephNodeState.Offline or CephNodeState.Unknown);
+                        <tr class="@(usable ? "" : "ceph-setup-row-off")">
+                            <td class="ceph-setup-node">@node.Name</td>
+                            <td data-label="Ceph"><span class="badge @StateBadge(node.State)" title="@node.Error">@StateText(node.State)</span></td>
+                            <td data-label="@T("Installer")">
+                                @if (node.State == CephNodeState.NotInstalled)
+                                {
+                                    <input type="checkbox" class="form-check-input" checked="@_Install.Contains(node.Name)"
+                                           @onchange="e => Toggle(_Install, node.Name, e)" aria-label="@T("Installer Ceph sur {0}", node.Name)"/>
+                                }
+                                else
+                                {
+                                    <span class="text-muted">—</span>
+                                }
+                            </td>
+                            <td data-label="@T("Moniteur")">@Role(node, node.Monitor, _Monitors, T("moniteur"))</td>
+                            <td data-label="Manager">@Role(node, node.Manager, _Managers, "manager")</td>
+                            <td data-label="@T("Disques")">
+                                <span class="ceph-setup-disks">
+                                    @if (node.Osds > 0)
+                                    {
+                                        <span class="badge badge-secondary" title="@T("OSD en place")">@node.Osds OSD</span>
+                                    }
+                                    @foreach (var disk in usable ? node.FreeDisks : [])
+                                    {
+                                        var key = DiskKey(node.Name, disk.DevPath);
+                                        <label class="ceph-setup-disk" title="@DiskHint(disk)">
+                                            <input type="checkbox" class="form-check-input" checked="@_Disks.Contains(key)" @onchange="e => Toggle(_Disks, key, e)"/>
+                                            <span>@NodePlanRules.ShortDevice(disk.DevPath)</span>
+                                            @if (disk.Size is { } size)
+                                            {
+                                                <span class="text-muted">@DisplayFormat.Bytes(size)</span>
+                                            }
+                                        </label>
+                                    }
+                                    @foreach (var orphan in node.OrphanDisks)
+                                    {
+                                        @* Orphan OSD: offered "to wipe, then OSD" (never checked by default) if wiping is safe, otherwise the reasons. *@
+                                        @if (usable && CephSetupRules.IsWipeable(node, orphan.DevPath))
+                                        {
+                                            var key = DiskKey(node.Name, orphan.DevPath);
+                                            <label class="ceph-setup-disk"
+                                                   title="@T("{0} : {1} absent du cluster ; groupe {2} supprimé, puis l'OSD créé", orphan.DevPath, CephSetupRules.OsdName(orphan.OsdId), orphan.VolumeGroup)">
+                                                <input type="checkbox" class="form-check-input" checked="@_Disks.Contains(key)" @onchange="e => Toggle(_Disks, key, e)"/>
+                                                <span>@NodePlanRules.ShortDevice(orphan.DevPath)</span>
+                                                <span class="text-warning">@T("à effacer puis OSD")</span>
+                                            </label>
+                                        }
+                                        else
+                                        {
+                                            <span class="badge badge-warning"
+                                                  title="@T("{0} marqué {1}, absent du cluster : {2}", orphan.DevPath, CephSetupRules.OsdName(orphan.OsdId), string.Join(Words.Semicolon, orphan.Reasons))">
+                                                @T("{0} : OSD orphelin", NodePlanRules.ShortDevice(orphan.DevPath))
+                                            </span>
+                                        }
+                                    }
+                                    @if (node.Osds == 0 && node.OrphanDisks.Count == 0 && (!usable || node.FreeDisks.Count == 0))
+                                    {
+                                        <span class="text-muted">—</span>
+                                    }
+                                </span>
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+            @if (!plan.Initialized)
+            {
+                <label class="ceph-setup-field">
+                    <span>@T("Réseau Ceph") <span class="text-muted">@T("(facultatif)")</span></span>
+                    <input type="text" class="form-control form-control-sm" placeholder="172.21.10.0/24" @bind="_Network" @bind:event="oninput"
+                           autocomplete="off" spellcheck="false"/>
+                    <span class="text-muted small">@T("Vide : réseau des nœuds.")</span>
+                </label>
+            }
+            @if (!plan.HasDataPool)
+            {
+                <label class="ceph-setup-field ceph-setup-check">
+                    <input type="checkbox" class="form-check-input" @bind="_CreatePool"/>
+                    <span>@T("Créer le pool") <code>@plan.PoolName</code> @T("et son stockage")</span>
+                </label>
+            }
+        </section>
+
+        <section class="mw-card ceph-setup-launch" aria-label="@T("Lancement")">
+            @{
+                var request = Request(plan);
+                var actions = CephSetupRules.Actions(request, plan);
+                var refusal = CephSetupRules.Validate(request, plan);
+                var erased = CephSetupRules.ErasedDisks(request);
+            }
+            <p class="ceph-setup-summary">
+                @if (actions.Count == 0)
+                {
+                    @* Nothing to run: the real reason (pool without a monitor…), "Nothing to do." only if nothing is checked. *@
+                    @if (refusal is not null && refusal != Messages.CephSetup_Nothing)
+                    {
+                        <span class="ceph-setup-refusal">@refusal</span>
+                    }
+                    else
+                    {
+                        <span class="text-muted">@T("Rien à faire.")</span>
+                    }
+                }
+                else
+                {
+                    @foreach (var (count, label) in Summary(actions))
+                    {
+                        <span><b>@count</b> @label</span>
+                    }
+                }
+            </p>
+            @if (actions.Count > 0 && refusal is not null)
+            {
+                <p class="ceph-setup-refusal">@refusal</p>
+            }
+            @if (actions.Any(a => a.Kind == CephSetupActionKind.Install))
+            {
+                <p class="text-muted small mb-0">@T("Avec un jeton d'API, l'installation sera une étape manuelle (commande à copier).")</p>
+            }
+            @if (CephSetupRules.OsdWayNote(actions, plan) is { } osdWay)
+            {
+                <p class="text-muted small mb-0">@osdWay</p>
+            }
+            @if (!CanAct)
+            {
+                <p class="text-muted small mb-0">@T("Lecture seule : la maintenance des nœuds n'est pas ouverte sur ce datacenter.")</p>
+            }
+            else if (actions.Count > 0)
+            {
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(plan.Datacenter, Scope, Passkey: PasskeyPlan.ForTool(ToolIds.CephSetup)))" ReadyChanged="@(ready => _Ready = ready)"/>
+                <div class="ceph-setup-actions">
+                    @if (erased > 0)
+                    {
+                        <span class="ceph-setup-erased">@(erased == 1 ? T("1 disque sera effacé") : T("{0} disques seront effacés", erased))</span>
+                    }
+                    <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(refusal is not null || plan.RunningJobId is not null || _Blocked)" OnClick="StartAsync">
+                        <i class="bi bi-gear" aria-hidden="true"></i> @T("Configurer Ceph")
+                    </ArmedSubmit>
+                </div>
+            }
+        </section>
+        }
+    }
+</div>
+
+@code {
+    /// <summary>Scope recalled under the targeted datacenter.</summary>
+    private const string Scope = "Ceph";
+
+    private CephSetupPlanDto? _Plan;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private bool _Busy;
+    private bool _Ready;
+    private string? _LoadedId;
+    private string _Network = "";
+    private bool _CreatePool;
+
+    /// <summary>Ceph consistency: decision to proceed despite the discrepancies, action blocked by them, plan readings (the check is redone at each).</summary>
+    private bool _Ignore;
+    private bool _Blocked;
+    private int _Loads;
+    private OperationTargetCard? _TargetCard;
+
+    /// <summary>"Configure Ceph" in progress on this datacenter, followed in place.</summary>
+    private JobDto? _Job;
+    private readonly HashSet<string> _Install = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _Monitors = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _Managers = new(StringComparer.Ordinal);
+
+    /// <summary>Checked disks, "node|/dev/…".</summary>
+    private readonly HashSet<string> _Disks = new(StringComparer.Ordinal);
+
+    /// <summary>Datacenters lus en entier.</summary>
+    [Parameter]
+    public IReadOnlyList<DatacenterDto>? Datacenters { get; set; }
+
+    /// <summary>Chosen datacenter (that of the page, ?dc=…).</summary>
+    [Parameter]
+    public DatacenterDto? Datacenter { get; set; }
+
+    [Parameter]
+    public EventCallback<string> DatacenterChanged { get; set; }
+
+    private bool CanAct => _Plan is { } plan && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, plan.Datacenter.Id);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.JobUpdated += OnJobUpdated;
+        await _Access.EnsureLoadedAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Datacenter?.Id == _LoadedId)
+            return;
+        _LoadedId = Datacenter?.Id;
+        await LoadAsync();
+    }
+
+    private async Task ChooseAsync(DatacenterDto datacenter)
+    {
+        if (datacenter.Id == Datacenter?.Id)
+            await LoadAsync();
+        else
+            await DatacenterChanged.InvokeAsync(datacenter.Id);
+    }
+
+    private async Task LoadAsync()
+    {
+        if (Datacenter is not { } datacenter)
+        {
+            _Plan = null;
+            return;
+        }
+
+        _Loading = true;
+        _Error = null;
+        // "Proceed anyway" applies to the plan being looked at: never carried over to another datacenter or to a re-read.
+        _Ignore = false;
+        StateHasChanged();
+        var response = await _Api.GetCephSetupPlanAsync(datacenter.Id);
+        _Loads++;
+        _Loading = false;
+        if (Datacenter?.Id != datacenter.Id)
+            return;
+        _Error = response.Error;
+        _Plan = response.Data;
+        if (_Plan is not { } plan)
+            return;
+
+        // Configure Ceph in progress: followed in place (started here, or found again on opening).
+        if (plan is { RunningIsSetup: true, RunningJobId: { } running } && _Job?.Id != running)
+        {
+            var job = await _Api.GetJobAsync(running);
+            if (_Plan?.RunningJobId == running)
+                _Job = job.Data;
+        }
+
+        // Checked by default: installation where Ceph is missing, suggested monitors and managers, all free disks, the pool if there is none.
+        Reset(_Install, plan.Nodes.Where(n => n.ProposeInstall).Select(n => n.Name));
+        Reset(_Monitors, plan.Nodes.Where(n => n.ProposeMonitor).Select(n => n.Name));
+        Reset(_Managers, plan.Nodes.Where(n => n.ProposeManager).Select(n => n.Name));
+        Reset(_Disks, plan.Nodes.Where(n => n.State is not (CephNodeState.Offline or CephNodeState.Unknown))
+            .SelectMany(n => n.FreeDisks.Select(d => DiskKey(n.Name, d.DevPath))));
+        _CreatePool = !plan.HasDataPool;
+        _Network = "";
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    /// <summary>Request from the checked boxes.</summary>
+    private CephSetupRequest Request(CephSetupPlanDto plan) => new()
+    {
+        Install = [.. _Install],
+        Monitors = [.. _Monitors],
+        Managers = [.. _Managers],
+        Network = TextRules.NullIfBlank(_Network),
+        Disks = [.. _Disks.Select(k => k.Split('|', 2)).Select(p => new CephDiskRef { Node = p[0], DevPath = p[1] })],
+        CreatePool = _CreatePool && !plan.HasDataPool,
+        IgnoreConsistency = _Ignore
+    };
+
+    private static IEnumerable<(int Count, string Label)> Summary(IReadOnlyList<CephSetupAction> actions)
+    {
+        (int, string) Of(CephSetupActionKind kind, string one, string many)
+        {
+            var count = actions.Count(a => a.Kind == kind);
+            return (count, count > 1 ? many : one);
+        }
+
+        (int, string)[] all =
+        [
+            Of(CephSetupActionKind.Install, T("installation"), T("installations")), Of(CephSetupActionKind.Init, T("initialisation"), T("initialisations")),
+            Of(CephSetupActionKind.Monitor, T("moniteur"), T("moniteurs")), Of(CephSetupActionKind.Manager, "manager", "managers"),
+            Of(CephSetupActionKind.Osd, "OSD", "OSD"), Of(CephSetupActionKind.Pool, T("pool"), T("pools"))
+        ];
+        return all.Where(c => c.Item1 > 0);
+    }
+
+    private async Task StartAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Plan is not { } plan)
+            return;
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.StartCephSetupAsync(plan.Datacenter.Id, Request(plan)), Messages.CephSetup_Title);
+        _Busy = false;
+        if (job is null)
+            return;
+        // The panel switches to the job follow-up (no more form under the "in progress" banner).
+        _Job = job;
+        _Plan = plan with { RunningJobId = job.Id, RunningJobTitle = job.Title, RunningIsSetup = true };
+        StateHasChanged();
+    }
+
+    /// <summary>Consistency repair started: the panel follows its job, like "Configure Ceph".</summary>
+    private void OnRepairLaunched(JobDto job)
+    {
+        if (_Plan is not { } plan)
+            return;
+        _Job = job;
+        _Plan = plan with { RunningJobId = job.Id, RunningJobTitle = job.Title, RunningIsSetup = true };
+        StateHasChanged();
+    }
+
+    /// <summary>Progress of the followed "Configure Ceph"; at the end of a Ceph operation of this datacenter, the plan is re-read (roles, disks, pool).</summary>
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.DatacenterId != _Plan?.Datacenter.Id || !CephSetupRules.TouchesCeph(job.Tool))
+            return;
+        _ = InvokeAsync(async () =>
+        {
+            if (job.Id == _Job?.Id)
+            {
+                _Job = job;
+                StateHasChanged();
+            }
+
+            if (job.IsFinished && job.Id == _Plan?.RunningJobId)
+                await LoadAsync();
+        });
+    }
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+
+    private RenderFragment Role(CephSetupNodeDto node, bool inPlace, HashSet<string> chosen, string role) => inPlace
+        ? @<i class="bi bi-check-circle-fill ceph-setup-in-place" role="img" aria-label="@T("{0} en place", role)" title="@T("En place")"></i>
+        : node.State is CephNodeState.Offline or CephNodeState.Unknown
+            ? @<span class="text-muted">—</span>
+            : @<input type="checkbox" class="form-check-input" checked="@chosen.Contains(node.Name)" @onchange="e => Toggle(chosen, node.Name, e)"
+                      aria-label="@T("Créer un {0} sur {1}", role, node.Name)"/>;
+
+    private void Toggle(HashSet<string> set, string key, ChangeEventArgs e)
+    {
+        if (e.Value is true)
+            set.Add(key);
+        else
+            set.Remove(key);
+    }
+
+    private static void Reset(HashSet<string> set, IEnumerable<string> values)
+    {
+        set.Clear();
+        set.UnionWith(values);
+    }
+
+    private static string DiskKey(string node, string devPath) => $"{node}|{devPath}";
+
+    private static string DiskHint(CephFreeDiskDto disk) =>
+        T("{0} : effacé pour l'OSD", string.Join(" · ", new[] { disk.DevPath, disk.Model, disk.Serial is { } serial ? T("n° {0}", serial) : null, disk.Type }.Where(p => !string.IsNullOrEmpty(p))));
+
+    private static string StateText(CephNodeState state) => state switch
+    {
+        CephNodeState.Offline => T("hors ligne"),
+        CephNodeState.NotInstalled => T("absent"),
+        CephNodeState.Installed => T("installé"),
+        CephNodeState.Initialized => T("initialisé"),
+        CephNodeState.Ready => T("prêt"),
+        _ => T("illisible")
+    };
+
+    private static string StateBadge(CephNodeState state) => state switch
+    {
+        CephNodeState.Ready => "badge-success",
+        CephNodeState.Installed or CephNodeState.Initialized => "badge-info",
+        CephNodeState.Unknown => "badge-danger",
+        _ => "badge-secondary"
+    };
+}

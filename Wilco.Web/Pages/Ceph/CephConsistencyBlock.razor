@@ -1,0 +1,137 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Ceph consistency before an action (no. 32·71): the monmap against ceph.conf, the folders and services of the nodes, read by the API
+    in read-only mode. Each discrepancy is said in one sentence with its repair (button, which opens its own armed window: ceph.conf
+    backed up before being rewritten, folder set aside, monitor removed from the monmap then recreated, manager restarted). The action
+    only starts once the configuration is consistent, or after the explicit decision of the "Start anyway" box (recorded in the audit).
+    Nothing is displayed as long as everything agrees. The API redoes the check and refuses anyway.
+*@
+@if (_Read is { Issues.Count: > 0 } read)
+{
+    <section class="ccb" aria-label="@T("Cohérence de Ceph")">
+        <div class="ccb-head"><i class="bi bi-shield-exclamation" aria-hidden="true"></i> <strong>@T("Configuration de Ceph pas cohérente")</strong></div>
+        @foreach (var issue in read.Issues)
+        {
+            var blocks = CephConsistencyRules.Blocks(issue, Gesture);
+            <div class="ccb-row">
+                <i class="bi @(blocks ? "bi-exclamation-triangle" : "bi-info-circle") ccb-icon" aria-hidden="true"></i>
+                <div class="ccb-main">
+                    <span>@issue.Text</span>
+                    @if (issue.Detail is not null)
+                    {
+                        <small class="text-muted">@issue.Detail</small>
+                    }
+                </div>
+                @if (issue.Repair != CephRepairKind.None && read.CanRepair && read.Datacenter is not null)
+                {
+                    <button type="button" class="btn btn-sm btn-cmd act-blue" disabled="@(read.RunningJobId is not null)"
+                            title="@(read.RunningJobId is null ? T("Une fenêtre : ce qui sera fait, l'armement") : T("Opération Ceph en cours{0}.", read.RunningJobTitle is { } running ? $" : {running}" : ""))"
+                            @onclick="() => OpenAsync(issue)">
+                        <i class="bi bi-wrench-adjustable" aria-hidden="true"></i> @issue.RepairText
+                    </button>
+                }
+            </div>
+        }
+        @if (read.Note is not null)
+        {
+            <small class="text-muted">@read.Note</small>
+        }
+        @if (HasBlocking && !Standalone)
+        {
+            <label class="ccb-ignore">
+                <input type="checkbox" class="form-check-input" checked="@Ignore" @onchange="OnIgnoreAsync"/>
+                <span>@T("Partir quand même, sous ma responsabilité") <small class="text-muted">@T("(tracé dans l'audit)")</small></span>
+            </label>
+        }
+    </section>
+    @if (read.Datacenter is { } datacenter)
+    {
+        <CephRepairDialog @ref="_Dialog" Datacenter="datacenter" OnLaunched="OnLaunchedAsync"/>
+    }
+}
+else if (Standalone && _Read is { Issues.Count: 0 })
+{
+    <p class="text-muted small"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Configuration de Ceph cohérente : monmap, ceph.conf et services des nœuds d'accord")</p>
+}
+
+@code {
+    private CephConsistencyDto? _Read;
+    private CephRepairDialog? _Dialog;
+    private string? _Loaded;
+
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    /// <summary>Waiting action: the discrepancies that block it are those of <see cref="CephConsistencyRules.Blocks" />.</summary>
+    [Parameter, EditorRequired]
+    public CephGesture Gesture { get; set; }
+
+    /// <summary>Explicit decision to start despite the discrepancies (the box).</summary>
+    [Parameter]
+    public bool Ignore { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> IgnoreChanged { get; set; }
+
+    /// <summary>The action is blocked: discrepancies block it and the decision is not taken. False as long as the read is not done.</summary>
+    [Parameter]
+    public EventCallback<bool> BlockedChanged { get; set; }
+
+    /// <summary>Repair launched (job): the page follows the job.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    /// <summary>Check shown alone (PG tab of the Ceph page), without a waiting action: no "Start anyway" box, the agreement said in one line.</summary>
+    [Parameter]
+    public bool Standalone { get; set; }
+
+    /// <summary>Changes when the window is reopened: the check is redone.</summary>
+    [Parameter]
+    public string? RefreshKey { get; set; }
+
+    private bool HasBlocking => _Read is { } read && read.Issues.Any(i => CephConsistencyRules.Blocks(i, Gesture));
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = $"{DatacenterId}|{RefreshKey}";
+        if (_Loaded == key)
+            return;
+        _Loaded = key;
+        await LoadAsync();
+    }
+
+    // Datacenter or key changed during a read: the older answer never replaces the newer one.
+    private readonly RequestSequence _Reads = new();
+
+    public async Task LoadAsync()
+    {
+        var read = _Reads.Next();
+        _Read = null;
+        await BlockedChanged.InvokeAsync(false);
+        var response = await _Api.GetCephConsistencyAsync(DatacenterId);
+        if (!_Reads.IsCurrent(read))
+            return;
+        _Read = response.Data;
+        await BlockedChanged.InvokeAsync(HasBlocking && !Ignore);
+    }
+
+    private async Task OnIgnoreAsync(ChangeEventArgs e)
+    {
+        Ignore = e.Value is true;
+        await IgnoreChanged.InvokeAsync(Ignore);
+        await BlockedChanged.InvokeAsync(HasBlocking && !Ignore);
+    }
+
+    private async Task OpenAsync(CephConsistencyIssue issue)
+    {
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync(issue);
+    }
+
+    private async Task OnLaunchedAsync(JobDto job)
+    {
+        await OnLaunched.InvokeAsync(job);
+        await LoadAsync();
+    }
+}

@@ -1,0 +1,46 @@
+@*
+    ⋯ menu at the end of the row of a NAS backup: protect (or remove protection), note, then
+    Delete in red (ActionTones).
+*@
+<div class="vm-more bjm">
+    <button type="button" class="btn btn-icon bjm-btn @(_Open ? "active" : "")" @onclick="() => _Open = !_Open" title="@T("Autres actions")" disabled="@Disabled"
+            aria-label="@T("Autres actions : sauvegarde du {0}", DisplayFormat.ShortDateTime(Backup.Created))" aria-haspopup="menu" aria-expanded="@(_Open ? "true" : "false")">
+        <i class="bi bi-three-dots" aria-hidden="true"></i>
+    </button>
+    @if (_Open)
+    {
+        <div class="vm-more-backdrop" @onclick="() => _Open = false"></div>
+        <div class="vm-more-menu" role="menu" @onclick="() => _Open = false">
+            <button type="button" class="vm-more-item" role="menuitem" @onclick="() => OnProtect.InvokeAsync(!Backup.Protected)">
+                <i class="bi @(Backup.Protected ? "bi-shield-slash" : "bi-shield-lock")" aria-hidden="true"></i> @(Backup.Protected ? T("Retirer la protection") : T("Protéger la sauvegarde"))
+            </button>
+            <button type="button" class="vm-more-item" role="menuitem" @onclick="OnNotes">
+                <i class="bi bi-pencil" aria-hidden="true"></i> @T("Ajouter ou modifier une note")
+            </button>
+            <span class="vm-more-separator" role="separator"></span>
+            <button type="button" class="vm-more-item @ActionTones.Css(ActionTone.Red)" role="menuitem" @onclick="OnDelete">
+                <i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer la sauvegarde")
+            </button>
+        </div>
+    }
+</div>
+
+@code {
+    private bool _Open;
+
+    [Parameter, EditorRequired]
+    public BackupDto Backup { get; set; } = null!;
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    /// <summary>"Protect" or "Remove protection": the "Note and protection" window, the box in the desired state.</summary>
+    [Parameter]
+    public EventCallback<bool> OnProtect { get; set; }
+
+    [Parameter]
+    public EventCallback OnNotes { get; set; }
+
+    [Parameter]
+    public EventCallback OnDelete { get; set; }
+}

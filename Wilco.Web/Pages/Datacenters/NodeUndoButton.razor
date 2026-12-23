@@ -1,0 +1,22 @@
+@*
+    "Cancel" of an action of the Cluster step of "Add a node": only the last action done can be cancelled (reverse order); the others
+    wait, their button says why.
+*@
+<button type="button" class="btn btn-outline-secondary btn-sm" @onclick="OnUndo" disabled="@(Busy || Wizard.LastDone != Code)"
+        title="@(Wizard.LastDone == Code ? T("Défaire ce geste") : T("Annuler d'abord les gestes faits après"))">
+    <i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")
+</button>
+
+@code {
+    [Parameter, EditorRequired]
+    public NodeWizard Wizard { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = "";
+
+    [Parameter]
+    public bool Busy { get; set; }
+
+    [Parameter]
+    public EventCallback OnUndo { get; set; }
+}

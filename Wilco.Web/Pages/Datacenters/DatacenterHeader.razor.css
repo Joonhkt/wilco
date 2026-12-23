@@ -1,0 +1,55 @@
+/* Header of a datacenter page: shared template of the pages (sheet-* of proxmox.css), big buttons
+   (na-btn), "Administration" line. Here, only what is specific to it. Theme tokens only. */
+
+/* The gap with the tabs comes from the page's column (DatacenterDetail). */
+.dhd { margin-bottom: 0; }
+
+/* Worst state pill (sheet-chip): red (a critical point), orange (to look at), green (all good); a click leads to the points. */
+.dhd-state { cursor: pointer; }
+.dhd-state:hover { filter: brightness(0.97); }
+.dhd-state:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.dhd-state-ko { background: var(--danger-bg); color: var(--danger-text); }
+.dhd-state-wa { background: var(--warning-bg); color: var(--warning-text); }
+.dhd-state-ok { background: var(--success-bg); color: var(--success-text); }
+
+.dhd-ip { display: inline-flex; align-items: center; gap: 0.25rem; }
+.dhd-chip { padding: 0.1rem 0.5rem; border-radius: var(--radius-pill); background: var(--warning-bg); color: var(--warning-text); font-weight: 600; white-space: nowrap; }
+
+/* Big buttons (na-btn, shared size): action + ▾ arrow stuck together (like a node page), four colors; Bulk actions
+   (na-bulk) on the right. */
+.dhd-buttons { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.5rem; }
+.dhd-spacer { flex: 1 1 auto; }
+.dhd-arrow:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+.dhd-backup, .dhd-backup:hover { background: var(--btn-soft-primary-bg); color: var(--primary-text); }
+.dhd-ha, .dhd-ha:hover { background: var(--success-bg); color: var(--success-text); }
+
+.dhd-split { position: relative; display: flex; }
+.dhd-split .dhd-main { border-radius: var(--radius-12) 0 0 var(--radius-12); }
+
+.dhd-arrow {
+    flex: none;
+    width: 30px;
+    border: none;
+    border-left: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+    border-radius: 0 var(--radius-12) var(--radius-12) 0;
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.dhd-arrow:hover { filter: brightness(0.95); }
+
+.dhd-mass { position: relative; display: flex; }
+.dhd-menu { top: calc(100% + 0.375rem); right: 0; min-width: 260px; }
+.dhd-menu-left { right: auto; left: 0; }
+.dhd-count { margin-left: auto; padding-left: 0.75rem; color: var(--text-muted); font-size: 0.75rem; }
+
+/* Phone: big buttons two per line. */
+@media (max-width: 640px) {
+    .dhd-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .dhd-split .dhd-main { flex: 1; }
+    .dhd-spacer { display: none; }
+    .dhd-mass .na-btn { flex: 1; }
+}
+

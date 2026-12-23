@@ -1,0 +1,193 @@
+/* Power: big buttons at the common size (na-btn of proxmox.css: width of their label, 6.125 rem at least,
+   3.5 rem high, like a node or PBS page); Shut down and Restart have their ▾ arrow; "Back up", "Snapshot" and "Migrate" on the right.
+   Theme tokens only (light and dark). */
+.pw {
+    --pw-wide-w: 7.5rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 0.5rem;
+    width: 100%;
+}
+
+/* Back up (VM page), Snapshot and Migrate: on the right, stuck to one another, same outline (light and dark),
+   and the colour of their action (ActionTones: light blue for Back up, neutral for Snapshot, light purple for Migrate); "Stop the
+   backup" keeps its red. The push to the right (only the first of the three) is further down, with the wrappers. */
+.pw-backup:not(.act-red),
+.pw-snapshot,
+.pw-migrate { border: 1px solid var(--border-color); }
+
+/* Back up panel open (bulk bar): blue border and light background, like the big buttons of the bar (bb-active). */
+.pw-backup.pw-active:not(.act-red),
+.pw-backup.pw-active:not(.act-red):hover:not(:disabled) { border-color: var(--primary); background: var(--primary-light); }
+
+.pw-arrow:focus-visible,
+.pw-item:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.pw-arrow:disabled { opacity: 0.45; cursor: not-allowed; }
+.pw-arrow:hover:not(:disabled) { filter: brightness(0.97); }
+
+.pw-start { background: var(--success-bg); color: var(--success-text); }
+.pw-stop { background: var(--danger-bg); color: var(--danger-text); }
+/* Restart: light yellow, softer than Reset (solid yellow). */
+.pw-reboot { background: color-mix(in srgb, var(--warning-bg) 55%, var(--bg-card)); color: var(--warning-text); }
+
+/* Double button: the action, then the arrow that opens the menu. */
+.pw-split { position: relative; display: flex; min-width: 0; }
+.pw-split .pw-main { border-radius: var(--radius-12) 0 0 var(--radius-12); }
+.pw-split .pw-main.pw-alone { border-radius: var(--radius-12); }
+
+.pw-arrow {
+    flex: none;
+    width: 30px;
+    border: none;
+    border-left: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+    border-radius: 0 var(--radius-12) var(--radius-12) 0;
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.pw-arrow.pw-stop { background: color-mix(in srgb, var(--danger-bg) 80%, var(--danger-text) 8%); }
+.pw-arrow.pw-reboot { background: color-mix(in srgb, var(--warning-bg) 70%, var(--bg-card)); }
+/* Arrow of the Snapshot button: same discreet outline as the button, with no double line between the two. */
+.pw-arrow.pw-snapshot { border: 1px solid var(--border-color); border-left: none; }
+.pw-arrow.pw-snapshot:hover:not(:disabled) { filter: none; background: var(--tab-hover-bg); }
+.pw-arrow.pw-snapshot:disabled { background: var(--bg-card); color: var(--text-muted); }
+
+/* Snapshot menu: header (the last snapshot), then the actions; wider than that of the shutdowns. */
+.pw-menu-snapshot { min-width: 280px; }
+.pw-menu-head { margin: 0; padding: 0.375rem 0.875rem 0.5rem; border-bottom: 1px solid var(--border-color); font-size: 0.8125rem; font-weight: 600; color: var(--text-secondary); white-space: nowrap; }
+.pw-menu-snapshot .pw-item { margin-top: 0.125rem; border: 1px solid var(--border-color); }
+.pw-menu-snapshot .pw-item:disabled { opacity: 0.55; cursor: not-allowed; }
+.pw-menu-why { margin: 0.25rem 0 0; padding: 0 0.875rem 0.25rem; font-size: 0.75rem; color: var(--text-muted); }
+
+.pw-menu {
+    position: absolute;
+    top: calc(100% + 0.375rem);
+    right: 0;
+    z-index: 21;
+    display: flex;
+    flex-direction: column;
+    min-width: 200px;
+    padding: 0.375rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-lg);
+}
+
+.pw-item {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 42px;
+    padding: 0 0.875rem;
+    border: none;
+    border-radius: var(--radius-8);
+    font: inherit;
+    font-size: 0.8125rem;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+/* Force stop: stop square, solid red and white text (act-force); Reset: lightning, yellow (act-yellow), "without warning the OS"
+   not bold. Colours: ActionTones, the same everywhere. */
+.pw-item-reset { font-weight: 600; }
+.pw-item-reset small { font-size: 0.75rem; font-weight: 400; }
+
+.pw-item:hover { filter: brightness(0.97); }
+
+/* VM page only (Row parameter: the Inventory bulk bar keeps its big buttons): the former big buttons (icon above the label, height --na-btn-h), narrow: width to content;
+   the six buttons fit on one row in the Side by side panel (about 900 px at 100%): 3 buttons of useful width + Back up, Snapshot and Migrate at --pw-wide-w, arrows included. */
+.pw.pw-row .pw-btn { min-width: 0; white-space: nowrap; }
+.pw.pw-row .pw-arrow { width: 1.5rem; }
+
+/* Compact variant (Console tab): buttons on one line, icon on the left. */
+.pw-compact .pw-btn { flex-direction: row; gap: 0.4rem; min-height: var(--btn-h); }
+.pw-compact .pw-btn > i { font-size: 1rem; }
+
+/* Narrow screen: power on one line, Back up, Snapshot and Migrate on the line below, a third each (half if there
+   are only two). */
+@media (max-width: 760px) {
+    /* Basis of a quarter (and not 0): Back up no longer moves up onto the power line, where the buttons overlapped at 390 px. */
+    .pw > *, .pw > ::deep .why-wrap { flex: 1 1 calc(25% - 0.5rem); }
+    .pw-split .pw-main { flex: 1; min-width: 0; }
+    .pw-backup, .pw-snapshot:not(.pw-arrow), .pw-migrate { flex-basis: calc(33.333% - 0.34rem); min-width: 0; margin-left: 0; min-height: 48px; flex-direction: row; gap: 0.4rem; padding: 0.4rem 0.5rem; }
+    .pw ::deep .why-wrap:has(> :is(.pw-backup, .pw-snapshot, .pw-migrate, .pw-split:has(> .pw-snapshot))) { flex-basis: calc(33.333% - 0.34rem); min-width: 0; margin-left: 0; }
+    .pw-backup > i, .pw-snapshot > i, .pw-migrate > i { font-size: 1.1rem; }
+}
+
+/* Narrow screen: Restart, last on the line, keeps its tooltip under its right edge (centred, a hidden tooltip stuck out by 30 px and
+   made the page scroll horizontally, on a template page). */
+@media (max-width: 760px) {
+    .pw ::deep .why-wrap:has(> .pw-split .pw-reboot) > .why-tip { left: auto; right: 0; transform: translate(0, -2px); }
+    .pw ::deep .why-wrap:has(> .pw-split .pw-reboot):is(:hover, :focus, :focus-within, :focus-visible) > .why-tip { transform: translate(0, 0); }
+}
+
+@media (max-width: 420px) {
+    .pw-btn > span { font-size: 0.75rem; }
+    .pw-arrow { width: 24px; }
+}
+
+/* Dark theme: "Shut down" less garish, neutral background and soft red text. */
+[data-theme="dark"] .pw-stop { background: var(--bg-secondary); color: var(--danger-text); }
+[data-theme="dark"] .pw-arrow.pw-stop { background: var(--bg-secondary); }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .pw-stop { background: var(--bg-secondary); color: var(--danger-text); }
+    :root:not([data-theme="light"]) .pw-arrow.pw-stop { background: var(--bg-secondary); }
+}
+
+/* Greyed-out button inside its tooltip (DisabledReason): the wrapper takes the button's place (same push to the right, same width). */
+.pw ::deep .why-wrap > .pw-btn,
+.pw ::deep .why-wrap > .pw-split { flex: 1 1 auto; }
+/* Back up, Snapshot, Migrate (buttons or wrappers): only the first one present pushes to the right, the following ones stick to it. */
+/* Back up, Snapshot and Migrate: same width, short like Back up (the Snapshot ▾ arrow included), and a margin
+   on the right: they no longer touch the edge. */
+@media (min-width: 761px) {
+    .pw-backup, .pw-migrate { width: var(--pw-wide-w); min-width: var(--pw-wide-w); flex: none; }
+    .pw-split:has(> .pw-snapshot) { width: var(--pw-wide-w); flex: none; }
+    .pw-split > .pw-snapshot.pw-main { flex: 1 1 auto; min-width: 0; }
+    .pw { padding-right: 0.75rem; }
+}
+
+/* VM page (Row): two groups of three
+   (role=group: power, then Back up, Snapshot and Migrate), 0.5 rem within a group and --pw-group-gap between the two; within a
+   group, three equal columns at the width of its longest label, never truncated, no fixed columns.
+   Never on two lines: the groups do not move underneath; if space is short, pw-fit.js tightens (pw-tight)
+   then switches to icons only (pw-icons), at any screen or panel width. */
+.pw.pw-row { --pw-group-gap: 2rem; flex-wrap: nowrap; gap: 0.5rem var(--pw-group-gap); width: auto; max-width: 100%; padding-right: 0; }
+.pw-row .pw-group { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0.5rem; min-width: 0; flex: none; }
+.pw-row .pw-group > *, .pw-row .pw-group ::deep > .why-wrap { width: auto; min-width: 0; margin-left: 0 !important; flex: 0 1 auto; }
+.pw-row .pw-group :is(.pw-backup, .pw-migrate, .pw-split) { width: auto; min-width: 0; flex: 1 1 auto; }
+.pw.pw-row .pw-split .pw-main { flex: 1 1 auto; min-width: 0; }
+.pw.pw-row .pw-btn { padding-inline: 0.5rem; }
+
+.pw.pw-row.pw-tight { --pw-group-gap: 0.75rem; }
+.pw.pw-row.pw-tight .pw-group { gap: 0.25rem; }
+.pw.pw-row.pw-tight .pw-btn { padding-inline: 0.25rem; }
+.pw.pw-row.pw-tight .pw-btn > span { font-size: 0.75rem; }
+.pw.pw-row.pw-tight .pw-arrow { width: 1.25rem; }
+
+.pw.pw-row.pw-icons { --pw-group-gap: 0.75rem; }
+.pw.pw-row.pw-icons .pw-group { grid-auto-columns: auto; }
+.pw.pw-row.pw-icons .pw-btn { min-width: 2.75rem; padding-inline: 0.5rem; }
+.pw.pw-row.pw-icons .pw-btn > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.pw.pw-row.pw-icons .pw-btn { position: relative; justify-content: center; }
+.pw.pw-row.pw-icons .pw-arrow { width: 1.25rem; }
+
+@media (min-width: 761px) {
+    .pw ::deep > :is(.pw-backup, .pw-snapshot, .pw-migrate, .pw-split:has(> .pw-snapshot), .why-wrap:has(> :is(.pw-backup, .pw-snapshot, .pw-migrate, .pw-split:has(> .pw-snapshot)))) { margin-left: auto; }
+    .pw ::deep > :is(.pw-backup, .pw-snapshot, .pw-migrate, .pw-split:has(> .pw-snapshot), .why-wrap:has(> :is(.pw-backup, .pw-snapshot, .pw-migrate, .pw-split:has(> .pw-snapshot))))
+        ~ :is(.pw-backup, .pw-snapshot, .pw-migrate, .pw-split:has(> .pw-snapshot), .why-wrap:has(> :is(.pw-backup, .pw-snapshot, .pw-migrate, .pw-split:has(> .pw-snapshot)))) { margin-left: 0; }
+}
+
+/* Greyed-out button: no more transparency that made it vanish in dark; light tint of its colour and text in its
+   softened colour, readable in light and dark, action colours unchanged. After the dark theme rules (same weight). */
+.pw .pw-btn:disabled,
+.pw .pw-arrow:disabled { opacity: 1; cursor: not-allowed; }
+.pw .pw-start:disabled { background: color-mix(in srgb, var(--success-bg) 45%, var(--bg-card)); color: color-mix(in srgb, var(--success-text) 70%, var(--bg-card)); }
+.pw .pw-force:disabled { background: color-mix(in srgb, var(--btn-danger-bg) 45%, var(--bg-card)); color: var(--on-primary); }
+.pw :is(.pw-stop, .pw-backup.act-red):disabled { background: color-mix(in srgb, var(--danger-bg) 45%, var(--bg-card)); color: color-mix(in srgb, var(--danger-text) 70%, var(--bg-card)); }
+.pw .pw-reboot:disabled { background: color-mix(in srgb, var(--warning-bg) 45%, var(--bg-card)); color: color-mix(in srgb, var(--warning-text) 70%, var(--bg-card)); }
+.pw :is(.pw-backup:not(.act-red), .pw-snapshot, .pw-migrate):disabled { background: var(--bg-card); color: var(--text-muted); }

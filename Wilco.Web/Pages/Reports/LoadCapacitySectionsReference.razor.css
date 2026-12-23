@@ -1,0 +1,3 @@
+.lcs-ref-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.lcs-ref-nodes { margin-top: 0.5rem; font-size: 0.8125rem; }
+.lcs-ref-nodes summary { cursor: pointer; color: var(--text-secondary); }

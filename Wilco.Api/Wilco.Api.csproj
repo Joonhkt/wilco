@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <RootNamespace>Wilco.Api</RootNamespace>
+    <UserSecretsId>0c2b7c1e-5f4e-4a57-9d0c-2f6a1b9e4d31</UserSecretsId>
+    <!-- Server GC for the API only (pause spread over the cores instead of a single thread); DATAS (default in .NET 10) keeps the footprint close to the workstation GC. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+  </PropertyGroup>
+
+  <!-- Heap cap: 75% of the container limit (WILCO_API_MEMOIRE, 2g by default), the rest for native code, SSH and TLS. -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimitPercent" Value="75" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <PackageReference Include="EFCore.NamingConventions" />
+    <!-- Transitive pins: Npgsql only requires a minimum version of EF Core -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
+    <PackageReference Include="Serilog.AspNetCore" />
+    <PackageReference Include="SSH.NET" />
+    <PackageReference Include="YamlDotNet" />
+    <PackageReference Include="Novell.Directory.Ldap.NETStandard" />
+    <PackageReference Include="Anthropic" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
+    <PackageReference Include="Serilog.Enrichers.Environment" />
+    <PackageReference Include="Swashbuckle.AspNetCore" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Grafana dashboards provided, pushed by "Push to Grafana". -->
+    <EmbeddedResource Include="Modules\Grafana\Dashboards\*.json" LogicalName="Grafana.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Shipped themes: their .zip files go with the API and are updated in the database at each start (ShippedThemeService). -->
+    <Content Include="..\themes\*.zip" Link="shipped-themes\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Entities\Entities.csproj" />
+    <ProjectReference Include="..\Wilco.Connecteur\Wilco.Connecteur.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Demo code (Wilco.Demo), loaded only if it is present: never referenced here. -->
+    <InternalsVisibleTo Include="Wilco.Demo" />
+  </ItemGroup>
+
+</Project>

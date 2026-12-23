@@ -1,0 +1,134 @@
+@*
+    Window of the configuration wizards of the Integrations page: email, Teams, Odoo, Semaphore, Guacamole, Uptime Kuma and
+    client registry. Opened by the page ("Assistant" button of a tile, or link /integrations?assistant=smtp|teams|odoo|semaphore|…).
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Assistant : {0}", Name))" CssClass="unsaved-guard setup-dialog" OnClose="ClosedAsync">
+    @if (_Key is { } key)
+    {
+        @if (key == Registry)
+        {
+            <RegistryAssistant OnOpenAssistant="OnSwitch"/>
+        }
+        else if (Integrations.FirstOrDefault(i => i.Type == TypeOf(key)) is { } integration)
+        {
+            @if (IntegrationValidator.IsConnector(integration.Type))
+            {
+                <ConnectorAssistant @key="key" Integration="integration" Title="@Name" OnSaved="SavedAsync"/>
+            }
+            else
+            {
+                <NotificationAssistant @key="key" Integration="integration" Title="@Name" CurrentUserEmail="@CurrentUserEmail" OnSaved="SavedAsync"/>
+            }
+        }
+    }
+</DetailDialog>
+
+@code {
+    public const string Smtp = "smtp";
+    public const string Teams = "teams";
+    public const string Odoo = "odoo";
+    public const string Semaphore = "semaphore";
+    public const string Guacamole = "guacamole";
+    public const string UptimeKuma = "kuma";
+    public const string Registry = "registry";
+
+    /// <summary>Integration settings (those of the connectors are taken up by their wizard).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<IntegrationDto> Integrations { get; set; } = [];
+
+    /// <summary>Address of the signed-in user: recipient proposed for the test email.</summary>
+    [Parameter]
+    public string? CurrentUserEmail { get; set; }
+
+    /// <summary>Connector saved and enabled by its wizard: the page updates the tile.</summary>
+    [Parameter]
+    public EventCallback<IntegrationDto> OnSaved { get; set; }
+
+    /// <summary>Window closed (cross, Close, Esc, save).</summary>
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    /// <summary>One wizard asks for another (the registry, the Semaphore one).</summary>
+    [Parameter]
+    public EventCallback<string> OnSwitch { get; set; }
+
+    private DetailDialog? _Dialog;
+    private string? _Key;
+
+    /// <summary>Recognized wizard key ("semaphore"…), otherwise null.</summary>
+    public static string? Known(string? key) => key?.Trim().ToLowerInvariant() switch
+    {
+        Smtp => Smtp,
+        Teams => Teams,
+        Odoo => Odoo,
+        Semaphore => Semaphore,
+        Guacamole => Guacamole,
+        UptimeKuma => UptimeKuma,
+        Registry => Registry,
+        _ => null
+    };
+
+    /// <summary>Wizard of an integration.</summary>
+    public static string? KeyOf(IntegrationType type) => type switch
+    {
+        IntegrationType.Smtp => Smtp,
+        IntegrationType.Teams => Teams,
+        IntegrationType.Odoo => Odoo,
+        IntegrationType.Semaphore => Semaphore,
+        IntegrationType.Guacamole => Guacamole,
+        IntegrationType.UptimeKuma => UptimeKuma,
+        _ => null
+    };
+
+    private static IntegrationType? TypeOf(string key) => key switch
+    {
+        Smtp => IntegrationType.Smtp,
+        Teams => IntegrationType.Teams,
+        Odoo => IntegrationType.Odoo,
+        Semaphore => IntegrationType.Semaphore,
+        Guacamole => IntegrationType.Guacamole,
+        UptimeKuma => IntegrationType.UptimeKuma,
+        _ => null
+    };
+
+    private string Name => _Key switch
+    {
+        Smtp => T("Messagerie"),
+        Teams => "Microsoft Teams",
+        Odoo => "Odoo",
+        Semaphore => "Semaphore",
+        Guacamole => "Guacamole",
+        UptimeKuma => "Uptime Kuma",
+        Registry => T("Registre des clients"),
+        _ => ""
+    };
+
+    /// <summary>Opens the window on this wizard (or switches to this wizard if it is already open).</summary>
+    public async Task OpenAsync(string key)
+    {
+        _Key = key;
+        StateHasChanged();
+        if (_Dialog is { IsOpen: false })
+            await _Dialog.ShowAsync();
+    }
+
+    public async Task CloseAsync()
+    {
+        if (_Dialog is { IsOpen: true })
+            await _Dialog.CloseAsync();
+    }
+
+    // The closed wizard starts from scratch the next time it opens.
+    private async Task ClosedAsync()
+    {
+        _Key = null;
+        await OnClose.InvokeAsync();
+    }
+
+    // Closed first: the updated tile never makes the wizard show its first step again before closing.
+    private async Task SavedAsync(IntegrationDto saved)
+    {
+        await CloseAsync();
+        await OnSaved.InvokeAsync(saved);
+    }
+}

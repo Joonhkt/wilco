@@ -1,0 +1,178 @@
+@inject IProxmoxApiClient _Api
+@implements IDisposable
+@inject GuestActionRunner _Runner
+@*
+    "Replicate to another node": the VMs of the "VMs that cannot be relocated" item, already checked if their disks are on ZFS,
+    the target (common ZFS storage, free space), the frequency; a single window with target and arming. The VMs do not move.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="vm-dialog" Title="@T("Répliquer vers un autre nœud")" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Loading)
+        {
+            <p class="text-muted"><LoadingSpinner Inline="true"/> @T("Lecture des VM et des stockages")</p>
+        }
+        else if (_Error is not null)
+        {
+            <div class="alert alert-danger"><i class="bi bi-x-octagon" aria-hidden="true"></i> @_Error</div>
+        }
+        else if (_Plan is { } plan)
+        {
+            <div class="hr-alert">
+                <span class="hr-cat">@T("Nœud · {0}", plan.Source)</span>
+                <strong>@T("Répliquer des VM vers un autre nœud")</strong>
+            </div>
+            <div class="hr-list">
+                @foreach (var vm in plan.Vms)
+                {
+                    <label class="hr-row @(vm.Eligible ? "" : "hr-off")">
+                        <input type="checkbox" class="form-check-input" checked="@_Checked.Contains(vm.VmId)" disabled="@(!vm.Eligible || _Busy)" @onchange="e => Toggle(vm.VmId, e.Value is true)"/>
+                        <span class="hr-name"><b>@vm.Name</b><small>@T("VM {0}", vm.VmId)</small></span>
+                        <span class="hr-size">@DisplayFormat.Bytes(vm.Size)</span>
+                        <span class="hr-why">@(vm.Reason ?? T("première copie complète, puis les changements"))</span>
+                    </label>
+                }
+            </div>
+            @if (plan.Targets.Count == 0)
+            {
+                @* No VM to replicate: its row says why, the warning about targets would be wrong. *@
+                @if (plan.Vms.Any(v => v.Eligible))
+                {
+                    <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Aucun autre nœud n'a le même stockage ZFS actif : la réplication demande un stockage de même nom sur la cible.")</div>
+                }
+            }
+            else
+            {
+                <div class="hr-field">
+                    <label for="hr-target">@T("Vers")</label>
+                    <SingleSelect TValue="string" Icon="bi-hdd-rack" Id="hr-target" Options="TargetOptions(plan)" Value="@_Target" ValueChanged="v => _Target = v" Disabled="_Busy"/>
+                </div>
+                <div class="hr-field">
+                    <label for="hr-every">@T("Fréquence")</label>
+                    <SingleSelect TValue="string" Icon="bi-clock" Id="hr-every" Options="IntervalOptions(plan)" Value="@_Interval" ValueChanged="v => _Interval = v" Disabled="_Busy"/>
+                </div>
+                <div class="hr-sum @(Fits(plan) ? "" : "hr-bad")">
+                    <i class="bi @(Fits(plan) ? "bi-check-circle" : "bi-exclamation-triangle")" aria-hidden="true"></i>
+                    <span>@SumText(plan)</span>
+                </div>
+            }
+            <small class="text-muted hr-note">@T("Les VM ne bougent pas. Une VM répliquée repart d'elle-même en cas de panne si elle est sous HA.")</small>
+            @if (_Datacenter is not null)
+            {
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(_Datacenter, T("{0} VM sur {1}", _Checked.Count, plan.Source), EndpointKind.Pve, Passkey: PasskeyPlan.ForAudits([AuditActions.ReplicationAdd], AuditEntityTypes.VirtualMachine, count: Math.Max(1, _Checked.Count))))"
+                                     ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Plan is { Targets.Count: > 0 } ready && _Datacenter is not null)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Checked.Count == 0 || _Target is null || !Fits(ready))" OnClick="RunAsync">
+                <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @(_Checked.Count == 1 ? T("Créer 1 réplication") : T("Créer {0} réplications", _Checked.Count))
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    /// <summary>Reading of the current opening: a window reopened on another target abandons the earlier reading.</summary>
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private ReplicationPlanDto? _Plan;
+    private DatacenterRef? _Datacenter;
+    private readonly HashSet<int> _Checked = [];
+    private string? _Target;
+    private string _Interval = "15";
+    private string? _DatacenterId;
+    private string? _Error;
+    private bool _Loading;
+    private bool _Ready;
+    private bool _Busy;
+
+    /// <summary>Called after creation: the page reloads its reading.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    /// <summary>Opens the window on the item's VMs; the eligible ones are checked by default.</summary>
+    public async Task ShowAsync(string datacenterId, IReadOnlyList<int> vmIds)
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_DatacenterId, _Plan, _Datacenter, _Error, _Loading, _Busy, _Ready, _Target) = (datacenterId, null, null, null, true, false, false, null);
+        _Checked.Clear();
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var read = await _Api.GetReplicationPlanAsync(datacenterId, vmIds);
+        if (ct.IsCancellationRequested)
+            return;
+        if (read is { Success: true, Data: { } plan })
+        {
+            _Plan = plan;
+            _Checked.UnionWith(plan.Vms.Where(v => v.Eligible).Select(v => v.VmId));
+            _Target = plan.Targets.FirstOrDefault(t => t.Fits)?.Node ?? plan.Targets.FirstOrDefault()?.Node;
+            _Interval = plan.DefaultInterval.ToString(CultureInfo.InvariantCulture);
+            var dc = (await _Api.GetDatacenterAsync(datacenterId)).Data;
+            if (ct.IsCancellationRequested)
+                return;
+            if (dc is not null)
+                _Datacenter = new DatacenterRef(dc.Id, dc.Name, dc.Protection);
+        }
+        else
+        {
+            _Error = read.Error?.Message ?? T("Lecture impossible");
+        }
+
+        _Loading = false;
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void Toggle(int vmId, bool on)
+    {
+        if (on)
+            _Checked.Add(vmId);
+        else
+            _Checked.Remove(vmId);
+    }
+
+    private long Bytes(ReplicationPlanDto plan) => plan.Vms.Where(v => _Checked.Contains(v.VmId)).Sum(v => v.Size);
+
+    private bool Fits(ReplicationPlanDto plan) => plan.Targets.FirstOrDefault(t => t.Node == _Target) is { } target && target.Free >= Bytes(plan);
+
+    private string SumText(ReplicationPlanDto plan)
+    {
+        var target = plan.Targets.FirstOrDefault(t => t.Node == _Target);
+        if (target is null)
+            return "";
+        return Fits(plan)
+            ? T("{0} VM · {1} à copier d'abord. Ensuite, seules les modifications partent toutes les {2} min. {3} garde {4} libres.", _Checked.Count, DisplayFormat.Bytes(Bytes(plan)), _Interval, target.Node, DisplayFormat.Bytes(target.Free - Bytes(plan)))
+            : T("{0} n'a que {1} libres pour {2} à copier.", target.Node, DisplayFormat.Bytes(target.Free), DisplayFormat.Bytes(Bytes(plan)));
+    }
+
+    private static IReadOnlyList<SelectOption<string>> TargetOptions(ReplicationPlanDto plan) =>
+        [.. plan.Targets.Select(t => new SelectOption<string>(t.Node, $"{t.Node} · {t.Storage} · {DisplayFormat.Bytes(t.Free)}"))];
+
+    private IReadOnlyList<SelectOption<string>> IntervalOptions(ReplicationPlanDto plan) =>
+        [.. plan.Intervals.Select(i => new SelectOption<string>(i.ToString(CultureInfo.InvariantCulture), i == 60 ? T("1 heure") : Words.N(i, T("minute"), T("minutes"))))];
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Plan is null || _DatacenterId is null || _Target is null)
+            return;
+        _Busy = true;
+        var request = new ReplicationRequest { DatacenterId = _DatacenterId, VmIds = [.. _Checked.Order()], Target = _Target, IntervalMinutes = int.Parse(_Interval, CultureInfo.InvariantCulture) };
+        var done = await _Runner.RunInFormAsync(() => _Api.CreateReplicationsAsync(_DatacenterId, request), T("réplication vers {0}", _Target));
+        _Busy = false;
+        if (done is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+}

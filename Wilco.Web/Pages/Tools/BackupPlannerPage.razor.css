@@ -1,0 +1,118 @@
+/* Backup planner: datacenter tabs with color badge, tables; the calendar (week, month)
+   is the common PlanningAgenda component (legend: orange, overlap; grey, first time). Theme tokens; the color of a
+   datacenter is data (validated palette), set inline. */
+.bp { display: flex; flex-direction: column; gap: 1rem; padding-bottom: 6rem; }
+
+.bp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
+.bp-head h1 { margin: 0; }
+.bp-dot { color: var(--primary); }
+.bp-head-end { margin-left: auto; }
+.bp-head > .dc-tabs { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+
+/* Tab of a datacenter: the badge (button) and the name (button), in the shape of an Inventory tab. */
+.bp-tab { position: relative; display: inline-flex; align-items: center; gap: 0.5rem; }
+.bp-tab-label { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.bp-swatch { display: inline-block; width: 12px; height: 12px; padding: 0; border: 0; border-radius: 50%; box-shadow: 0 0 0 2px var(--bg-card); cursor: pointer; flex: none; }
+span.bp-swatch { cursor: default; }
+.bp-swatch-sm { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
+
+.bp-palette {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    left: 0;
+    z-index: 21;
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    width: 13rem;
+    padding: 0.75rem;
+    border-radius: var(--radius-14);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-lg);
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+}
+.bp-palette-grid { display: grid; grid-template-columns: repeat(4, 22px); gap: 0.75rem; }
+.bp-palette-dot { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; }
+.bp-palette-dot.on { box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 4px var(--text-primary); }
+
+.bp-card { display: flex; flex-direction: column; gap: 0.75rem; padding: 1rem; border-radius: var(--radius-16); background: var(--bg-card); box-shadow: var(--shadow-card); }
+.bp-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; }
+.bp-card-head strong { font-size: 1rem; }
+.bp-grow { flex: 1; }
+.bp-muted { margin: 0; color: var(--text-muted); }
+
+.bp-pill { padding: 0.15rem 0.625rem; border-radius: var(--radius-pill); background: var(--primary-light); color: var(--primary-dark); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.bp-pill-warning { background: var(--warning-bg); color: var(--warning-text); }
+.bp-pill-danger { background: var(--danger-bg); color: var(--danger-text); }
+.bp-pill-success { background: var(--success-bg); color: var(--success-text); }
+
+.bp-legend-item { display: inline-flex; align-items: center; gap: 0.375rem; }
+.bp-key { display: inline-block; width: 14px; height: 8px; border-radius: var(--radius-4); }
+.bp-key-warning { background: var(--warning); }
+.bp-key-unknown { background: var(--text-muted); }
+
+/* Tables: backups and history. */
+.bp-table { margin: 0; }
+.bp-table th { font-size: 0.75rem; font-weight: 500; color: var(--text-secondary); }
+.bp-table td { vertical-align: middle; }
+/* History: when, duration ("< 1 min") and written ("nothing new") on one line. */
+.bp-history td:is(:nth-child(1), :nth-child(4), :nth-child(5)) { white-space: nowrap; }
+.bp-check { width: 2rem; }
+.bp-name { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 600; }
+/* VM name of the History: one line, cut off by "…" (the full name on hover), the badge stays next to it. */
+.bp-vm-name { min-width: 0; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-link { padding: 0; border: 0; background: transparent; color: var(--text-primary); font: inherit; font-weight: 600; text-align: left; cursor: pointer; text-decoration: none; }
+.bp-link:hover { color: var(--primary); }
+.bp-sub { display: block; font-size: 0.75rem; color: var(--text-muted); }
+
+.bp-switch { position: relative; width: 34px; height: 18px; padding: 0; border: 0; border-radius: var(--radius-pill); background: var(--border-color); cursor: pointer; }
+.bp-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: var(--radius-pill); background: var(--bg-card); transition: left var(--transition-fast); }
+.bp-switch.on { background: var(--success); }
+.bp-switch.on::after { left: 18px; }
+
+@media (max-width: 640px) {
+    .bp-head-end { margin-left: 0; }
+    /* Backup and history lists: the table scrolls instead of breaking each cell word by word. */
+    .bp-table td { min-width: 6.5rem; }
+    .bp-table td.bp-check { min-width: 0; }
+}
+
+/* Review feedback: duration choice as pills, clickable badges (filters), Changes link, headers aligned left. */
+.bp-seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.bp-seg button { padding: 0.15rem 0.625rem; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-secondary); font: inherit; font-size: 0.75rem; font-weight: 500; cursor: pointer; }
+.bp-seg button.on { background: var(--primary-light); color: var(--primary-dark); font-weight: 600; }
+.bp-pill-button { border: 0; font-family: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 0.25rem; }
+.bp-pill-button.on { box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 3px currentColor; }
+.bp-head-link { font-size: 0.8125rem; font-weight: 600; color: var(--pill-active-text, var(--primary)); text-decoration: none; }
+.bp-head-link:hover { color: var(--primary-dark); text-decoration: none; }
+.bp-table th { text-align: left; }
+.bp-log { padding: 0 0.375rem 0 0; white-space: nowrap; }
+.bp-hint { display: inline-block; margin-top: 0.25rem; font-weight: 500; }
+
+/* "Active" right after the checkbox, ⋯ menu at the end; on phone, one card per backup (switch, name and
+   summary, ⋯), no more cut-off table. */
+.bp-jobs-table .bp-active { width: 4.5rem; }
+.bp-jobs-table .bp-more-col { width: 3.5rem; text-align: right; }
+.bp-phone-only { display: none; }
+
+@media (max-width: 640px) {
+    .bp-jobs-table thead, .bp-jobs-table .bp-check, .bp-jobs-table .bp-wide-only { display: none; }
+    .bp-jobs-table .bp-phone-only { display: block; }
+    .bp-jobs-table, .bp-jobs-table tbody { display: block; }
+    .bp-jobs-table tr { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.5rem; padding: 0.75rem 0.8rem; border-radius: var(--radius-12); background: var(--bg-secondary); }
+    .bp-jobs-table tr.row-selected { background: var(--primary-light); }
+    .bp-jobs-table td { display: block; min-width: 0; padding: 0; border: 0; background: none; }
+    .bp-jobs-table td:nth-child(n) { min-width: 0; }
+    .bp-jobs-table td.bp-active { width: auto; flex: none; }
+    .bp-jobs-table td:not(.bp-active):not(.bp-more-col):not(.bp-check) { flex: 1; }
+    .bp-jobs-table td.bp-more-col { width: auto; flex: none; }
+}
+
+.bp-ends { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.bp-end { display: inline-flex; align-items: center; gap: 0.625rem; padding: 0.375rem 0.75rem; border-radius: var(--radius-12); background: var(--bg-secondary); color: var(--text-primary); font-size: 0.8125rem; text-decoration: none; }
+.bp-end:hover { background: var(--primary-light); text-decoration: none; }
+.bp-end-name { font-weight: 600; }
+.bp-end-time { color: var(--text-muted); }
+.bp-end-time b { color: var(--text-primary); }
+.bp-end-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warning); }

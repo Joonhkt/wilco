@@ -1,0 +1,64 @@
+@implements IDisposable
+@inject DocsService _Docs
+@inject AccessState _Access
+@inject UiState _Ui
+@inject NavigationManager _Navigation
+@using System.Security.Claims
+
+@*
+    "?" button of the header: opens the help page of the current screen (HelpRoutes), in the help of the current space. Absent on
+    the help itself, when no page matches, or when the page is in the help of a space the person does not have.
+*@
+@if (_Href is not null)
+{
+    <a class="ops-trigger" href="@_Href" title="@T("Aide de cette page")" aria-label="@T("Aide de cette page")"><i class="bi bi-question-circle" aria-hidden="true"></i></a>
+}
+
+@code {
+    private string? _Href;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Navigation.LocationChanged += OnLocationChanged;
+        _Access.Changed += OnAccessChanged;
+        await _Access.EnsureLoadedAsync();
+        await ResolveAsync();
+    }
+
+    private async Task ResolveAsync()
+    {
+        _Href = null;
+        var path = new Uri(_Navigation.Uri).AbsolutePath;
+        var slug = path.StartsWith(DocsLinks.BasePath, StringComparison.OrdinalIgnoreCase) ? null : HelpRoutes.SlugOf(path);
+        if (slug is null || _Docs.Get(slug) is null)
+            return;
+        var user = _AuthenticationState is null ? new ClaimsPrincipal() : (await _AuthenticationState).User;
+        var view = _Access.Ui(user);
+        var extra = view.InAny(UserRoles.ReadPilotage) ? DocsSections.PilotagePages : [];
+        var sections = _Docs.Sections();
+        var target = DocsSections.Resolve(sections, view.Spaces, slug, null, _Ui.Space, extra);
+        if (target.Denied is not null || target.Slug != slug)
+            return;
+        var owner = DocsSections.SectionOf(sections, slug)?.Space;
+        _Href = owner is null || (owner != target.Space && extra.Contains(slug)) ? DocsSections.PageUrl(slug, target.Space) : DocsSections.PageUrl(slug);
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => OnChanged();
+
+    private void OnAccessChanged() => OnChanged();
+
+    private void OnChanged() => _ = InvokeAsync(async () =>
+    {
+        await ResolveAsync();
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        _Navigation.LocationChanged -= OnLocationChanged;
+        _Access.Changed -= OnAccessChanged;
+    }
+}

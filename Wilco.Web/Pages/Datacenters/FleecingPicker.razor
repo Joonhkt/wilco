@@ -1,0 +1,449 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Fleecing of a scheduled backup, in the backup window: switch, then the
+    storage among those present on all concerned hosts (shared: not advised), or "Create a folder on the N hosts": storage
+    name, folder browser of the first host (read-only, the nodes' SSH key), same path checked on the others with the free
+    space. Nothing is written here: the storage is created when the backup is saved (ClusterConfigService). Rules: FleecingRules.
+*@
+<div class="fp">
+    <div class="fp-head">
+        <button type="button" role="switch" class="fp-switch @(_On ? "on" : "")" aria-checked="@(_On ? "true" : "false")" aria-label="@T("Fleecing")"
+                @onclick="ToggleAsync"></button>
+        <b>@T("Fleecing")</b>
+        <span class="fp-hint">@T("la VM ralentit beaucoup moins pendant sa sauvegarde")</span>
+    </div>
+    @if (_On)
+    {
+        <div class="fp-pills" role="radiogroup" aria-label="@T("Stockage du fleecing")">
+            @if (Hosts.Count > 0)
+            {
+                <button type="button" class="fp-pill @(_Create ? "on" : "")" role="radio" aria-checked="@(_Create ? "true" : "false")" @onclick="CreateAsync">
+                    @(Hosts.Count == 1 ? T("Créer un dossier sur le nœud") : T("Créer un dossier sur les {0} nœuds", Hosts.Count))
+                </button>
+            }
+            @foreach (var storage in Choices)
+            {
+                var on = !_Create && _Storage == storage.Storage;
+                <button type="button" class="fp-pill @(on ? "on" : "") @(storage.Shared ? "ko" : "")" role="radio" aria-checked="@(on ? "true" : "false")"
+                        @onclick="() => PickAsync(storage.Storage)">
+                    @(storage.Shared ? T("{0} : partagé, déconseillé", storage.Storage) : storage.Storage)
+                </button>
+            }
+        </div>
+        <small class="fp-hint">
+            @T("Pour la vitesse, mieux vaut un disque local à chaque nœud (SSD, NVMe) : un stockage partagé ralentit le fleecing. Seuls les stockages présents sur {0} sont proposés.", (Hosts.Count == 1 ? T("le nœud concerné") : T("les {0} nœuds concernés", Hosts.Count)))
+        </small>
+
+        @if (_Create)
+        {
+            <div class="fp-folder">
+                <label class="fp-name">
+                    <span>@T("Nom")</span>
+                    <input class="form-control" value="@_Name" maxlength="40" @oninput="e => SetNameAsync(e.Value?.ToString())" aria-label="@T("Nom du stockage")"/>
+                </label>
+                <div class="fp-browser">
+                    <div class="fp-crumbs">
+                        @{ var crumbs = FleecingRules.Crumbs(_BrowsePath); }
+                        @for (var i = 0; i < crumbs.Count; i++)
+                        {
+                            var crumb = crumbs[i];
+                            if (i > 0)
+                            {
+                                <i class="bi bi-chevron-right" aria-hidden="true"></i>
+                            }
+                            if (i == crumbs.Count - 1)
+                            {
+                                <b>@crumb.Name</b>
+                            }
+                            else
+                            {
+                                <button type="button" class="fp-crumb" @onclick="() => BrowseAsync(crumb.Path)">@crumb.Name</button>
+                            }
+                        }
+                        <span class="fp-grow"></span>
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Listing is not { Error: null })" @onclick="StartNewFolder"><i class="bi bi-folder-plus" aria-hidden="true"></i> @T("Nouveau dossier")</button>
+                    </div>
+                    @if (_Adding)
+                    {
+                        <div class="fp-new">
+                            <input class="form-control form-control-sm" value="@_NewName" placeholder="@T("nom du dossier")" maxlength="64" aria-label="@T("Nom du nouveau dossier")"
+                                   @oninput="e => _NewName = e.Value?.ToString() ?? string.Empty"/>
+                            <button type="button" class="btn btn-primary btn-sm" disabled="@(NewFolderPath is null)" @onclick="AddFolder"><i class="bi bi-folder-plus" aria-hidden="true"></i> @T("Ajouter")</button>
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _Adding = false"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                        </div>
+                    }
+                    <div class="fp-list">
+                        @if (_Listing is null)
+                        {
+                            <div class="fp-row fp-muted">@T("Lecture des dossiers de {0}", Hosts.FirstOrDefault())</div>
+                        }
+                        else if (_Listing.Error is { } error)
+                        {
+                            <div class="fp-row fp-error"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><span>@error</span></div>
+                        }
+                        else
+                        {
+                            foreach (var (name, disk, isNew) in Rows)
+                            {
+                                var path = FleecingRules.Join(_BrowsePath, name);
+                                var selected = _Selected == path;
+                                <div class="fp-row @(selected ? "on" : "") @(disk == HostDisk.Network ? "fp-muted" : "")" role="button" tabindex="0"
+                                     aria-pressed="@(selected ? "true" : "false")" @onclick="() => Select(path)">
+                                    <i class="bi @(selected ? "bi-folder-fill" : "bi-folder")" aria-hidden="true"></i>
+                                    @if (selected)
+                                    {
+                                        <b>@name</b>
+                                    }
+                                    else
+                                    {
+                                        <span>@name</span>
+                                    }
+                                    @if (isNew)
+                                    {
+                                        <span class="fp-tag ok">@T("nouveau")</span>
+                                    }
+                                    <span class="fp-grow"></span>
+                                    <span class="fp-hint">@DiskLabel(disk)</span>
+                                    @if (!isNew)
+                                    {
+                                        <button type="button" class="fp-open" aria-label="@(T("Ouvrir {0}", name))" title="@T("Ouvrir")" @onclick:stopPropagation="true"
+                                                @onclick="() => BrowseAsync(path)">
+                                            <i class="bi bi-chevron-right" aria-hidden="true"></i>
+                                        </button>
+                                    }
+                                </div>
+                            }
+
+                            if (!Rows.Any())
+                            {
+                                <div class="fp-row fp-muted">@T("Aucun sous-dossier")</div>
+                            }
+                        }
+                    </div>
+                    <div class="fp-foot">
+                        @if (_Listing is { Error: not null })
+                        {
+                            <input class="form-control form-control-sm fp-mono" value="@Pending" aria-label="@T("Dossier du fleecing")" placeholder="@T("/var/lib/vz/fleecing")"
+                                   @onchange="e => _Selected = e.Value?.ToString()?.Trim()"/>
+                        }
+                        else
+                        {
+                            <span class="fp-mono">@Pending</span>
+                        }
+                        <button type="button" class="btn btn-primary btn-sm" disabled="@(!CanChoose)" title="@(CanChoose ? null : T("Ni la racine, ni un dossier du système"))"
+                                @onclick="ChooseAsync">
+                            <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Choisir ce dossier")
+                        </button>
+                    </div>
+                </div>
+                <small class="fp-hint">
+                    @T("Navigateur des dossiers des nœuds (lecture seule, par la clé SSH des nœuds), parcouru sur le premier nœud ; le même chemin est vérifié sur les autres.")
+                </small>
+                @if (_Chosen is not null)
+                {
+                    <table class="fp-hosts">
+                        <thead>
+                        <tr><th>@T("Nœud")</th><th>@T("Place libre")</th><th><span class="visually-hidden">@T("État")</span></th></tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var host in Hosts)
+                        {
+                            var check = _Checks.GetValueOrDefault(host);
+                            <tr>
+                                <td>@host</td>
+                                <td>@(check?.FreeBytes is { } free ? DisplayFormat.Bytes(free) : "—")</td>
+                                <td>
+                                    @if (check is null)
+                                    {
+                                        <span class="fp-tag">@T("lecture")</span>
+                                    }
+                                    else
+                                    {
+                                        var state = FleecingRules.State(check);
+                                        <span class="fp-tag @StateTone(state)" title="@check.Error">@StateLabel(state)</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                }
+                <small class="fp-hint">
+                    @T("Le stockage « {0} » (dossier, disques de VM) est limité à ces nœuds. Il se crée à l'enregistrement, dans la même fenêtre, avant la sauvegarde programmée.", _Name.Trim())
+                </small>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private int _Session = -1;
+    private string _HostsKey = "";
+    private bool _On;
+    private bool _Create;
+    private string? _Storage;
+    private string _Name = FleecingRules.DefaultStorage;
+    private string _BrowsePath = FleecingRules.DefaultPath;
+    private HostFoldersDto? _Listing;
+    private string? _Selected;
+    private string? _Chosen;
+    private readonly HashSet<string> _Virtual = new(StringComparer.Ordinal);
+    private Dictionary<string, HostFoldersDto> _Checks = new(StringComparer.Ordinal);
+    private bool _Adding;
+    private string _NewName = "";
+    private int _Reads;
+
+    /// <summary>What the window saves: fleecing or not, its storage, the folder to create, and what is still missing (null: complete).</summary>
+    public sealed record Choice(bool On, string? Storage, FleecingFolderRequest? Folder, string? Problem);
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Hosts concerned by the backup (FleecingRules.Hosts).</summary>
+    [Parameter]
+    public IReadOnlyList<string> Hosts { get; set; } = [];
+
+    /// <summary>VM disk storages of the datacenter, with their nodes.</summary>
+    [Parameter]
+    public IReadOnlyList<FleecingStorageDto> Storages { get; set; } = [];
+
+    /// <summary>Storage names already taken (name suggested for the folder).</summary>
+    [Parameter]
+    public IReadOnlyCollection<string> TakenNames { get; set; } = [];
+
+    /// <summary>Fleecing storage on opening (null: none).</summary>
+    [Parameter]
+    public string? Initial { get; set; }
+
+    /// <summary>Changes at each opening of the window: everything restarts from <see cref="Initial" />.</summary>
+    [Parameter]
+    public int Session { get; set; }
+
+    [Parameter]
+    public EventCallback<Choice> Changed { get; set; }
+
+    /// <summary>Offered storages, and that of the edited backup if it is no longer one of them.</summary>
+    private IReadOnlyList<FleecingStorageDto> Choices
+    {
+        get
+        {
+            var choices = FleecingRules.Choices(Storages, Hosts);
+            return _Storage is { Length: > 0 } current && choices.All(c => c.Storage != current) ? [.. choices, new FleecingStorageDto { Storage = current }] : choices;
+        }
+    }
+
+    /// <summary>Folders of the open folder, and those added here (created with the storage).</summary>
+    private IEnumerable<(string Name, HostDisk Disk, bool IsNew)> Rows =>
+        (_Listing?.Folders ?? []).Select(f => (f.Name, f.Disk, false))
+        .Concat(_Virtual.Where(v => FleecingRules.Parent(v) == _BrowsePath && _Listing?.Folders.All(f => FleecingRules.Join(_BrowsePath, f.Name) != v) != false)
+            .Select(v => (v[(v.LastIndexOf('/') + 1)..], _Listing?.Disk ?? HostDisk.Local, true)))
+        .OrderBy(r => r.Item1, StringComparer.Ordinal);
+
+    /// <summary>Folder that "Choose this folder" will keep: the selected one, otherwise the open one.</summary>
+    private string Pending => _Selected ?? _BrowsePath;
+
+    private bool CanChoose => NodeSshRules.DirsArgument(Pending) is { } path && !FleecingRules.IsSystemPath(path) && Hosts.Count > 0;
+
+    private string? NewFolderPath =>
+        _NewName.Trim() is { Length: > 0 } name && !name.Contains('/', StringComparison.Ordinal) ? NodeSshRules.DirsArgument(FleecingRules.Join(_BrowsePath, name)) : null;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Session != _Session)
+        {
+            _Session = Session;
+            // Readings of the previous session still on their way: ignored.
+            _Reads++;
+            _CheckReads.Next();
+            (_On, _Storage, _Create, _Chosen, _Selected, _Listing, _Adding) = (Initial is not null, Initial, false, null, null, null, false);
+            _Name = FleecingRules.FreeStorageName(TakenNames);
+            _BrowsePath = FleecingRules.DefaultPath;
+            _Virtual.Clear();
+            _Checks = new Dictionary<string, HostFoldersDto>(StringComparer.Ordinal);
+            _HostsKey = string.Join(',', Hosts);
+            return;
+        }
+
+        var key = string.Join(',', Hosts);
+        if (key == _HostsKey)
+            return;
+        _HostsKey = key;
+        if (_Create && Hosts.Count == 0)
+        {
+            _Create = false;
+            await EmitAsync();
+        }
+        else if (_Create && _Chosen is not null)
+        {
+            // The folder targets the new hosts: the window saves these nodes, the path is checked again on each.
+            await EmitAsync();
+            await CheckAsync();
+        }
+    }
+
+    private async Task ToggleAsync()
+    {
+        _On = !_On;
+        if (_On && !_Create && _Storage is null)
+        {
+            // First choice: a local storage present everywhere, otherwise a folder to create, otherwise the first one offered.
+            var choices = FleecingRules.Choices(Storages, Hosts);
+            if (choices.FirstOrDefault(c => !c.Shared) is { } local)
+            {
+                _Storage = local.Storage;
+            }
+            else if (Hosts.Count > 0)
+            {
+                await CreateAsync();
+                return;
+            }
+            else
+            {
+                _Storage = choices.FirstOrDefault()?.Storage;
+            }
+        }
+
+        await EmitAsync();
+    }
+
+    private async Task PickAsync(string storage)
+    {
+        (_Create, _Storage) = (false, storage);
+        await EmitAsync();
+    }
+
+    private async Task CreateAsync()
+    {
+        _Create = true;
+        await EmitAsync();
+        if (_Listing is null)
+        {
+            // Offered by default: a "fleecing" folder under /var/lib/vz, checked right away on each host.
+            await BrowseAsync(FleecingRules.DefaultPath);
+            if (_Listing is { Error: null } listing)
+            {
+                var proposed = FleecingRules.Join(FleecingRules.DefaultPath, FleecingRules.DefaultStorage);
+                if (listing.Folders.All(f => f.Name != FleecingRules.DefaultStorage))
+                    _Virtual.Add(proposed);
+                _Selected = proposed;
+                await ChooseAsync();
+            }
+        }
+    }
+
+    private async Task SetNameAsync(string? name)
+    {
+        _Name = name ?? "";
+        await EmitAsync();
+    }
+
+    private async Task BrowseAsync(string path)
+    {
+        if (Hosts.Count == 0)
+            return;
+        (_BrowsePath, _Listing, _Selected, _Adding) = (path, null, null, false);
+        var read = ++_Reads;
+        var listing = await ReadAsync(Hosts[0], path);
+        if (read != _Reads)
+            return;
+        _Listing = listing;
+        if (listing.Error is null && listing.Path != path)
+            _BrowsePath = listing.Path;
+    }
+
+    private void Select(string path) => _Selected = _Selected == path ? null : path;
+
+    private void StartNewFolder() => (_Adding, _NewName) = (true, "");
+
+    private void AddFolder()
+    {
+        if (NewFolderPath is not { } path)
+            return;
+        if (_Listing?.Folders.All(f => FleecingRules.Join(_BrowsePath, f.Name) != path) != false)
+            _Virtual.Add(path);
+        (_Selected, _Adding) = (path, false);
+    }
+
+    private async Task ChooseAsync()
+    {
+        if (!CanChoose)
+            return;
+        _Chosen = NodeSshRules.DirsArgument(Pending);
+        await EmitAsync();
+        await CheckAsync();
+    }
+
+    /// <summary>The chosen folder, read again on each host (exists, free space, disk).</summary>
+    private async Task CheckAsync()
+    {
+        if (_Chosen is not { } path)
+            return;
+        _Checks = new Dictionary<string, HostFoldersDto>(StringComparer.Ordinal);
+        // Same path read again for other nodes: only the last check counts (no longer just the last path).
+        var check = _CheckReads.Next();
+        var hosts = Hosts.ToList();
+        var results = await Task.WhenAll(hosts.Select(h => ReadAsync(h, path)));
+        if (_Chosen != path || !_CheckReads.IsCurrent(check))
+            return;
+        _Checks = hosts.Zip(results).ToDictionary(p => p.First, p => p.Second, StringComparer.Ordinal);
+    }
+
+    private readonly RequestSequence _CheckReads = new();
+
+    private async Task<HostFoldersDto> ReadAsync(string node, string path)
+    {
+        var response = await _Api.GetHostFoldersAsync(Datacenter.Id, node, path);
+        return response.Success && response.Data is not null
+            ? response.Data
+            : new HostFoldersDto { Node = node, Path = path, Error = response.Error?.Message ?? T("Lecture impossible.") };
+    }
+
+    private Task EmitAsync()
+    {
+        var name = _Name.Trim();
+        Choice choice;
+        if (!_On)
+        {
+            choice = new Choice(false, null, null, null);
+        }
+        else if (_Create)
+        {
+            var problem = _Chosen is null ? T("Choisissez le dossier du fleecing.")
+                : TakenNames.Contains(name, StringComparer.OrdinalIgnoreCase) ? string.Format(CultureInfo.CurrentCulture, Messages.Fleecing_StorageTaken, name)
+                : null;
+            choice = new Choice(true, name, _Chosen is null ? null : new FleecingFolderRequest { Storage = name, Path = _Chosen, Nodes = [.. Hosts] }, problem);
+        }
+        else
+        {
+            choice = new Choice(true, _Storage, null, _Storage is null ? T("Choisissez où écrire le fleecing.") : null);
+        }
+
+        return Changed.InvokeAsync(choice);
+    }
+
+    private static string DiskLabel(HostDisk disk) => disk switch
+    {
+        HostDisk.Nvme => T("disque local · NVMe"),
+        HostDisk.Ssd => T("disque local · SSD"),
+        HostDisk.Hdd => T("disque local · HDD"),
+        HostDisk.Network => T("réseau · déconseillé"),
+        _ => T("disque local")
+    };
+
+    private static string StateLabel(FleecingHostState state) => state switch
+    {
+        FleecingHostState.Exists => T("existe"),
+        FleecingHostState.ToCreate => T("à créer"),
+        FleecingHostState.LowSpace => T("peu de place"),
+        FleecingHostState.Network => T("réseau, déconseillé"),
+        _ => T("illisible")
+    };
+
+    private static string StateTone(FleecingHostState state) => state switch
+    {
+        FleecingHostState.Exists or FleecingHostState.ToCreate => "ok",
+        FleecingHostState.LowSpace => "warn",
+        _ => "ko"
+    };
+}

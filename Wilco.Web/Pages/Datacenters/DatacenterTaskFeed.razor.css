@@ -1,0 +1,41 @@
+/* Latest tasks: one line per task, separated by a thin rule; the time on the right. Theme tokens only. */
+.feed { margin: 0; padding: 1rem 1.125rem; gap: 0.5rem; }
+
+.feed-empty { margin: 0; font-size: 0.8125rem; color: var(--text-muted); }
+
+.feed-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.feed-list > li + li { border-top: 1px solid var(--border-subtle); }
+
+.feed-item {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    padding: 0.5rem 0.25rem;
+    border: none;
+    border-radius: var(--radius-8);
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.75rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.feed-item:hover { background: var(--bg-hover); }
+.feed-item:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+
+.feed-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.feed-target { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.feed-text small { overflow: hidden; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
+.feed-item em { font-style: normal; color: var(--text-muted); white-space: nowrap; }
+.feed-item em.feed-bad { color: var(--danger-text); font-weight: 600; }
+
+.feed-running { color: var(--primary-text); }
+.feed-ok { color: var(--success); }
+.feed-warning { color: var(--warning); }
+.feed-error { color: var(--danger); }
+
+/* In the "Tasks" frame of the overview: the card is that of the frame. */
+.feed-bare { display: flex; flex-direction: column; background: none; box-shadow: none; border-radius: 0; }

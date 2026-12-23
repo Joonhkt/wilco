@@ -1,0 +1,188 @@
+@page "/datacenters/{DatacenterId}/vms/{VmId:int}/stats"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+@inject RouteResolver _Routes
+@inject UiState _Ui
+@implements IDisposable
+@using static Wilco.Pages.Stats.StatsCards
+
+<PageTitle>@T("{0} - {app}", T("{0} · Statistiques", _Guest?.Summary.Name ?? VmId.ToString(CultureInfo.InvariantCulture)))</PageTitle>
+
+@*
+    Stats page of a VM: everything Proxmox keeps per VM (rrddata, same reading as the Activity block): CPU,
+    CPU pressure (Proxmox VE 9, running VM), RAM, disk (read, write) and network. Stopped VM: a sentence instead of the charts.
+*@
+<StatsBoard Name="@(_Guest?.Summary.Name ?? VmId.ToString(CultureInfo.InvariantCulture))" BackHref="@AppLinks.Guest(DatacenterId, VmId)" Cards="_Cards"
+            Times="_Timeline.Times" Xs="_Timeline.Xs" Ticks="_Timeline.Ticks" Timeframe="@_Timeframe" OnTimeframe="Select" View="@View" Card="@BigCard" Solo="@StatsRules.IsSolo(Solo)"
+            Highlight="@StatsRules.Metric(Metric, [.. _Cards.Select(c => c.Slot)])" SectionNote="Note" ReadAt="_ReadAt" Step="_Timeline.Step" Error="_Error"
+            OnRetry="LoadAsync" Loading="_Loading" Message="@_Message">
+    <Chips>
+        @if (_Guest?.Summary is { } g)
+        {
+            <span class="sheet-chip @(g.IsRunning ? "sheet-chip-on" : "sheet-chip-off")">@(g.IsRunning ? T("En marche") : T("Arrêtée"))</span>
+            <span class="sheet-chip">@g.Node</span>
+            <span class="sheet-chip">@($"{(g.Type == GuestType.Lxc ? "lxc" : "qemu")} {g.VmId}")</span>
+        }
+    </Chips>
+</StatsBoard>
+
+@code {
+    private GuestDetailDto? _Guest;
+    private IReadOnlyList<StatsCard> _Cards = [];
+    private StatsTimeline _Timeline = StatsTimeline.Empty;
+    private string _Timeframe = StatsRules.DefaultTimeframe;
+    private string? _LoadedKey;
+    private string? _Subject;
+    private readonly CtsSlot _Reads = new();
+    private DateTimeOffset? _ReadAt;
+    private ErrorDetail? _Error;
+    private bool _Loading = true;
+    private string? _Message;
+
+    [Parameter]
+    public string DatacenterId { get; set; } = "";
+
+    /// <summary>Address by name ("/datacenters/labo/…") like the page: the datacenter is found before any loading; the identifier always works.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        DatacenterId = await _Routes.DatacenterIdAsync(DatacenterId);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    [Parameter]
+    public int VmId { get; set; }
+
+    /// <summary>Metric opened from the page ("?m=net").</summary>
+    [SupplyParameterFromQuery(Name = "m")]
+    public string? Metric { get; set; }
+
+    /// <summary>Layout of the large view ("?v=full", "split", "panel").</summary>
+    [SupplyParameterFromQuery(Name = "v")]
+    public string? View { get; set; }
+
+    /// <summary>Card opened large ("?c=cpu"): in the address, so that Back closes the large view.</summary>
+    [SupplyParameterFromQuery(Name = "c")]
+    public string? BigCard { get; set; }
+
+    /// <summary>Dedicated page of a single metric ("?m=cpu&amp;seule=1"), opened from the large format.</summary>
+    [SupplyParameterFromQuery(Name = StatsRules.SoloParameter)]
+    public string? Solo { get; set; }
+
+    /// <summary>Period of the page's Activity block ("?t=hour").</summary>
+    [SupplyParameterFromQuery(Name = "t")]
+    public string? Range { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _Timeframe = StatsRules.Timeframe(Range);
+        var key = $"{DatacenterId}/{VmId}/{_Timeframe}";
+        if (key == _LoadedKey || !RendererInfo.IsInteractive)
+            return;
+        _LoadedKey = key;
+        // Another VM in the same page: its page is re-read, never the name or state of the previous one.
+        if (_Subject != (_Subject = $"{DatacenterId}/{VmId}"))
+            (_Guest, _Cards) = (null, []);
+        await LoadAsync();
+    }
+
+    public void Dispose() => _Reads.Dispose();
+
+    // The chosen period goes into the address: a copied link reopens the same view.
+    private void Select(string timeframe) => _Navigation.NavigateTo(
+        _Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["t"] = timeframe == StatsRules.DefaultTimeframe ? null : timeframe }), replace: true);
+
+    private async Task LoadAsync()
+    {
+        // The last requested reading is displayed (period changed, "Retry"): the previous one is abandoned, its error too.
+        var ct = _Reads.Renew();
+        var timeframe = _Timeframe;
+        _Loading = true;
+        _Error = null;
+        try
+        {
+            // Page re-read as long as it is absent or says "stopped": the VM may have started since, its message must not stay.
+            var guestTask = StatsRules.MustReadDetail(_Guest is not null, _Guest is { Summary.IsRunning: true }) ? _Api.GetGuestAsync(DatacenterId, VmId, ct) : null;
+            var rrdTask = _Api.GetGuestRrdAsync(DatacenterId, VmId, timeframe, ct);
+            if (guestTask is not null)
+            {
+                var guest = await guestTask;
+                if (ct.IsCancellationRequested)
+                    return;
+                _Guest = guest.Data;
+                _Error = guest.Success ? null : guest.Error;
+                // Breadcrumb: the datacenter name, also when the address is opened directly (F5).
+                if (guest.Data is { } read)
+                {
+                    _Ui.SetDatacenterName(read.Datacenter.Id, read.Datacenter.Name);
+                    _Ui.SetGuestName(read.Datacenter.Id, read.Summary.VmId, read.Summary.Name, read.Summary.Node);
+                }
+            }
+
+            var rrd = await rrdTask;
+            if (ct.IsCancellationRequested)
+                return;
+            _Loading = false;
+            if (_Guest is { Summary.IsRunning: false })
+            {
+                _Message = T("VM arrêtée, rien à lire.");
+                return;
+            }
+
+            _Message = null;
+            if (!rrd.Success || rrd.Data is not { } data)
+            {
+                _Error ??= rrd.Error;
+                return;
+            }
+
+            var points = StatsTimeline.Keep(data, p => p.Time, timeframe);
+            _Timeline = StatsTimeline.Of([.. points.Select(p => p.Time)], timeframe);
+            _ReadAt = DateTimeOffset.Now;
+            _Cards = Build(points, _Guest?.Summary);
+        }
+        catch (OperationCanceledException)
+        {
+            // Reading replaced by the next one, or page left.
+        }
+    }
+
+    internal static IReadOnlyList<StatsCard> Build(IReadOnlyList<RrdPoint> points, GuestSummary? g)
+    {
+        List<double?> Of(Func<RrdPoint, double?> read) => [.. points.Select(read)];
+        var cpu = Of(p => p.Cpu);
+        var pressure = Of(p => p.PressureCpu);
+        var ram = Of(p => p.MemUsed is { } u && p.MemTotal is > 0 and var t ? Math.Clamp(u / t, 0, 1) : null);
+        var read = Of(p => p.DiskRead);
+        var write = Of(p => p.DiskWrite);
+        var netIn = Of(p => p.NetIn);
+        var netOut = Of(p => p.NetOut);
+        var last = points.Count == 0 ? null : points[^1];
+
+        var cards = new List<StatsCard>();
+        foreach (var slot in StatsRules.GuestCards(StatsRules.HasValues(pressure)))
+        {
+            cards.Add(slot.Metric switch
+            {
+                "cpu" => Percent(slot, "CPU", g is { CpuCores: > 0 } ? T("{0} vCPU", g.CpuCores) : "", "bi-cpu", Last(cpu), [new StatsSeries("CPU", cpu)]),
+                "cpu-pressure" => Percent(slot, T("Pression CPU"), T("attente d'un cœur"), "bi-speedometer2", Last(pressure), [new StatsSeries(T("pression"), pressure)]),
+                "ram" => Percent(slot, "RAM", last is { MemUsed: { } used, MemTotal: > 0 and var total }
+                    ? T("{0} sur {1}", DisplayFormat.Bytes((long)used), DisplayFormat.Bytes((long)total)) : "", "bi-memory", Last(ram), [new StatsSeries("RAM", ram)]),
+                "disk" => Rates(slot, T("Disque"), T("lecture et écriture"), "bi-device-hdd", read, T("lecture@@débit"), write, T("écriture")),
+                _ => Rates(slot, T("Réseau"), T("toutes les cartes"), "bi-diagram-3", netIn, T("entrant"), netOut, T("sortant"))
+            });
+        }
+
+        return cards;
+    }
+
+    private string Note(StatsSection section) => section switch
+    {
+        // A container is not a VM.
+        StatsSection.Cpu => _Guest?.Summary.Type == GuestType.Lxc ? T("processeur du conteneur") : T("processeur de la VM"),
+        StatsSection.Memory => _Guest?.Summary.Type == GuestType.Lxc ? T("RAM du conteneur") : T("RAM de la VM"),
+        StatsSection.Disk => T("lecture et écriture"),
+        _ => T("trafic entrant et sortant")
+    };
+}

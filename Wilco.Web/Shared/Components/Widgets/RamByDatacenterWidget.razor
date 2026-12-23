@@ -1,0 +1,29 @@
+@* RAM used per datacenter: the share of each as a pie (GB), each slice leads to the datacenter page. *@
+<WidgetLoad Response="Board.Data.Dashboard(null)" Context="dashboard">
+    <DonutChart Bare Title="@T("RAM utilisée par datacenter")" Unit="@T("Go utilisés")" Segments="Segments(dashboard)"/>
+    @if (Unreadable(dashboard) is { Count: > 0 } unreadable)
+    {
+        <small class="text-muted" title="@UnreadableStats.Cause"><ObjectLines Text="@T("Illisible : {0}", ObjectList.Below(unreadable))"/></small>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    /// <summary>Datacenters whose RAM is not (or not all) read, with "(2 unreadable nodes)" when the total is partial.</summary>
+    private List<string> Unreadable(DashboardDto dashboard) =>
+        Board.Data.Datacenters.Select(dc => (dc.Datacenter.Name, Stats: UnreadableStats.Of(dashboard.Nodes.Where(n => n.DatacenterId == dc.Datacenter.Id))))
+            .Where(x => x.Stats.All || x.Stats.Partial > 0)
+            .Select(x => x.Stats.All ? x.Name : $"{x.Name} ({x.Stats.Note})")
+            .ToList();
+
+    private IReadOnlyList<DonutSegment> Segments(DashboardDto dashboard) =>
+        Board.Data.Datacenters.Select((dc, i) => new DonutSegment(dc.Datacenter.Name,
+                (int)Math.Round(dashboard.Nodes.Where(n => n.DatacenterId == dc.Datacenter.Id && n.Online).Sum(n => n.MemUsed) / (double)(1L << 30)),
+                ChartPalette.Series(i), AppLinks.Datacenter(dc.Datacenter.Id)))
+            .ToList();
+}

@@ -1,0 +1,83 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@using Entities.Services
+@* HA service in error: the reason and the button that repairs it, in the window that shows it (a single window per action). *@
+@if (Guests.Count > 0)
+{
+    <div class="ha-error-notice" role="alert">
+        <i class="bi bi-shield-exclamation ha-error-icon" aria-hidden="true"></i>
+        <div class="ha-error-body">
+            <strong>@HaRepairRules.Reason</strong>
+            @foreach (var guest in Guests)
+            {
+                <div class="ha-error-row">
+                    <span>@guest.Name (@guest.VmId)@(guest.IsRunning ? "" : " : " + Messages.Ha_Repair_StartsVm)</span>
+                    <button type="button" class="btn btn-sm btn-warning" disabled="@(_Sending || Disabled || _Busy is not null)" title="@Messages.Ha_Repair_Hint"
+                            @onclick="() => RepairAsync(guest)">
+                        <i class="bi bi-shield-check" aria-hidden="true"></i> @(_Busy == guest.VmId ? T("En cours") : Messages.Ha_Repair_Gesture)
+                    </button>
+                </div>
+            }
+            <span class="ha-error-hint">@Messages.Ha_Repair_Hint</span>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>Datacenter of the VMs.</summary>
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    /// <summary>VMs whose HA service is in error (the others are ignored).</summary>
+    [Parameter]
+    public IEnumerable<GuestSummary> All { get; set; } = [];
+
+    /// <summary>Button greyed out (read-only, window not ready).</summary>
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    /// <summary>Repaired: the window reads its plan again.</summary>
+    [Parameter]
+    public EventCallback OnRepaired { get; set; }
+
+    /// <summary>Error shown by the window (its error box).</summary>
+    [Parameter]
+    public Action<ErrorDetail?>? OnError { get; set; }
+
+    private int? _Busy;
+    private readonly HashSet<int> _Repaired = [];
+
+    private List<GuestSummary> Guests => [.. All.Where(g => HaRepairRules.InError(g.HaState) && !_Repaired.Contains(g.VmId))];
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task RepairAsync(GuestSummary guest)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            _Busy = guest.VmId;
+            try
+            {
+                var done = await _Runner.RunInFormAsync(() => _Api.RepairHaAsync(DatacenterId, guest.VmId), $"{Messages.Ha_Repair_Gesture} — {guest.Name}",
+                    error => OnError?.Invoke(error));
+                if (done is null)
+                    return;
+                _Repaired.Add(guest.VmId);
+                await OnRepaired.InvokeAsync();
+            }
+            finally
+            {
+                _Busy = null;
+            }
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+}

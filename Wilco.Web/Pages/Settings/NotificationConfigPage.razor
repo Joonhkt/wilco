@@ -1,0 +1,25 @@
+@page "/settings/notifications"
+@attribute [Authorize(Roles = UserRoles.ManageSettings)]
+
+<PageTitle>@T("Configuration des notifications - {app}")</PageTitle>
+
+@*
+    Notification configuration: the "which event raises a notification" table, taken out of the
+    list of Settings › Notifications settings to have its own page.
+*@
+<div class="nc-head">
+    <a class="nc-back" href="/settings?g=notifications"><i class="bi bi-arrow-left" aria-hidden="true"></i> Notifications</a>
+    <div class="nc-title">
+        <h1>@T("Configuration des notifications")<span class="nc-dot">.</span></h1>
+        <span>@T("Quel événement fait une notification, vers quel système, à quel seuil")</span>
+    </div>
+</div>
+
+@* Alerts from Proxmox itself: another channel than wilco's, set in Settings › Notifications. *@
+<p class="nc-pve">
+    <i class="bi bi-envelope" aria-hidden="true"></i>
+    <span>@T("Les alertes de Proxmox lui-même (isolement, mises à jour…) partent par le relais de l'hôte.")</span>
+    <a href="/settings?g=notifications#alertes-proxmox">@T("Alertes de Proxmox")</a>
+</p>
+
+<NotificationRulesCard/>

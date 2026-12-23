@@ -1,0 +1,312 @@
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject UiState _Ui
+@* Starts tracking the visited pages ("Back" button of the VM page). *@
+@inject PageHistory _History
+@inject HubService _Hub
+@inject ViewAsState _ViewAs
+@inject AccessState _Access
+@inject IProxmoxApiClient _Api
+@inject IConfiguration _Configuration
+@inject PublicSettingsState _PublicSettings
+@inject IJSRuntime _Js
+@inject AuthenticationStateProvider _Auth
+@inject IToastService _Toasts
+
+@* Skip link: a first Tab offers to skip the menu and header; visible only on focus. *@
+<a class="skip-link" href="#main-content">@T("Aller au contenu")</a>
+
+<Sidebar/>
+
+<div class="main-content @(_Ui.SidebarCollapsed ? "expanded" : "")">
+    @* Instance other than production (Settings › Interface, or the former Wilco:Instance variable): a banner at the top of every page. *@
+    @if (_Banner is { Length: > 0 } instance)
+    {
+        <div class="instance-banner" role="status">@instance</div>
+    }
+    <HeaderBar/>
+    <LanguageSync/>
+    <ThemeSync/>
+    <DisplayScaleSync/>
+    <PrefetchSync/>
+    <LiveVisibility/>
+
+    <main class="content-area" id="main-content" tabindex="-1">
+        @if (_ViewAs.Target is not null)
+        {
+            <div class="view-as-banner" role="status">
+                <i class="bi bi-eye"></i>
+                <span>
+                    @T("Vous voyez l'application comme") <strong>@_ViewAs.Name</strong>@T(" : lecture seule, aucune action n'est possible.")
+                    @* A reload (F5) leaves the mode; say so before rather than after. *@
+                    @(" " + T("Recharger la page quitte ce mode."))
+                    @if (_Access.Current?.MustChangePassword == true)
+                    {
+                        <text>@(" " + T("Son mot de passe provisoire n'est pas encore changé : d'ici là, cette personne ne voit que la page pour le choisir."))</text>
+                    }
+                </span>
+                @if (ViewAsFunctions() is { Count: > 0 } functions)
+                {
+                    @* Actions allowed to the viewed person: their functions, to know what they can do without asking them. *@
+                    <details class="view-as-allowed">
+                        <summary>@T("Gestes permis ({0})", functions.Count)</summary>
+                        <ul>
+                            @foreach (var label in functions)
+                            {
+                                <li>@label</li>
+                            }
+                        </ul>
+                    </details>
+                }
+                <button disabled="@_Sending" class="btn btn-sm btn-outline-secondary" @onclick="StopViewAsAsync"><i class="bi bi-box-arrow-left" aria-hidden="true"></i> @T("Quitter « voir comme »")</button>
+            </div>
+        }
+        else if (_Access.Current is { BreakGlass: true })
+        {
+            @* Break-glass account signed in: a red reminder on every page (its sign-in has already alerted the admins). *@
+            <div class="view-as-banner danger" role="status">
+                <i class="bi bi-life-preserver" aria-hidden="true"></i>
+                <span>@T("Session de secours : chaque geste est tracé ; déconnectez-vous dès que possible.")</span>
+                @* The button where the instruction is read; same sign-out as the sidebar (POST, antiforgery token). *@
+                <form method="post" action="/auth/logout" class="banner-logout">
+                    <AntiforgeryToken/>
+                    <button type="submit" class="btn btn-sm btn-outline-secondary"><i class="bi bi-box-arrow-right" aria-hidden="true"></i> @T("Se déconnecter")</button>
+                </form>
+            </div>
+        }
+        else if (_Access.Current is { MailToVerify: true, MustChangePassword: false } && !_MailBannerHidden && !_Navigation.Uri.Contains("/account", StringComparison.Ordinal))
+        {
+            @* E-mail address not verified yet (local account, never the break-glass account): a one-line invitation, can be hidden for the session. *@
+            <div class="view-as-banner mail-banner" role="status">
+                <i class="bi bi-envelope-exclamation" aria-hidden="true"></i>
+                <span>@T("Adresse mail à confirmer.")</span>
+                <a class="btn btn-sm btn-outline-secondary" href="/account#adresse-mail"><i class="bi bi-envelope-check" aria-hidden="true"></i> @T("Mon adresse mail")</a>
+                <button type="button" class="btn btn-icon btn-link" title="@T("Masquer")" aria-label="@T("Masquer")" @onclick="HideMailBannerAsync"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+            </div>
+        }
+        <div class="breadcrumb-row">
+            <Breadcrumb/>
+            <SectionOutlet SectionName="@PageSections.Actions"/>
+        </div>
+        <ErrorBoundary @ref="_ErrorBoundary">
+            <ChildContent>
+                @* Permissions changed during the session: the page is rebuilt, its menus and buttons follow the new rights. *@
+                <PasswordChangeGuard @key="_AccessVersion">@Body</PasswordChangeGuard>
+            </ChildContent>
+            <ErrorContent Context="exception">
+                <div class="api-error-alert">
+                    <i class="bi bi-exclamation-triangle-fill"></i>
+                    <div>
+                        <strong>@T("Cette page a rencontré une erreur.")</strong> @T("Le reste de l'application fonctionne : naviguez ailleurs ou réessayez.")
+                        <details class="mt-2">
+                            <summary>@T("Détails techniques")</summary>
+                            <div class="copy-block">
+                                <pre class="detail-content">@exception.ToString()</pre>
+                                <CopyButton Text="@exception.ToString()" Compact Title="@T("Copier les détails techniques, pour un ticket")"/>
+                            </div>
+                        </details>
+                        <button class="btn btn-sm btn-secondary mt-2" @onclick="() => _ErrorBoundary?.Recover()"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")</button>
+                    </div>
+                </div>
+            </ErrorContent>
+        </ErrorBoundary>
+    </main>
+</div>
+
+<ToastContainer/>
+<TaskTray/>
+<DialogContainer/>
+<CommandPalette/>
+<ContextMenuHost/>
+<LiveDetailHost/>
+
+@code {
+    /// <summary>Functions of the viewed person, by label; empty outside "view as" or if the rights are not read.</summary>
+    private IReadOnlyList<string> ViewAsFunctions() => _Access.Current is { } access
+        ? [.. access.Grants.Select(g => FunctionCatalog.Find(g.Capability)?.Label ?? g.Capability).Distinct().Order(StringComparer.CurrentCultureIgnoreCase)]
+        : [];
+
+    private ErrorBoundary? _ErrorBoundary;
+
+    /// <summary>"E-mail address not verified" banner hidden with the cross: remembered per person in the browser (it does not come back on reload).</summary>
+    private bool _MailBannerHidden;
+
+    [Inject]
+    private NavigationManager _Navigation { get; set; } = null!;
+
+    /// <summary>Text of the instance banner: the "Instance banner" setting, otherwise the former Wilco:Instance variable.</summary>
+    private string? _Banner;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var setting = (await _PublicSettings.GetTextAsync(Entities.Settings.InterfaceSettings.InstanceBanner)).Trim();
+        _Banner = setting.Length > 0 ? setting : _Configuration["Wilco:Instance"];
+    }
+
+    protected override void OnInitialized()
+    {
+        _Ui.Changed += OnChanged;
+        _ViewAs.Changed += OnViewAsChanged;
+        _Access.Changed += OnChanged;
+        _Hub.RightsChanged += OnRightsChanged;
+        AppIdentity.Changed += OnAppNameChanged;
+        _Navigation.LocationChanged += OnLocationChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await _Hub.InitializeAsync();
+            await WarnViewAsLostAsync();
+            await ReadMailBannerChoiceAsync();
+        }
+    }
+
+    private async Task<string> MailBannerKeyAsync() => $"wilco.mailbanner.hidden.{(await _Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? ""}";
+
+    private async Task ReadMailBannerChoiceAsync()
+    {
+        try
+        {
+            if (await _Js.InvokeAsync<string?>("localStorage.getItem", await MailBannerKeyAsync()) == "1")
+            {
+                _MailBannerHidden = true;
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // Browser storage unavailable: the banner stays displayed.
+        }
+    }
+
+    private async Task HideMailBannerAsync()
+    {
+        _MailBannerHidden = true;
+        try
+        {
+            await _Js.InvokeVoidAsync("localStorage.setItem", await MailBannerKeyAsync(), "1");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // Browser storage unavailable: hidden for this visit only.
+        }
+    }
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    /// <summary>Key of the page: changed when the session's rights change, it rebuilds the page (menus, buttons, filtered data).</summary>
+    private int _AccessVersion;
+
+    /// <summary>Rights have changed somewhere: the session's are reread; if they differ, the page is rebuilt and a toast says so.</summary>
+    private void OnRightsChanged() => _ = InvokeAsync(async () =>
+    {
+        var before = _Access.Current;
+        await _Access.ReloadAsync();
+        if (!AccessChanges.Differs(before, _Access.Current))
+            return;
+        _AccessVersion++;
+        StateHasChanged();
+        _Toasts.ShowInfo(T("Vos droits ont changé : la page est à jour."));
+    });
+
+    /// <summary>Browser tab where "view as" is in progress (sessionStorage): a reload that stopped it is reported.</summary>
+    private const string ViewAsKey = "wilco.viewAs";
+
+    private void OnViewAsChanged() => _ = InvokeAsync(async () =>
+    {
+        StateHasChanged();
+        try
+        {
+            if (_ViewAs.Name is { } name)
+                await _Js.InvokeVoidAsync("sessionStorage.setItem", ViewAsKey, name);
+            else
+                await _Js.InvokeVoidAsync("sessionStorage.removeItem", ViewAsKey);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // Circuit closed: nothing left to notify in this tab.
+        }
+    });
+
+    /// <summary>
+    ///     F5 or address typed during "view as": the circuit is new, "view as" has stopped (logged at closing); we say so
+    ///     instead of letting them believe they are still viewing the person.
+    /// </summary>
+    private async Task WarnViewAsLostAsync()
+    {
+        try
+        {
+            if (_ViewAs.Target is null && await _Js.InvokeAsync<string?>("sessionStorage.getItem", ViewAsKey) is { Length: > 0 } name)
+            {
+                await _Js.InvokeVoidAsync("sessionStorage.removeItem", ViewAsKey);
+                _Toasts.ShowWarning(T("La page a été rechargée : « voir comme » {0} est terminé, vous voyez de nouveau vos propres droits.", name),
+                    T("« Voir comme » terminé"));
+            }
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // Browser storage unavailable: nothing to say.
+        }
+    }
+
+    /// <summary>
+    ///     Application name changed (here or in another tab): the browser tab title takes it at once (the title of each
+    ///     page then picks it up at its next render).
+    /// </summary>
+    private void OnAppNameChanged(string before, string after) => _ = InvokeAsync(async () =>
+    {
+        try
+        {
+            await _Js.InvokeVoidAsync("appIdentity.rename", before, after);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // Circuit closed or not rendered yet: the title will follow at the next render of the page.
+        }
+    });
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    /// <summary>End of "view as": logged in the audit once the header is removed (the API accepts no write during "view as").</summary>
+    private async Task StopViewAsAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var target = _ViewAs.Target;
+            _ViewAs.Stop();
+            if (target is not null)
+            {
+                var response = await _Api.StopViewAsAsync(target);
+                if (!response.Success)
+                    _Toasts.ShowWarning(T("Fin de « voir comme » non tracée dans le journal d'audit."));
+            }
+
+            await _Access.ReloadAsync();
+            _Navigation.NavigateTo("/rights");
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    // Navigating elsewhere clears the error of the previous page.
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => _ErrorBoundary?.Recover();
+
+    public void Dispose()
+    {
+        _Ui.Changed -= OnChanged;
+        _ViewAs.Changed -= OnViewAsChanged;
+        _Access.Changed -= OnChanged;
+        _Hub.RightsChanged -= OnRightsChanged;
+        AppIdentity.Changed -= OnAppNameChanged;
+        _Navigation.LocationChanged -= OnLocationChanged;
+    }
+}

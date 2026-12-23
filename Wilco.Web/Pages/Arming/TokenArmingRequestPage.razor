@@ -1,0 +1,262 @@
+@page "/arming/{DatacenterId}/{Id:long}"
+@page "/arming/pbs/{PbsId}/{Id:long}"
+@page "/arming/clients/{ClientCode}/{Id:long}"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@implements IDisposable
+@inject RouteResolver _Routes
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject AccessState _Access
+
+@*
+    Arming request of an API/MCP key: opened by the "See the request" link of the
+    notification. Who (key and person), which datacenter, what it wants to do, for how long, from which IP, deadline;
+    "Refuse" and "Allow N min", as long as it is pending, for whoever can decide it: their arming covers every VM of the
+    request (the whole datacenter for an action without a VM). For the others, the API says it is not found (an operator of
+    another pool neither sees nor refuses it). Reread every 30 s (deadline).
+*@
+<PageTitle>@T("Demande d'armement - {app}")</PageTitle>
+
+<div class="page-header tka-head">
+    <h1 class="labo-h1">@T("Demande d'armement")<span class="labo-dot" aria-hidden="true">.</span></h1>
+    @if (_Request is { } shown)
+    {
+        <span class="tka-state tka-state-@shown.State.ToString().ToLowerInvariant()">@StateLabel(shown)</span>
+    }
+</div>
+
+@* Request not found (deleted, another datacenter): rereading will change nothing, no "Retry". *@
+@if (_Error is { Code: ApiErrorCodes.NotFound })
+{
+    <NotFoundScreen/>
+}
+else
+{
+    <ApiErrorAlert Error="_Error" OnRetry="EventCallback.Factory.Create(this, LoadAsync)"/>
+}
+
+@if (_Request is not { } request)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    <section class="card-section tka-card">
+        <dl class="tka-rows">
+            <dt>@T("Clé API/MCP")</dt>
+            <dd><strong>@request.TokenName</strong> <span class="text-muted">@T("créé par {0}", request.OwnerName ?? request.OwnerLogin)@Rights(request)</span></dd>
+            <dt>@TargetLabel(request)</dt>
+            <dd><strong>@(request.TargetName ?? request.DatacenterName)</strong> <ProtectionBadge Protection="@request.Protection"/></dd>
+            <dt>@T("Ce qu'il veut faire")</dt>
+            <dd>@request.Summary</dd>
+            <dt>@T("Pendant")</dt>
+            <dd>@During(request)</dd>
+            <dt>@T("Depuis")</dt>
+            <dd>@(request.IpAddress ?? "—")</dd>
+            @if (Answer(request) is { } answer)
+            {
+                <dt>@T("Réponse")</dt>
+                <dd>@answer</dd>
+            }
+        </dl>
+        @if (request is { State: TokenArmingState.Pending, CanDecide: true } && !_Access.IsViewingAs)
+        {
+            @if (Chosen is { } chosen)
+            {
+                <p class="tka-chosen"><i class="bi bi-phone" aria-hidden="true"></i> @(chosen ? T("Réponse choisie dans Teams : Autoriser. Confirmez.") : T("Réponse choisie dans Teams : Refuser. Confirmez."))</p>
+            }
+            <div class="tka-actions">
+                <button class="btn btn-secondary" disabled="@_Busy" @onclick="() => DecideAsync(false)"><i class="bi bi-x-circle" aria-hidden="true"></i> @T("Refuser")</button>
+                <button class="btn btn-primary" disabled="@_Busy" @onclick="() => DecideAsync(true)"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Autoriser {0} min", request.Minutes)</button>
+                @if (request.CanGiveMandate)
+                {
+                    @* Mandate: whoever can decide the request gives the key a mandate, filled with this action; code by mail and bell. *@
+                    <button class="btn btn-outline-secondary" disabled="@_Busy" @onclick="() => OpenMandateAsync(request)"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Donner un mandat")</button>
+                }
+            </div>
+        }
+        <FormError Message="@_DecisionError"/>
+        @if (request.CanGiveMandate)
+        {
+            <Wilco.Pages.Account.ApiTokenMandateDialog @ref="_Mandate" DatacenterId="@request.DatacenterId" RequestId="@request.Id" OnGiven="LoadAsync"/>
+        }
+    </section>
+}
+
+@code {
+    private TokenArmingRequestDto? _Request;
+    private (string, long)? _Loaded;
+    private ErrorDetail? _Error;
+    private string? _DecisionError;
+    private bool _Busy;
+    private Timer? _Refresh;
+
+    [Parameter]
+    public string DatacenterId { get; set; } = "";
+
+    /// <summary>Request on a PBS server ("/arming/pbs/{id}/{n°}"): same page, PBS routes.</summary>
+    [Parameter]
+    public string? PbsId { get; set; }
+
+    /// <summary>Request on a client ("/arming/clients/{code}/{n°}"): same page, client routes.</summary>
+    [Parameter]
+    public string? ClientCode { get; set; }
+
+    /// <summary>Address by name ("/arming/labo/1"): the datacenter is found before any loading.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        (PbsId, ClientCode) = (null, null);
+        parameters.SetParameterProperties(this);
+        if (PbsId is null && ClientCode is null)
+            DatacenterId = await _Routes.DatacenterIdAsync(DatacenterId);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    /// <summary>Target of the address: its routes in the API.</summary>
+    private (TokenArmingTarget Kind, string Id) Target =>
+        PbsId is { } pbs ? (TokenArmingTarget.Pbs, pbs) : ClientCode is { } client ? (TokenArmingTarget.Client, client) : (TokenArmingTarget.Datacenter, DatacenterId);
+
+    private string TargetLabel(TokenArmingRequestDto request) => request.TargetKind switch
+    {
+        TokenArmingTarget.Pbs => T("Serveur PBS"),
+        TokenArmingTarget.Client => T("Client"),
+        _ => "Datacenter"
+    };
+
+    [Parameter]
+    public long Id { get; set; }
+
+    /// <summary>Teams card button: "autoriser" or "refuser", and its signed link, rechecked by the API.</summary>
+    [SupplyParameterFromQuery(Name = "answer")]
+    public string? Reponse { get; set; }
+
+    [SupplyParameterFromQuery(Name = "link")]
+    public string? Link { get; set; }
+
+    private bool? Chosen => Link is null ? null : Reponse switch { "allow" => true, "deny" => false, _ => null };
+
+    // Countdown and answer given elsewhere: the request is reread.
+    protected override void OnInitialized() =>
+        _Refresh = new Timer(_ => _ = _Disposed ? Task.CompletedTask : InvokeAsync(LoadAsync), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+
+    /// <summary>
+    ///     Request of the address, reread when it changes (link of another notification: the page is reused): otherwise the page still
+    ///     showed the previous one, and "Allow" decided on that one.
+    /// </summary>
+    protected override async Task OnParametersSetAsync()
+    {
+        // Prerender (F5, typed address): the page and its spinner right away, the read once the page is interactive.
+        if (!RendererInfo.IsInteractive || _Loaded == (Target.Id, Id))
+            return;
+        _Loaded = (Target.Id, Id);
+        (_Request, _Error, _DecisionError) = (null, null, null);
+        await LoadAsync();
+    }
+
+    private Wilco.Pages.Account.ApiTokenMandateDialog? _Mandate;
+
+    /// <summary>"Give a mandate": what the key can receive (actions, groups), then the window filled with the requested action.</summary>
+    private async Task OpenMandateAsync(TokenArmingRequestDto request)
+    {
+        _DecisionError = null;
+        var options = await _Api.GetRequestMandateOptionsAsync(request.DatacenterId, request.Id);
+        if (options.Data is null || _Mandate is null)
+        {
+            _DecisionError = options.Error?.Message;
+            return;
+        }
+
+        await _Mandate.OpenAsync(options.Data, gesture: request.Gestures.Count > 0 ? request.Gestures[0] : null);
+    }
+
+    private async Task LoadAsync()
+    {
+        var key = (Target.Id, Id);
+        var response = await _Api.GetTargetArmingRequestAsync(Target.Kind, Target.Id, Id);
+        // Answer sent before moving to another request: the page is already that of the new one.
+        if (key != (Target.Id, Id))
+            return;
+        _Error = response.Error;
+        if (response.Data is { } data)
+            _Request = data;
+        StateHasChanged();
+    }
+
+    private async Task DecideAsync(bool grant)
+    {
+        if (_Busy)
+            return;
+
+        if (_Request is not { } request)
+            return;
+        _Busy = true;
+        _DecisionError = null;
+        // The card link is only valid for the answer chosen in Teams; the other button answers as from the page.
+        var target = request.TargetKind switch
+        {
+            TokenArmingTarget.Client => request.TargetId ?? "",
+            _ => request.DatacenterId
+        };
+        var response = await _Api.DecideTargetArmingRequestAsync(request.TargetKind, target, request.Id, grant, Chosen == grant ? Link : null);
+        _Busy = false;
+        if (response.Data is { } decided)
+        {
+            _Request = decided;
+            _Toasts.ShowSuccess(grant ? T("{0} armé {1} min sur {2}", request.TokenName, decided.Minutes, request.TargetName ?? request.DatacenterName) : T("Demande de {0} refusée", request.TokenName));
+        }
+        else
+        {
+            _DecisionError = response.Error?.Message ?? T("Échec");
+            await LoadAsync();
+        }
+    }
+
+    private static string StateLabel(TokenArmingRequestDto request) => request.State switch
+    {
+        TokenArmingState.Pending => T("en attente · expire dans {0} min", Minutes(request.ExpiresAt)),
+        TokenArmingState.Granted when request.GrantedUntil is { } until => T("accordée · jusqu'à {0}", Time(until)),
+        TokenArmingState.Granted => T("accordée"),
+        TokenArmingState.Refused => T("refusée"),
+        _ => T("expirée")
+    };
+
+    private static string During(TokenArmingRequestDto request) =>
+        request.GrantedUntil is { } until && request.State != TokenArmingState.Refused
+            ? T("jusqu'à {0}, {1}", Time(until), Scope(request))
+            : T("{0} min après l'accord, {1}", request.Minutes, Scope(request));
+
+    private static string Scope(TokenArmingRequestDto request) =>
+        request.Gestures.Count == 1 && request.Objects.Count <= 1 ? T("ce geste seulement") : T("ces gestes seulement");
+
+    private static string? Answer(TokenArmingRequestDto request) => request switch
+    {
+        { State: TokenArmingState.Pending } => null,
+        { DecidedBy: { } by, DecidedAt: { } at } => request.GrantedUntil is null ? T("Refusée par {0} à {1}", by, Time(at)) : T("Accordée par {0} à {1}", by, Time(at)),
+        { State: TokenArmingState.Expired, GrantedUntil: null } => T("Aucune réponse : la demande est tombée"),
+        _ => null
+    };
+
+    // Token rights for these actions: ", rights "VM migration"", or their absence; nothing if they are unknown.
+    private static string Rights(TokenArmingRequestDto request) => request.Rights switch
+    {
+        null => "",
+        [] => T(", sans droit pour ces gestes"),
+        var rights => T(", droits {0}", ObjectList.Values(rights.Select(r => $"« {r} »")))
+    };
+
+    private static int Minutes(DateTimeOffset at) => Math.Max(0, (int)Math.Ceiling((at - DateTimeOffset.UtcNow).TotalMinutes));
+
+    private static string Time(DateTimeOffset at) => DisplayFormat.Time(at);
+
+    // A tick already under way on leaving no longer rereads anything (StateHasChanged on a disposed page).
+    private bool _Disposed;
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Refresh?.Dispose();
+    }
+}

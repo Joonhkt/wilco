@@ -1,0 +1,44 @@
+@*
+    Client contacts and maintenance window (client management): on the summary, in the form of an operation;
+    also recalled, in this same frame, in the confirmation of every action of the page (ConfirmDialogRequest.Notice).
+*@
+@if (Maintenance is { } m && (m.Contact is not null || m.Window is not null || m.Notes is not null))
+{
+    <div class="cm-notice" aria-label="@T("Contacts et fenêtre de maintenance")">
+        @if (m.Contact is { } contact)
+        {
+            <span class="cm-item"><strong>@T("Contact")</strong> <span class="cm-multiline">@ContactLine(contact)</span></span>
+        }
+        @if (m.Notes is { } notes)
+        {
+            <span class="cm-item"><strong>@T("Notes")</strong> <span class="cm-multiline">@notes</span></span>
+        }
+        @if (m.Window is { } window)
+        {
+            <span class="cm-item">
+                <strong>@T("Maintenance")</strong> @(m.WindowText ?? window)
+                @switch (m.InWindow)
+                {
+                    case true:
+                        <span class="cm-in">@(" " + T("· dans la fenêtre maintenant"))</span>
+                        break;
+                    case false:
+                        <span class="cm-out">@(" " + T("· hors fenêtre maintenant"))</span>
+                        break;
+                    default:
+                        <span class="cm-out" title="@T("Format attendu : « mar,jeu 20:00-23:00 »")">@(" " + T("· fenêtre illisible"))</span>
+                        break;
+                }
+            </span>
+        }
+    </div>
+}
+
+@code {
+    [Parameter]
+    public ClientMaintenanceDto? Maintenance { get; set; }
+
+    /// <summary>Contacts on one line, separated by ";" (entered one per line or separated by ";").</summary>
+    public static string ContactLine(string contact) =>
+        string.Join(Words.Semicolon, contact.Split(['\n', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+}

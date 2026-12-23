@@ -1,0 +1,203 @@
+@*
+    "Check rights" of a host (Proxmox node, Docker host, PBS), same look as the one for a datacenter's token:
+    ring and verdict, functions by family (✓ name only; ✗ and ⚠: what is missing, where, what it cuts off), "Fix" (commands to
+    copy), "Check again". Read only: nothing is written to the host.
+*@
+<DetailDialog @ref="_Dialog" Title="@_Title" TitleIcon="bi-shield-check" CssClass="vm-dialog tr-dialog" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Error is not null)
+        {
+            <ApiErrorAlert Error="_Error" OnRetry="CheckAsync"/>
+        }
+        else if (_Rights is null)
+        {
+            <p class="text-muted tr-running"><LoadingSpinner Inline/> @T("Vérification en cours")</p>
+        }
+        else
+        {
+            var r = _Rights;
+            <RightsHead Percent="r.Percent" Subject="@r.Subject" CheckedAt="r.CheckedAt" Granted="r.GrantedCount" Total="r.Checks.Count"
+                        States="r.Checks.Select(c => c.State)"/>
+
+            @foreach (var family in Enum.GetValues<HostRightFamily>())
+            {
+                var items = r.Checks.Where(c => c.Family == family).ToList();
+                if (items.Count == 0)
+                {
+                    continue;
+                }
+
+                var ok = items.Count(c => c.State == TokenRightState.Granted);
+                <details class="tr-family" open="@(ok < items.Count)">
+                    <summary>
+                        <span class="tr-dot @(ok == items.Count ? "tr-ok" : "tr-bad")" aria-hidden="true"></span>
+                        <strong>@FamilyLabel(family)</strong>
+                        <span class="text-muted">@(ok == items.Count ? Words.N(items.Count, T("fonction"), T("fonctions")) : T("{0} sur {1}", ok, items.Count))</span>
+                    </summary>
+                    @foreach (var item in items)
+                    {
+                        @switch (item.State)
+                        {
+                            case TokenRightState.Granted:
+                                <div class="tr-fn"><i class="bi bi-check-circle-fill tr-ok" aria-hidden="true"></i><span>@Label(item)</span></div>
+                                break;
+                            case TokenRightState.Missing or TokenRightState.Partial:
+                                <div class="tr-fn tr-fn-off">
+                                    <i class="bi @(item.State == TokenRightState.Missing ? "bi-x-circle-fill tr-bad" : "bi-exclamation-triangle-fill tr-warn")" aria-hidden="true"></i>
+                                    <span class="tr-fn-name">@Label(item)</span>
+                                    @if (item.Missing.Count > 0)
+                                    {
+                                        <span class="tr-why">@(item.Path is { } path ? T("Manque : {0} sur {1}", ObjectList.Values(item.Missing), path) : T("Manque : {0}", ObjectList.Values(item.Missing)))</span>
+                                    }
+                                    @if (Impact(item.Function) is { Length: > 0 } impact)
+                                    {
+                                        <span class="tr-impact">@impact</span>
+                                    }
+                                </div>
+                                break;
+                            default:
+                                <div class="tr-fn tr-fn-wait">
+                                    <i class="bi bi-question-circle" aria-hidden="true"></i><span>@Label(item)</span>
+                                    <span class="tr-why text-muted">@(family == HostRightFamily.MaintenanceKey ? T("Non essayé") : T("Non vérifié"))</span>
+                                </div>
+                                break;
+                        }
+                    }
+                </details>
+            }
+
+            @if (r.FixCommands.Count > 0)
+            {
+                <section class="tr-fix">
+                    <h4>@T("Corriger")</h4>
+                    <p class="text-muted">@FixWhere(r.Kind)</p>
+                    @foreach (var fix in r.FixCommands)
+                    {
+                        <div class="copy-block"><pre>@fix</pre><CopyButton Text="@fix" Compact Title="@T("Copier la commande")"/></div>
+                    }
+                    @if (r.CheckCommand is { } check)
+                    {
+                        <div class="tr-label">@T("Contrôler")</div>
+                        <div class="copy-block"><pre>@check</pre><CopyButton Text="@check" Compact Title="@T("Copier la commande")"/></div>
+                    }
+                </section>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="CheckAsync" disabled="@(_Rights is null && _Error is null)">
+            <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Revérifier")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog _Dialog = null!;
+    private string _Title = "";
+    private Func<CancellationToken, Task<ApiResponse<HostRightsDto>>>? _Load;
+    private HostRightsDto? _Rights;
+    private ErrorDetail? _Error;
+    private readonly CtsSlot _Run = new();
+
+    /// <summary>Opens the window (title "Rights · host") and starts the check through <paramref name="load" />, run again by "Check again".</summary>
+    public async Task OpenAsync(string title, Func<CancellationToken, Task<ApiResponse<HostRightsDto>>> load)
+    {
+        _Title = title;
+        _Load = load;
+        await _Dialog.ShowAsync();
+        await CheckAsync();
+    }
+
+    private async Task CheckAsync()
+    {
+        if (_Load is null)
+            return;
+        var ct = _Run.Renew();
+        _Rights = null;
+        _Error = null;
+        StateHasChanged();
+        try
+        {
+            var response = await _Load(ct);
+            if (ct.IsCancellationRequested)
+                return;
+            _Rights = response is { Success: true, Data: { } data } ? data : null;
+            _Error = _Rights is null ? response.Error ?? new ErrorDetail { Code = "", Message = T("Vérification impossible") } : null;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Window closed or "Check again": another reading takes over.
+        }
+        finally
+        {
+            // The click that opened the window only redraws its own component: the window redraws itself at the end.
+            if (!ct.IsCancellationRequested)
+                StateHasChanged();
+        }
+    }
+
+    private void OnClosed()
+    {
+        _Run.Cancel();
+        _Rights = null;
+        _Error = null;
+    }
+
+    private static string FixWhere(HostRightsKind kind) => kind switch
+    {
+        HostRightsKind.Node => T("En root dans le shell d'un nœud, puis Revérifier."),
+        HostRightsKind.Docker => T("Sur l'hôte Docker, avec un compte sudo, puis Revérifier."),
+        _ => T("Sur le PBS (shell root), puis Revérifier.")
+    };
+
+    private static string FamilyLabel(HostRightFamily family) => family switch
+    {
+        HostRightFamily.Token => T("Jeton sur ce nœud"),
+        HostRightFamily.MaintenanceKey => T("Clé SSH de maintenance"),
+        HostRightFamily.Access => T("Connexion"),
+        HostRightFamily.Docker => T("Fonctions Docker"),
+        _ => T("Droits du jeton")
+    };
+
+    private static string Label(HostRightCheckDto item) => item.Label ?? item.Function switch
+    {
+        HostRightFunction.NodeStatus => T("État, CPU et RAM du nœud"),
+        HostRightFunction.NodeDisks => T("Disques du nœud"),
+        HostRightFunction.NodeNetwork => T("Réseau du nœud"),
+        HostRightFunction.NodeLogs => T("Journaux du nœud"),
+        HostRightFunction.NodeUpdates => T("Mises à jour (apt)"),
+        HostRightFunction.NodeShell => T("Shell du nœud"),
+        HostRightFunction.NodeReboot => T("Redémarrer le nœud"),
+        HostRightFunction.NodeMaintenance => T("Maintenance du nœud"),
+        HostRightFunction.KeyCreated => T("Clé créée dans {0}", AppIdentity.Name),
+        HostRightFunction.KeyHostPinned => T("Clé d'hôte retenue"),
+        HostRightFunction.KeyAccepted => T("Clé acceptée par le nœud"),
+        HostRightFunction.KeyRestricted => T("Clé limitée au script"),
+        HostRightFunction.KeyScript => T("Script à jour"),
+        HostRightFunction.DockerReach => T("Connexion SSH par la clé"),
+        HostRightFunction.DockerGroup => T("Compte du groupe docker"),
+        HostRightFunction.DockerList => T("Conteneurs et piles"),
+        HostRightFunction.DockerLogs => T("Journaux"),
+        HostRightFunction.DockerExec => T("Terminal dans un conteneur"),
+        HostRightFunction.DockerActions => T("Démarrer, arrêter, redémarrer"),
+        HostRightFunction.DockerCompose => T("Mettre à jour une pile (pull, up)"),
+        HostRightFunction.DockerStacksDir => T("Créer et modifier une pile"),
+        HostRightFunction.DockerUpdates => T("Chercher les mises à jour"),
+        HostRightFunction.DockerRegistry => T("Registre privé : identifiants présents"),
+        _ => ""
+    };
+
+    /// <summary>What the missing right cuts off, in a few words.</summary>
+    private static string Impact(HostRightFunction function) => function switch
+    {
+        HostRightFunction.NodeStatus or HostRightFunction.NodeDisks or HostRightFunction.NodeNetwork => T("fiche du nœud vide"),
+        HostRightFunction.NodeUpdates => T("pas de mise à jour"),
+        HostRightFunction.NodeShell => T("pas de shell"),
+        HostRightFunction.NodeMaintenance => T("pas de maintenance"),
+        HostRightFunction.KeyCreated or HostRightFunction.KeyHostPinned or HostRightFunction.KeyAccepted or HostRightFunction.KeyRestricted
+            => T("maintenance, matériel et shell par SSH coupés"),
+        HostRightFunction.KeyScript => T("fonctions récentes du script absentes"),
+        HostRightFunction.DockerReach or HostRightFunction.DockerGroup or HostRightFunction.DockerList => T("hôte illisible"),
+        _ => ""
+    };
+}

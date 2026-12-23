@@ -1,0 +1,36 @@
+@*
+    Steps of the maintenance as the person ticked them in the wizard, at the top of the operation page: only the ticked
+    ones, in order, with the same circle and the same icon as the wizard's timeline. Done: green, tick as a badge; running: blue;
+    failed: red; upcoming: grey. Read from the job (MaintenanceChosenSteps), never recomputed.
+*@
+@if (MaintenanceChosenSteps.Of(Job) is { Count: > 0 } steps)
+{
+    <ol class="jcs" aria-label="@T("Étapes choisies")">
+        @foreach (var step in steps)
+        {
+            var tone = step.State switch
+            {
+                JobState.Ok => "done",
+                JobState.Error => "failed",
+                JobState.Running => "running",
+                _ => "todo"
+            };
+            <li class="jcs-step jcs-@tone" title="@($"{MaintenancePlanner.Label(step.Operation)} : {JobStateBadge.Text(step.State)}")">
+                @* The step icon stays, even when done (also during the operation); done: the tick as a badge. *@
+                <span class="jcs-dot">
+                    <i class="bi @MaintenanceWizardLabelRules.StepIcon(step.Operation)" aria-hidden="true"></i>
+                    @if (step.State == JobState.Ok)
+                    {
+                        <i class="bi bi-check-lg jcs-check" aria-hidden="true"></i>
+                    }
+                </span>
+                <b>@MaintenancePlanner.Label(step.Operation)</b>
+            </li>
+        }
+    </ol>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public JobDto Job { get; set; } = null!;
+}

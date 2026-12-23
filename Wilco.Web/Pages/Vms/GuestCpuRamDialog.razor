@@ -1,0 +1,156 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "CPU and RAM" window of a VM or container page (Resources card, pencil of the CPU and RAM tile): sockets, cores and memory,
+    nothing else (disks and network have their own pencils). The window says what applies hot or
+    at the next reboot. A single window per action (RunInFormAsync, target and arming in the window).
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("CPU et RAM · {0}", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="vmx-section">
+            @if (!IsContainer)
+            {
+                <label class="vmx-label" for="cpuram-sockets">@T("Sockets")</label>
+                <input id="cpuram-sockets" type="number" min="1" max="4" class="form-control form-control-sm" @bind="_Sockets" @bind:event="oninput"/>
+            }
+            <label class="vmx-label" for="cpuram-cores">@T("Cœurs")</label>
+            <input id="cpuram-cores" type="number" min="1" max="256" class="form-control form-control-sm" @bind="_Cores" @bind:event="oninput"/>
+            <span class="text-muted small">@(IsContainer && _Cores <= 0 ? T("sans limite") : T("{0} vCPU", Sockets * _Cores))</span>
+        </div>
+        <div class="vmx-section">
+            <label class="vmx-label" for="cpuram-memory">@T("RAM (Go)")</label>
+            <input id="cpuram-memory" type="number" min="0.125" step="0.5" class="form-control form-control-sm" @bind="_MemoryGb" @bind:event="oninput"/>
+            <span class="text-muted small">@ApplyLine</span>
+        </div>
+        @if (Invalid is { } shown)
+        {
+            <span class="text-danger small" role="alert"><i class="bi bi-exclamation-circle" aria-hidden="true"></i> @shown</span>
+        }
+        else if (Changes.Count > 0)
+        {
+            <span class="text-muted small">@string.Join(" · ", Changes)</span>
+            @if (RestartNote is { } restart)
+            {
+                <span class="text-muted small d-block">@restart</span>
+            }
+        }
+        <ApiErrorAlert Error="_Error"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.UpdateConfig))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Invalid is not null || Changes.Count == 0)" CssClass="vm-dialog-primary" OnClick="ApplyAsync"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Appliquer les modifications")</ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private const long Mib = 1024 * 1024;
+
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private bool _Busy;
+    private int _Sockets;
+    private int _Cores;
+    private double _MemoryGb;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Resources applied: the page reads the VM again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private bool IsContainer => Guest.Summary.Type == GuestType.Lxc;
+    private int Sockets => IsContainer ? 1 : _Sockets;
+    private long MemoryMb => (long)Math.Round(_MemoryGb * 1024);
+
+    private GuestConfigUpdateRequest BuildRequest() => new()
+    {
+        Sockets = !IsContainer && _Sockets != Guest.Sockets ? _Sockets : null,
+        Cores = _Cores != Guest.Cores ? _Cores : null,
+        MemoryMb = MemoryMb != Guest.MemoryMb ? MemoryMb : null
+    };
+
+    /// <summary>First typed number out of bounds: the shared validator's message, as soon as typed.</summary>
+    private string? Invalid => ProxmoxValidator.GuestConfig(BuildRequest());
+
+    /// <summary>Readable changes: "cores 2 → 4", "RAM 2 GB → 4 GB".</summary>
+    private List<string> Changes
+    {
+        get
+        {
+            var request = BuildRequest();
+            var list = new List<string>();
+            if (request.Sockets is { } sockets)
+                list.Add(T("sockets {0} → {1}", Guest.Sockets, sockets));
+            if (request.Cores is { } cores)
+                list.Add(T("cœurs {0} → {1}", Guest.Cores > 0 ? Guest.Cores.ToString(CultureInfo.CurrentCulture) : T("sans limite"), cores));
+            if (request.MemoryMb is { } memory)
+                list.Add(T("RAM {0} → {1}", DisplayFormat.Bytes(Guest.MemoryMb * Mib), DisplayFormat.Bytes(memory * Mib)));
+            return list;
+        }
+    }
+
+    private string ApplyHint(bool hotplug, string what) =>
+        !Guest.Summary.IsRunning || hotplug ? T("appliqué à chaud") : T("appliqué au prochain redémarrage (hotplug {0} inactif)", what);
+
+    private string CpuHint => !Guest.Summary.IsRunning || Guest.CpuHotplug ? T("appliqué à chaud") : T("appliqué au prochain redémarrage");
+
+    /// <summary>When the changes apply: a single sentence if processor and memory go together.</summary>
+    private string ApplyLine => !Guest.Summary.IsRunning || Guest.CpuHotplug == Guest.MemoryHotplug
+        ? $"{T("CPU et RAM")} : {CpuHint}"
+        : $"{T("Processeur")} : {CpuHint} · {T("Mémoire")} : {ApplyHint(Guest.MemoryHotplug, T("mémoire"))}";
+
+    /// <summary>Running VM with a modified value that cannot be hot-plugged: what waits for the next shutdown then start.</summary>
+    private string? RestartNote
+    {
+        get
+        {
+            var request = BuildRequest();
+            var later = new List<string>();
+            if (Guest.Summary.IsRunning && !Guest.CpuHotplug && (request.Sockets is not null || request.Cores is not null))
+                later.Add("CPU");
+            if (Guest.Summary.IsRunning && !Guest.MemoryHotplug && request.MemoryMb is not null)
+                later.Add("RAM");
+            return later.Count == 0 ? null : string.Format(CultureInfo.CurrentCulture, Messages.Ui_Config_Restart, string.Join(", ", later));
+        }
+    }
+
+    /// <summary>Opens the window on the current values of the VM.</summary>
+    public async Task OpenAsync()
+    {
+        _Busy = false;
+        (_Sockets, _Cores, _MemoryGb, _Error) = (Guest.Sockets, Guest.Cores, Guest.MemoryMb / 1024.0, null);
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_Busy)
+            return;
+
+        var g = Guest.Summary;
+        var request = BuildRequest();
+        _Busy = true;
+        _Error = null;
+        // Stopped VM: nothing pending, everything is taken into account, it will start with it; the toast says so.
+        var result = g.IsRunning
+            ? await _Runner.RunInFormAsync(() => _Api.UpdateConfigAsync(Datacenter.Id, g.VmId, request), T("CPU et RAM — {0}", g.Name), error => _Error = error)
+            : await _Runner.RunInFormAsync(() => _Api.UpdateConfigAsync(Datacenter.Id, g.VmId, request), T("CPU et RAM — {0}", g.Name),
+                string.Format(CultureInfo.CurrentCulture, Messages.Ui_Config_StoppedDone, g.Name), error => _Error = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

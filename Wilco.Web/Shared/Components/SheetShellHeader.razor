@@ -1,0 +1,37 @@
+@*
+    Header of a page (datacenter, node, VM) displayed before its data: back, icon and name known from the address, so
+    that the page appears right away; the rest loads below (SectionLoad).
+*@
+<section class="sheet-head" aria-label="@Label">
+    <div class="sheet-head-top">
+        @if (BackHref is not null)
+        {
+            <a class="sheet-back" href="@BackHref" title="@BackLabel" aria-label="@BackLabel">
+                <i class="bi bi-arrow-left" aria-hidden="true"></i>
+            </a>
+        }
+        <span class="sheet-icon" aria-hidden="true"><i class="bi @Icon"></i></span>
+        <div class="sheet-identity">
+            <div class="sheet-name">
+                <h1 class="sheet-title">@Name<span class="title-accent">.</span></h1>
+            </div>
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Icon { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = "";
+
+    [Parameter]
+    public string? BackHref { get; set; }
+
+    [Parameter]
+    public string? BackLabel { get; set; }
+}

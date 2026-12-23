@@ -1,0 +1,251 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "CRUSH rules" tab: a single window to create (no. 32·76), modify (32·77) or delete (32·78) a
+    rule. Create and modify: root, one copy per level, disks; the rule said in plain words, the preview and the command folded; target
+    and arming at the bottom. Delete: the rule in plain words, then target and arming. Rules: CephCrushRuleRules (the API revalidates
+    against Ceph reread).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="crd" Title="@Title" TitleIcon="@(_Mode == Mode.Delete ? "bi-trash" : "bi-diagram-3")" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Open && Overview is { } o)
+        {
+            var errors = Errors(o);
+            @if (_Mode == Mode.Delete && _Rule is { } gone)
+            {
+                <p class="crd-sentence">@CephCrushRuleRules.Describe(gone)</p>
+                <p class="crd-hint">@T("La règle {0} est retirée de la carte CRUSH ; aucun pool ne s'en sert.", gone.Name)</p>
+            }
+            else
+            {
+                @if (_Mode == Mode.Edit && _Left is { } left)
+                {
+                    <p class="crd-warn">@T("Modification interrompue : la règle {0} existe déjà. Gardez ces choix pour reprendre.", left.Name)</p>
+                }
+                @if (_Mode == Mode.Create)
+                {
+                    <label class="crd-field">
+                        <span class="form-label">@T("Nom")</span>
+                        <input type="text" class="form-control @(errors.Name is null ? "" : "is-invalid")" maxlength="64" @bind="_Name" @bind:event="oninput"
+                               aria-label="@T("Nom de la règle")"/>
+                    </label>
+                    <FormError Message="@errors.Name"/>
+                    <p class="crd-hint">@T("Lettres, chiffres, point, tiret et souligné ; un nom pas encore pris.")</p>
+                }
+
+                <div class="crd-field">
+                    <span class="form-label">@T("Racine")</span>
+                    <SingleSelect TValue="string" Icon="bi-diagram-3" AriaLabel="@T("Racine")" Options="RootOptions(o)" Value="_Root" ValueChanged="OnRootChanged"/>
+                </div>
+                <FormError Message="@errors.Root"/>
+                @if (Root(o) is { } root)
+                {
+                    <p class="crd-hint">@(root.Levels.FirstOrDefault(l => l.Type == "host") is { } hosts
+                                             ? T("{0}, {1} OSD sous cette racine.", $"{hosts.Count} {CephCrushRuleRules.LevelName("host", hosts.Count)}", root.Osds)
+                                             : T("{0} OSD sous cette racine.", root.Osds))</p>
+                }
+
+                <div class="crd-field">
+                    <span class="form-label">@T("Une copie par")</span>
+                    <SingleSelect TValue="string" Icon="bi-building" AriaLabel="@T("Une copie par")" Options="LevelOptions(o)" @bind-Value="_Domain"/>
+                </div>
+                <FormError Message="@errors.Domain"/>
+                @if (Root(o) is not null)
+                {
+                    var max = CephCrushRuleRules.MaxCopies(Request, o.CrushRoots);
+                    <p class="crd-hint">@T("{0} {1} sous {2} : {3} copies au plus.", max, CephCrushRuleRules.LevelName(_Domain, max), _Root, max)</p>
+                }
+
+                <div class="crd-field">
+                    <span class="form-label">@T("Disques")</span>
+                    <SingleSelect TValue="string" Icon="bi-device-ssd" AriaLabel="@T("Disques")" Options="ClassOptions(o)" @bind-Value="_Class"/>
+                </div>
+                <FormError Message="@errors.DeviceClass"/>
+                @if (_Class != AllDisks && Root(o)?.Classes.FirstOrDefault(c => c.Class == _Class) is { } chosen)
+                {
+                    <p class="crd-hint">@T("{0} OSD {1} sous {2} ; « tous » pour ne pas trier.", chosen.Osds, chosen.Class, _Root)</p>
+                }
+                <p class="crd-hint">@T("Règle répliquée. Erasure coding : pas dans cette fenêtre, à créer dans Ceph.")</p>
+
+                @if (_Mode == Mode.Edit && _Rule is { Pools.Count: > 0 } moved)
+                {
+                    <p class="crd-warn"><ObjectLines Text="@T("Ces pools passent un par un sur la règle refaite ; leurs données ({1}) se déplacent :{0}", ObjectList.Block(moved.Pools), DisplayFormat.Bytes(o.Pools.Where(p => moved.Pools.Contains(p.Name)).Sum(p => CephPoolRules.NetUsed(p) * Math.Max(1, p.Size))))"/></p>
+                }
+
+                @if (errors.First is null)
+                {
+                    <p class="crd-sentence"><i class="bi bi-info-circle" aria-hidden="true"></i> @CephCrushRuleRules.Sentence(Request, o.CrushRoots)</p>
+                    <div class="crd-folds">
+                        <button type="button" class="crd-fold" aria-expanded="@(_ShowPreview ? "true" : "false")" @onclick="() => _ShowPreview = !_ShowPreview">
+                            <i class="bi @(_ShowPreview ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Voir l'aperçu")
+                        </button>
+                        <FoldedCommand Command="@CephCrushRuleRules.Command(Request)"/>
+                    </div>
+                    @if (_ShowPreview && Root(o)?.Levels.FirstOrDefault(l => l.Type == _Domain) is { } level)
+                    {
+                        <p class="crd-hint"><ObjectLines Text="@T("Une copie au plus dans chacun :{0}", ObjectList.Block(level.Buckets))"/></p>
+                    }
+                }
+            }
+
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("règle CRUSH {0}", Request.Name), Passkey: PasskeyPlan.ForTool(Tool)))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Open && Overview is { } o)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Errors(o).First is not null)" OnClick="RunAsync">
+                @if (_Mode == Mode.Delete)
+                {
+                    <i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer la règle")
+                }
+                else if (_Mode == Mode.Edit)
+                {
+                    <i class="bi bi-check2" aria-hidden="true"></i> @T("Refaire la règle")
+                }
+                else
+                {
+                    <i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Créer la règle")
+                }
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private enum Mode { Create, Edit, Delete }
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private Mode _Mode;
+    private CephCrushRuleDto? _Rule;
+
+    /// <summary>Temporary rule left by an interrupted modification ("Edit"): the window starts from its choices to resume.</summary>
+    private CephCrushRuleDto? _Left;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _ShowPreview;
+    private string _Name = "";
+    private string _Root = "default";
+    private string _Domain = "host";
+    private string _Class = AllDisks;
+
+    /// <summary>"all disks" value of the list of classes.</summary>
+    private const string AllDisks = "";
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Ceph view of the page: rules, roots, levels and classes (the API rereads Ceph before acting).</summary>
+    [Parameter]
+    public CephOverviewDto? Overview { get; set; }
+
+    /// <summary>Job launched: the page follows it and rereads Ceph when it ends.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private string Title => _Mode switch
+    {
+        Mode.Edit => T("Modifier la règle CRUSH {0}", _Rule?.Name ?? ""),
+        Mode.Delete => T("Supprimer la règle CRUSH {0}", _Rule?.Name ?? ""),
+        _ => T("Nouvelle règle CRUSH")
+    };
+
+    private string Tool => _Mode switch { Mode.Edit => ToolIds.CephCrushRuleEdit, Mode.Delete => ToolIds.CephCrushRuleDelete, _ => ToolIds.CephCrushRuleCreate };
+
+    private CephCrushRuleRequest Request => new()
+    {
+        Name = _Mode == Mode.Create ? _Name.Trim() : _Rule?.Name ?? "",
+        Root = _Root, Domain = _Domain, DeviceClass = _Class == AllDisks ? null : _Class
+    };
+
+    private CephCrushRuleErrors Errors(CephOverviewDto o) => _Mode switch
+    {
+        Mode.Delete => new CephCrushRuleErrors(_Rule is null ? null : CephCrushRuleRules.DeleteBlock(_Rule), null, null, null),
+        Mode.Edit when _Rule is not null => CephCrushRuleRules.EditRefusal(_Rule, Request, o.CrushRules, o.CrushRoots, o.Pools) is { } refusal
+            ? new CephCrushRuleErrors(null, null, refusal, null)
+            : new CephCrushRuleErrors(null, null, null, null),
+        _ => CephCrushRuleRules.Errors(Request, o.CrushRules, o.CrushRoots)
+    };
+
+    private CephCrushRootDto? Root(CephOverviewDto o) => o.CrushRoots.FirstOrDefault(r => r.Name == _Root);
+
+    private static IReadOnlyList<SelectOption<string>> RootOptions(CephOverviewDto o) =>
+        [.. o.CrushRoots.Select(r => new SelectOption<string>(r.Name, r.Name) { Hint = T("{0} OSD", r.Osds), Icon = "bi-diagram-3" })];
+
+    private IReadOnlyList<SelectOption<string>> LevelOptions(CephOverviewDto o) =>
+        [.. (Root(o)?.Levels ?? []).Select(l => new SelectOption<string>(l.Type, CephCrushRuleRules.LevelLabel(l.Type)) { Hint = T("{0} sous {1}", l.Count, _Root) })];
+
+    private IReadOnlyList<SelectOption<string>> ClassOptions(CephOverviewDto o) =>
+    [
+        new(AllDisks, T("tous")) { Hint = T("{0} OSD", Root(o)?.Osds ?? 0) },
+        .. (Root(o)?.Classes ?? []).Select(c => new SelectOption<string>(c.Class, c.Class) { Hint = T("{0} OSD", c.Osds) })
+    ];
+
+    public Task ShowCreateAsync() => OpenAsync(Mode.Create, null);
+
+    public Task ShowEditAsync(CephCrushRuleDto rule) => OpenAsync(Mode.Edit, rule);
+
+    public Task ShowDeleteAsync(CephCrushRuleDto rule) => OpenAsync(Mode.Delete, rule);
+
+    private async Task OpenAsync(Mode mode, CephCrushRuleDto? rule)
+    {
+        (_Mode, _Rule, _Open, _Busy, _Ready, _ShowPreview) = (mode, rule, true, false, false, false);
+        var roots = Overview?.CrushRoots ?? [];
+        _Left = mode == Mode.Edit && rule is not null ? Overview?.CrushRules.FirstOrDefault(r => r.Name == CephCrushRuleRules.TempName(rule.Name)) : null;
+        var from = _Left ?? rule;
+        _Root = from?.Root ?? roots.FirstOrDefault(r => r.Name == "default")?.Name ?? roots.FirstOrDefault()?.Name ?? "default";
+        _Domain = from?.Domain ?? "host";
+        _Class = from?.DeviceClass ?? AllDisks;
+        _Name = mode == Mode.Create ? FreeName() : rule?.Name ?? "";
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    /// <summary>First free name "regle-1", "regle-2"…</summary>
+    private string FreeName()
+    {
+        var taken = (Overview?.CrushRules ?? []).Select(r => r.Name).ToHashSet(StringComparer.Ordinal);
+        return Enumerable.Range(1, 99).Select(i => $"regle-{i}").FirstOrDefault(n => !taken.Contains(n)) ?? "regle";
+    }
+
+    private void OnRootChanged(string root)
+    {
+        _Root = root;
+        // Level and class kept if they exist under the new root, otherwise the node level and all disks.
+        if (Overview is { } o && Root(o) is { } r)
+        {
+            if (r.Levels.All(l => l.Type != _Domain))
+                _Domain = r.Levels.FirstOrDefault(l => l.Type == "host")?.Type ?? r.Levels.LastOrDefault()?.Type ?? "host";
+            if (_Class != AllDisks && r.Classes.All(c => c.Class != _Class))
+                _Class = AllDisks;
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy || Overview is null)
+            return;
+        var request = Request;
+        var rule = _Rule;
+        _Busy = true;
+        var job = _Mode switch
+        {
+            Mode.Delete => await _Runner.RunClientInFormAsync(() => _Api.DeleteCephCrushRuleAsync(Datacenter.Id, rule!.Name), Title),
+            Mode.Edit => await _Runner.RunClientInFormAsync(() => _Api.EditCephCrushRuleAsync(Datacenter.Id, rule!.Name, request), Title),
+            _ => await _Runner.RunClientInFormAsync(() => _Api.CreateCephCrushRuleAsync(Datacenter.Id, request), Title)
+        };
+        _Busy = false;
+        if (job is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private void OnClosed() => _Open = false;
+}

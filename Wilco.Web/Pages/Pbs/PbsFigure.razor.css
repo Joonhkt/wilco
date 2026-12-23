@@ -1,0 +1,53 @@
+/* Key figure of the navy panel: panel colors (--pbs-panel-* tokens), identical in both themes. */
+
+.pbs-figure {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    min-width: 0;
+    color: var(--pbs-panel-info);
+}
+
+.pbs-figure > .bi {
+    font-size: 1.844rem;
+    line-height: 1;
+}
+
+.pbs-figure-value {
+    font-size: 3.1rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.pbs-figure-value small {
+    font-size: 1.5rem;
+    font-weight: 600;
+}
+
+.pbs-figure-label {
+    color: var(--pbs-panel-text);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.pbs-figure-ok { color: var(--pbs-panel-ok); }
+.pbs-figure-warn { color: var(--pbs-panel-warn); }
+.pbs-figure-crit { color: var(--pbs-panel-crit); }
+.pbs-figure-info { color: var(--pbs-panel-info); }
+.pbs-figure-muted { color: var(--pbs-panel-muted); }
+
+@media (max-width: 767px) {
+    .pbs-figure-value { font-size: 2.3rem; }
+    .pbs-figure-value small { font-size: 1.15rem; }
+}
+
+/* Figure link: neither underline nor color change, the icon grows on hover, outline on keyboard focus. */
+.pbs-figure-link,
+.pbs-figure-link:hover,
+.pbs-figure-link:focus { text-decoration: none; }
+.pbs-figure-link > .bi { transition: transform 0.15s ease; }
+.pbs-figure-link:hover > .bi { transform: scale(1.08); }
+.pbs-figure-link:focus-visible { outline: 2px solid var(--pbs-panel-text); outline-offset: 4px; border-radius: var(--radius-4); }

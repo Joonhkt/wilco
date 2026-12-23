@@ -1,0 +1,32 @@
+@*
+    Group of choice squares (PickSquare): what one chooses before acting (datacenter, host, storage), instead of a drop-down list,
+    in the spirit of the Datacenter / Host squares of the maintenance wizard. As a grid (squares of equal width), or inline
+    (Inline: each square at its own width, for a bulk action bar).
+*@
+<div class="pick-squares @(Inline ? "pick-squares-inline" : "") @CssClass" role="@(Multi ? "group" : "radiogroup")" aria-label="@Label" aria-labelledby="@LabelledBy">
+    @ChildContent
+</div>
+
+@code {
+    /// <summary>What the group asks to choose ("Datacenter", "Target storage"…), for screen readers.</summary>
+    [Parameter]
+    public string? Label { get; set; }
+
+    /// <summary>Identifier of a visible label that names the group, in place of <see cref="Label" />.</summary>
+    [Parameter]
+    public string? LabelledBy { get; set; }
+
+    /// <summary>Squares at the width of their content, in sequence (action bar), instead of the grid.</summary>
+    [Parameter]
+    public bool Inline { get; set; }
+
+    /// <summary>Tickable squares (options, several at once): the group is no longer a single choice.</summary>
+    [Parameter]
+    public bool Multi { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

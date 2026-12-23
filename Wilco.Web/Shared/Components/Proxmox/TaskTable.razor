@@ -1,0 +1,205 @@
+@*
+    List of Proxmox or PBS tasks (UPID), log on demand. Shared by the Tasks page, the page of a datacenter, a node, a VM
+    and a PBS. The node, the datacenter and the target lead to their page; a task that is a step of a job leads to the operation page; a failed
+    task shows Proxmox's output.
+*@
+
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+
+<div class="task-table @(Flat ? "task-table-flat" : "")">
+    <SortableTable TItem="TaskDto" ExportFileName="@ExportFileName" Items="Tasks" DefaultSortColumn="Début_2" DefaultSortDescending="true" PinnedFirst="IsRunning" ColumnCount="@(ShowTarget ? 8 : 7)"
+                   OnRowClick="OpenAsync" RowCssClass="RowClass" Toolbar="Toolbar" FitColumns="_Columns" FitId="taches">
+        <HeaderTemplate Context="sort">
+            @* Operation number at the head of the line, in short form (the full one on hover, copied in one click), sorted by year, month then number;
+               empty for a task started outside wilco. *@
+            @sort.Header("N°", t => OperationNumber.SortKey(t.OperationNumber), ColumnFit.Style(_Columns, "N°"), t => t.OperationNumber ?? "")
+            @sort.Header("État", t => t.State, ColumnFit.Style(_Columns, "État"), export: t => ClipboardText.TaskStateText(t.State, t.ExitStatus))
+            @* Running tasks stay at the top whatever the sort: you see what is moving. *@
+            @sort.Header("Début", t => t.StartedAt, ColumnFit.Style(_Columns, "Début"))
+            @sort.Header("Tâche", t => TaskDisplay.Title(t), ColumnFit.Style(_Columns, "Tâche"))
+            @sort.Header("Nœud", t => t.Node, ColumnFit.Style(_Columns, "Nœud"))
+            @if (ShowDatacenter)
+            {
+                @sort.ExportOnly("Datacenter", t => t.DatacenterName)
+            }
+            @if (ShowTarget)
+            {
+                @sort.Header("Cible", t => TaskDisplay.Target(t), ColumnFit.Style(_Columns, "Cible"))
+            }
+            @sort.Header("Utilisateur", t => UserName(t), ColumnFit.Style(_Columns, "Utilisateur"))
+            @sort.Header("Durée", t => TaskDisplay.Seconds(t, DateTimeOffset.UtcNow), ColumnFit.Style(_Columns, "Durée") + ";text-align:right")
+        </HeaderTemplate>
+        <RowTemplate Context="task">
+            <td><OperationNo Number="@task.OperationNumber" Short="true"/></td>
+            <td><TaskStateIcon State="task.State" ExitStatus="@task.ExitStatus"/></td>
+            <td class="task-start" title="@DisplayFormat.DateTime(task.StartedAt)">@TaskDisplay.Start(task.StartedAt, DateTimeOffset.UtcNow, TimeZoneInfo.Local)</td>
+            <td class="task-title-cell">
+                <span class="task-title" title="@task.Type">@TaskDisplay.Title(task)</span>
+                @if (TaskDisplay.Problem(task) is { } problem)
+                {
+                    @* Raw Proxmox output on hover: "failed" on screen. *@
+                    <span class="task-problem @(task.State == TaskState.Warning ? "task-problem-warning" : "")" title="@TaskFailureText.Tip(DisplayFormat.DateTime(task.StartedAt), problem)">
+                        · @(task.State == TaskState.Warning ? (TaskExitRules.IsInterrupted(task.ExitStatus) ? T("interrompue") : T("avertissements")) : TaskFailureText.Label(problem))
+                    </span>
+                }
+                @* Local bar (step without a UPID, update inside the VM): no Proxmox log. *@
+                @if (!task.IsLocal)
+                {
+                    <button type="button" class="btn btn-link btn-sm p-0 ms-1 btn-icon journal-btn" title="@T("Journal Proxmox de cette ligne")" aria-label="@T("Journal Proxmox de cette ligne")"
+                            @onclick="() => OpenAsync(task)" @onclick:stopPropagation="true"><i class="bi bi-journal-text" aria-hidden="true"></i></button>
+                }
+                @* Stop: the action of My tasks and of the log (same confirmation with the target datacenter, same right, same audit). *@
+                @if (!task.IsLocal && task.State == TaskState.Running)
+                {
+                    <AuthorizeView Roles="@TaskLogSession.StopRolesOf(task)">
+                        <button type="button" class="btn btn-link btn-sm p-0 ms-1 btn-icon task-stop-btn" disabled="@_Access.IsViewingAs"
+                                title="@(_Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly : T("Interrompre"))" aria-label="@T("Interrompre")"
+                                @onclick="() => StopAsync(task)" @onclick:stopPropagation="true"><i class="bi @CommandIcons.Interrupt" aria-hidden="true"></i></button>
+                    </AuthorizeView>
+                }
+                @* Follow: a running task started outside wilco (Proxmox, a colleague) joins My tasks; nothing is written to Proxmox. *@
+                @if (!task.IsLocal && task.State == TaskState.Running && string.IsNullOrEmpty(task.RequestedById))
+                {
+                    <AuthorizeView Roles="@UserRoles.FollowTasks">
+                        <button type="button" class="btn btn-link btn-sm p-0 ms-1 btn-icon task-follow-btn" disabled="@(_Sending || _Access.IsViewingAs)"
+                                title="@(_Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly : T("Suivre dans Mes tâches"))" aria-label="@T("Suivre dans Mes tâches")"
+                                @onclick="() => FollowAsync(task)" @onclick:stopPropagation="true"><i class="bi @CommandIcons.Follow" aria-hidden="true"></i></button>
+                    </AuthorizeView>
+                }
+                @if (task.JobId is { } jobId)
+                {
+                    <a class="task-job-pill" href="@JobRules.PagePath(jobId)" @onclick:stopPropagation="true" title="@T("Étape d'une opération : voir l'opération entière")">
+                        <i class="bi bi-diagram-3" aria-hidden="true"></i><span>@(TaskDisplay.JobPill(task) ?? T("Voir l'opération"))</span>
+                    </a>
+                }
+            </td>
+            <td class="task-node">
+                @if (TaskTargets.NodeHref(task) is { } nodeHref)
+                {
+                    <a href="@nodeHref" title="@TaskTargets.NodeTitle(task)" @onclick:stopPropagation="true">@task.Node</a>
+                }
+                else
+                {
+                    @task.Node
+                }
+                @if (ShowDatacenter)
+                {
+                    <span class="task-dc">· <a href="@TaskTargets.EndpointHref(task)" title="@TaskTargets.EndpointTitle(task)" @onclick:stopPropagation="true">@task.DatacenterName</a></span>
+                }
+            </td>
+            @if (ShowTarget)
+            {
+                <td class="task-target-cell"><TaskTargetLink Task="task"/></td>
+            }
+            <td class="@(task.RequestedBy is null ? "task-user-proxmox" : "")" title="@UserTitle(task)">@UserName(task)</td>
+            <td class="task-duration @(_Longer.Contains(task.Upid) ? "task-duration-long" : "")" title="@(_Longer.Contains(task.Upid) ? T("Plus long que d'habitude") : null)">@(TaskDisplay.HasDuration(task) ? TaskDisplay.Duration(task, DateTimeOffset.UtcNow) : "")</td>
+        </RowTemplate>
+        <EmptyTemplate>@EmptyText</EmptyTemplate>
+    </SortableTable>
+</div>
+
+<TaskLogDialog @ref="_LogDialog"/>
+
+@code {
+    private TaskLogDialog? _LogDialog;
+
+    /// <summary>Running tasks longer than usual: duration in orange.</summary>
+    private HashSet<string> _Longer = [];
+
+    protected override async Task OnParametersSetAsync() =>
+        _Longer = TaskDisplay.Longer(Reference ?? Tasks, DateTimeOffset.UtcNow, (int)await _Settings.GetIntegerAsync(Entities.Settings.TasksSettings.LongerPercent),
+            (int)await _Settings.GetIntegerAsync(Entities.Settings.TasksSettings.LongerMinSamples));
+
+    // Columns that tighten: "Target" exists depending on the page; the datacenter is in the node cell.
+    private IReadOnlyList<FitColumn> _Columns => TaskColumns.Proxmox(ShowTarget);
+
+    private static bool IsRunning(TaskDto task) => task.State == TaskState.Running;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<TaskDto> Tasks { get; set; } = [];
+
+    /// <summary>
+    ///     Tasks on which "longer than usual" is computed: without the state filter, otherwise "In progress" removes the finished
+    ///     tasks that make up the usual duration; null: <see cref="Tasks" />.
+    /// </summary>
+    [Parameter]
+    public IReadOnlyList<TaskDto>? Reference { get; set; }
+
+    /// <summary>Datacenter (or PBS server) after the node, and in the export: when the list mixes several datacenters.</summary>
+    [Parameter]
+    public bool ShowDatacenter { get; set; } = true;
+
+    /// <summary>"Target" column: removed on a VM page, where it would repeat its name on every line (developer profile).</summary>
+    [Parameter]
+    public bool ShowTarget { get; set; } = true;
+
+    /// <summary>Base name of the exported CSV file.</summary>
+    [Parameter]
+    public string ExportFileName { get; set; } = "taches";
+
+    /// <summary>Bar placed to the left of the export button (filters of the Tasks page).</summary>
+    [Parameter]
+    public RenderFragment? Toolbar { get; set; }
+
+    /// <summary>No frame around the table: placed in a card that already has one (Tasks page).</summary>
+    [Parameter]
+    public bool Flat { get; set; }
+
+    /// <summary>Message of an empty list ("No task matches the filters." on a filtered list).</summary>
+    [Parameter]
+    public string EmptyText { get; set; } = T("Aucune tâche récente.");
+
+    private static string RowClass(TaskDto task) => task.State == TaskState.Error ? "task-row-error" : "";
+
+    /// <summary>Application user who started the task (without their e-mail domain), otherwise the Proxmox user.</summary>
+    internal static string UserName(TaskDto task) => TaskDisplay.Who(task);
+
+    internal static string UserTitle(TaskDto task) => task.RequestedBy is { } by ? $"{by} (Proxmox : {task.ProxmoxUser})" : task.ProxmoxUser;
+
+    /// <summary>Called when a task of the list has just been stopped: the page reads its list again.</summary>
+    [Parameter]
+    public EventCallback OnStopped { get; set; }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    /// <summary>Stops a task of the list (same confirmation as the log); stopped: a toast says so and the page reads again.</summary>
+    private async Task StopAsync(TaskDto task)
+    {
+        if (!await TaskLogSession.StopTaskAsync(_Api, _Dialogs, _Toasts, task))
+            return;
+        _Toasts.ShowInfo(string.Format(CultureInfo.CurrentCulture, Messages.Ui_TaskStop_Done, TaskDisplay.Title(task)));
+        await OnStopped.InvokeAsync();
+    }
+
+    /// <summary>Follows a task started outside wilco: it appears in My tasks, which reports its end in green or red.</summary>
+    private async Task FollowAsync(TaskDto task)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var response = await _Api.FollowTaskAsync(task.DatacenterId, task.Upid);
+            // No success toast: the line arrives in My tasks (a single menu at the bottom).
+            if (!response.Success)
+                _Toasts.ShowError(response.Error, Messages.Ui_TaskFollow_Failed);
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>Click on a line, numbered or not: the Task window, operation page and Proxmox log.</summary>
+    private async Task OpenAsync(TaskDto task)
+    {
+        if (_LogDialog is not null && !task.IsLocal)
+            await _LogDialog.ShowAsync(task);
+    }
+}

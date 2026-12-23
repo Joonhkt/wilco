@@ -1,0 +1,45 @@
+@*
+    "⋯" at the end of a site: "Edit" (blue) and "Remove" (red) for a site written by {app}; for
+    a hand-written site, both greyed out and "read-only for {app}" ({app} never touches a hand-written file).
+*@
+<div class="vm-more rps-more" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">
+    <button type="button" class="btn btn-icon @(_Open ? "active" : "")" @onclick="() => _Open = !_Open" title="@T("Autres actions")"
+            aria-label="@T("Autres actions : {0}", Host)" aria-haspopup="menu" aria-expanded="@(_Open ? "true" : "false")">
+        <i class="bi bi-three-dots" aria-hidden="true"></i>
+    </button>
+    @if (_Open)
+    {
+        <div class="vm-more-backdrop" @onclick="() => _Open = false"></div>
+        <div class="vm-more-menu" role="menu" @onclick="() => _Open = false">
+            @if (Owned)
+            {
+                <button type="button" class="vm-more-item @ActionTones.Css(ActionTone.Blue)" role="menuitem" @onclick="OnEdit"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                <span class="vm-more-separator" role="separator"></span>
+                <button type="button" class="vm-more-item @ActionTones.Css(ActionTone.Red)" role="menuitem" @onclick="OnRemove"><i class="bi bi-trash" aria-hidden="true"></i> @T("Retirer")</button>
+            }
+            else
+            {
+                <button type="button" class="vm-more-item @ActionTones.Css(ActionTone.Blue)" role="menuitem" disabled><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                <button type="button" class="vm-more-item @ActionTones.Css(ActionTone.Red)" role="menuitem" disabled><i class="bi bi-trash" aria-hidden="true"></i> @T("Retirer")</button>
+                <span class="rps-menu-hint"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Écrit à la main dans le proxy : lecture seule pour {app}.")</span>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private bool _Open;
+
+    [Parameter, EditorRequired]
+    public string Host { get; set; } = "";
+
+    /// <summary>Site written by wilco (editable).</summary>
+    [Parameter]
+    public bool Owned { get; set; }
+
+    [Parameter]
+    public EventCallback OnEdit { get; set; }
+
+    [Parameter]
+    public EventCallback OnRemove { get; set; }
+}

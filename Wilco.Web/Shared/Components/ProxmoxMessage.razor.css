@@ -1,0 +1,21 @@
+.pve-message {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 0.15rem;
+}
+
+.pve-message__todo {
+    color: var(--text-muted);
+}
+
+.pve-message__raw summary {
+    cursor: pointer;
+    color: var(--text-muted);
+    font-size: 0.85em;
+}
+
+.pve-message__raw code {
+    display: block;
+    white-space: pre-wrap;
+    word-break: break-word;
+}

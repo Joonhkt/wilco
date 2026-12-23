@@ -1,0 +1,33 @@
+@inject AccessState _Access
+@inject AuthenticationStateProvider _Auth
+@*
+    Discreet block of a connector that is not configured (Semaphore, Guacamole, Uptime Kuma): never a page error, only the information and,
+    for admins, the link to the settings.
+*@
+<p class="connector-not-configured small">
+    <i class="bi bi-plug"></i>
+    @if (_CanManage)
+    {
+        @T("{0} n'est pas encore réglé (Administration › Intégrations).", Name)@(" ")
+        <a class="btn btn-cmd btn-sm act-blue" href="/integrations"><i class="bi bi-gear" aria-hidden="true"></i> @T("Régler")</a>
+    }
+    else
+    {
+        @T("{0} n'est pas encore réglé : demandez à un administrateur.", Name)
+    }
+</p>
+
+@code {
+    // "View as" reads the rights of the viewed person, not the real roles of the admin (AuthorizeView).
+    private bool _CanManage;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        _CanManage = _Access.Ui((await _Auth.GetAuthenticationStateAsync()).User).InAny(UserRoles.ManageIntegrations);
+    }
+
+    /// <summary>Name of the service ("Guacamole").</summary>
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = "";
+}

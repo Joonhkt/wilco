@@ -1,0 +1,93 @@
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    End of a creation, cloning or relocation: the VM is in no scheduled backup of its
+    datacenter; "Add to "backup-nightly"" opens the existing window (BackupJobAddDialog). Nothing without the right to manage
+    backups (node maintenance), nor when the VM is already included, nor without a backup that can take it. Inside another window,
+    the host closes it first and opens its own BackupJobAddDialog (OnOpen): never two windows on top of each other.
+*@
+@if (_Datacenter is { } dc && _Offer.Count > 0 && _Candidates.Count > 0)
+{
+    <div class="bjo-line">
+        <i class="bi bi-archive" aria-hidden="true"></i>
+        <span><ObjectLines Text="@(_Offer.Count == 1
+                  ? T("{0} n'est dans aucune sauvegarde programmée de {1}.", _Offer[0].Name, dc.Name)
+                  : T("Sans sauvegarde programmée de {1} : {0}", ObjectList.Below(_Offer.Select(g => g.Name)), dc.Name))"/></span>
+        <button type="button" class="dcb-new" disabled="@_Access.IsViewingAs" title="@T("Ajouter à une sauvegarde programmée ; le reste de la sauvegarde ne change pas")"
+                @onclick="OpenAsync">@T("Ajouter à « {0} »", BackupPlannerRules.Name(_Candidates[0]))</button>
+    </div>
+}
+@if (!OnOpen.HasDelegate && _Datacenter is { } own)
+{
+    <BackupJobAddDialog @ref="_Dialog" Datacenter="own" OnSaved="ReloadAsync"/>
+}
+
+@code {
+    private BackupJobAddDialog? _Dialog;
+    private DatacenterRef? _Datacenter;
+    private IReadOnlyList<GuestSummary> _Offer = [];
+    private IReadOnlyList<BackupJobDto> _Candidates = [];
+    private string? _LoadedKey;
+    private int _Reload;
+
+    /// <summary>Datacenter of the VMs (that of arrival after a relocation).</summary>
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<int> VmIds { get; set; } = [];
+
+    /// <summary>Host that is itself a window: it closes and opens its BackupJobAddDialog with these choices; otherwise the window is here.</summary>
+    [Parameter]
+    public EventCallback<BackupJobOfferChoice> OnOpen { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = $"{DatacenterId}|{string.Join(',', VmIds)}";
+        if (key == _LoadedKey)
+            return;
+        _LoadedKey = key;
+        await ReloadAsync();
+    }
+
+    /// <summary>Reads the scheduled backups and the VMs again (after an addition, the line disappears).</summary>
+    public async Task ReloadAsync()
+    {
+        // Datacenter and responses of the current reading only: another datacenter does not keep the previous one.
+        var reload = ++_Reload;
+        (_Offer, _Candidates, _Datacenter) = ([], [], null);
+        await _Access.EnsureLoadedAsync();
+        if (VmIds.Count == 0 || !_Access.CanOnDatacenter(Capabilities.NodesMaintenance, DatacenterId))
+            return;
+        var jobs = await _Api.GetBackupJobsAsync(DatacenterId);
+        if (reload != _Reload || !jobs.Success || jobs.Data is not { } read)
+            return;
+        var guests = new List<GuestSummary>();
+        foreach (var vmId in VmIds.Distinct())
+        {
+            var guest = await _Api.GetGuestAsync(DatacenterId, vmId);
+            if (reload != _Reload)
+                return;
+            if (guest.Data is { } detail)
+            {
+                guests.Add(detail.Summary);
+                _Datacenter ??= detail.Datacenter;
+            }
+        }
+
+        _Offer = BackupCoverageRules.ToOffer(guests, read.Jobs, read.PbsNames, read.SkippedPrefixes);
+        _Candidates = BackupCoverageRules.Candidates(read.Jobs);
+        StateHasChanged();
+    }
+
+    private async Task OpenAsync()
+    {
+        if (_Datacenter is not { } datacenter)
+            return;
+        if (OnOpen.HasDelegate)
+            await OnOpen.InvokeAsync(new BackupJobOfferChoice(datacenter, _Candidates, _Offer));
+        else if (_Dialog is not null)
+            await _Dialog.ShowAsync(_Candidates, _Offer);
+    }
+}

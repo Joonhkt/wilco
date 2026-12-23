@@ -1,0 +1,641 @@
+@using Entities.Settings
+@using Wilco.Pages.Vms
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject GuestActionRunner _Runner
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+@implements IDisposable
+
+@*
+    Reports › Backups, from the last background reading (never on opening): four tiles
+    (rings from 0 to 100 % and small curve), checkerboard of the week's runs, VM coverage as a donut, written volume as an area, PBS datastores
+    as rings, VMs without a backup for longer than the threshold (adjustable here, setting shared with the report email) and largest backups.
+*@
+@if (_Report is null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync(false)"/>
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else if (_Report.ReadAt is null)
+{
+    <div class="empty-state"><LoadingSpinner /><p>@T("Première lecture en cours : le rapport se remplit dès qu'elle finit.")</p></div>
+}
+else
+{
+    var r = ClientScope is { } clientScope ? ReportClientScope.Backups(_Report, clientScope) : _Report;
+    var unscoped = ClientScope is null;
+    var protectedShare = BackupsReportRules.ProtectedShare(r);
+    var runsShare = BackupsReportRules.RunsShare(r);
+    var fullest = r.Datastores.FirstOrDefault();
+    <div class="bkr">
+        @if (r.Unreadable.Count > 0)
+        {
+            <p class="bkr-hint"><ObjectLines Text="@T("Non lus à la dernière lecture : {0}", ObjectList.Below(r.Unreadable))"/></p>
+        }
+
+        <ReportClientFilter Code="@(ClientQuery ?? "")" ScopeChanged="@(c => _Client = c)"/>
+        <div class="bkr-tiles" data-row-fit="kpi">
+            <a class="bkr-tile" href="@BackupsReportRules.TileLink("bkr-late", ClientQuery)">
+                @Ring(protectedShare ?? 0, 64, 27, 7, protectedShare is { } p ? ShareTone(p) : "bkr-blue", protectedShare is { } shown ? DisplayFormat.WholePercent(shown) : "—", 14)
+                <span class="bkr-tile-text">
+                    <b>@T("VM protégées")</b>
+                    <span class="bkr-hint">@BackupProtectionRules.Text(BackupProtectionRules.Of(r))</span>
+                    @if (r.Labo.Count > 0)
+                    {
+                        <span class="bkr-labo-note"><i class="bi bi-flask" aria-hidden="true"></i> @T("et {0} du Labo, à part", r.Labo.Count)</span>
+                    }
+                </span>
+            </a>
+        @if (unscoped)
+        {
+            <a class="bkr-tile" href="@BackupsReportRules.TileLink("bkr-runs", ClientQuery)">
+                @Ring(runsShare ?? 0, 64, 27, 7, runsShare is { } ok ? ShareTone(ok) : "bkr-blue", runsShare is { } runs ? DisplayFormat.WholePercent(runs) : "—", 14)
+                <span class="bkr-tile-text"><b>@T("Passages réussis")</b><span class="bkr-hint">@(r.RunsTotal == 0 ? T("aucun passage, 7 jours") : T("{0} sur {1}, 7 jours", r.RunsOk, r.RunsTotal))</span></span>
+            </a>
+            <a class="bkr-tile" href="@BackupsReportRules.TileLink("bkr-stores", ClientQuery)">
+                @if (fullest is not null)
+                {
+                    var fill = BackupsReportRules.Fill(fullest);
+                    @Ring(fill, 64, 27, 7, FillTone(fill), DisplayFormat.WholePercent(fill), 14)
+                    <span class="bkr-tile-text"><b>@T("Datastore le plus plein")</b><span class="bkr-hint">@fullest.ServerName › @fullest.Store@FullHint(fullest)</span></span>
+                }
+                else
+                {
+                    @Ring(0, 64, 27, 7, "bkr-blue", "—", 14)
+                    <span class="bkr-tile-text"><b>@T("Datastore le plus plein")</b><span class="bkr-hint">@T("aucun datastore PBS lu")</span></span>
+                }
+            </a>
+            <a class="bkr-tile" href="@BackupsReportRules.TileLink("bkr-volume", ClientQuery)">
+                @Spark([.. r.Volume.TakeLast(BackupsReportRules.WeekDays).Select(v => v.Bytes)])
+                <span class="bkr-tile-text"><b>@T("{0} écrits", DisplayFormat.Bytes(r.WrittenWeek))</b><span class="bkr-hint">@T("7 jours")@(WeekChange(r))</span></span>
+            </a>
+        }
+        </div>
+
+        <div class="bkr-row">
+        @if (unscoped)
+        {
+            <section class="bkr-card" id="bkr-runs" aria-label="@T("Passages de la semaine")">
+                <div class="bkr-card-head">
+                    <b>@T("Passages de la semaine")</b>
+                    <span class="bkr-spacer"></span>
+                    <span class="bkr-legend">
+                        <span><i class="bkr-c-ok"></i>@T("réussi")</span><span><i class="bkr-c-warn"></i>@T("avertissement")</span>
+                        <span><i class="bkr-c-bad"></i>@T("échec ou non lancé")</span><span><i class="bkr-c-plan"></i>@T("prévu")</span>
+                        <span><i class="bkr-c-none"></i>@T("pas prévu")</span>
+                    </span>
+                </div>
+                @if (r.Jobs.Count == 0)
+                {
+                    <p class="bkr-hint">@T("Aucune sauvegarde programmée active.")</p>
+                }
+                else
+                {
+                    <div class="bkr-scroll">
+                        <table class="bkr-table bkr-week">
+                            <thead>
+                            <tr>
+                                <th>@T("Sauvegarde")</th>
+                                @foreach (var day in r.Days)
+                                {
+                                    <th>@day.ToString("ddd", CultureInfo.CurrentCulture)</th>
+                                }
+                            </tr>
+                            </thead>
+                            <tbody>
+                            @foreach (var job in r.Jobs)
+                            {
+                                <tr>
+                                    <td>
+                                        <a href="@(job.Pbs ? AppLinks.Pbs(job.DatacenterId) : AppLinks.BackupPlanner(job.DatacenterId))" title="@job.JobId">@job.Name</a>
+                                        <span class="bkr-sub">@(job.Pbs ? T("{0} · dernier passage de chaque job", job.DatacenterName) : T("{0} · {1} VM", job.DatacenterName, job.Guests))</span>
+                                    </td>
+                                    @for (var i = 0; i < job.Cells.Count; i++)
+                                    {
+                                        var cell = job.Cells[i];
+                                        var day = r.Days[i];
+                                        <td>
+                                            @if (cell.Link is { } link)
+                                            {
+                                                <a class="bkr-cell @CellClass(cell.State)" href="@link" title="@CellTitle(day, cell)" aria-label="@CellTitle(day, cell)"></a>
+                                            }
+                                            else if (cell is { State: BackupDayState.Planned, At: { } planned })
+                                            {
+                                                <span class="bkr-cell bkr-c-plan" title="@T("{0} : prévu à {1:HH:mm}", DayLabel(day), planned.ToLocalTime())"
+                                                      aria-label="@T("prévu à {0:HH:mm}", planned.ToLocalTime())"></span>
+                                            }
+                                            else
+                                            {
+                                                <span class="bkr-cell bkr-c-none" title="@(T("{0} : pas prévu", DayLabel(day)))"></span>
+                                            }
+                                        </td>
+                                    }
+                                </tr>
+                            }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                <span class="bkr-hint">@T("Un clic sur une case ouvre la page de ce passage ; sur un nom, le planificateur.")</span>
+            </section>
+        }
+
+            <section class="bkr-card bkr-center" aria-label="@T("Couverture des VM")">
+                <b class="bkr-start">@T("Couverture des VM")</b>
+                <svg width="190" height="190" viewBox="0 0 190 190" role="img" aria-label="@(T("{0} protégées, {1} en retard, {2} dans aucune sauvegarde programmée", r.Protected, r.Late, r.Uncovered) + (r.Labo.Count > 0 ? T(", {0} du Labo à part", r.Labo.Count) : ""))">
+                    <circle cx="95" cy="95" r="70" class="bkr-track" stroke-width="22"/>
+                    @foreach (var (value, offset, tone) in Donut(r))
+                    {
+                        <circle cx="95" cy="95" r="70" class="bkr-arc @tone" stroke-width="22" stroke-dasharray="@InvariantNumber.Hundredths(value) @InvariantNumber.Hundredths(DonutLength)"
+                                stroke-dashoffset="@InvariantNumber.Hundredths(-offset)" transform="rotate(-90 95 95)"/>
+                    }
+                    <text x="95" y="92" text-anchor="middle" class="bkr-donut-total">@(r.Guests + r.Labo.Count)</text>
+                    <text x="95" y="112" text-anchor="middle" class="bkr-donut-unit">@T("VM")</text>
+                </svg>
+                <div class="bkr-legend bkr-legend-col">
+                    <span><i class="bkr-c-ok"></i><b>@r.Protected</b> @T("protégées")</span>
+                    <span><i class="bkr-c-warn"></i><b>@r.Late</b> @LateLabel(r)</span>
+                    <span><i class="bkr-c-bad"></i><b>@r.Uncovered</b> @T("dans aucune sauvegarde programmée")</span>
+                    @if (r.Labo.Count > 0)
+                    {
+                        <span><i class="bkr-c-labo"></i><b>@r.Labo.Count</b> @T("Labo, pas sauvegardé exprès")</span>
+                    }
+                </div>
+            </section>
+        </div>
+
+        @if (unscoped)
+        {
+        <div class="bkr-row">
+            <section class="bkr-card" id="bkr-volume" aria-label="@T("Volume écrit par jour")">
+                <div class="bkr-card-head">
+                    <b>@T("Volume écrit par jour, {0}", Words.N(r.Volume.Count, T("jour"), T("jours")))</b>
+                    <span class="bkr-spacer"></span>
+                    <span class="bkr-hint">@T("moyenne {0}", DisplayFormat.Bytes(r.Volume.Count == 0 ? 0 : (long)r.Volume.Average(v => v.Bytes)))</span>
+                </div>
+                @Area(r.Volume)
+                @if (r.Volume.Count > 0)
+                {
+                    <div class="bkr-axis bkr-hint">
+                        <span>@r.Volume[0].Day.ToString("dd/MM", CultureInfo.CurrentCulture)</span>
+                        <span>@r.Volume[r.Volume.Count / 2].Day.ToString("dd/MM", CultureInfo.CurrentCulture)</span>
+                        <span>@T("aujourd'hui")</span>
+                    </div>
+                }
+                <span class="bkr-hint">@T("Au survol, le volume du jour.")@(Rising(r) is { } rising ? T(" Ça monte : {0} a pris {1} en un mois.", rising.Name, Growth(rising.Growth!.Value)) : "")</span>
+            </section>
+
+            <section class="bkr-card" id="bkr-stores" aria-label="@T("Datastores PBS")">
+                <div class="bkr-card-head">
+                    <b>@T("Datastores PBS")</b>
+                    <span class="bkr-spacer"></span>
+                    <a href="/pbs" class="bkr-hint">@T("Ouvrir les PBS")</a>
+                </div>
+                @if (r.Datastores.Count == 0)
+                {
+                    <p class="bkr-hint">@T("Aucun datastore PBS lu.")</p>
+                }
+                @foreach (var store in r.Datastores)
+                {
+                    var fill = BackupsReportRules.Fill(store);
+                    var days = BackupsReportRules.DaysToFull(store, DateTimeOffset.UtcNow);
+                    <div class="bkr-ds">
+                        <a class="bkr-ds-link" href="@AppLinks.Pbs(store.ServerId, store.Store)">
+                            @Ring(fill, 46, 19, 5, FillTone(fill), DisplayFormat.WholePercent(fill), 10)
+                            <span class="bkr-ds-text">
+                                <b>@store.ServerName › @store.Store</b>
+                                <span class="bkr-hint">@StoreHint(store)</span>
+                            </span>
+                            <span class="bkr-pill @(days is { } d && d <= _FullSoonDays ? "bkr-pill-warn" : "")">@FullPill(days)</span>
+                        </a>
+                        @if (CanVerify)
+                        {
+                            <button type="button" class="btn btn-cmd btn-sm bkr-btn @ActionTones.Css(ActionTone.Blue)" title="@T("Relire et contrôler les sauvegardes jamais vérifiées de ce datastore")"
+                                    @onclick="() => VerifyAsync(store)"><i class="bi @CommandIcons.Verify" aria-hidden="true"></i> @T("Vérifier")</button>
+                        }
+                    </div>
+                }
+            </section>
+        </div>
+        }
+
+        <div class="bkr-row">
+            <section class="bkr-card" id="bkr-late" aria-label="@T("VM sans sauvegarde récente")">
+                <div class="bkr-card-head">
+                    <b>@T("VM sans sauvegarde depuis plus de")</b>
+                    <AuthorizeView Roles="@UserRoles.ManageSettings">
+                        <Authorized>
+                            <input type="number" class="form-control bkr-field" min="1" max="720" value="@_Hours" aria-label="@T("Seuil en heures")" title="@T("Paramètre partagé avec le mail de rapport")"
+                                   disabled="@(_Saving || _Access.IsViewingAs)" @onchange="SaveHoursAsync"/>
+                        </Authorized>
+                        <NotAuthorized>
+                            <span class="bkr-field bkr-field-read">@r.NoBackupHours</span>
+                        </NotAuthorized>
+                    </AuthorizeView>
+                    <b>@T("h")</b>
+                    <span class="bkr-spacer"></span>
+                    @{ var panel = BackupProtectionRules.LatePanel(r); }
+                    <span class="bkr-pill bkr-pill-@panel.Tone" data-testid="bkr-late-pill">@Words.N(panel.Count, "VM", T("VM@@pluriel"))</span>
+                    <CsvExportButton FileName="vm-sans-sauvegarde" Build="() => LateCsv(r)"/>
+                </div>
+                @if (panel.Hint is { } hint)
+                {
+                    @* Never "all backed up" if there are VMs left to check (BackupProtectionRules.LatePanel). *@
+                    <p class="bkr-hint @(panel.Tone == "warn" ? "bkr-check" : "")">@hint</p>
+                }
+                else
+                {
+                    <table class="table bkr-table bkr-late-table">
+                        <tbody>
+                        @foreach (var vm in _AllLate ? r.LateGuests : r.LateGuests.Take(LateShown))
+                        {
+                            <tr>
+                                <td><a href="@AppLinks.Guest(vm.DatacenterId, vm.VmId)"><b>@vm.Name</b></a><span class="bkr-sub">@vm.DatacenterName</span></td>
+                                <td><span class="bkr-pill bkr-pill-bad">@AgeText(vm.LastBackup, DateTimeOffset.UtcNow)</span></td>
+                                <td>
+                                    @if (vm.Job is { } job)
+                                    {
+                                        <span class="bkr-hint">@JobText(job, vm.FailedAt, false)</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="bkr-pill bkr-pill-warn">@T("dans aucune sauvegarde")</span>
+                                    }
+                                </td>
+                                <td class="bkr-end">
+                                    @if (CanBackup && CanBackupVm(vm))
+                                    {
+                                        <button type="button" class="btn btn-cmd btn-sm bkr-btn act-blue" disabled="@(_Launcher?.Opening is not null)"
+                                                @onclick="() => BackupNowAsync(vm)"><i class="bi bi-archive" aria-hidden="true"></i> @T("Sauvegarder maintenant")</button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                    @if (!_AllLate && r.LateGuests.Count > LateShown)
+                    {
+                        <button type="button" class="btn btn-link bkr-more" @onclick="() => _AllLate = true">@(r.LateGuests.Count - LateShown == 1 ? T("Voir l'autre") : T("Voir les {0} autres", r.LateGuests.Count - LateShown))</button>
+                    }
+                }
+                @if (r.UncertainOwner.Count > 0)
+                {
+                    <p class="bkr-hint bkr-check" data-testid="bkr-uncertain"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <ObjectLines Text="@T("À vérifier, ni protégées ni en retard (sauvegarde d'un stockage partagé sans propriétaire) : {0}", ObjectList.Below(r.UncertainOwner.Select(u => $"{u.Name} ({u.DatacenterName})")))"/></p>
+                }
+                <span class="bkr-hint">@T("« Sauvegarder maintenant » ouvre la fenêtre Sauvegarder de la VM. Les modèles et la VM d'un PBS ne sont pas comptés.")</span>
+                <BackupLaboGroup Guests="r.Labo" CanBackup="CanBackup" OnBackup="BackupLaboAsync"/>
+            </section>
+
+            <section class="bkr-card" aria-label="@T("Les plus grosses sauvegardes")">
+                <b>@T("Les plus grosses sauvegardes")</b>
+                @if (r.Biggest.Count == 0)
+                {
+                    <p class="bkr-hint">@T("Aucune sauvegarde lue.")</p>
+                }
+                <div class="bkr-bars">
+                    @foreach (var big in r.Biggest)
+                    {
+                        <div class="bkr-bar-row">
+                            <span class="bkr-bar-head">
+                                <a href="@AppLinks.Guest(big.DatacenterId, big.VmId)"><b>@big.Name</b></a>
+                                <span class="bkr-bar-size">
+                                    <span>@DisplayFormat.Bytes(big.SizeBytes)</span>
+                                    @if (big.Growth is { } growth)
+                                    {
+                                        <span class="@(BackupsReportRules.GrowthFlagged(growth, _GrowthWarning) ? "bkr-pill bkr-pill-warn" : "bkr-hint")"
+                                              title="@(big.GrowthSince is { } since ? T("depuis la copie du {0:dd/MM}", since.ToLocalTime()) : null)">@Growth(growth)</span>
+                                    }
+                                </span>
+                            </span>
+                            <span class="bkr-bar"><span class="bkr-bar-fill" style="width: @InvariantNumber.Hundredths(BarPercent(r, big))%"></span></span>
+                        </div>
+                    }
+                </div>
+                <span class="bkr-hint">@T("Dernière copie de chaque VM")@(r.Biggest.Any(b => b.Growth is not null) ? T(", croissance sur 30 jours au plus (date au survol)") : "").</span>
+            </section>
+        </div>
+    </div>
+}
+<GuestBackupLauncher @ref="_Launcher"/>
+
+@code {
+    /// <summary>VMs without a backup shown by default; "Show the N others" shows the rest.</summary>
+    private const int LateShown = 10;
+
+    /// <summary>Growth over 30 days that turns orange (setting "Backups: growth flagged").</summary>
+    private long _GrowthWarning = 10;
+
+    /// <summary>Green and orange rates of the rings (settings "Backups: green / orange rate").</summary>
+    private long _ShareOk = 90;
+
+    private long _ShareWarning = 70;
+
+    private static readonly double DonutLength = 2 * Math.PI * 70;
+
+    private BackupsReportDto? _Report;
+
+    /// <summary>Client filter ("?client="): VMs of the chosen client; null: all. While its VMs are being read, none is shown.</summary>
+    [SupplyParameterFromQuery(Name = "client")]
+    public string? ClientQuery { get; set; }
+
+    private ReportClientVms? _Client;
+
+    private IReadOnlySet<(string DatacenterId, int VmId)>? ClientScope =>
+        string.IsNullOrEmpty(ClientQuery) ? null : _Client is { } c && c.Code == ClientQuery ? c.Vms : new HashSet<(string, int)>();
+    private ErrorDetail? _Error;
+    private GuestBackupLauncher? _Launcher;
+    private int _Hours = 24;
+    private long _FullSoonDays = 30;
+    private bool _Saving;
+    private bool _AllLate;
+    private int _LoadedKey = -1;
+    private Timer? _Waiting;
+
+    /// <summary>Changes at each "Read now" of the header: the report is read again (background reading awaited).</summary>
+    [Parameter]
+    public int RefreshKey { get; set; }
+
+    /// <summary>New reading announced in the header ("Read now"): in progress, then finished with the time of the reading.</summary>
+    [Parameter]
+    public EventCallback<ReportReading> Reading { get; set; }
+
+    private bool CanVerify => _Access.Has(Capabilities.PbsOperate) && !_Access.IsViewingAs;
+
+    /// <summary>Same action as the PBS page: confirmation, server arming if needed, then the verification task.</summary>
+    private async Task VerifyAsync(BackupDatastoreDto store)
+    {
+        var target = new OperationTarget(new DatacenterRef(store.ServerId, store.ServerName, store.Protection), T("datastore {0}", store.Store), EndpointKind.Pbs, Passkey: PasskeyPlan.ForAudits([AuditActions.PbsVerify], count: 1, kind: EndpointKind.Pbs));
+        var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Vérifier « {0} » ?", store.Store),
+                T("Relit et contrôle les sauvegardes jamais vérifiées (celles déjà vérifiées, même en échec, sont ignorées : les revérifier par groupe). Gourmand en E/S."),
+                T("Vérifier"), Target: target, Icon: CommandIcons.Verify, Tone: ActionTone.Blue),
+            () => _Api.PbsVerifyAsync(store.ServerId, store.Store, new PbsDatastoreActionRequest { IgnoreVerified = true }), T("vérification {0}", store.Store));
+        if (result is not null)
+            await LoadAsync(true);
+    }
+
+    private bool CanBackup => _Access.Has(Capabilities.VmBackups) && !_Access.IsViewingAs;
+
+    // Mixed roles: "Back up now" on the VM of the row, not on the function held elsewhere; unreadable rights: the API decides.
+    private bool CanBackupVm(BackupLateGuestDto vm) =>
+        _Access.Current is null || AccessRules.AllowsGuest(_Access.Current.Grants, Capabilities.VmBackups, vm.DatacenterId, vm.VmId, vm.Pool);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive || RefreshKey == _LoadedKey)
+            return;
+        var refresh = _LoadedKey >= 0;
+        _LoadedKey = RefreshKey;
+        await _Access.EnsureLoadedAsync();
+        _FullSoonDays = await _Settings.GetIntegerAsync(RapportMailSettings.FullSoonDays);
+        _GrowthWarning = await _Settings.GetIntegerAsync(RapportsSettings.BackupsGrowthPercent);
+        _ShareOk = await _Settings.GetIntegerAsync(RapportsSettings.BackupsShareOkPercent);
+        _ShareWarning = await _Settings.GetIntegerAsync(RapportsSettings.BackupsShareWarningPercent);
+        try
+        {
+            await LoadAsync(refresh);
+        }
+        finally
+        {
+            await Reading.InvokeAsync(new ReportReading(false, _Report?.ReadAt));
+        }
+    }
+
+    private async Task LoadAsync(bool refresh)
+    {
+        var response = await _Api.GetBackupsReportAsync(refresh);
+        (_Report, _Error) = response.Success ? (response.Data, null) : (_Report, response.Error);
+        _Hours = _Report?.NoBackupHours ?? _Hours;
+        // Not read yet since startup: read again every 5 s until the end of the first background reading.
+        if (_Report is { ReadAt: null } && _Waiting is null)
+            _Waiting = new Timer(_ => _ = InvokeAsync(() => LoadAsync(false)), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+        else if (_Report is { ReadAt: not null } && _Waiting is not null)
+        {
+            await _Waiting.DisposeAsync();
+            _Waiting = null;
+        }
+
+        StateHasChanged();
+    }
+
+    /// <summary>Threshold set on the spot: saved as the setting shared with the report email, then the report recomputed.</summary>
+    private async Task SaveHoursAsync(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var hours) || hours is < 1 or > 720)
+        {
+            _Toasts.ShowError(T("Seuil de 1 à 720 h."), T("Sans sauvegarde depuis plus de"));
+            return;
+        }
+
+        _Saving = true;
+        var saved = await _Api.SaveSettingAsync(RapportMailSettings.NoBackupHours.Key, hours.ToString(CultureInfo.InvariantCulture));
+        _Saving = false;
+        if (!saved.Success)
+        {
+            _Toasts.ShowError(saved.Error, T("Seuil non enregistré"));
+            return;
+        }
+
+        _Hours = hours;
+        await LoadAsync(false);
+    }
+
+    private async Task BackupNowAsync(BackupLateGuestDto vm)
+    {
+        if (_Launcher is not null)
+            await _Launcher.OpenAsync(vm.DatacenterId, vm.VmId);
+    }
+
+    private async Task BackupLaboAsync(BackupLaboGuestDto vm)
+    {
+        if (_Launcher is not null)
+            await _Launcher.OpenAsync(vm.DatacenterId, vm.VmId);
+    }
+
+    public void Dispose() => _Waiting?.Dispose();
+
+    // ------------------------------------------------------------------ Texts (shared with the Backups tab of a datacenter)
+
+    /// <summary>"never", "30 h ago", "3 d ago".</summary>
+    public static string AgeText(DateTimeOffset? last, DateTimeOffset now)
+    {
+        if (last is not { } at)
+            return T("jamais");
+        var age = now - at;
+        return age.TotalHours >= 48 ? T("il y a {0} j", (int)age.TotalDays) : T("il y a {0} h", Math.Max(1, (int)age.TotalHours));
+    }
+
+    /// <summary>"Nocturne, failed Thursday" ("failed run" on the datacenter tab); the name alone without a failure.</summary>
+    public static string JobText(string job, DateTimeOffset? failedAt, bool longForm)
+    {
+        if (failedAt is not { } at)
+            return job;
+        var when = DateTimeOffset.UtcNow - at < TimeSpan.FromDays(7)
+            ? at.ToLocalTime().ToString("dddd", CultureInfo.CurrentCulture)
+            : T("le {0}", DisplayFormat.ShortDate(at));
+        return longForm ? T("{0}, passage en échec {1}", job, when) : T("{0}, échec {1}", job, when);
+    }
+
+    private static string Growth(double growth) => Math.Abs(growth) < 0.01 ? "stable" : $"{(growth > 0 ? "+" : "−")}{Math.Round(Math.Abs(growth) * 100):0}{DisplayFormat.PercentSign}";
+
+    private string ShareTone(double share) => "bkr-" + BackupsReportRules.ShareLevel(share, _ShareOk, _ShareWarning);
+
+    private static string FillTone(double fill) => DisplayFormat.UsageLevel(fill) switch
+    {
+        "usage-critical" => "bkr-bad",
+        "usage-warning" => "bkr-warn",
+        _ => "bkr-blue"
+    };
+
+    /// <summary>"late", "late (failed run)" if all have a failure, "late (2 failed)" otherwise.</summary>
+    /// <summary>CSV of the late VMs (all of them, not only the first ones shown).</summary>
+    private static string LateCsv(BackupsReportDto r) => CsvExport.Build(r.LateGuests,
+    [
+        new CsvColumn<BackupLateGuestDto>(T("VM"), v => v.Name),
+        new CsvColumn<BackupLateGuestDto>("ID", v => v.VmId),
+        new CsvColumn<BackupLateGuestDto>(T("Datacenter"), v => v.DatacenterName),
+        new CsvColumn<BackupLateGuestDto>(T("Dernière sauvegarde"), v => v.LastBackup),
+        new CsvColumn<BackupLateGuestDto>(T("Sauvegarde programmée"), v => v.Job ?? T("dans aucune sauvegarde")),
+        new CsvColumn<BackupLateGuestDto>(T("Dernier échec"), v => v.FailedAt)
+    ]);
+
+    private static string LateLabel(BackupsReportDto r)
+    {
+        var failed = r.LateGuests.Count(l => l is { Job: not null, FailedAt: not null });
+        return failed == 0 ? T("en retard") : failed >= r.Late ? T("en retard (passage en échec)") : T("en retard ({0} en échec)", failed);
+    }
+
+    private static string CellClass(BackupDayState state) => state switch
+    {
+        BackupDayState.Ok => "bkr-c-ok",
+        BackupDayState.Warning => "bkr-c-warn",
+        BackupDayState.Failed => "bkr-c-bad",
+        _ => "bkr-c-none"
+    };
+
+    private static string DayLabel(DateOnly day) => day.ToString("ddd dd/MM", CultureInfo.CurrentCulture);
+
+    private static string CellTitle(DateOnly day, BackupDayCellDto cell) =>
+        $"{DayLabel(day)}{(cell.At is { } at ? " " + T("à {0:HH:mm}", at.ToLocalTime()) : "")} : {cell.State switch { BackupDayState.Ok => T("réussi"), BackupDayState.Warning => T("avertissement"), _ => T("échec ou non lancé") }}";
+
+    private string FullHint(BackupDatastoreDto store) => BackupsReportRules.DaysToFull(store, DateTimeOffset.UtcNow) is { } days && days <= 90
+        ? T(", plein dans {0} j", days)
+        : "";
+
+    private static string FullPill(int? days) => days switch
+    {
+        null => "stable",
+        > 90 => T("plus de 90 j"),
+        _ => T("plein dans {0} j", days)
+    };
+
+    /// <summary>"verified 2 d ago · cleaned up last night", "never verified".</summary>
+    private static string StoreHint(BackupDatastoreDto store)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var verify = store.LastVerify is { } v ? T("vérifié {0}", BackupsReportRules.Since(v, now, TimeZoneInfo.Local)) : T("jamais vérifié");
+        return store.LastGc is { } gc ? T("{0} · nettoyé {1}", verify, BackupsReportRules.Since(gc, now, TimeZoneInfo.Local)) : verify;
+    }
+
+    private static string WeekChange(BackupsReportDto r)
+    {
+        if (r.WrittenPreviousWeek is not { } previous || previous <= 0)
+            return "";
+        var change = (double)(r.WrittenWeek - previous) / previous;
+        return T(", {0} sur la semaine d'avant", Growth(change));
+    }
+
+    private BackupBiggestDto? Rising(BackupsReportDto r) => r.Biggest.Where(b => BackupsReportRules.GrowthFlagged(b.Growth, _GrowthWarning)).MaxBy(b => b.Growth);
+
+    private static double BarPercent(BackupsReportDto r, BackupBiggestDto big) =>
+        r.Biggest.Count == 0 || r.Biggest[0].SizeBytes <= 0 ? 0 : Math.Clamp(100.0 * big.SizeBytes / r.Biggest[0].SizeBytes, 0, 100);
+
+    /// <summary>Arcs of the donut: protected, late, in no scheduled backup, Lab apart in gray (length, offset, hue).</summary>
+    private static IEnumerable<(double Value, double Offset, string Tone)> Donut(BackupsReportDto r)
+    {
+        var total = r.Guests + r.Labo.Count;
+        if (total == 0)
+            yield break;
+        var offset = 0.0;
+        foreach (var (count, tone) in new[] { (r.Protected, "bkr-ok"), (r.Late, "bkr-warn"), (r.Uncovered, "bkr-bad"), (r.Labo.Count, "bkr-labo") })
+        {
+            if (count == 0)
+                continue;
+            var length = DonutLength * count / total;
+            yield return (length, offset, tone);
+            offset += length;
+        }
+    }
+
+    // ------------------------------------------------------------------ Charts (inline SVG)
+
+    /// <summary>Ring from 0 to 100 %: track always visible, fill in the hue, value in the center.</summary>
+    private static RenderFragment Ring(double fraction, int size, double radius, double stroke, string tone, string text, int fontSize) => __builder =>
+    {
+        var center = size / 2.0;
+        var length = 2 * Math.PI * radius;
+        var filled = Math.Clamp(fraction, 0, 1) * length;
+        <svg class="bkr-ring" width="@size" height="@size" viewBox="@($"0 0 {size} {size}")" aria-hidden="true">
+            <circle cx="@InvariantNumber.Hundredths(center)" cy="@InvariantNumber.Hundredths(center)" r="@InvariantNumber.Hundredths(radius)" class="bkr-track" stroke-width="@InvariantNumber.Hundredths(stroke)"/>
+            @if (filled > 0)
+            {
+                <circle cx="@InvariantNumber.Hundredths(center)" cy="@InvariantNumber.Hundredths(center)" r="@InvariantNumber.Hundredths(radius)" class="bkr-arc @tone" stroke-width="@InvariantNumber.Hundredths(stroke)" stroke-linecap="round"
+                        stroke-dasharray="@($"{InvariantNumber.Hundredths(filled)} {InvariantNumber.Hundredths(length)}")" transform="@($"rotate(-90 {InvariantNumber.Hundredths(center)} {InvariantNumber.Hundredths(center)})")"/>
+            }
+            <text x="@InvariantNumber.Hundredths(center)" y="@InvariantNumber.Hundredths(center + fontSize * 0.36)" text-anchor="middle" class="bkr-ring-text" font-size="@fontSize">@text</text>
+        </svg>
+    };
+
+    /// <summary>Small curve of the last 7 days (written volume tile).</summary>
+    private static RenderFragment Spark(IReadOnlyList<long> values) => __builder =>
+    {
+        var line = SeriesPath(values, 120, 44, 2, 6, false);
+        <svg class="bkr-spark" width="120" height="44" viewBox="0 0 120 44" aria-hidden="true">
+            @if (values.Count > 1)
+            {
+                <path d="@SeriesPath(values, 120, 44, 2, 6, true)" class="bkr-area-fill"/>
+                <path d="@line" class="bkr-area-line"/>
+            }
+        </svg>
+    };
+
+    /// <summary>Area curve of the volume written per day, one hover zone per day (its volume in a tooltip).</summary>
+    private static RenderFragment Area(IReadOnlyList<BackupVolumeDayDto> days) => __builder =>
+    {
+        var values = days.Select(d => d.Bytes).ToList();
+        var step = days.Count > 1 ? 640.0 / (days.Count - 1) : 640;
+        <svg class="bkr-area" width="100%" height="160" viewBox="0 0 640 160" preserveAspectRatio="none" role="img" aria-label="@T("Volume écrit par jour")">
+            <line x1="0" y1="140" x2="640" y2="140" class="bkr-grid-base"/>
+            <line x1="0" y1="80" x2="640" y2="80" class="bkr-grid"/>
+            <line x1="0" y1="20" x2="640" y2="20" class="bkr-grid"/>
+            @if (values.Count > 1)
+            {
+                <path d="@SeriesPath(values, 640, 160, 20, 20, true)" class="bkr-area-fill"/>
+                <path d="@SeriesPath(values, 640, 160, 20, 20, false)" class="bkr-area-line" vector-effect="non-scaling-stroke"/>
+            }
+            @for (var i = 0; i < days.Count; i++)
+            {
+                var day = days[i];
+                <rect x="@InvariantNumber.Hundredths(Math.Max(0, i * step - step / 2))" y="0" width="@InvariantNumber.Hundredths(step)" height="160" class="bkr-hover">
+                    <title>@T("{0} : {1}", day.Day.ToString("ddd dd/MM", CultureInfo.CurrentCulture), DisplayFormat.Bytes(day.Bytes))</title>
+                </rect>
+            }
+        </svg>
+    };
+
+    /// <summary>Path of a series across the width, from the bottom (zero, <paramref name="bottom" /> above the edge) to the top (the biggest day); closed: the area.</summary>
+    private static string SeriesPath(IReadOnlyList<long> values, double width, double height, double top, double bottom, bool closed)
+    {
+        if (values.Count < 2)
+            return "";
+        var max = Math.Max(1, values.Max());
+        var baseLine = height - bottom;
+        var step = width / (values.Count - 1);
+        var points = values.Select((v, i) => $"{InvariantNumber.Hundredths(i * step)} {InvariantNumber.Hundredths(baseLine - (baseLine - top) * v / max)}").ToList();
+        var line = "M" + string.Join(" L", points);
+        return closed ? $"{line} L{InvariantNumber.Hundredths(width)} {InvariantNumber.Hundredths(baseLine)} L0 {InvariantNumber.Hundredths(baseLine)} Z" : line;
+    }
+}

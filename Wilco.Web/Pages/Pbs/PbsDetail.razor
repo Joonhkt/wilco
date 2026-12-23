@@ -1,0 +1,717 @@
+@page "/pbs/{Id}"
+@attribute [Authorize(Roles = UserRoles.ReadPbs)]
+@using Wilco.Pages.Integrations
+@using Wilco.Pages.Infrastructure
+@using Entities.Settings
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject UiState _Ui
+@inject RouteResolver _Routes
+@inject AccessState _Access
+@inject PublicSettingsState _PublicSettings
+
+<PageTitle>@T("{0} - {app}", (_Overview?.Server.Name ?? "PBS"))</PageTitle>
+
+<SectionContent SectionName="@PageSections.Actions">
+    <div class="header-actions" data-row-fit="actions">
+        @if (_Overview is { Datastores.Count: > 0 })
+        {
+            <CsvExportButton FileName="pbs-datastores" Build="ExportDatastores" Label="@T("Exporter les datastores en CSV")"/>
+        }
+        <span class="rf-keep-group" data-rf-keep><SyncStamp ReadAt="_Overview?.ReadAt" Loading="_Refreshing" Title="@T("Serveurs PBS : relus en fond (Paramètres › Relecture des pages PBS)")" EveryMinutes="_RefreshMinutes"/></span>
+    </div>
+</SectionContent>
+
+@if (_Error is { Code: ApiErrorCodes.NotFound } && _Overview is null)
+{
+    @* Unknown server or outside the user's rights: the same "not found" as any address. *@
+    <NotFoundScreen/>
+}
+else if (_Error is not null && _Overview is null)
+{
+    @* Page opened right away: the header known from the address, the server loads below it with its spinner. *@
+    <SheetShellHeader Name="@RouteNames.Pbs(Id)" Icon="bi-archive" Label="@T("En-tête du PBS")" BackHref="/pbs" BackLabel="@T("Retour aux serveurs PBS")"/>
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+else if (_Overview is null)
+{
+    @* Page opened right away: the header known from the address, the server loads below it with its spinner. *@
+    <SheetShellHeader Name="@RouteNames.Pbs(Id)" Icon="bi-archive" Label="@T("En-tête du PBS")" BackHref="/pbs" BackLabel="@T("Retour aux serveurs PBS")"/>
+    <LoadingSpinner/>
+}
+else
+{
+    var o = _Overview;
+    var tokenState = PbsSummary.TokenState(o.Access);
+    var served = PbsSheetRules.Served(o.Writers);
+    @* Header: like a host page, identity, arming, "⋯" menu, then the PBS actions. *@
+    <section class="sheet-head" aria-label="@T("En-tête du PBS")">
+        <div class="sheet-head-top">
+            <a class="sheet-back" href="/pbs" title="@T("Retour aux serveurs PBS")" aria-label="@T("Retour aux serveurs PBS")">
+                <i class="bi bi-arrow-left" aria-hidden="true"></i>
+            </a>
+            <span class="sheet-icon" aria-hidden="true"><i class="bi bi-archive"></i></span>
+            <div class="sheet-identity">
+                <div class="sheet-name">
+                    <h1 class="sheet-title">@o.Server.Name<span class="title-accent">.</span></h1>
+                    @if (o.Server.Number > 0)
+                    {
+                        <span class="sheet-chip dc-no-chip" title="@T("N° du serveur, donné à l'ajout et jamais réutilisé : il entre dans le n° de ses opérations")">@T("N° {0}", o.Server.Number)</span>
+                    }
+                    <span class="sheet-chip @(o.Reachable ? "sheet-chip-on" : "sheet-chip-off")"
+                          title="@(o.Reachable && o.StatusReadable ? T("En ligne depuis {0}", DisplayFormat.Uptime(o.UptimeSeconds)) : null)">
+                        ● @(o.Reachable ? T("en ligne") : T("injoignable"))
+                    </span>
+                    @if (tokenState == PbsTokenState.Complete)
+                    {
+                        <button type="button" class="sheet-chip sheet-chip-on pbs-token-chip" title="@TokenTitle(o.Access!)" @onclick="ToggleRights">@T("jeton OK")</button>
+                    }
+                    else if (tokenState == PbsTokenState.Missing)
+                    {
+                        <button type="button" class="sheet-chip sheet-chip-off pbs-token-chip" title="@PbsPrivileges.Summary(o.Access!.TokenId, o.Access.Checks)" @onclick="ToggleRights">
+                            @T("jeton sans {0}", ObjectList.Values(PbsSummary.MissingPrivileges(o.Access)))
+                        </button>
+                    }
+                    else if (tokenState == PbsTokenState.Unverified)
+                    {
+                        <button type="button" class="sheet-chip pbs-chip-warn pbs-token-chip" title="@o.Access!.PermissionsError" @onclick="ToggleRights">@T("droits non vérifiés")</button>
+                    }
+                </div>
+                <span class="sheet-meta">
+                    @if (o.Version is not null)
+                    {
+                        <span class="node-fact" title="@VersionTitle(o)">@T("Proxmox Backup Server {0}", o.Version)</span>
+                    }
+                    <span class="node-fact">@Host(o.Server.ActiveUrl) <CopyButton Text="@Host(o.Server.ActiveUrl)" Compact Title="@T("Copier l'adresse")"/></span>
+                    @if (served.Count > 0)
+                    {
+                        <span class="node-fact" title="@T("Datacenters dont un stockage PVE écrit sur ce PBS")">@T("sert {0}", PbsSheetRules.Join(served))</span>
+                    }
+                    <span class="node-fact">@Words.N(o.Datastores.Count, T("datastore"), T("datastores"))</span>
+                </span>
+            </div>
+            <span class="sheet-actions" data-row-fit="actions">
+                <span class="rf-keep-group" data-rf-keep>
+                <ArmingControl Datacenter="o.Server"/>
+                <RefreshButton OnClick="RefreshAsync" Loading="@(_Loading)" />
+                <PageMoreMenu Commands="_Commands">
+                    <a class="vm-more-item" href="@WebLinks.Root(o.Server.ActiveUrl)" target="_blank" rel="noopener" title="@T("Interface web du PBS")">
+                        <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir dans PBS")
+                    </a>
+                    <a class="vm-more-item" href="@WebLinks.PbsTasks(o.Server.ActiveUrl)" target="_blank" rel="noopener" title="@T("Tâches dans l'interface PBS")">
+                        <i class="bi bi-list-check" aria-hidden="true"></i> @T("Tâches dans PBS")
+                    </a>
+                </PageMoreMenu>
+                </span>
+            </span>
+        </div>
+        @if (o.Reachable)
+        {
+            <PbsActions Overview="o" UpdateCount="@_Updates?.Packages.Count" UpdatesHref="@TabHref("updates")" Orphans="Orphans" PruneBlocked="_PruneBlocked"
+                        OnGesture="GestureAsync" OnPower="PowerAsync" OnUpgrade="UpgradeAsync" OnPickGroups="PickGroups" OnDeleteOrphans="DeleteOrphansAsync" OnRights="OpenRightsAsync"
+                        OnSshScript="@(CanScript ? EventCallback.Factory.Create(this, () => _SshScript?.ShowAsync(SshScriptOpening.Pbs, o.Server.Id, o.Server.Name) ?? Task.CompletedTask) : default)"/>
+        }
+    </section>
+
+    <HostRightsDialog @ref="_RightsDialog"/>
+
+    <DetailTabs AriaLabel="@T("Vues du PBS")" Current="@CurrentTab" Items="Tabs(o)"/>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (_ShowRights || tokenState is PbsTokenState.Missing or PbsTokenState.Unverified)
+    {
+        <PbsAccessPanel Access="o.Access">
+            <Actions>
+                <span class="ms-auto d-flex gap-1">
+                    <button class="btn btn-sm btn-outline-secondary btn-cmd" @onclick="RefreshAccessAsync" disabled="@_Loading">
+                        @if (_Loading) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> } @T("Revérifier les droits")
+                    </button>
+                    <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                        <a class="btn btn-sm btn-outline-secondary" href="@($"/infrastructure?tab=token&pbs={Uri.EscapeDataString(o.Server.TokenId)}")">
+                            @T("Guide du jeton") <i class="bi bi-arrow-right" aria-hidden="true"></i>
+                        </a>
+                    </AuthorizeView>
+                </span>
+            </Actions>
+        </PbsAccessPanel>
+    }
+
+    @if (!o.Reachable)
+    {
+        <ApiErrorAlert Error="o.Error" OnRetry="LoadAsync" CssClass="mb-0"/>
+        <EntryPointsPanel Endpoint="o.Server"/>
+    }
+    else
+    {
+        @switch (CurrentTab)
+        {
+            case "content":
+                @if (o.Datastores.Count == 0)
+                {
+                    <div class="empty-state pbs-empty">
+                        <i class="bi bi-eye-slash"></i>
+                        <p>@(o.Access?.MissingRequired == true ? T("Aucun datastore visible : le jeton n'a pas Datastore.Audit (Droits du jeton).") : T("Aucun datastore sur ce serveur."))</p>
+                    </div>
+                }
+                else
+                {
+                    var store = ContentStore(o);
+                    @* The datastore named separately, without its fill level (on the Summary); no duplicate actions (header, bulk bar). *@
+                    <div class="pbs-store-line">
+                        <span class="pbs-store-label">@T("Datastore")</span>
+                        @if (o.Datastores.Count > 1)
+                        {
+                            @* Never on two lines: "⋯" then icons only (TabFitMore, tab-fit.js). *@
+                            <nav class="dc-tabs pbs-store-pills" aria-label="@T("Datastores")" data-tab-fit>
+                                @foreach (var d in o.Datastores)
+                                {
+                                    <a class="dc-tab @(d.Name == store ? "active" : "")" href="@ContentHref(d.Name, null)" aria-current="@(d.Name == store ? "page" : null)"
+                                       title="@d.Name" aria-label="@d.Name" data-fit-item><i class="bi bi-database" aria-hidden="true"></i> <span class="tab-fit-label">@d.Name</span></a>
+                                }
+                                <TabFitMore Items="@([.. o.Datastores.Select(d => new SheetTab(d.Name, d.Name, "bi-database", Href: ContentHref(d.Name, null)))])" Current="@store"/>
+                            </nav>
+                        }
+                        else
+                        {
+                            <strong>@store</strong>
+                        }
+                    </div>
+                    <PbsContentPanel @key="@($"{store}|{_PanelKey}")" ServerId="@Id" Server="o.Server" Store="@store" InitialFilter="@Filter" InitialSearch="@Search" InitialAction="@GroupsQuery"
+                                     Jobs="@(o.JobsReadable ? o.Jobs : null)"/>
+                }
+                break;
+            case "jobs":
+                <PbsJobsTab @key="@o.Server.Id" Overview="o" OnChanged="ReloadOverviewAsync"/>
+                break;
+            case "datastores":
+                <PbsDatastoresTab @key="@o.Server.Id" Overview="o" OnChanged="ReloadOverviewAsync"/>
+                break;
+            case "updates":
+                @if (_Updates is null && _UpdatesError is { } updatesReadError)
+                {
+                    @* Reading of the updates failed: its error, no more endless spinner. *@
+                    <ApiErrorAlert Error="updatesReadError" OnRetry="LoadAsync"/>
+                }
+                else if (_Updates is null)
+                {
+                    <LoadingSpinner/>
+                }
+                else if (_Updates.Error is { } updatesError)
+                {
+                    <p class="pbs-text-warn"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("Paquets en attente non lisibles : {0}", updatesError)</p>
+                }
+                else if (_Updates.Packages.Count == 0)
+                {
+                    <p class="text-muted"><i class="bi bi-check-circle-fill pbs-icon-ok" aria-hidden="true"></i> @T("Le serveur est à jour.")</p>
+                }
+                else
+                {
+                    <p class="text-muted small">
+                        @T("Le bouton « Mettre à jour » les installe par la clé SSH ; à la main, dans le") <a href="@WebLinks.PbsShell(o.Server.ActiveUrl)" target="_blank" rel="noopener">@T("Shell")</a> @T("du serveur :")
+                        <code>apt update &amp;&amp; apt full-upgrade</code>@T(", puis un redémarrage si le noyau change.")
+                    </p>
+                    <SortableTable TItem="PackageUpdateDto" ExportFileName="pbs-mises-a-jour" Items="_Updates.Packages" DefaultSortColumn="Paquet_0" ColumnCount="3" ContainerCssClass="px-table-auto">
+                        <HeaderTemplate Context="sort">
+                            @sort.Header("Paquet", p => p.Package)
+                            @sort.Header("Installée", p => p.OldVersion)
+                            @sort.Header("Proposée", p => p.Version)
+                        </HeaderTemplate>
+                        <RowTemplate Context="package">
+                            <td class="fw-semibold">@package.Package</td>
+                            <td class="small text-muted">@package.OldVersion</td>
+                            <td class="small">@package.Version</td>
+                        </RowTemplate>
+                    </SortableTable>
+                }
+                break;
+            case "tasks":
+                <PbsTasksPanel Server="o.Server" Tasks="_Tasks" Error="_TasksError" OnRetry="LoadAsync" Readable="o.TasksReadable"/>
+                break;
+            default:
+                <PbsSummaryTab Overview="o" Contents="_Contents" ContentHref="ContentHref" SaturationDays="_SaturationDays" NightsWarning="_NightsWarning" MinHistoryDays="_MinHistoryDays" ReloadKey="_ReloadKey"
+                               OnOpenStore="@(store => _Navigation.NavigateTo(ContentHref(store, null)))"/>
+                <EntryPointsPanel Endpoint="o.Server"/>
+                @* Maintenance SSH key of this server (same rights as in Integrations): collapsed, the state as a badge. *@
+                <AuthorizeView Roles="@UserRoles.ManageIntegrations">
+                    <NodeSshCard @key="@o.Server.Id" EndpointId="@o.Server.Id" EndpointName="@o.Server.Name" Kind="EndpointKind.Pbs"
+                                 OnScript="@(CanScript ? EventCallback.Factory.Create(this, () => _SshScript?.ShowAsync(SshScriptOpening.Pbs, o.Server.Id, o.Server.Name) ?? Task.CompletedTask) : default)"/>
+                </AuthorizeView>
+                break;
+        }
+    }
+
+    <SshScriptDialog @ref="_SshScript" OnLaunched="LoadAsync"/>
+    <PbsGroupsDialog @ref="_GroupsDialog" Server="o.Server" Store="@(_OrphanStore ?? "")" Jobs="@(o.JobsReadable ? o.Jobs : null)" OnLaunched="OnOrphansLaunched"/>
+}
+
+@code {
+    private SshScriptDialog? _SshScript;
+
+    /// <summary>"SSH script" link of the key card: operate PBS (like the window), not in "view as".</summary>
+    private bool CanScript => _Access.Has(Capabilities.PbsOperate) && !_Access.IsViewingAs;
+
+    /// <summary>Equivalent commands, the rights check one written for the token of this server.</summary>
+    private IReadOnlyList<(string, string)> _Commands =>
+    [
+        ("proxmox-backup-manager datastore list", T("Datastores du serveur.")),
+        (TokenCommands.PbsCheck(_Overview?.Server.TokenId ?? "<jeton>"), T("Droits effectifs du jeton de l'application (Datastore.Audit et Sys.Audit).")),
+        ("proxmox-backup-manager acl list", T("ACL : qui a quel rôle sur quel chemin (jetons compris).")),
+        ("proxmox-backup-manager garbage-collection start <datastore>", T("Garbage collection d'un datastore.")),
+        ("proxmox-backup-manager verify <datastore> --ignore-verified true", T("Vérifier les sauvegardes pas encore vérifiées.")),
+        ("proxmox-backup-client change-owner <vm/100> '<utilisateur>' --ns <namespace> --repository 'root@pam@<serveur>:<datastore>'",
+            T("Changer le propriétaire d'un groupe (« backup owner check failed »).")),
+        ("proxmox-backup-client snapshot list --ns <namespace> --repository <utilisateur>@<serveur>:<datastore>", T("Snapshots d'un namespace, vus d'un client.")),
+        ("proxmox-backup-manager task list --all", T("Tâches récentes."))
+    ];
+
+    private PbsOverviewDto? _Overview;
+    private IReadOnlyList<TaskDto>? _Tasks;
+    private ErrorDetail? _TasksError;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private bool _Refreshing;
+    private bool _ShowRights;
+
+    /// <summary>Changes at each requested new reading: the Summary also reads its curves again.</summary>
+    private int _ReloadKey;
+
+    /// <summary>Changes at each "Refresh": the content of the open datastore is read again (not at the end of a task, to keep the selection).</summary>
+    private int _PanelKey;
+
+    private async Task RefreshAsync()
+    {
+        _PanelKey++;
+        await LoadAsync(true);
+    }
+    private PbsUpdatesDto? _Updates;
+    private ErrorDetail? _UpdatesError;
+    private Dictionary<string, PbsDatastoreContentDto> _Contents = new(StringComparer.Ordinal);
+    private PbsGroupsDialog? _GroupsDialog;
+    private string? _OrphanStore;
+    private long _SaturationDays = SettingRules.AsInteger(PbsSettings.SaturationDays, PbsSettings.SaturationDays.Default);
+    private long _NightsWarning = SettingRules.AsInteger(PbsSettings.NightsWarning, PbsSettings.NightsWarning.Default);
+    private long _MinHistoryDays = SettingRules.AsInteger(PbsSettings.MinHistoryDays, PbsSettings.MinHistoryDays.Default);
+
+    [Parameter]
+    public string Id { get; set; } = "";
+
+    /// <summary>Address by name ("/pbs/sauvegardes"): the PBS server is found before any loading; the identifier always works.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        Id = await _Routes.PbsIdAsync(Id);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    [SupplyParameterFromQuery(Name = "store")]
+    public string? StoreQuery { get; set; }
+
+    /// <summary>"gc" (Clean up) or "prune" (Prune): opens the confirmation for this datastore ("?store=") on arrival, only once (link from the Health page).</summary>
+    [SupplyParameterFromQuery(Name = "action")]
+    public string? ActionQuery { get; set; }
+
+    private bool _ActionDone;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (ActionQuery is "gc" or "prune" && !_ActionDone && !string.IsNullOrEmpty(StoreQuery) && _Overview is { Reachable: true } && !_Access.IsViewingAs)
+        {
+            _ActionDone = true;
+            await GestureAsync((ActionQuery, StoreQuery));
+        }
+    }
+
+    /// <summary>Content filter on opening ("owner": inconsistent owners, link from the Health page).</summary>
+    [SupplyParameterFromQuery(Name = "filter")]
+    public string? Filter { get; set; }
+
+    /// <summary>Content search on opening ("vm/101", link from the Ctrl+K palette).</summary>
+    [SupplyParameterFromQuery(Name = "q")]
+    public string? Search { get; set; }
+
+    /// <summary>Group action chosen in the menu ("verify", "prune", "delete"…): the content reminds you to check the groups then run it.</summary>
+    [SupplyParameterFromQuery(Name = "groups")]
+    public string? GroupsQuery { get; set; }
+
+    /// <summary>"1": opens the token rights panel ("Set up" button of the Health page).</summary>
+    [SupplyParameterFromQuery(Name = "rights")]
+    public string? RightsQuery { get; set; }
+
+    /// <summary>Tab ("content", "jobs", "updates", "tasks"); empty: Summary. A requested datastore (?store=) opens the Content.</summary>
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
+    // Arrival on the Summary; Content only if requested (tab, link to a datastore: palette, Health, tasks).
+    private string CurrentTab => Tab is "content" or "jobs" or "datastores" or "updates" or "tasks" ? Tab : string.IsNullOrEmpty(StoreQuery) ? "summary" : "content";
+
+    private string TabHref(string tab) => tab == "summary" ? $"{AppLinks.Pbs(Id)}" : $"{AppLinks.Pbs(Id)}?tab={tab}";
+
+    /// <summary>Content tab of a datastore, with a search (largest groups of the Summary).</summary>
+    private string ContentHref(string store, string? search) =>
+        $"{AppLinks.Pbs(Id)}?tab=content&store={Uri.EscapeDataString(store)}{(search is null ? "" : $"&q={Uri.EscapeDataString(search)}")}";
+
+    /// <summary>Datastore shown in the Content tab: the requested one, otherwise the first.</summary>
+    private string ContentStore(PbsOverviewDto o) =>
+        o.Datastores.FirstOrDefault(d => d.Name == StoreQuery)?.Name ?? o.Datastores[0].Name;
+
+    /// <summary>Orphan groups of the contents already read, per datastore.</summary>
+    private IReadOnlyDictionary<string, IReadOnlyList<PbsGroupDto>> Orphans =>
+        _Contents.ToDictionary(c => c.Key, c => PbsSheetRules.Orphans(c.Value), StringComparer.Ordinal);
+
+    private IReadOnlyList<SheetTab> Tabs(PbsOverviewDto o)
+    {
+        var jobs = PbsSheetRules.JobsBadge(o.Jobs);
+        var updates = _Updates?.Packages.Count;
+        return
+        [
+            new("summary", T("Résumé"), "bi-grid", Href: TabHref("summary")),
+            new("content", T("Contenu"), "bi-folder2-open", Href: TabHref("content")),
+            new("jobs", T("Jobs"), "bi-calendar-check", jobs is { } j ? DisplayFormat.Count(j.Count) : null, jobs is { Failed: true } ? "danger" : null,
+                jobs is { Failed: true } ? T("jobs en échec") : null, TabHref("jobs")),
+            new("datastores", T("Datastores"), "bi-database", DisplayFormat.Count(o.Datastores.Count), Href: TabHref("datastores")),
+            new("updates", T("Mises à jour"), "bi-arrow-down-circle", updates is > 0 ? updates.Value.ToString(CultureInfo.CurrentCulture) : null, "warning",
+                updates is > 0 ? Words.N(updates.Value, T("paquet en attente"), T("paquets en attente")) : null, TabHref("updates")),
+            new("tasks", T("Tâches"), "bi-list-check", TaskErrors > 0 ? TaskErrors.ToString(CultureInfo.CurrentCulture) : null, "danger",
+                TaskErrors > 0 ? T("tâches récentes en erreur") : null, TabHref("tasks"))
+        ];
+    }
+
+    /// <summary>Recent tasks in error (counter of the "Recent tasks" button).</summary>
+    private int TaskErrors => _TasksError is null && _Tasks is not null ? PbsSummary.FailedTasks(_Tasks).Count : 0;
+
+    /// <summary>Rate of the background new readings of the PBS pages (Settings), said next to "Sync".</summary>
+    private long? _RefreshMinutes;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.TaskUpdated += OnTaskUpdated;
+        _Hub.JobUpdated += OnJobUpdated;
+        _ShowRights = RightsQuery == "1";
+        // Prerender (F5, typed address): the page and its spinner right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        if ((await _PublicSettings.GetValuesAsync()) is { } values)
+        {
+            _SaturationDays = SettingRules.AsInteger(PbsSettings.SaturationDays, values.GetValueOrDefault(PbsSettings.SaturationDays.Key) ?? "");
+            _NightsWarning = SettingRules.AsInteger(PbsSettings.NightsWarning, values.GetValueOrDefault(PbsSettings.NightsWarning.Key) ?? "");
+            _MinHistoryDays = SettingRules.AsInteger(PbsSettings.MinHistoryDays, values.GetValueOrDefault(PbsSettings.MinHistoryDays.Key) ?? "");
+            _RefreshMinutes = SettingRules.AsInteger(PbsSettings.RefreshMinutes, values.GetValueOrDefault(PbsSettings.RefreshMinutes.Key) ?? "");
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Prerender (F5, typed address): the page and its spinner right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        if (_Overview?.Server.Id != Id)
+        {
+            // Other server: nothing of the previous one is left on screen or within reach of the actions.
+            (_Overview, _Tasks, _Updates, _UpdatesError, _Contents, _PruneBlocked) = (null, null, null, null, new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+            await LoadAsync();
+        }
+    }
+
+    private Task LoadAsync() => LoadAsync(false);
+
+    /// <summary>A job, a remote or a datastore has changed (Jobs and Datastores tabs): the PBS view is read again.</summary>
+    private Task ReloadOverviewAsync() => LoadAsync(true);
+
+    /// <summary>
+    ///     Last background reading, without waiting for PBS; <paramref name="refresh" /> renews it (Refresh, end of an action started here).
+    /// </summary>
+    private async Task LoadAsync(bool refresh)
+    {
+        (_Loading, _Refreshing) = (true, refresh);
+        StateHasChanged();
+        // The component is reused from one server to another: a response that arrives after an address change is ignored.
+        var id = Id;
+        var overviewTask = _Api.GetPbsOverviewAsync(id, refresh);
+        var tasksTask = _Api.GetPbsTasksAsync(id);
+        var updatesTask = _Api.GetPbsUpdatesAsync(id);
+        var overview = await overviewTask;
+        // PBS unreachable, the page opens on its last view without waiting for its tasks or its updates (read live).
+        if (id == Id && overview.Success && _Overview is null)
+        {
+            _Overview = overview.Data;
+            StateHasChanged();
+        }
+
+        var tasks = await tasksTask;
+        var updates = await updatesTask;
+        if (id != Id)
+            return;
+        (_Updates, _UpdatesError) = updates.Data is { } read ? (read, null) : (_Updates, updates.Error ?? new ErrorDetail { Code = ApiErrorCodes.InternalError, Message = Messages.Error_Internal });
+        (_Loading, _Refreshing) = (false, false);
+        (_Overview, _Error) = overview.Success ? (overview.Data, null) : (_Overview, overview.Error);
+        (_Tasks, _TasksError) = tasks.Success ? (tasks.Data ?? [], null) : (_Tasks ?? [], tasks.Error);
+        // Breadcrumb: the server name instead of "PBS server".
+        if (_Overview is not null)
+            _Ui.SetDatacenterName(_Overview.Server.Id, _Overview.Server.Name);
+        StateHasChanged();
+        if (refresh)
+            _ReloadKey++;
+        await Task.WhenAll(LoadContentsAsync(id, refresh), LoadPruneAsync(id));
+    }
+
+    private Dictionary<string, string> _PruneBlocked = new(StringComparer.Ordinal);
+
+    /// <summary>
+    ///     "Prune" grayed out with its reason when there is nothing to do: no scheduled prune on the datastore, or the simulation removes
+    ///     nothing. An unreadable simulation leaves the button active (PBS will decide).
+    /// </summary>
+    private async Task LoadPruneAsync(string id)
+    {
+        if (_Overview is not { Reachable: true } o)
+            return;
+        var reads = await Task.WhenAll(o.Datastores.Select(async d => (Name: d.Name, Data: (await _Api.SimulatePrunePbsAsync(id, d.Name)).Data)));
+        if (id != Id)
+            return;
+        _PruneBlocked = reads.Where(r => r.Data is not null && PruneBlocker(r.Data) is not null)
+            .ToDictionary(r => r.Name, r => PruneBlocker(r.Data!)!, StringComparer.Ordinal);
+        StateHasChanged();
+    }
+
+    private static string? PruneBlocker(PbsPruneSimulationDto simulation) =>
+        simulation.Retentions.Count == 0 ? T("Aucune purge programmée sur ce datastore")
+        : simulation.RemovedCount == 0 ? T("Rien à retirer : la rétention est déjà respectée")
+        : null;
+
+    /// <summary>
+    ///     Content of each datastore (read again in the background by the API): largest groups and inconsistent owners of the Summary, orphans of the
+    ///     Bulk actions. An unreadable content is simply absent.
+    /// </summary>
+    private async Task LoadContentsAsync(string id, bool refresh)
+    {
+        if (_Overview is not { Reachable: true } o)
+            return;
+        var reads = o.Datastores.Select(async d => (d.Name, Response: await _Api.GetPbsContentAsync(id, d.Name, refresh))).ToList();
+        var contents = new Dictionary<string, PbsDatastoreContentDto>(StringComparer.Ordinal);
+        foreach (var (name, response) in await Task.WhenAll(reads))
+        {
+            if (response.Data is { } content)
+                contents[name] = content;
+        }
+
+        if (id != Id)
+            return;
+        _Contents = contents;
+        StateHasChanged();
+    }
+
+    /// <summary>Reads the token rights again (without waiting for the end of the cache delay), then the page.</summary>
+    private async Task RefreshAccessAsync()
+    {
+        await _Api.GetPbsAccessAsync(Id, refresh: true);
+        await LoadAsync(true);
+    }
+
+    private void ToggleRights() => _ShowRights = !_ShowRights;
+
+    private HostRightsDialog? _RightsDialog;
+
+    /// <summary>"Check rights": the token diagnostics, read again, in the window common to hosts.</summary>
+    private Task OpenRightsAsync() =>
+        _RightsDialog?.OpenAsync(T("Droits · {0}", _Overview?.Server.Name ?? ""), async ct =>
+        {
+            var access = await _Api.GetPbsAccessAsync(Id, refresh: true, ct);
+            return access is { Success: true, Data: { } data }
+                ? ApiResponse<HostRightsDto>.Ok(HostRightsRules.Pbs(data, DateTimeOffset.UtcNow))
+                : ApiResponse<HostRightsDto>.Fail(access.Error ?? new ErrorDetail { Code = "", Message = T("Vérification impossible") });
+        }) ?? Task.CompletedTask;
+
+    private static string Host(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : url;
+
+    private Task GestureAsync((string Gesture, string Store) gesture) => gesture.Gesture switch
+    {
+        "verify" => VerifyAsync(gesture.Store),
+        "prune" => PruneAsync(gesture.Store),
+        _ => GcAsync(gesture.Store)
+    };
+
+    /// <summary>"groups": the groups are checked in the content (bulk bar), on the open datastore, otherwise the first; the chosen action is restated at the top.</summary>
+    private void PickGroups(PbsGroupAction action)
+    {
+        var href = CurrentTab == "content" && _Overview is { Datastores.Count: > 0 } overview ? ContentHref(ContentStore(overview), null) : TabHref("content");
+        _Navigation.NavigateTo($"{href}{(href.Contains('?') ? "&" : "?")}groups={action.ToString().ToLowerInvariant()}");
+    }
+
+    private async Task DeleteOrphansAsync(string store)
+    {
+        if (!_Contents.TryGetValue(store, out var content) || PbsSheetRules.Orphans(content) is not { Count: > 0 } orphans)
+            return;
+        _OrphanStore = store;
+        StateHasChanged();
+        await Task.Yield();
+        if (_GroupsDialog is not null)
+            await _GroupsDialog.ShowAsync(PbsGroupAction.Delete, orphans);
+    }
+
+    // Orphans deleted: the content of the datastores is really read again (largest groups, orphans menu).
+    private async Task OnOrphansLaunched((PbsGroupAction Action, IReadOnlyList<PbsGroupDto> Groups) launched)
+    {
+        _Contents.Clear();
+        await LoadContentsAsync(Id, true);
+    }
+
+    private static string TokenTitle(PbsAccessDto access)
+    {
+        var optional = access.Checks.Where(c => c is { Granted: false, Optional: true }).Select(c => c.Function).Distinct().ToList();
+        return optional.Count == 0
+            ? T("Droits du jeton « {0} » complets : cliquer pour le détail", access.TokenId)
+            : T("Droits de lecture complets du jeton « {0} » ; non autorisé (facultatif) : {1}. Cliquer pour le détail", access.TokenId, ObjectList.Values(optional));
+    }
+
+    private static string VersionTitle(PbsOverviewDto o) =>
+        T("Proxmox Backup Server {0}{1} · {2} · jeton {3}", o.Version, (o.StatusReadable ? T(" · uptime {0}", DisplayFormat.Uptime(o.UptimeSeconds)) : ""), o.Server.ApiUrl, o.Server.TokenId);
+
+    private string ExportDatastores() => CsvExport.Build(_Overview?.Datastores ?? [],
+    [
+        new CsvColumn<PbsDatastoreDto>(T("Datastore"), d => d.Name), new(T("Utilisé"), d => d.UsageReadable ? DisplayFormat.Bytes(d.Used) : T("non lisible")),
+        new(T("Total"), d => d.UsageReadable ? DisplayFormat.Bytes(d.Total) : T("non lisible")),
+        new(T("Occupation"), d => d.UsageReadable ? DisplayFormat.Percent(DisplayFormat.Ratio(d.Used, d.Total)) : ""), new(T("Déduplication"), d => d.DedupFactor),
+        new(T("Saturation estimée"), d => d.EstimatedFull), new(T("Dernier GC"), d => d.LastGc), new(T("Issue du GC"), d => d.LastGcStatus),
+        new(T("Maintenance"), d => d.Maintenance), new(T("Groupes"), d => d.GroupCount), new(T("Snapshots"), d => d.SnapshotCount),
+        new(T("Namespaces"), d => ObjectList.Values(d.Namespaces.Select(PbsContentRules.NamespaceLabel)))
+    ]);
+
+    private OperationTarget Target(string store) =>
+        new(new DatacenterRef(_Overview!.Server.Id, _Overview.Server.Name, _Overview.Server.Protection), T("datastore {0}", store), EndpointKind.Pbs);
+
+    private async Task GcAsync(string store)
+    {
+        if (_Overview is null)
+            return;
+        var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Nettoyer « {0} » ?", store),
+                T("Nettoyage (garbage collection) : rend la place des sauvegardes supprimées ou purgées. Sans risque pour les sauvegardes existantes, mais long et gourmand en E/S sur un gros datastore."), T("Nettoyer"), Target: Target(store), Icon: CommandIcons.GarbageCollect, Tone: ActionTone.Green),
+            () => _Api.PbsGarbageCollectAsync(Id, store), T("nettoyage {0}", store));
+        await AfterAsync(result);
+    }
+
+    private async Task PruneAsync(string store)
+    {
+        if (_Overview is null)
+            return;
+        // Simulation first: retention, removed backups and estimated space, in the single confirmation window.
+        var simulation = (await _Api.SimulatePrunePbsAsync(Id, store)).Data;
+        // "Show the list": what the prune will remove, in the same window, read from the same simulation.
+        RenderFragment list = @<PbsPruneList Simulation="simulation" Store="@store"/>;
+        var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Purger « {0} » ?", store), PruneMessage(simulation), T("Purger"), Target: Target(store),
+                Icon: "bi-scissors", Tone: ActionTone.Yellow, Notice: list),
+            () => _Api.PrunePbsAsync(Id, store), T("purge {0}", store));
+        await AfterAsync(result);
+    }
+
+    /// <summary>Prune message: simulation (retention, removals, estimated space at the next GC), otherwise the general text.</summary>
+    private static string PruneMessage(PbsPruneSimulationDto? simulation)
+    {
+        if (simulation is null)
+            return T("Lance tout de suite les purges planifiées de ce datastore, avec leur rétention : les sauvegardes en trop sont retirées. ")
+                   + T("La place revient au prochain nettoyage (GC).");
+        var retention = string.Join(Words.Semicolon, simulation.Retentions.Select(RetentionText).Where(t => t.Length > 0).Distinct(StringComparer.Ordinal));
+        if (retention.Length == 0)
+            retention = T("aucune purge programmée");
+        var removed = simulation.RemovedCount == 0
+            ? T("Simulation : rien à retirer.")
+            : T("Simulation : {0} ({1}), ≈ {2} récupérés au prochain nettoyage (GC).", Words.N(simulation.RemovedCount, T("sauvegarde retirée"), T("sauvegardes retirées")),
+                Words.N(simulation.GroupCount, T("groupe"), T("groupes")), DisplayFormat.Bytes(simulation.EstimatedFreed));
+        return T("Rétention : {0}. {1}", retention, removed);
+    }
+
+    /// <summary>"7 days, 4 weeks": the "keep" rules of a prune job.</summary>
+    private static string RetentionText(PbsRetention r) => ObjectList.Values(new[]
+    {
+        r.KeepLast is > 0 ? Words.N(r.KeepLast.Value, T("dernière"), T("dernières")) : null,
+        r.KeepHourly is > 0 ? Words.N(r.KeepHourly.Value, T("heure"), T("heures")) : null,
+        r.KeepDaily is > 0 ? Words.N(r.KeepDaily.Value, T("jour"), T("jours")) : null,
+        r.KeepWeekly is > 0 ? Words.N(r.KeepWeekly.Value, T("semaine"), T("semaines")) : null,
+        r.KeepMonthly is > 0 ? T("{0} mois", r.KeepMonthly) : null,
+        r.KeepYearly is > 0 ? Words.N(r.KeepYearly.Value, T("an"), T("ans")) : null
+    }.OfType<string>());
+
+    private OperationTarget ServerTarget() =>
+        new(new DatacenterRef(_Overview!.Server.Id, _Overview.Server.Name, _Overview.Server.Protection), T("serveur"), EndpointKind.Pbs);
+
+    private async Task PowerAsync(PbsPowerCommand command)
+    {
+        if (_Overview is null)
+            return;
+        var (reboot, name) = (command == PbsPowerCommand.Reboot, _Overview.Server.Name);
+        var result = await _Runner.RunAsync(new ConfirmDialogRequest(reboot ? T("Redémarrer « {0} » ?", name) : T("Éteindre « {0} » ?", name),
+                reboot ? T("Redémarrage propre : les tâches en cours sont coupées, le PBS revient seul.")
+                    : T("Arrêt propre : le PBS revient seulement rallumé à la main ou par son IPMI."),
+                reboot ? T("Redémarrer") : T("Éteindre"), Target: ServerTarget(), Icon: reboot ? CommandIcons.Reboot : CommandIcons.Shutdown,
+                Tone: reboot ? ActionTone.Yellow : ActionTone.Red),
+            () => _Api.PbsPowerAsync(Id, command), reboot ? T("redémarrage {0}", name) : T("arrêt {0}", name));
+        await AfterAsync(result);
+    }
+
+    private async Task UpgradeAsync()
+    {
+        if (_Overview is null)
+            return;
+        var name = _Overview.Server.Name;
+        var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Mettre à jour « {0} » ?", name),
+                T("Paquets du serveur par la clé SSH (apt full-upgrade) ; un job suit la sortie."), T("Mettre à jour"), Target: ServerTarget(),
+                Icon: CommandIcons.UpdatePackages, Tone: ActionTone.Blue),
+            () => _Api.PbsUpgradeAsync(Id), T("mise à jour {0}", name));
+        await AfterAsync(result);
+    }
+
+    private async Task VerifyAsync(string store)
+    {
+        if (_Overview is null)
+            return;
+        var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Vérifier « {0} » ?", store),
+                T("Relit et contrôle les sauvegardes jamais vérifiées (celles déjà vérifiées, même en échec, sont ignorées : les revérifier par groupe). Gourmand en E/S."),
+                T("Vérifier"), Target: Target(store), Icon: CommandIcons.Verify, Tone: ActionTone.Blue),
+            () => _Api.PbsVerifyAsync(Id, store, new PbsDatastoreActionRequest { IgnoreVerified = true }), T("vérification {0}", store));
+        await AfterAsync(result);
+    }
+
+    // A followed task reads the page again when it ends (OnTaskUpdated): read again here only when the action has no task.
+    private async Task AfterAsync(OperationResult? result)
+    {
+        if (result is { Task: null })
+            await LoadAsync(true);
+    }
+
+    private void OnTaskUpdated(TaskDto task)
+    {
+        if (task.DatacenterId != Id || !task.IsFinished)
+            return;
+        // Several tasks finished in a row (pruning, verification of each datastore): a single new reading of the server, like the dashboard.
+        var token = _Debounce.Renew();
+        _ = _PublicSettings.DebounceAsync(token).ContinueWith(t =>
+        {
+            if (!t.IsCanceled)
+                _ = InvokeAsync(() => LoadAsync(true));
+        }, TaskScheduler.Default);
+    }
+
+    // Prune or deletion of groups (a background job) finished: the content is read again at that point, not at launch.
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.Tool != ToolIds.PbsGroups || job.DatacenterId != Id || !job.IsFinished)
+            return;
+        _ = InvokeAsync(async () =>
+        {
+            _Contents.Clear();
+            await LoadContentsAsync(Id, true);
+            StateHasChanged();
+        });
+    }
+
+    private readonly CtsSlot _Debounce = new();
+
+    public void Dispose()
+    {
+        _Hub.TaskUpdated -= OnTaskUpdated;
+        _Hub.JobUpdated -= OnJobUpdated;
+        _Debounce.Dispose();
+    }
+}

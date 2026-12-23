@@ -1,0 +1,54 @@
+@*
+    VMs of a node that use the most CPU and RAM, now: the first 5 of each kind, read live
+    with the node (node page and detail window). Each row opens the VM page; the bar says the share of what is allocated to it.
+*@
+@{
+    var cpu = LiveTops.Cpu(Top);
+    var ram = LiveTops.Ram(Top);
+}
+<div class="live-top" role="group" aria-label="@T("VM les plus chargées, maintenant")">
+    <div class="live-top-list">
+        <span class="live-top-title"><i class="bi bi-cpu" aria-hidden="true"></i> @T("CPU")</span>
+        @if (cpu.Count == 0)
+        {
+            <span class="live-top-none">@T("Aucune VM ne prend de CPU.")</span>
+        }
+        @foreach (var (guest, value, ratio) in cpu)
+        {
+            <a class="live-top-row" href="@AppLinks.Guest(DatacenterId, guest.VmId)" title="@T("Fiche de {0}", guest.Name)" @onclick="OnOpen">
+                <span class="live-top-name">@guest.Name</span>
+                <span class="usage-bar-mini"><span class="usage-bar-fill usage-progress" style="width:@CssLength.Percent(ratio)"></span></span>
+                <b>@T("{0} / {1} vCPU", value.ToString("0.#", CultureInfo.CurrentCulture), guest.Cores)</b>
+            </a>
+        }
+    </div>
+    <div class="live-top-list">
+        <span class="live-top-title"><i class="bi bi-memory" aria-hidden="true"></i> @T("RAM")</span>
+        @if (ram.Count == 0)
+        {
+            <span class="live-top-none">@T("Aucune VM ne prend de RAM.")</span>
+        }
+        @foreach (var (guest, value, ratio) in ram)
+        {
+            <a class="live-top-row" href="@AppLinks.Guest(DatacenterId, guest.VmId)" title="@T("Fiche de {0}", guest.Name)" @onclick="OnOpen">
+                <span class="live-top-name">@guest.Name</span>
+                <span class="usage-bar-mini"><span class="usage-bar-fill usage-warning" style="width:@CssLength.Percent(ratio)"></span></span>
+                <b>@DisplayFormat.Bytes((long)value) / @DisplayFormat.Bytes(guest.MemTotal)</b>
+            </a>
+        }
+    </div>
+</div>
+
+@code {
+    /// <summary>Datacenter of the node (link to the page of each VM).</summary>
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    /// <summary>VMs read for the node (<see cref="LiveTops.Latest" />); ranked here.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<LiveTopGuest> Top { get; set; } = [];
+
+    /// <summary>A link is followed (the detail window closes).</summary>
+    [Parameter]
+    public EventCallback OnOpen { get; set; }
+}

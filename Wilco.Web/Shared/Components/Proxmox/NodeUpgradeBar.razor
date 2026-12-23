@@ -1,0 +1,20 @@
+@*
+    Bar of a node's package update, its own and not the generic spinner of the step: the line bar (JobStepBar, full width), its % right
+    after, below "37 / 112 packages · configuring pve-manager". Without a read total, the bar stays empty and the label says "in progress" with the last line.
+    Computation: NodeUpgradeProgress (read from the apt output by AptProgressParser). Operation page (JobTree) and My tasks (TaskTray).
+*@
+<span class="nub" role="status">
+    <span class="nub-line">
+        <JobStepBar Fraction="NodeUpgradeProgress.Fraction(Upgrade) ?? 0" Tone="JobStepTone.Running"/>
+        @if (NodeUpgradeProgress.Percent(Upgrade) is { } percent)
+        {
+            <span class="nub-num">@percent@DisplayFormat.PercentSign</span>
+        }
+    </span>
+    <span class="nub-label">@NodeUpgradeProgress.Label(Upgrade)</span>
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public NodeUpgradeDto Upgrade { get; set; } = null!;
+}

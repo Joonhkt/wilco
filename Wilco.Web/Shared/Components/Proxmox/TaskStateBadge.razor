@@ -1,0 +1,32 @@
+@* Outcome: labels of a numbered operation ("Succeeded", "Failed"); otherwise those of a task ("OK", "Error").
+   Task stopped by a signal: "Interrupted" (TaskExitRules), never "Warnings" or "Succeeded". *@
+@switch (State)
+{
+    case TaskState.Running:
+        <span class="job-status job-status-running"><RunningIcon /> @T("En cours")</span>
+        break;
+    case TaskState.Ok:
+        <span class="job-status job-status-success"><i class="bi bi-check-circle"></i> @(Outcome ? T("Réussie") : "OK")</span>
+        break;
+    case TaskState.Warning when TaskExitRules.IsInterrupted(ExitStatus):
+        <span class="job-status job-status-pending" title="@ExitStatus"><i class="bi bi-stop-circle"></i> @T("Interrompue")</span>
+        break;
+    case TaskState.Warning:
+        <span class="job-status job-status-pending" title="@ExitStatus"><i class="bi bi-exclamation-triangle"></i> @T("Avertissements")</span>
+        break;
+    default:
+        <span class="job-status job-status-failed" title="@ExitStatus"><i class="bi bi-x-circle"></i> @(Outcome ? T("Échec") : T("Erreur"))</span>
+        break;
+}
+
+@code {
+    [Parameter]
+    public TaskState State { get; set; }
+
+    [Parameter]
+    public string? ExitStatus { get; set; }
+
+    /// <summary>Labels of an operation (Succeeded, Failed) rather than of a task (OK, Error).</summary>
+    [Parameter]
+    public bool Outcome { get; set; }
+}

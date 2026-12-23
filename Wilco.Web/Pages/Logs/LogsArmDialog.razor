@@ -1,0 +1,191 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject IJSRuntime _Js
+@inject AccessState _Access
+
+@*
+    Logs: a single window to arm the
+    read-only datacenters that prevented the reading. The list, one per line; one the user cannot arm stays
+    "no right", the others are armed with a single code (ArmingCodePrompt, AlsoIds): the API keeps the code for each one, verifies it, uses it and
+    records the arming one by one, same duration as a single arming. At least one armed: the reading is run again; all armed: the window closes.
+    Datacenter under passkey (production, "Production arming by passkey"): a code does not arm it and the passkey signs each exact
+    command in its VM (fingerprint drawn by the API): its line says "passkey required" with the link to its page, without asking for a code for it.
+*@
+<dialog @ref="_DialogRef" class="form-dialog arming-dialog" aria-labelledby="@_TitleId" @onclose="OnClosed">
+    <header class="dialog-header">
+        <h3 id="@_TitleId"><i class="bi bi-unlock" aria-hidden="true"></i> @T("Armer les datacenters")</h3>
+        <button type="button" class="dialog-close-btn" @onclick="CloseAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+    </header>
+    <div class="dialog-content">
+        @if (_Rows is null && _ReadError is { } readError)
+        {
+            @* Unreadable datacenters: the error, never "no right" on each line. *@
+            <ApiErrorAlert Error="readError" OnRetry="LoadRowsAsync"/>
+            <div class="arming-code-actions">
+                <button type="button" class="btn btn-secondary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+            </div>
+        }
+        else if (_Rows is null)
+        {
+            <LoadingSpinner/>
+        }
+        else
+        {
+            <p class="la-note">@(_Done ? (_ArmedNow > 0 ? T("Armés : la lecture est relancée.") : T("Aucun datacenter armé : la lecture n'est pas relancée.")) : T("Les journaux des VM sont lus par une commande dans la VM : il faut armer leur datacenter."))</p>
+            <ul class="la-list">
+                @foreach (var row in _Rows)
+                {
+                    <li class="la-row @RowCss(row)">
+                        <i class="bi @RowIcon(row)" aria-hidden="true"></i><b>@row.Name</b><span class="la-note">@RowNote(row)</span>
+                        @if (row.State == RowState.Passkey)
+                        {
+                            <a class="btn btn-secondary" href="@($"/datacenters/{Uri.EscapeDataString(row.Id)}")"><i class="bi bi-fingerprint" aria-hidden="true"></i> @T("Ouvrir sa page")</a>
+                        }
+                    </li>
+                }
+            </ul>
+            @if (!_Done && ToArm is { Count: > 0 } toArm)
+            {
+                <ArmingCodePrompt @key="_Opened" Id="@toArm[0].Id" AlsoIds="@(toArm.Count > 1 ? toArm.Skip(1).Select(r => r.Id).ToList() : null)"
+                                  Name="@(toArm.Count > 1 ? T("les {0} datacenters", toArm.Count) : toArm[0].Name)"
+                                  OnArmed="OnArmedOneAsync" OnArmedEach="OnArmedEachAsync" OnCancel="CloseAsync"/>
+            }
+            else
+            {
+                <div class="arming-code-actions">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+                </div>
+            }
+        }
+    </div>
+</dialog>
+
+@code {
+    private readonly string _TitleId = "logs-arm-" + Guid.NewGuid().ToString("N")[..8];
+    private ElementReference _DialogRef;
+    private List<Row>? _Rows;
+    private bool _Done;
+    private int _Opened;
+    private int _ArmedNow;
+    private ErrorDetail? _ReadError;
+
+    /// <summary>Read-only datacenters of the reading (<c>LogRules.ReadOnlyDatacenters</c>).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<LogReadOnlyDatacenter> Datacenters { get; set; } = [];
+
+    /// <summary>Name of a datacenter from its sources (fallback if the list of datacenters does not show it).</summary>
+    [Parameter, EditorRequired]
+    public Func<string, string> NameOf { get; set; } = id => id;
+
+    /// <summary>At least one datacenter armed: the page reads again ("Retry").</summary>
+    [Parameter]
+    public EventCallback OnArmed { get; set; }
+
+    private List<Row>? ToArm => _Rows?.Where(r => r.State == RowState.ToArm).ToList();
+
+    public async Task OpenAsync()
+    {
+        _Opened++;
+        _Done = false;
+        _ArmedNow = 0;
+        _Rows = null;
+        await _Js.TryVoidAsync("dialogHelper.showModal", _DialogRef);
+        await _Access.EnsureLoadedAsync();
+        await LoadRowsAsync();
+    }
+
+    /// <summary>
+    ///     Lines of the window from the list of datacenters; unreadable: its error. Nothing to arm and at least one armed (elsewhere, in the meantime):
+    ///     the page reads again right away, as after an arming.
+    /// </summary>
+    private async Task LoadRowsAsync()
+    {
+        (_Rows, _ReadError) = (null, null);
+        var response = await _Api.GetDatacentersAsync();
+        if (response.Data is not { } known)
+        {
+            _ReadError = response.Error ?? new ErrorDetail { Code = ApiErrorCodes.InternalError, Message = Messages.Error_Internal };
+            StateHasChanged();
+            return;
+        }
+
+        _Rows = [.. Datacenters.Select(d => known.FirstOrDefault(k => k.Id == d.DatacenterId) is { } dc
+            ? new Row(dc.Id, dc.Name, d.Sources, !_Access.CanArm(dc) ? RowState.NoRight
+                    : dc.Arming.IsArmed || dc.Protection == DatacenterProtection.Test ? RowState.Armed
+                    : dc.Arming.Passkey ? RowState.Passkey : RowState.ToArm,
+                dc.Arming.ArmedUntil, null)
+            : new Row(d.DatacenterId, NameOf(d.DatacenterId), d.Sources, RowState.NoRight, null, null))];
+        StateHasChanged();
+        if (ToArm is { Count: 0 } && _Rows.Any(r => r.State == RowState.Armed))
+            await OnArmed.InvokeAsync();
+    }
+
+    private Task OnArmedOneAsync(ArmingStatusDto status) =>
+        ToArm is [var only] ? OnArmedEachAsync([new ArmingCodePrompt.ArmOutcome(only.Id, status, null)]) : Task.CompletedTask;
+
+    private async Task OnArmedEachAsync(IReadOnlyList<ArmingCodePrompt.ArmOutcome> outcomes)
+    {
+        if (_Rows is null)
+            return;
+        foreach (var outcome in outcomes)
+        {
+            var index = _Rows.FindIndex(r => r.Id == outcome.Id);
+            if (index >= 0)
+                _Rows[index] = _Rows[index] with
+                {
+                    State = outcome.Status is { IsArmed: true } ? RowState.Armed : RowState.Failed, Until = outcome.Status?.ArmedUntil, Error = outcome.Error
+                };
+        }
+
+        _Done = true;
+        var armed = _Rows.Where(r => outcomes.Any(o => o.Id == r.Id) && r.State == RowState.Armed).ToList();
+        _ArmedNow = armed.Count;
+        if (armed.Count > 0)
+        {
+            _Toasts.ShowInfo(T("Armés : {0}", ObjectList.Below(armed.Select(r => r.Name))));
+            await OnArmed.InvokeAsync();
+        }
+
+        // All armed: the window closes; a refusal or "no right" stays displayed.
+        if (_Rows.All(r => r.State == RowState.Armed))
+            await CloseAsync();
+        else
+            StateHasChanged();
+    }
+
+    private async Task CloseAsync() => await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+
+    // Esc or closing: a displayed code is abandoned (it expires on its own on the API side).
+    private void OnClosed() => (_Rows, _ReadError) = (null, null);
+
+    private static string RowCss(Row row) => row.State switch
+    {
+        RowState.Armed => "la-ok",
+        RowState.NoRight or RowState.Passkey => "la-off",
+        RowState.Failed => "la-ko",
+        _ => ""
+    };
+
+    private static string RowIcon(Row row) => row.State switch
+    {
+        RowState.Armed => "bi-check-circle-fill",
+        RowState.NoRight => "bi-slash-circle",
+        RowState.Passkey => "bi-fingerprint",
+        RowState.Failed => "bi-x-circle-fill",
+        _ => "bi-lock-fill"
+    };
+
+    private string RowNote(Row row) => row.State switch
+    {
+        RowState.Armed when row.Until is { } until => T("armé jusqu'à {0}", DisplayFormat.Time(until)),
+        RowState.Armed => T("armé"),
+        RowState.NoRight => T("{0} : pas le droit", Words.N(row.Sources, T("source"), T("sources"))),
+        RowState.Passkey => T("{0} : passkey requise, à armer depuis sa page", Words.N(row.Sources, T("source"), T("sources"))),
+        RowState.Failed => row.Error ?? "",
+        _ => Words.N(row.Sources, T("source"), T("sources"))
+    };
+
+    private enum RowState { ToArm, Armed, NoRight, Failed, Passkey }
+
+    private sealed record Row(string Id, string Name, int Sources, RowState State, DateTimeOffset? Until, string? Error);
+}

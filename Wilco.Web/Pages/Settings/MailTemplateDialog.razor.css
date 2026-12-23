@@ -1,0 +1,14 @@
+::deep .mt-dialog { width: min(1100px, 96vw); }
+.mt-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+.mt-edit, .mt-preview { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.mt-modes { display: inline-flex; align-self: flex-start; gap: 0.25rem; padding: 0.25rem; border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.mt-mode { padding: 0.25rem 0.875rem; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-secondary); font-size: 0.8125rem; cursor: pointer; }
+.mt-mode.on { background: var(--bg-card); color: var(--text-primary); font-weight: 600; box-shadow: var(--shadow-card); }
+.mt-html { font-size: 0.75rem; min-height: 420px; }
+.mt-propose { align-self: flex-start; }
+.mt-note { font-size: 0.75rem; color: var(--text-muted); overflow-wrap: anywhere; }
+.mt-frame { width: 100%; min-height: 480px; flex: 1; border: 0; border-radius: var(--radius-12); background: var(--mail-frame-bg); }
+
+@media (max-width: 800px) {
+    .mt-grid { grid-template-columns: 1fr; }
+}

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- Client portal in a DMZ: /sync API on 7424 with mTLS (the core connects to it), pushed view and
+       request queue in a local SQLite. References only Wilco.Contrats: no database, no Proxmox address or secret, no outbound call. -->
+  <PropertyGroup>
+    <RootNamespace>Wilco.Portail</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Wilco.Portail.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Stylesheets served by the portal itself (theme.css copied from the core, portail.css its own): no dependency on Wilco.Web. -->
+    <EmbeddedResource Include="Ressources\theme.css" LogicalName="theme.css" />
+    <EmbeddedResource Include="Ressources\portail.css" LogicalName="portail.css" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Wilco.Contrats\Wilco.Contrats.csproj" />
+  </ItemGroup>
+
+</Project>

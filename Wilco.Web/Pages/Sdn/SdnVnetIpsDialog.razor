@@ -1,0 +1,247 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    Addresses of a VNet: the IPAM of its zone, reserved and used addresses; "Reserve an address" (the
+    first free one suggested) and "Free" (only an address reserved by hand) are done in the same window, with the target and
+    arming at the bottom (OperationTargetCard). Rules: SdnIpamRules (the API checks everything again).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="svi" Title="@Title" OnClose="OnClosed" CloseLabel="@(_Mode == Mode.List ? T("Fermer") : T("Annuler"))">
+    <ChildContent>
+        @if (_Open)
+        {
+            @if (_Ips is null && _LoadError is null)
+            {
+                <LoadingSpinner/>
+            }
+            <ApiErrorAlert Error="_LoadError"/>
+            @if (_Ips is { } ips)
+            {
+                <p class="text-muted small">@ObjectList.Values(ips.Subnets.Select(s => s.Cidr)) · @T("IPAM {0}", ips.Ipam ?? "pve")</p>
+                @if (ips.Error is { } error)
+                {
+                    <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><div>@error</div></div>
+                }
+                @switch (_Mode)
+                {
+                    case Mode.List:
+                        @if (ips.Ips.Count == 0 && ips.Unlisted)
+                        {
+                            @* Proxmox (GET ipams/pve/status) only lists zones with DHCP: reservations are kept but invisible here. *@
+                            <p class="text-muted small mb-0">@T("Zone sans DHCP : Proxmox ne liste pas ses adresses. Une réservation y est gardée sans paraître ici ; « Libérer une adresse » la retire par son adresse.")</p>
+                        }
+                        else if (ips.Ips.Count == 0)
+                        {
+                            <p class="text-muted small mb-0">@T("Aucune adresse dans l'IPAM.")</p>
+                        }
+                        else
+                        {
+                            <div class="table-responsive">
+                                <table class="table table-sm tool-table">
+                                    <thead><tr><th>@T("Adresse")</th><th>@T("Nom d'hôte")</th><th>@T("MAC")</th><th>@T("VM")</th><th>@T("État")</th><th><span class="visually-hidden">@T("Gestes")</span></th></tr></thead>
+                                    <tbody>
+                                        @foreach (var ip in ips.Ips)
+                                        {
+                                            var current = ip;
+                                            <tr>
+                                                <td><code>@ip.Ip</code></td>
+                                                <td>@(ip.Hostname ?? (ip.Gateway ? T("passerelle") : "—"))</td>
+                                                <td>@(ip.Mac ?? "—")</td>
+                                                <td>@(ip.VmId is { } id ? T("VM {0}", id) : "")</td>
+                                                <td><span class="np-chip @(ip.Releasable ? "" : "np-chip-ok")">@(ip.Gateway ? T("passerelle") : ip.VmId is null ? T("réservée") : T("utilisée"))</span></td>
+                                                <td class="text-end">
+                                                    @if (ip.Releasable && CanManage)
+                                                    {
+                                                        <button type="button" class="btn btn-sm act-red" @onclick="() => SwitchToRelease(current)"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Libérer")</button>
+                                                    }
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                        break;
+
+                    case Mode.Reserve:
+                        <div class="form-grid">
+                            <div>
+                                <label class="form-label" for="svi-ip">@T("Adresse")</label>
+                                <input id="svi-ip" class="form-control" @bind="_Ip" @bind:event="oninput"/>
+                                @if (ips.FirstFree is { } free && _Ip == free)
+                                {
+                                    <span class="form-text">@T("La première libre du sous-réseau est proposée.")</span>
+                                }
+                                <FormError Message="@IpError"/>
+                            </div>
+                            <div>
+                                <label class="form-label" for="svi-mac">@T("MAC (facultatif)")</label>
+                                <input id="svi-mac" class="form-control" @bind="_Mac" @bind:event="oninput" placeholder="BC:24:11:3A:5C:01"/>
+                            </div>
+                        </div>
+                        break;
+
+                    case Mode.Release when _Release is { } release:
+                        <p>@T("Libérer {0} : l'adresse quitte l'IPAM ; rien n'est changé sur l'appareil lui-même.", release.Ip)</p>
+                        break;
+
+                    case Mode.Release:
+                        <div class="form-grid">
+                            <div>
+                                <label class="form-label" for="svi-rip">@T("Adresse")</label>
+                                <input id="svi-rip" class="form-control" @bind="_Ip" @bind:event="oninput"/>
+                                <FormError Message="@ReleaseTypedError"/>
+                            </div>
+                            <div>
+                                <label class="form-label" for="svi-rmac">@T("MAC (facultatif)")</label>
+                                <input id="svi-rmac" class="form-control" @bind="_Mac" @bind:event="oninput" placeholder="BC:24:11:3A:5C:01"/>
+                            </div>
+                        </div>
+                        <p class="form-text">@T("L'adresse quitte l'IPAM ; Proxmox refuse une adresse qu'il n'a pas.")</p>
+                        break;
+                }
+                <ApiErrorAlert Error="_Error"/>
+                @if (_Mode != Mode.List)
+                {
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, $"{_Vnet} · {(_Mode == Mode.Reserve ? _Ip : _Release?.Ip ?? _Ip)}", Passkey: PasskeyPlan.ForAudits([AuditActions.Sdn], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Mode == Mode.List)
+        {
+            @if (CanManage && _Ips is { Error: null })
+            {
+                @if (_Ips.Unlisted)
+                {
+                    <button type="button" class="btn act-red" @onclick="SwitchToReleaseTyped"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Libérer une adresse")</button>
+                }
+                <button type="button" class="btn btn-primary" @onclick="SwitchToReserve"><i class="bi bi-pin-angle" aria-hidden="true"></i> @T("Réserver une adresse")</button>
+            }
+        }
+        else
+        {
+            <button type="button" class="btn btn-outline-secondary" @onclick="BackToList"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Mode == Mode.Reserve ? IpError is not null : _Release is null && ReleaseTypedError is not null)" Tone="@(_Mode == Mode.Release ? ActionTone.Red : ActionTone.Green)" OnClick="SaveAsync">
+                <i class="bi @(_Mode == Mode.Release ? "bi-x-lg" : "bi-check-lg")" aria-hidden="true"></i> @(_Mode == Mode.Release ? T("Libérer") : T("Réserver"))
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private enum Mode
+    {
+        List,
+        Reserve,
+        Release
+    }
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private Mode _Mode;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private string _Vnet = "";
+    private SdnVnetIpsDto? _Ips;
+    private ErrorDetail? _LoadError;
+    private ErrorDetail? _Error;
+    private string _Ip = "";
+    private string _Mac = "";
+    private SdnIpDto? _Release;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Right to reserve and free (SDN management, outside "View as").</summary>
+    [Parameter]
+    public bool CanManage { get; set; }
+
+    private string Title => _Mode switch
+    {
+        Mode.Reserve => T("Réserver une adresse"),
+        Mode.Release => _Release is { } release ? T("Libérer {0}", release.Ip) : T("Libérer une adresse"),
+        _ => T("Adresses du VNet {0}", _Vnet)
+    };
+
+    private string? IpError => _Ips is { } ips && _Ip.Trim().Length > 0
+        ? SdnIpamRules.ReserveError(new SdnIpRequest { Ip = _Ip.Trim(), Mac = TextRules.NullIfBlank(_Mac) }, ips.Subnets, ips.Ips)
+        : _Ip.Trim().Length == 0 ? Messages.Validation_SdnIp : null;
+
+    /// <summary>Zone not listed by Proxmox: typed address to free (subnet of the VNet, never the gateway).</summary>
+    private string? ReleaseTypedError => _Ips is { } ips
+        ? SdnIpamRules.ReleaseError(new SdnIpRequest { Ip = _Ip.Trim(), Mac = TextRules.NullIfBlank(_Mac) }, ips.Subnets, ips.Ips, ips.Unlisted)
+        : null;
+
+    private int _Loads;
+
+    public async Task ShowAsync(string vnet)
+    {
+        (_Vnet, _Mode, _Open, _Ips, _LoadError, _Error, _Release, _Busy) = (vnet, Mode.List, true, null, null, null, null, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        // Window reopened (another VNet) during the reading: the previous one's response is ignored.
+        var (read, vnet) = (++_Loads, _Vnet);
+        var response = await _Api.GetSdnVnetIpsAsync(Datacenter.Id, vnet);
+        if (read != _Loads || vnet != _Vnet)
+            return;
+        (_Ips, _LoadError) = response.Success ? (response.Data, null) : (_Ips, response.Error);
+        StateHasChanged();
+    }
+
+    private async Task SwitchToReserve()
+    {
+        (_Mode, _Ip, _Mac, _Error) = (Mode.Reserve, _Ips?.FirstFree ?? "", "", null);
+        await ResetTargetAsync();
+    }
+
+    private async Task SwitchToReleaseTyped()
+    {
+        (_Mode, _Release, _Ip, _Mac, _Error) = (Mode.Release, null, "", "", null);
+        await ResetTargetAsync();
+    }
+
+    private async Task SwitchToRelease(SdnIpDto ip)
+    {
+        (_Mode, _Release, _Error) = (Mode.Release, ip, null);
+        await ResetTargetAsync();
+    }
+
+    private async Task ResetTargetAsync()
+    {
+        StateHasChanged();
+        await Task.Yield();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void BackToList() => (_Mode, _Error) = (Mode.List, null);
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _Error) = (true, null);
+        var request = _Mode == Mode.Release
+            ? _Release is { } release ? new SdnIpRequest { Ip = release.Ip, Mac = release.Mac } : new SdnIpRequest { Ip = _Ip.Trim(), Mac = TextRules.NullIfBlank(_Mac) }
+            : new SdnIpRequest { Ip = _Ip.Trim(), Mac = TextRules.NullIfBlank(_Mac) };
+        var done = await _Runner.RunClientInFormAsync(
+            () => _Mode == Mode.Release ? _Api.ReleaseSdnIpAsync(Datacenter.Id, _Vnet, request) : _Api.ReserveSdnIpAsync(Datacenter.Id, _Vnet, request),
+            Title, _Mode == Mode.Release ? T("Adresse {0} libérée", request.Ip) : T("Adresse {0} réservée", request.Ip), error => _Error = error);
+        _Busy = false;
+        if (done is null)
+            return;
+        BackToList();
+        await LoadAsync();
+    }
+
+    private void OnClosed() => (_Open, _Ips) = (false, null);
+}

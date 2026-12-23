@@ -1,0 +1,51 @@
+
+@*
+    "IPMI" of a node page (a single window, opened by "Set up the host"):
+    the Hardware step of "Add a node" in a window of its own, which carries the target and arming (OperationTargetCard): type, address
+    ("Open the console" link), account, password, Test, Save; firmwares, update, starting a powered-off host.
+*@
+@* Viewing window: "Close", even armed; card saved: a single "OK". *@
+<ArmedDialog @ref="_Dialog" CssClass="nhd" Title="@T("IPMI de {0}", Node)" CloseLabel="@T("Fermer")" CloseButton="@(!_Saved)" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Open)
+        {
+            <NodeHardwareStep Datacenter="Datacenter" Node="@Node" Ready="_Ready" FromSheet OnOk="CloseAsync" SavedChanged="@(saved => _Saved = saved)"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, Node, Passkey: PasskeyPlan.ForAudits([AuditActions.NodeManagementCard, AuditActions.NodeManagementCardTest, AuditActions.NodeFirmwareUpdate, AuditActions.NodePowerOn, AuditActions.NodePowerCycle, AuditActions.NodeIpmiCertificate], count: 3)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Saved;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    /// <summary>On closing: the page reads the card again ("IPMI" line of "Set up the host").</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    public async Task ShowAsync()
+    {
+        (_Open, _Ready, _Saved) = (true, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private async Task OnClosed()
+    {
+        (_Open, _Saved) = (false, false);
+        await OnDone.InvokeAsync();
+    }
+}

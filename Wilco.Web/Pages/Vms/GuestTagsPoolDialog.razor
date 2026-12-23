@@ -1,0 +1,131 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    Tags: PUT …/config; pool: moved in one call (allow-move), fallback: removed from the old one then added to the new one. Only what changes is sent. A pool that changes the VM's
+    client is said under the list. The API validates again (ProxmoxValidator.GuestTags / PoolId) and the scope of the new pool.
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Tags et pool · {0}", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="vmx-section">
+            <span class="vmx-label">@T("Tags")</span>
+            <TagsInput Value="_Tags" ValueChanged="v => _Tags = v" Suggestions="_Options?.Tags ?? []"/>
+        </div>
+        <div class="vmx-section">
+            <span class="vmx-label">@T("Pool")</span>
+            <SingleSelect TValue="string" Options="_PoolOptions" Value="@_Pool" ValueChanged="v => _Pool = v" Searchable="true" AriaLabel="@T("Pool")"/>
+            @if (ClientChange is { } change)
+            {
+                <span class="text-muted small">@change</span>
+            }
+        </div>
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.PasskeyAny(Guest.Summary, AuditActions.GuestTags, AuditActions.GuestPool))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!Changed)" CssClass="vm-dialog-primary" OnClick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private ErrorDetail? _ActionError;
+    private OperationTargetCard? _TargetCard;
+    private GuestPoolTagsOptionsDto? _Options;
+    private IReadOnlyList<SelectOption<string>> _PoolOptions = [];
+    private IReadOnlyList<string> _Tags = [];
+    private string _Pool = "";
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Saved: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private bool TagsChanged => !_Tags.Order(StringComparer.Ordinal).SequenceEqual(Guest.Summary.Tags.Order(StringComparer.Ordinal), StringComparer.Ordinal);
+    private bool PoolChanged => _Pool != (Guest.Summary.Pool ?? "");
+    private bool Changed => (TagsChanged || PoolChanged) && ProxmoxValidator.GuestTags(_Tags) is null;
+
+    /// <summary>The chosen pool changes the VM's client: the warning sentence; null otherwise.</summary>
+    private string? ClientChange
+    {
+        get
+        {
+            if (!PoolChanged || _Options is null)
+                return null;
+            string? Client(string pool) => _Options.Pools.FirstOrDefault(p => p.Id == pool)?.Client;
+            var (from, to) = (Client(Guest.Summary.Pool ?? ""), Client(_Pool));
+            if (from == to)
+                return null;
+            return from is null ? T("La VM passera au client {0}.", to!)
+                : to is null ? T("La VM quittera le client {0}.", from)
+                : T("La VM passera du client {0} au client {1}.", from, to);
+        }
+    }
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_Tags, _Pool, _Busy, _ActionError) = ([.. Guest.Summary.Tags], Guest.Summary.Pool ?? "", false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        var response = await _Api.GetGuestPoolTagsOptionsAsync(Datacenter.Id, Guest.Summary.VmId);
+        _Options = response.Data;
+        var pools = _Options?.Pools ?? [];
+        // Current pool always proposed, even if Proxmox's list is unreadable.
+        if (Guest.Summary.Pool is { Length: > 0 } current && pools.All(p => p.Id != current))
+            pools = [.. pools, new PoolChoiceDto(current, null)];
+        // "None" reserved to the right over the whole datacenter (otherwise the VM would leave the scope), or already without a pool.
+        var none = _Options?.CanClearPool is true || Guest.Summary.Pool is not { Length: > 0 } ? [new SelectOption<string>("", T("Aucun"))] : Array.Empty<SelectOption<string>>();
+        _PoolOptions = [.. none, .. pools.Select(p => new SelectOption<string>(p.Id, p.Id) { Hint = p.Client })];
+        StateHasChanged();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (!Changed)
+            return;
+        var g = Guest.Summary;
+        var (tags, pool, tagsChanged, poolChanged) = (_Tags, _Pool, TagsChanged, PoolChanged);
+        _Busy = true;
+        _ActionError = null;
+        var tagsSaved = false;
+        var result = await _Runner.RunInFormAsync(async () =>
+        {
+            ApiResponse<OperationResult>? last = null;
+            if (tagsChanged)
+            {
+                last = await _Api.SetGuestTagsAsync(Datacenter.Id, g.VmId, tags);
+                if (!last.Success)
+                    return last;
+                tagsSaved = true;
+            }
+
+            return poolChanged ? await _Api.SetGuestPoolAsync(Datacenter.Id, g.VmId, pool) : last!;
+        }, T("Tags et pool — {0}", g.Name), string.Format(CultureInfo.CurrentCulture, Messages.Ui_GuestTags_Saved, g.Name), error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+        {
+            // Tags saved but pool refused: the window stays with the refusal, the page header already shows the new tags.
+            if (tagsSaved)
+                await OnChanged.InvokeAsync();
+            return;
+        }
+
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

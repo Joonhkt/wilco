@@ -1,0 +1,7 @@
+/* Backups seen by the PBS: same list as the one above (SortableTable), under a small title. */
+.pbsg-title { margin: 1.5rem 0 0.75rem; font-size: 0.9375rem; font-weight: 600; color: var(--text-primary); }
+
+@media (max-width: 639px) {
+    .pbsg-list ::deep .data-table th,
+    .pbsg-list ::deep .data-table td { padding: 0.6rem 0.5rem; }
+}

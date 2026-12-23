@@ -1,0 +1,27 @@
+.spd-kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.5rem; margin-bottom: 0.75rem; }
+.spd-kind { display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem; padding: 0.7rem 0.8rem; border: 0; border-radius: var(--radius-12); background: var(--bg-secondary); color: var(--text-primary); text-align: left; }
+.spd-kind i { font-size: 1.1rem; color: var(--text-muted); }
+.spd-kind small { color: var(--text-muted); font-size: 0.75rem; }
+.spd-kind.on { background: var(--info-bg); color: var(--info-text); }
+.spd-kind.on i, .spd-kind.on small { color: var(--info-text); }
+.spd-hint { display: block; margin-top: 0.25rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 400; }
+.spd-warn { color: var(--warning-text); }
+.spd-info { display: flex; align-items: flex-start; gap: 0.5rem; margin: 0; padding: 0.6rem 0.75rem; border-radius: var(--radius-10); background: var(--info-bg); color: var(--info-text); font-size: 0.8rem; }
+.spd-steps { display: flex; flex-direction: column; gap: 0.9rem; margin: 0; padding-left: 1.25rem; }
+.spd-steps li > strong { display: block; margin-bottom: 0.35rem; }
+.spd-copy { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.spd-copy code { overflow-wrap: anywhere; font-size: 0.8rem; }
+.spd-perm { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.spd-tag { padding: 0.15rem 0.5rem; border-radius: var(--radius-pill); background: var(--warning-bg); color: var(--warning-text); font-size: 0.75rem; font-weight: 600; }
+.spd-tag.ok { background: var(--success-bg); color: var(--success-text); }
+/* Tenant and application side by side, one below the other on a narrow screen. */
+.spd-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+.spd-pair > .form-label { margin: 0; }
+@media (max-width: 640px) {
+    .spd-pair { grid-template-columns: minmax(0, 1fr); }
+}
+.spd-result { display: flex; align-items: flex-start; gap: 0.5rem; margin: 0 0 0.5rem; padding: 0.6rem 0.75rem; border-radius: var(--radius-10); font-size: 0.85rem; font-weight: 500; }
+.spd-result.ok { background: var(--success-bg); color: var(--success-text); }
+.spd-result.bad { background: var(--danger-bg); color: var(--danger-text); }
+.spd-retry { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+.spd-expiry { display: block; margin: 0.6rem 0 0; max-width: 16rem; }

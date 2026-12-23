@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" font-family="sans-serif" font-size="14">
+<title>Default installation: everything in one stack</title>
+<rect width="640" height="300" fill="#ffffff"/>
+<rect x="20" y="20" width="440" height="260" rx="12" fill="#f4f6fb" stroke="#1f3a5f" stroke-width="2"/>
+<text x="36" y="46" font-weight="bold" fill="#1f3a5f">One Docker Compose stack</text>
+<rect x="40" y="70" width="190" height="90" rx="8" fill="#dbe7f7" stroke="#1f3a5f"/>
+<text x="135" y="105" text-anchor="middle" font-weight="bold" fill="#1f3a5f">Core</text>
+<text x="135" y="128" text-anchor="middle" fill="#1f3a5f">decides, signs the orders</text>
+<rect x="40" y="190" width="190" height="70" rx="8" fill="#dbe7f7" stroke="#1f3a5f"/>
+<text x="135" y="220" text-anchor="middle" font-weight="bold" fill="#1f3a5f">Local connector</text>
+<text x="135" y="241" text-anchor="middle" fill="#1f3a5f">checks, runs, vault</text>
+<rect x="290" y="70" width="150" height="60" rx="8" fill="#ffffff" stroke="#1f3a5f"/>
+<text x="365" y="105" text-anchor="middle" fill="#1f3a5f">PostgreSQL database</text>
+<rect x="290" y="190" width="150" height="70" rx="8" fill="#ffffff" stroke="#1f3a5f"/>
+<text x="365" y="220" text-anchor="middle" fill="#1f3a5f">Client portal</text>
+<text x="365" y="241" text-anchor="middle" fill="#1f3a5f">(optional)</text>
+<line x1="135" y1="160" x2="135" y2="190" stroke="#1f3a5f" stroke-width="2"/>
+<polygon points="135,190 130,180 140,180" fill="#1f3a5f"/>
+<line x1="230" y1="100" x2="290" y2="100" stroke="#1f3a5f" stroke-width="2"/>
+<line x1="230" y1="225" x2="290" y2="225" stroke="#1f3a5f" stroke-width="2" stroke-dasharray="5 4"/>
+<rect x="500" y="110" width="120" height="110" rx="8" fill="#e6f4ea" stroke="#2f6b3f"/>
+<text x="560" y="150" text-anchor="middle" font-weight="bold" fill="#2f6b3f">Proxmox</text>
+<text x="560" y="172" text-anchor="middle" fill="#2f6b3f">VE and PBS</text>
+<text x="560" y="194" text-anchor="middle" fill="#2f6b3f">lab and production</text>
+<line x1="230" y1="225" x2="500" y2="190" stroke="#2f6b3f" stroke-width="2"/>
+<polygon points="500,190 489,183 487,193" fill="#2f6b3f"/>
+<text x="470" y="278" text-anchor="end" fill="#555">Only the connector talks to Proxmox.</text>
+</svg>

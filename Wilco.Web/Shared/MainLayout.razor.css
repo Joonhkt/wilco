@@ -1,0 +1,98 @@
+/* Application layout (MainLayout): the left bar is fixed, the main column (top bar, banners, content area)
+   takes the rest and only the content area scrolls. */
+
+.main-content {
+    display: flex;
+    flex-direction: column;
+    height: var(--vh100);
+    margin-left: 250px;
+    overflow: hidden;
+    /* Area background: plain in light mode, gradient in dark mode (--page-bg, skin.css). */
+    background: var(--page-bg, var(--bg-primary));
+    transition: margin-left 0.3s ease;
+}
+
+.main-content.expanded { margin-left: 70px; }
+
+/* ── Content area ────────────────────────────────────────────────────────────────────────────────────────────────────
+   --content-pad: top, bottom and, by default, side margin; --content-side: side margin, which grows on very large
+   screens to center a column of bounded width. The top margin is not a padding but the ::before spacer: it scrolls with the
+   page, so that the sticky tabs come to touch the top of the area, with no empty strip above. position: relative keeps within the
+   area the hidden labels (visually-hidden, absolute), without lengthening the document. */
+
+.content-area {
+    --content-pad: 2rem;
+    --content-side: var(--content-pad);
+    position: relative;
+    flex: 1;
+    padding: 0 var(--content-side) var(--content-pad);
+    overflow-y: auto;
+}
+
+.content-area:focus { outline: none; }
+.content-area::before { content: ""; display: block; height: var(--content-pad); }
+
+/* Free room below the last line: the task banner, expanded at the bottom right on a failure, does not hide the "…" of the last
+   lines of the inventory, which can always be scrolled up above it. */
+.content-area::after { content: ""; display: block; height: 6rem; }
+
+@media (max-width: 767px) {
+    .content-area { --content-pad: 1rem; }
+}
+
+@media (min-width: 768px) and (max-width: 1439px) {
+    .content-area { --content-pad: 1.5rem; }
+}
+
+@media (min-width: 1440px) and (max-width: 1919px) {
+    .content-area { --content-side: max(2rem, calc((100% - 1600px) / 2)); }
+}
+
+@media (min-width: 1920px) and (max-width: 2559px) {
+    .content-area { --content-side: max(2rem, calc((100% - 1800px) / 2)); }
+}
+
+@media (min-width: 2560px) {
+    .content-area { --content-pad: 2.5rem; --content-side: max(2.5rem, calc((100% - 2200px) / 2)); }
+}
+
+/* Phone: the left bar slides out over the page, the main column takes the whole width. */
+@media (max-width: 767px) {
+    .main-content,
+    .main-content.expanded { margin-left: 0; }
+}
+
+/* Translucent top bar, from 768 px up and without instance banner: the area starts under it. Its top padding reserves the
+   height of the bar: the sticky elements (tabs, action bars) stick right below it and the content scrolls up under it. */
+@media (min-width: 768px) {
+    .main-content:not(:has(.instance-banner)) { position: relative; }
+    .main-content:not(:has(.instance-banner)) .content-area { padding-top: var(--header-h); }
+}
+
+/* ── Banners and keyboard access ─────────────────────────────────────────────────────────────────────────────────── */
+
+/* "E-mail address not verified": a thin line, a cross to hide it. */
+.view-as-banner.mail-banner {
+    flex-wrap: nowrap;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+    padding: 0.25rem 0.5rem 0.25rem 0.75rem;
+}
+
+.view-as-banner.mail-banner .btn { margin-left: 0; }
+.view-as-banner.mail-banner > span { flex: 1 1 auto; min-width: 0; }
+
+/* "Skip to content": hidden above the screen, it comes down when the keyboard gives it focus. */
+.skip-link {
+    position: fixed;
+    top: 0.5rem;
+    left: 0.5rem;
+    z-index: 2000;
+    padding: 0.5rem 1rem;
+    color: var(--on-primary, var(--bg-card));
+    background: var(--primary-fill, var(--primary));
+    border-radius: var(--radius-8);
+    transform: translateY(-200%);
+}
+
+.skip-link:focus { transform: none; }

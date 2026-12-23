@@ -1,0 +1,216 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject IDialogService _Dialogs
+@inject AccessState _Access
+
+@*
+    My account › My destinations: where Mail, Teams and Webhook go. Mail: the account's address. Teams: direct
+    message through Entra ID ("Link my Teams" finds me by my address). Webhook: an address of my own, encrypted, never read back (only
+    the host is shown); "Edit" asks to type it again. "Test" sends a test message; the result stays displayed under the lines.
+*@
+@if (_LoadError is not null)
+{
+    @* Unreadable destinations: the error, never "no valid email address". *@
+    <ApiErrorAlert Error="_LoadError" OnRetry="LoadAsync"/>
+}
+else if (_Data is null)
+{
+    <p class="nd-loading"><LoadingSpinner Inline="true" /> @T("Chargement")</p>
+}
+else
+{
+    <div class="nd-rows">
+        <div class="nd-row">
+            <span class="nd-name"><i class="bi bi-envelope" aria-hidden="true"></i> @T("Mail")</span>
+            <span class="nd-value">
+                @if (_Data.MailUsable)
+                {
+                    <strong>@_Data.Mail</strong> <small>· @T("adresse de votre compte")</small>
+                }
+                else
+                {
+                    <small>@T("Votre compte n'a pas d'adresse mail valide.")</small>
+                }
+            </span>
+            <span class="nd-badge @(_Data.MailUsable ? "ok" : "todo")">@(_Data.MailUsable ? T("Vérifiée") : T("À vérifier"))</span>
+        </div>
+
+        <div class="nd-row">
+            <span class="nd-name"><i class="bi bi-microsoft-teams" aria-hidden="true"></i> @T("Teams")</span>
+            <span class="nd-value">
+                @if (_Data.Teams.Configured)
+                {
+                    <strong>@T("Message direct à {0}", _Data.Teams.Label ?? "")</strong> <small>· @T("par Entra ID")</small>
+                }
+                else if (!_Data.Teams.Usable)
+                {
+                    <small>@T("Entra ID n'est pas connecté à {app} : un admin le relie dans Droits.")</small>
+                }
+                else
+                {
+                    <small>@T("Pas encore relié.")</small>
+                }
+            </span>
+            <span class="nd-badge @(_Data.Teams.Configured ? "ok" : "todo")">@(_Data.Teams.Configured ? T("Relié") : T("Non réglé"))</span>
+            <span class="nd-actions">
+                @if (_Data.Teams.Configured)
+                {
+                    <button type="button" class="btn btn-cmd act-blue" disabled="@Off" @onclick="() => TestAsync(NotificationRoute.Teams)"><i class="bi bi-send-check" aria-hidden="true"></i> @T("Tester")</button>
+                    <button type="button" class="btn btn-secondary btn-icon" disabled="@Off" aria-label="@T("Retirer mon Teams")" title="@T("Retirer mon Teams")" @onclick="() => RemoveAsync(NotificationRoute.Teams)"><i class="bi bi-trash" aria-hidden="true"></i></button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-primary" disabled="@(Off || !_Data.Teams.Usable)" @onclick="LinkTeamsAsync"><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Relier mon Teams")</button>
+                }
+            </span>
+        </div>
+
+        <div class="nd-row">
+            <span class="nd-name"><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Webhook")</span>
+            @if (_Data.Webhook.Configured && !_Editing)
+            {
+                <span class="nd-value">
+                    <strong class="nd-mono">@_Data.Webhook.Label/••••</strong>
+                    <small>@(_Formats.First(f => f.Value == _Data.Webhook.Format).Label) · @T("modifiable, jamais relu en clair")</small>
+                </span>
+                <span class="nd-badge ok">@T("Enregistré")</span>
+                <span class="nd-actions">
+                    <button type="button" class="btn btn-cmd act-blue" disabled="@Off" @onclick="() => TestAsync(NotificationRoute.Webhook)"><i class="bi bi-send-check" aria-hidden="true"></i> @T("Tester")</button>
+                    <button type="button" class="btn btn-cmd act-blue" disabled="@Off" @onclick="StartEdit"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                    <button type="button" class="btn btn-secondary btn-icon" disabled="@Off" aria-label="@T("Retirer mon webhook")" title="@T("Retirer mon webhook")" @onclick="() => RemoveAsync(NotificationRoute.Webhook)"><i class="bi bi-trash" aria-hidden="true"></i></button>
+                </span>
+            }
+            else
+            {
+                <span class="nd-value nd-form">
+                    <input class="form-control" type="url" maxlength="1000" autocomplete="off" placeholder="https://" aria-label="@T("Adresse du webhook")" @bind="_Url" @bind:event="oninput"
+                           data-own-enter @onkeyup="OnKeyAsync"/>
+                    <SingleSelect Icon="bi-braces" TValue="WebhookFormat" Id="nd-format" Options="_Formats" @bind-Value="_Format" AriaLabel="@T("Format")"/>
+                </span>
+                <span class="nd-badge todo">@(_Data.Webhook.Configured ? T("À retaper") : T("Non réglé"))</span>
+                <span class="nd-actions">
+                    <button type="button" class="btn btn-primary" disabled="@(Off || string.IsNullOrWhiteSpace(_Url))" @onclick="SaveWebhookAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                    @if (_Editing)
+                    {
+                        <button type="button" class="btn btn-secondary" disabled="@Off" @onclick="CancelEdit"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                    }
+                </span>
+            }
+        </div>
+    </div>
+    @if (_Result is { } result)
+    {
+        <p class="nd-result @(result.Success ? "ok" : "ko")" role="status"><i class="bi @(result.Success ? "bi-check-lg" : "bi-exclamation-triangle")" aria-hidden="true"></i> @result.Message</p>
+    }
+    else if (!_Editing && LastTest is { } last)
+    {
+        <p class="nd-result @(last.LastTestSuccess == true ? "ok" : "ko")"><i class="bi @(last.LastTestSuccess == true ? "bi-check-lg" : "bi-exclamation-triangle")" aria-hidden="true"></i> @last.LastTestMessage</p>
+    }
+    <p class="nd-note"><i class="bi bi-info-circle" aria-hidden="true"></i>@T("Teams et Webhook restent grisés dans la grille tant qu'aucune destination n'est réglée.")</p>
+}
+
+@code {
+    private static readonly IReadOnlyList<SelectOption<WebhookFormat>> _Formats =
+        [new(WebhookFormat.Json, "JSON"), new(WebhookFormat.Slack, "Slack"), new(WebhookFormat.Mattermost, "Mattermost")];
+
+    private NotificationDestinationsDto? _Data;
+    private ErrorDetail? _LoadError;
+    private IntegrationTestResult? _Result;
+    private bool _Busy;
+    private bool _Editing;
+    private string _Url = "";
+    private WebhookFormat _Format = WebhookFormat.Json;
+
+    /// <summary>The neighbouring grid is reread when a destination changes (Teams and Webhook become usable there).</summary>
+    [Parameter]
+    public EventCallback Changed { get; set; }
+
+    private bool Off => _Busy || _Access.IsViewingAs;
+
+    /// <summary>Last test of the saved destination (one from another day), when no test has been made here.</summary>
+    private NotificationDestinationDto? LastTest => new[] { _Data?.Teams, _Data?.Webhook }.Where(d => d is { Configured: true, LastTestAt: not null }).MaxBy(d => d!.LastTestAt);
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _LoadError = null;
+        var response = await _Api.GetNotificationDestinationsAsync();
+        (_Data, _LoadError) = response.Data is { } data ? (data, null) : (_Data, response.Error ?? new ErrorDetail { Code = ApiErrorCodes.InternalError, Message = Messages.Error_Internal });
+    }
+
+    private void StartEdit()
+    {
+        (_Editing, _Url, _Format) = (true, "", _Data?.Webhook.Format ?? WebhookFormat.Json);
+        _Result = null;
+    }
+
+    private void CancelEdit() => (_Editing, _Url) = (false, "");
+
+    private Task OnKeyAsync(KeyboardEventArgs e) => e.Key == "Enter" && !Off && !string.IsNullOrWhiteSpace(_Url) ? SaveWebhookAsync() : Task.CompletedTask;
+
+    private async Task SaveWebhookAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetMyWebhookAsync(new PersonalWebhookRequest { Format = _Format, Url = _Url.Trim() });
+        _Busy = false;
+        if (await Apply(response))
+        {
+            (_Editing, _Url) = (false, "");
+            _Toasts.ShowSuccess(T("Webhook enregistré"));
+        }
+    }
+
+    private async Task LinkTeamsAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.LinkMyTeamsAsync();
+        _Busy = false;
+        if (await Apply(response))
+            _Toasts.ShowSuccess(T("Teams relié"));
+    }
+
+    private async Task RemoveAsync(NotificationRoute route)
+    {
+        var name = route == NotificationRoute.Teams ? T("mon Teams") : T("mon webhook");
+        if (!await _Dialogs.ConfirmAsync(T("Retirer {0}", name), T("Plus aucune notification n'y part. Vos choix de la grille restent."), T("Retirer"), danger: true, icon: "bi-trash"))
+            return;
+        _Busy = true;
+        var response = await _Api.RemoveNotificationDestinationAsync(route);
+        _Busy = false;
+        await Apply(response);
+    }
+
+    private async Task TestAsync(NotificationRoute route)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.TestNotificationDestinationAsync(route);
+        var refreshed = await _Api.GetNotificationDestinationsAsync();
+        _Busy = false;
+        _Data = refreshed.Data ?? _Data;
+        _Result = response is { Success: true, Data: { } result } ? result : new IntegrationTestResult { Success = false, Message = response.Error?.Message ?? T("Essai impossible") };
+    }
+
+    private async Task<bool> Apply(ApiResponse<NotificationDestinationsDto> response)
+    {
+        if (response is { Success: true, Data: { } data })
+        {
+            _Data = data;
+            _Result = null;
+            await Changed.InvokeAsync();
+            return true;
+        }
+
+        _Toasts.ShowError(response.Error, T("Destination non enregistrée"));
+        return false;
+    }
+}

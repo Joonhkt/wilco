@@ -1,0 +1,15 @@
+.pt { display: flex; flex-direction: column; gap: 0.5rem; margin-top: auto; }
+.pt-dcs { display: flex; gap: 0.75rem; max-width: 420px; }
+.pt-dc { flex: 1 1 4rem; min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: 0.25rem; padding: 0.5rem; border-radius: var(--radius-8); background: color-mix(in srgb, var(--text-muted) 10%, transparent); }
+.pt-bars { display: flex; gap: min(4px, 3%); height: 80px; overflow: hidden; }
+.pt-track { flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; border-radius: var(--radius-4); background: var(--bar-track); overflow: hidden; }
+.pt-fill { width: 100%; border-radius: var(--radius-4); background: var(--ops-deep); }
+.pt-name { overflow-wrap: anywhere; line-height: 1.2; color: var(--text-muted); font-size: 0.75rem; text-align: center; }
+.pt-pct { font-size: 0.875rem; font-weight: 600; text-align: center; line-height: 1; white-space: nowrap; }
+.pt-text { font-size: 0.875rem; line-height: 1.4; }
+.pt-text strong { font-weight: 600; }
+
+/* Bar of a host: link to its page, above the background link of the tile. */
+.pt-track-link { position: relative; z-index: 1; cursor: pointer; outline-offset: 2px; }
+.pt-track-link:hover { box-shadow: 0 0 0 2px var(--primary); }
+.pt-track-link:focus-visible { outline: 2px solid var(--border-focus); }

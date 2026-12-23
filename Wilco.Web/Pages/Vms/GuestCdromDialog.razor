@@ -1,0 +1,204 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    CD drive of a VM: "Insert a CD" opens the list of the ISOs its node sees (VirtIO drivers first for Windows), the CD goes
+    into the first empty drive, otherwise into a hot-added SCSI drive. CD busy: "Replace the CD" by default,
+    or "Add a 2nd drive"; "Eject all" is in the "…" menu of the page.
+*@
+@{
+    var loaded = IsoRules.Loaded(Guest.Disks);
+}
+@foreach (var cd in loaded)
+{
+    <div class="config-disk">
+        <span class="config-cd-key"><code>@cd.Key</code> <span class="config-muted">@T("CD")</span></span>
+        @* ISO name on its own line, full width: it wraps at the hyphens, never cut in the middle of a word. *@
+        <strong class="config-cd-name" title="@($"{cd.Storage}:{cd.Volume}")">@foreach (var part in NameParts(NewVmRules.IsoName($"{cd.Storage}:{cd.Volume}"))) {<text>@part<wbr/></text>}</strong>
+        @if (Guest.Allows(Capabilities.VmConfig))
+        {
+            @* Eject this CD in one click: the usual confirmation, without going through "Replace" or the "…" menu. *@
+            <DisabledReason Reason="@Why">
+                <button type="button" class="btn btn-secondary btn-sm config-eject-btn" disabled="@(_Access.IsViewingAs || Why is not null || _Busy)"
+                        title="@(Why is null ? T("Retirer cette ISO du lecteur {0}", cd.Key) : null)" @onclick="() => EjectAsync(cd)">
+                    <i class="bi bi-eject" aria-hidden="true"></i> @T("Éjecter")
+                </button>
+            </DisabledReason>
+        }
+        @if (BootOrderRules.IsFirst(Guest.BootOrder, cd.Key))
+        {
+            <span class="sheet-chip" title="@T("Premier de l'ordre de démarrage : l'éjecter le remet en queue.")"><i class="bi bi-disc" aria-hidden="true"></i> @T("Démarre sur le CD")</span>
+        }
+    </div>
+}
+@* Buttons of the Disks block on ONE row: those of the page (Add, Move: Leading) then "Insert a CD"; what does not
+   fit goes into "⋯", then the buttons remain as icons (row-fit.js). *@
+<div class="config-btn-row" data-row-fit="actions">
+    @Leading
+    @if (Guest.Allows(Capabilities.VmConfig))
+    {
+        @* Shutdown, start or reboot in progress (page): greyed out with the reason on hover, like the rest. *@
+        <DisabledReason Reason="@Why">
+            <button type="button" class="btn btn-secondary btn-sm config-cd-btn" disabled="@(_Access.IsViewingAs || Why is not null || _Busy)"
+                    title="@(Why is null ? T("Mettre une ISO dans le lecteur CD (pilotes VirtIO)") : null)" @onclick="OpenAsync">
+                <i class="bi bi-disc" aria-hidden="true"></i> @T("Insérer un CD")
+            </button>
+        </DisabledReason>
+    }
+</div>
+
+<DetailDialog @ref="_Dialog" Title="@(T("Insérer un CD dans {0}", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (loaded.Count > 0)
+        {
+            <div class="vmx-section">
+                <span>@T("Le CD contient {0}.", ObjectList.Values(loaded.Select(d => NewVmRules.IsoName($"{d.Storage}:{d.Volume}"))))</span>
+                <label class="gdd-check"><input type="radio" name="cd-mode" class="form-check-input" checked="@_Replace" @onchange="() => _Replace = true"/> @T("Remplacer le CD")</label>
+                <label class="gdd-check"><input type="radio" name="cd-mode" class="form-check-input" checked="@(!_Replace)" @onchange="() => _Replace = false"/> @T("Ajouter un 2e lecteur")</label>
+            </div>
+        }
+        @if (_Isos is null)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Isos.Count == 0)
+        {
+            @if (_Access.LimitedToGroups(Capabilities.VmConfig, Datacenter.Id))
+            {
+                <EmptyState Icon="bi-disc" Title="@T("Aucune ISO de vos groupes d'objets visible depuis {0}.", Guest.Summary.Node)" AdditionalClass="empty-state-compact"/>
+            }
+            else
+            {
+                <p class="text-muted mb-0">@T("Aucune ISO visible depuis {0}.", Guest.Summary.Node) <a href="/isos?dc=@AppLinks.Dc(Datacenter.Id)">@T("Page ISO")</a></p>
+            }
+        }
+        else
+        {
+            <div class="vmx-section">
+                <label class="vmx-label" for="cd-iso">@T("ISO")</label>
+                <SingleSelect TValue="string" Id="cd-iso" Options="_Options" @bind-Value="_Iso" Searchable="true" Placeholder="@T("Choisir une ISO")"/>
+                <span class="text-muted small">@T("Vue depuis {0}.{1}", Guest.Summary.Node, (loaded.Count > 0 && _Replace ? "" : (Guest.DiskHotplug || !Guest.Summary.IsRunning ? T(" Sans lecteur vide, un lecteur SCSI est ajouté à chaud.") : T(" Sans lecteur vide, un lecteur SCSI est ajouté au prochain redémarrage (hotplug disque inactif)."))))</span>
+            </div>
+        }
+        <label class="gdd-check"><input type="checkbox" class="form-check-input" @bind="_Boot"/> @T("Démarrer dessus au prochain démarrage")</label>
+        @if (Guest.Summary.IsRunning && _Boot)
+        {
+            @* The boot order of a running VM stays pending: Proxmox only reads it again on a cold start. *@
+            <span class="text-muted small">@T("VM en marche : elle démarre sur le CD au prochain démarrage à froid (arrêt puis démarrage) ; « Réinitialiser » ou un redémarrage depuis la VM ne suffit pas.")</span>
+        }
+        @if (Guest.Summary.IsRunning && !_Boot && !(loaded.Count > 0 && _Replace))
+        {
+            @* Proxmox puts the new drive in the boot order: on a running VM, a pending change remains until the reboot. *@
+            <span class="text-muted small">@T("VM en marche : Proxmox ajoute le lecteur à l'ordre de démarrage, changement en attente jusqu'au redémarrage (voir Ressources).")</span>
+        }
+        <ApiErrorAlert Error="_Error"/>
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Cdrom))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(string.IsNullOrEmpty(_Iso))" Title="@(string.IsNullOrEmpty(_Iso) ? T("Choisissez une ISO") : null)" CssClass="vm-dialog-primary" OnClick="InsertAsync"><i class="bi bi-disc" aria-hidden="true"></i> @T("Insérer")</ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private IReadOnlyList<IsoFileDto>? _Isos;
+    private IReadOnlyList<SelectOption<string>> _Options = [];
+    private string _Iso = "";
+    private ErrorDetail? _Error;
+    private bool _Busy;
+    private bool _Replace = true;
+    private bool _Boot;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    /// <summary>Buttons placed before "Insert a CD" on the same row (Add a disk, Move disks, from the Resources card).</summary>
+    [Parameter]
+    public RenderFragment? Leading { get; set; }
+
+    /// <summary>Reason for a busy page (shutdown, start or reboot in progress), null otherwise: the button is greyed out with it.</summary>
+    [Parameter]
+    public string? BusyReason { get; set; }
+
+    /// <summary>What greys out the button: the power task in progress, otherwise the lock.</summary>
+    private string? Why => BusyReason ?? (Locked ? GuestLockRules.Tooltip : null);
+
+    /// <summary>ISO name in pieces split after "_", "-" and ".": it wraps at those places, not in the middle of a word.</summary>
+    private static IEnumerable<string> NameParts(string name) => System.Text.RegularExpressions.Regex.Split(name, @"(?<=[_\-.])").Where(p => p.Length > 0);
+
+    /// <summary>CD inserted or ejected: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private async Task OpenAsync()
+    {
+        (_Isos, _Options, _Iso, _Error, _Replace, _Boot) = (null, [], "", null, true, false);
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        var response = await _Api.GetGuestIsosAsync(Datacenter.Id, Guest.Summary.VmId);
+        _Error = response.Error;
+        _Isos = response.Data ?? [];
+        _Options =
+        [
+            .. _Isos.Select(i => new SelectOption<string>(i.VolId, i.Name)
+            {
+                Hint = $"{i.Storage} · {DisplayFormat.Bytes(i.Size)}", Icon = NewVmRules.IsDriversIso(i.Name) ? "bi-cpu" : "bi-disc"
+            })
+        ];
+        // Nothing preselected: the first one in the list could be an automatic installation ISO.
+        _Iso = "";
+    }
+
+    /// <summary>"Eject" on the line of a CD: that drive only, after the confirmation (target and arming), then the page is read again.</summary>
+    private async Task EjectAsync(GuestDisk cd)
+    {
+        var g = Guest.Summary;
+        var volume = $"{cd.Storage}:{cd.Volume}";
+        _Busy = true;
+        var result = await _Runner.RunAsync(
+            new ConfirmDialogRequest(Messages.Ui_Cd_EjectTitle, string.Format(CultureInfo.CurrentCulture, Messages.Ui_Cd_EjectMessage, g.Name, NewVmRules.IsoName(volume)),
+                Messages.Ui_Cd_Eject, Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.Cdrom)), Icon: "bi-eject"),
+            () => _Api.SetCdromAsync(Datacenter.Id, g.VmId, new GuestCdromRequest { Only = volume }), T("CD — {0}", g.Name));
+        _Busy = false;
+        if (result is not null)
+            await OnChanged.InvokeAsync();
+    }
+
+    private async Task InsertAsync()
+    {
+        if (_Busy)
+            return;
+
+        var g = Guest.Summary;
+        _Busy = true;
+        _ActionError = null;
+        var replace = _Replace && IsoRules.Loaded(Guest.Disks).Count > 0;
+        // The toast names the ISO and the drive, picked the way the API picks them (first loaded one, otherwise an empty or new drive).
+        var drive = (replace ? IsoRules.ReplaceTarget(Guest.Disks) : null) ?? IsoRules.InsertTarget(Guest.Disks, Guest.Disks.Select(d => d.Key))?.Key;
+        var iso = _Isos?.FirstOrDefault(i => i.VolId == _Iso)?.Name ?? NewVmRules.IsoName(_Iso);
+        var done = drive is null ? T("{0} insérée dans {1}", iso, g.Name) : T("{0} insérée sur {1} de {2}", iso, drive, g.Name);
+        var result = await _Runner.RunInFormAsync(() => _Api.SetCdromAsync(Datacenter.Id, g.VmId, new GuestCdromRequest { Iso = _Iso, Replace = replace, Boot = _Boot }), T("CD — {0}", g.Name),
+            done, error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

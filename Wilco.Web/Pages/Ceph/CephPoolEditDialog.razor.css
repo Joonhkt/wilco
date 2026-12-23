@@ -1,0 +1,12 @@
+/* "Edit the pool": four fields in a grid, warning when the copies decrease. Theme tokens only. */
+.cpe-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem 1rem; margin-bottom: 0.75rem; }
+
+.cpe-step { display: inline-flex; align-items: center; border-radius: var(--radius-12); background: var(--bg-input); }
+
+.cpe-step-value { min-width: 2.5rem; text-align: center; font-weight: 600; }
+
+.cpe-hint { margin: 0.25rem 0 0.5rem; color: var(--text-muted); font-size: 0.8125rem; }
+
+.cpe-warn { padding: 0.5rem 0.75rem; border-radius: var(--radius-md, 0.5rem); background: var(--warning-bg); color: var(--warning-text); font-size: 0.875rem; }
+
+.cpe-error { color: var(--danger-text); font-size: 0.875rem; }

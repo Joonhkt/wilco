@@ -1,0 +1,42 @@
+/* Ceph diagram (inline SVG): theme tokens only, light and dark. The drawing scrolls on a narrow screen. */
+.csch { margin: 0; }
+.csch-scroll { overflow-x: auto; padding-bottom: 0.25rem; }
+.csch-svg { display: block; max-width: none; height: auto; }
+
+.csch-site { fill: var(--bg-secondary); stroke: var(--border-color); stroke-width: 1.5; }
+.csch-site.csch-loose { stroke-dasharray: 6 5; }
+.csch-site.csch-warn, .csch-node.csch-warn { stroke: var(--warning); stroke-width: 2; }
+.csch-site.csch-domain, .csch-node.csch-domain { stroke: var(--primary); stroke-width: 2; }
+.csch-site.csch-domain.csch-warn { stroke: var(--warning); }
+.csch-title { fill: var(--text-primary); font-size: 0.9375rem; font-weight: 700; }
+.csch-sub { fill: var(--text-muted); font-size: 0.75rem; }
+.csch-badge { fill: var(--warning-bg); stroke: var(--warning-text); stroke-width: 1; }
+.csch-badge-text { fill: var(--warning-text); font-size: 0.75rem; font-weight: 600; }
+
+.csch-zone { fill: none; stroke: var(--text-muted); stroke-width: 1.2; stroke-dasharray: 5 5; }
+.csch-zone-name { fill: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+
+.csch-node { fill: var(--bg-card); stroke: var(--border-color); stroke-width: 1.5; }
+.csch-node-name { fill: var(--text-primary); font-size: 0.8125rem; font-weight: 600; }
+.csch-warn-text { fill: var(--warning-text); font-size: 0.75rem; font-weight: 600; }
+
+.csch-chip { fill: var(--info-bg); stroke: var(--border-color); stroke-width: 1; }
+.csch-chip-bad { fill: var(--danger-bg); stroke: var(--danger); }
+.csch-chip-class { fill: var(--info-text); font-size: 0.75rem; font-weight: 700; }
+.csch-chip-size { fill: var(--text-primary); font-size: 0.75rem; }
+
+.csch-pools-head { fill: var(--text-primary); font-size: 0.9375rem; font-weight: 700; }
+.csch-pool-label { fill: var(--text-primary); font-size: 0.8125rem; font-weight: 600; }
+.csch-copy { fill: var(--primary); stroke: var(--primary); stroke-width: 2; }
+.csch-copy-floating { fill: none; stroke-dasharray: 3 3; }
+.csch-copy-missing { fill: var(--danger-bg); stroke: var(--danger); stroke-dasharray: none; }
+.csch-copy-mark { fill: var(--danger-text); font-size: 0.8125rem; font-weight: 700; }
+
+.csch-legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1.1rem; margin-top: 0.5rem; color: var(--text-muted); font-size: 0.75rem; }
+.csch-legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+.csch-key { display: inline-block; width: 0.85rem; height: 0.85rem; border-radius: 50%; border: 2px solid var(--primary); background: var(--primary); }
+.csch-key-floating { background: transparent; border-style: dashed; }
+.csch-key-missing { background: var(--danger-bg); border-color: var(--danger); }
+.csch-key-domain { border-radius: var(--radius-4); background: transparent; }
+
+.csch-warnings { list-style: none; margin: 0.75rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; color: var(--warning-text); font-size: 0.8125rem; font-weight: 600; }

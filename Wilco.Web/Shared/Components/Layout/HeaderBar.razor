@@ -1,0 +1,68 @@
+@implements IDisposable
+@inject UiState _Ui
+@inject ViewAsState _ViewAs
+@inject IOptions<Wilco.Services.Auth.UiAuthenticationOptions> _AuthOptions
+@using Microsoft.Extensions.Options
+
+<header class="header-bar">
+    <button class="mobile-menu-btn d-md-none" @onclick="() => _Ui.SetMobileMenuOpen(!_Ui.MobileMenuOpen)"
+            aria-label="@(_Ui.MobileMenuOpen ? T("Fermer le menu") : T("Ouvrir le menu"))" title="@(_Ui.MobileMenuOpen ? T("Fermer le menu") : T("Ouvrir le menu"))"
+            aria-expanded="@(_Ui.MobileMenuOpen ? "true" : "false")">
+        <i class="bi bi-list" aria-hidden="true"></i>
+    </button>
+
+    <button class="palette-trigger" @onclick="_Ui.OpenPalette" title="@T("Rechercher une page, un outil, une VM (Espace, F1 ou Ctrl+K) ; « / » : commandes")" aria-label="@T("Rechercher (F1)")">
+        <i class="bi bi-search"></i>
+        <span class="palette-label d-none d-md-inline">@T("Rechercher")</span>
+        <kbd class="palette-kbd d-none d-md-inline">F1</kbd>
+    </button>
+
+    <div class="header-spacer"></div>
+
+    <div class="header-actions">
+        <ConnectionPills/>
+        <AuthorizeView>
+            <Authorized>
+                <HelpButton/>
+                <NotificationBell/>
+                <OperationsMenu/>
+                @* The name is a button: "Account settings" and "Log out" (no account block and no logout in the sidebar).
+                   "View as": the viewed person, open eye, rather than the admin who is looking. *@
+                <DropdownMenu CssClass="account-menu" MenuClass="account-menu-list" MenuLabel="@T("Compte")">
+                    <Trigger Context="menu">
+                        <button type="button" class="user-badge user-link @(menu.IsOpen ? "active" : "")" @onclick="menu.Toggle" aria-haspopup="menu" aria-expanded="@menu.Expanded"
+                                title="@(_ViewAs.Name is { } seen ? T("Vu comme {0} par {1}", seen, Sidebar.DisplayName(context.User.Identity?.Name)) : T("Mon compte : {0}", context.User.Identity?.Name))">
+                            <i class="bi @(_ViewAs.Name is null ? "bi-person-circle" : "bi-eye")" aria-hidden="true"></i>
+                            <span class="d-none d-sm-inline">@(_ViewAs.Name ?? Sidebar.DisplayName(context.User.Identity?.Name))</span>
+                            <i class="bi bi-chevron-down account-chevron d-none d-sm-inline" aria-hidden="true"></i>
+                        </button>
+                    </Trigger>
+                    <ChildContent>
+                        <a class="vm-more-item" role="menuitem" href="/account"><i class="bi bi-person-gear" aria-hidden="true"></i> @T("Paramètres du compte")</a>
+                        @if (_AuthOptions.Value.IsLocal)
+                        {
+                            @* Logout as a POST with an antiforgery token: open consoles and terminals are closed too. *@
+                            <form method="post" action="/auth/logout" class="account-logout-form">
+                                <AntiforgeryToken/>
+                                <button type="submit" class="vm-more-item" role="menuitem"><i class="bi bi-box-arrow-right" aria-hidden="true"></i> @T("Se déconnecter")</button>
+                            </form>
+                        }
+                    </ChildContent>
+                </DropdownMenu>
+            </Authorized>
+        </AuthorizeView>
+    </div>
+
+    @* Light / dark theme: always at the far right of the header, apart from the pills and the account. *@
+    <div class="header-theme">
+        <ThemeToggle/>
+    </div>
+</header>
+
+@code {
+    protected override void OnInitialized() => _ViewAs.Changed += OnViewAsChanged;
+
+    private void OnViewAsChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => _ViewAs.Changed -= OnViewAsChanged;
+}

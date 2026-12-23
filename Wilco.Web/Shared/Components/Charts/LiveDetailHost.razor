@@ -1,0 +1,340 @@
+@implements IAsyncDisposable
+@inject LiveStore _Store
+@inject LiveDetailService _Detail
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+
+@*
+    Detail window of the live charts: opened by clicking a small chart, one per circuit. One
+    chart per measure of the object (node: CPU and I/O wait, RAM, network, disks; VM: CPU, RAM, network, disks; datacenter: CPU and
+    RAM of the cluster, then Ceph: throughput, IOPS, latency), over 5, 15 or 60 min (choice remembered for the person), with Pause (the picture stays
+    as is). Subscribed as long as it is open, over 60 min, then given back. Step 3: a VM adds a chart per network interface and per
+    disk ("detail" subscription, one more read for this VM only), a node its most CPU- and RAM-hungry VMs.
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Request?.Title ?? "")" CssClass="live-dialog" OnClose="OnClosedAsync">
+    <TitleExtra>
+        @if (_Request is { } request)
+        {
+            <span class="live-dialog-where">@request.Where</span>
+            <LiveBadge Seconds="_Store.DisplaySeconds" Down="Down" Paused="@(_Frozen is not null)"/>
+            <span class="live-dialog-tools">
+                <span class="live-window" role="group" aria-label="@T("Fenêtre")">
+                    @foreach (var minutes in LiveWindows.Allowed)
+                    {
+                        var active = minutes == _Minutes;
+                        <button disabled="@_Sending" type="button" class="live-window-btn @(active ? "active" : null)" aria-pressed="@(active ? "true" : "false")"
+                                @onclick="() => ChooseAsync(minutes)">@LiveFormat.Window(minutes)</button>
+                    }
+                </span>
+                <button type="button" class="btn btn-icon live-pause" aria-pressed="@(_Frozen is null ? "false" : "true")" @onclick="TogglePause"
+                        title="@(_Frozen is null ? T("Pause : l'image reste telle quelle") : T("Reprendre"))" aria-label="@(_Frozen is null ? T("Pause") : T("Reprendre"))">
+                    <i class="bi @(_Frozen is null ? "bi-pause-fill" : "bi-play-fill")" aria-hidden="true"></i>
+                </button>
+            </span>
+        }
+    </TitleExtra>
+    <ChildContent>
+        @if (_Request is { } request)
+        {
+            var samples = _Frozen ?? _Store.Samples(request.Target.DatacenterId);
+            var end = LivePlot.End(samples, DateTimeOffset.UtcNow);
+            var down = LivePlot.DownSince(samples);
+            var charts = Charts(request, samples);
+            <div class="live-charts">
+                @foreach (var chart in charts)
+                {
+                    var last = LivePlot.Last(chart.Main);
+                    var lastSecond = chart.Second is null ? null : LivePlot.Last(chart.Second);
+                    var big = chart.Sum ? LivePlot.Sum(last, lastSecond) : last;
+                    var top = chart.Top ?? LivePlot.Top(chart.Main.Select(p => p.Value).Concat((chart.Second ?? []).Select(p => p.Value)));
+                    var (number, unit) = LiveFormat.Split(LiveFormat.Or(big, chart.Format));
+                    <section class="live-chart" aria-label="@chart.Title">
+                        <header class="live-chart-head">
+                            <span class="live-chart-value">@number <small>@unit</small></span>
+                            <span class="live-chart-title">@chart.Title@(chart.Note is null ? "" : $" · {chart.Note}")</span>
+                            @if (chart.Second is not null)
+                            {
+                                <span class="live-legend">
+                                    <span><i class="live-swatch" aria-hidden="true"></i>@chart.MainLabel @LiveFormat.Or(last, chart.Format)</span>
+                                    <span><i class="live-swatch live-swatch-second" aria-hidden="true"></i>@chart.SecondLabel @LiveFormat.Or(lastSecond, chart.Format)</span>
+                                </span>
+                            }
+                        </header>
+                        <LiveSpark Points="chart.Main" Second="chart.Second" End="end" Minutes="_Minutes" Top="top" Height="110" Grid Format="chart.Format"
+                                   Label="@(chart.MainLabel ?? chart.Title)" SecondLabel="@chart.SecondLabel" Frozen="down is not null"/>
+                        <div class="live-axis">
+                            <span>-@LiveFormat.Window(_Minutes)</span>
+                            <span>@(down is { } since ? T("arrêté à {0}", LiveFormat.Time(since)) : T("maintenant"))</span>
+                        </div>
+                    </section>
+                }
+            </div>
+            @if (request.Target is { Kind: LiveTargetKind.Node, Node: { } topNode } && LiveTops.Latest(samples, topNode) is { } busiest)
+            {
+                <section class="live-chart live-chart-top" aria-label="@T("VM les plus chargées, maintenant")">
+                    <header class="live-chart-head">
+                        <span class="live-chart-title">@T("VM du nœud qui prennent le plus de CPU et de RAM, maintenant")</span>
+                    </header>
+                    <LiveTopVms DatacenterId="@request.Target.DatacenterId" Top="busiest" OnOpen="LeaveAsync"/>
+                </section>
+            }
+
+            @if (request.Target.Kind != LiveTargetKind.Guest && LiveStoragePlot.MissingIostat(samples, request.Target.Kind == LiveTargetKind.Node ? request.Target.Node : null) is { Count: > 0 } noIostat)
+            {
+                <p class="live-dialog-note" title="@T("iostat absent du nœud : la mise à jour du script de maintenance installe sysstat")"><i class="bi bi-hdd" aria-hidden="true"></i> @(LiveStoragePlot.IostatFailures(samples, request.Target.Kind == LiveTargetKind.Node ? request.Target.Node : null) is { Count: > 0 } ioFailed ? T("Disques sans courbe : le script de maintenance n'a pas pu installer sysstat sur {0}", ObjectList.Values(ioFailed)) : T("Disques sans courbe, iostat absent du nœud : {0} (la mise à jour du script de maintenance installe sysstat)", ObjectList.Values(noIostat)))</p>
+            }
+
+            @if (down is { } at)
+            {
+                <p class="live-dialog-note"><i class="bi bi-wifi-off" aria-hidden="true"></i> @T("Ne répond plus depuis {0} : courbes arrêtées, reprise seule.", LiveFormat.Time(at))</p>
+            }
+            else if (charts.Count == 0 || charts.All(c => LivePlot.Last(c.Main) is null))
+            {
+                <p class="live-dialog-note">@T("Premiers relevés en cours.")</p>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @* Every chart that opens a panel also leads to the full stats page of its object (node, VM, datacenter). *@
+        @if (_Request is { } statsRequest)
+        {
+            <button type="button" class="btn btn-outline-secondary" @onclick="() => OpenSheetAsync(StatsHref(statsRequest.Target))">
+                <i class="bi bi-graph-up" aria-hidden="true"></i> @T("Toutes les stats")
+            </button>
+        }
+        @if (_Request is { Href: { } href } request)
+        {
+            <button type="button" class="btn btn-primary" @onclick="() => OpenSheetAsync(href)">
+                <i class="bi bi-box-arrow-in-right" aria-hidden="true"></i> @(request.HrefLabel ?? T("Ouvrir la fiche"))
+            </button>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private LiveDetailRequest? _Request;
+    private LiveWatch? _Watch;
+    private int _Minutes = LiveStore.SparkMinutes;
+
+    // Pause: the readings of the moment, kept as is until "Resume".
+    private IReadOnlyList<LiveSampleDto>? _Frozen;
+
+    private bool Down => _Request is { } r && LivePlot.DownSince(_Frozen ?? _Store.Samples(r.Target.DatacenterId)) is not null;
+
+    protected override void OnInitialized()
+    {
+        _Detail.Requested += OpenAsync;
+        _Store.Changed += OnChanged;
+    }
+
+    // Most recent opening: two close requests (double-click, another chart) keep only one subscription; that
+    // of an outdated opening is given back right away, otherwise the API read the detail of this VM for the whole life of the circuit.
+    private int _Opening;
+
+    private async Task OpenAsync(LiveDetailRequest request)
+    {
+        await InvokeAsync(async () =>
+        {
+            var opening = ++_Opening;
+            await ReleaseAsync();
+            if (opening != _Opening)
+                return;
+            _Request = request;
+            _Frozen = null;
+            var window = await _Api.GetMyLiveWindowAsync();
+            if (opening != _Opening)
+                return;
+            _Minutes = window is { Success: true, Data: { } mine } ? mine.Effective : LiveStore.SparkMinutes;
+            StateHasChanged();
+            if (_Dialog is not null)
+                await _Dialog.ShowAsync();
+            if (opening != _Opening)
+                return;
+            // A VM: with the detail per interface and per disk (read for it alone, as long as the window is open).
+            var target = request.Target is { Kind: LiveTargetKind.Guest, VmId: { } vmId } ? LiveTarget.ForGuestDetail(request.Target.DatacenterId, vmId) : request.Target;
+            var watch = await _Store.WatchAsync([target], LiveWindows.Allowed[^1]);
+            if (opening != _Opening)
+            {
+                await watch.DisposeAsync();
+                return;
+            }
+
+            _Watch = watch;
+            StateHasChanged();
+        });
+    }
+
+    private void OnChanged(string datacenterId)
+    {
+        if (_Frozen is null && _Request?.Target.DatacenterId == datacenterId && _Dialog?.IsOpen == true)
+            _ = InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task ChooseAsync(int minutes)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            _Minutes = minutes;
+            // "View as": the choice stays local (the API refuses any write by the viewed person).
+            if (!_Access.IsViewingAs)
+                await _Api.SetMyLiveWindowAsync(minutes);
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private void TogglePause() =>
+        _Frozen = _Frozen is null && _Request is { } r ? _Store.Samples(r.Target.DatacenterId) : null;
+
+    private static string StatsHref(LiveTarget target) => target.Kind switch
+    {
+        LiveTargetKind.Node => AppLinks.NodeStats(target.DatacenterId, target.Node ?? ""),
+        LiveTargetKind.Guest => AppLinks.GuestStats(target.DatacenterId, target.VmId ?? 0),
+        _ => AppLinks.ClusterStats(target.DatacenterId)
+    };
+
+    private async Task OpenSheetAsync(string href)
+    {
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnClosedAsync();
+        _Navigation.NavigateTo(href);
+    }
+
+    // A link of the VM list is followed: the window closes.
+    private async Task LeaveAsync()
+    {
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnClosedAsync();
+    }
+
+    private async Task OnClosedAsync()
+    {
+        _Opening++;
+        await ReleaseAsync();
+        _Request = null;
+        _Frozen = null;
+    }
+
+    private async Task ReleaseAsync()
+    {
+        if (_Watch is { } watch)
+        {
+            _Watch = null;
+            await watch.DisposeAsync();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _Opening++;
+        _Detail.Requested -= OpenAsync;
+        _Store.Changed -= OnChanged;
+        await ReleaseAsync();
+    }
+
+    private sealed record Chart(string Title, IReadOnlyList<LivePoint> Main, Func<double, string> Format, double? Top = null,
+        IReadOnlyList<LivePoint>? Second = null, string? MainLabel = null, string? SecondLabel = null, bool Sum = false, string? Note = null);
+
+    private static List<Chart> Charts(LiveDetailRequest request, IReadOnlyList<LiveSampleDto> samples)
+    {
+        var target = request.Target;
+        switch (target.Kind)
+        {
+            case LiveTargetKind.Node when target.Node is { } node:
+                return [.. Measures(samples, pick => LivePlot.Node(samples, node, pick), LivePlot.Node(samples, node, m => m.IoWait)), .. StorageCharts(samples, node)];
+            case LiveTargetKind.Guest when target.VmId is { } vmId:
+                return [.. Measures(samples, pick => LivePlot.Guest(samples, vmId, pick), null), .. PerDevice(samples, vmId)];
+            default:
+                var charts = new List<Chart>
+                {
+                    new(T("CPU du cluster"), LivePlot.ClusterCpu(samples, request.Threads), LiveFormat.Percent, 1),
+                    new(T("RAM du cluster"), LivePlot.ClusterMemory(samples), LiveFormat.Percent, 1)
+                };
+                if (samples.Any(s => s.Ceph is not null))
+                {
+                    charts.Add(new Chart(T("Ceph : débit"), LivePlot.Ceph(samples, c => c.ReadBytes), LiveFormat.Rate, Second: LivePlot.Ceph(samples, c => c.WriteBytes),
+                        MainLabel: T("lecture@@débit"), SecondLabel: T("écriture"), Sum: true));
+                    charts.Add(new Chart(T("Ceph : IOPS"), LivePlot.Ceph(samples, c => c.ReadOps), LiveFormat.Iops, Second: LivePlot.Ceph(samples, c => c.WriteOps),
+                        MainLabel: T("lecture@@débit"), SecondLabel: T("écriture"), Sum: true));
+                    charts.Add(new Chart(T("Ceph : latence"), LivePlot.Ceph(samples, c => c.LatencyMs), LiveFormat.Milliseconds));
+                }
+
+                charts.AddRange(StorageCharts(samples, null));
+                return charts;
+        }
+    }
+
+    // Storage outside Ceph (read over SSH on the nodes): per ZFS pool or per disk, IOPS, throughput then wait (read, write); the datacenter
+    // prefixes the node name. Nothing as long as no read has succeeded.
+    private static List<Chart> StorageCharts(IReadOnlyList<LiveSampleDto> samples, string? node)
+    {
+        var charts = new List<Chart>();
+        foreach (var key in LiveStoragePlot.Keys(samples, node))
+        {
+            var title = key.Title(node is null);
+            charts.Add(new Chart(T("{0} : IOPS", title), LiveStoragePlot.Series(samples, key, m => m.ReadOps), LiveFormat.Iops,
+                Second: LiveStoragePlot.Series(samples, key, m => m.WriteOps), MainLabel: T("lecture@@débit"), SecondLabel: T("écriture"), Sum: true));
+            charts.Add(new Chart(T("{0} : débit", title), LiveStoragePlot.Series(samples, key, m => m.ReadBytes), LiveFormat.Rate,
+                Second: LiveStoragePlot.Series(samples, key, m => m.WriteBytes), MainLabel: T("lecture@@débit"), SecondLabel: T("écriture"), Sum: true));
+            charts.Add(new Chart(T("{0} : latence", title), LiveStoragePlot.Series(samples, key, m => m.ReadLatencyMs), LiveFormat.Milliseconds,
+                Second: LiveStoragePlot.Series(samples, key, m => m.WriteLatencyMs), MainLabel: T("lecture@@débit"), SecondLabel: T("écriture")));
+        }
+
+        return charts;
+    }
+
+    // VM: one chart per network interface (inbound, outbound) and, per disk, its throughput then its IOPS (read, write); nothing as long as Proxmox has not
+    // given any (container, first reading).
+    private static List<Chart> PerDevice(IReadOnlyList<LiveSampleDto> samples, int vmId)
+    {
+        var charts = new List<Chart>();
+        foreach (var key in LivePlot.GuestKeys(samples, vmId, disks: false))
+        {
+            charts.Add(new Chart(T("Interface {0}", key), LivePlot.GuestNic(samples, vmId, key, n => n.InPerSecond), LiveFormat.Rate,
+                Second: LivePlot.GuestNic(samples, vmId, key, n => n.OutPerSecond), MainLabel: T("entrant"), SecondLabel: T("sortant"), Sum: true));
+        }
+
+        foreach (var key in LivePlot.GuestKeys(samples, vmId, disks: true))
+        {
+            charts.Add(new Chart(T("Disque {0} : débit", key), LivePlot.GuestDisk(samples, vmId, key, d => d.ReadPerSecond), LiveFormat.Rate,
+                Second: LivePlot.GuestDisk(samples, vmId, key, d => d.WritePerSecond), MainLabel: T("lecture@@débit"), SecondLabel: T("écriture"), Sum: true));
+            charts.Add(new Chart(T("Disque {0} : IOPS", key), LivePlot.GuestDisk(samples, vmId, key, d => d.ReadIops), LiveFormat.Iops,
+                Second: LivePlot.GuestDisk(samples, vmId, key, d => d.WriteIops), MainLabel: T("lecture@@débit"), SecondLabel: T("écriture"), Sum: true));
+        }
+
+        return charts;
+    }
+
+    // Node or VM: CPU (with the I/O wait of a node), RAM, network (inbound, outbound), disks (read, write).
+    private static List<Chart> Measures(IReadOnlyList<LiveSampleDto> samples, Func<Func<LiveMeasures, double?>, IReadOnlyList<LivePoint>> series,
+        IReadOnlyList<LivePoint>? ioWait)
+    {
+        var memory = series(m => m.MemUsed);
+        var total = series(m => m.MemTotal);
+        var note = LivePlot.Last(memory) is { } used && LivePlot.Last(total) is { } all and > 0
+            ? T("{0} / {1}", DisplayFormat.Bytes((long)used), DisplayFormat.Bytes((long)all))
+            : null;
+        return
+        [
+            ioWait is null
+                ? new Chart("CPU", series(m => m.Cpu), LiveFormat.Percent, 1)
+                : new Chart("CPU", series(m => m.Cpu), LiveFormat.Percent, 1, ioWait, "CPU", T("attente E/S")),
+            new("RAM", series(LivePlot.MemoryRatio), LiveFormat.Percent, 1, Note: note),
+            new(T("Réseau"), series(m => m.NetIn), LiveFormat.Rate, Second: series(m => m.NetOut), MainLabel: T("entrant"), SecondLabel: T("sortant"), Sum: true),
+            new(T("Disques"), series(m => m.DiskRead), LiveFormat.Rate, Second: series(m => m.DiskWrite), MainLabel: T("lecture@@débit"), SecondLabel: T("écriture"), Sum: true)
+        ];
+    }
+}

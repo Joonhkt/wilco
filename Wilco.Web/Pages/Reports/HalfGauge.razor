@@ -1,0 +1,52 @@
+@*
+    Half gauge of used space (Ceph tile of the home page): solid arc, color according to the thresholds, two marks (orange warning,
+    red critical), percentage in the center and name below.
+*@
+@{
+    var level = Used >= Critical ? "bad" : Used >= Warning ? "warn" : "ok";
+}
+<svg class="hg" viewBox="0 0 150 100" role="img" aria-label="@(T("{0} : {1} utilisé, repères à {2} et {3}", Name, DisplayFormat.WholePercent(Used), DisplayFormat.WholePercent(Warning), DisplayFormat.WholePercent(Critical)))">
+    <path class="hg-track" d="M15 72 A60 60 0 0 1 135 72"/>
+    @if (Used > 0.005)
+    {
+        <path class="hg-fill hg-@level" d="@Arc(Used)"/>
+    }
+    <path class="hg-mark hg-mark-warn" d="@Tick(Warning)"/>
+    <path class="hg-mark hg-mark-bad" d="@Tick(Critical)"/>
+    @((MarkupString)$"<text class=\"hg-value hg-text-{level}\" x=\"75\" y=\"70\" text-anchor=\"middle\">{DisplayFormat.WholePercent(Used)}</text>")
+    @((MarkupString)$"<text class=\"hg-name\" x=\"75\" y=\"94\" text-anchor=\"middle\">{System.Net.WebUtility.HtmlEncode(Name)}</text>")
+</svg>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = "";
+
+    /// <summary>Used space (0 to 1).</summary>
+    [Parameter]
+    public double Used { get; set; }
+
+    [Parameter]
+    public double Warning { get; set; } = UsageThresholds.Current.Warning;
+
+    [Parameter]
+    public double Critical { get; set; } = UsageThresholds.Current.Critical;
+
+    private static (double X, double Y) At(double fraction, double radius)
+    {
+        var angle = Math.PI * (1 - Math.Clamp(fraction, 0, 1));
+        return (75 + radius * Math.Cos(angle), 72 - radius * Math.Sin(angle));
+    }
+
+    private static string Arc(double fraction)
+    {
+        var (x, y) = At(fraction, 60);
+        return $"M15 72 A60 60 0 0 1 {InvariantNumber.Tenths(x)} {InvariantNumber.Tenths(y)}";
+    }
+
+    private static string Tick(double fraction)
+    {
+        var (x1, y1) = At(fraction, 50);
+        var (x2, y2) = At(fraction, 76);
+        return $"M{InvariantNumber.Tenths(x1)} {InvariantNumber.Tenths(y1)} L{InvariantNumber.Tenths(x2)} {InvariantNumber.Tenths(y2)}";
+    }
+}

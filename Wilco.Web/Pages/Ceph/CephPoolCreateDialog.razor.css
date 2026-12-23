@@ -1,0 +1,45 @@
+/* "New pool": fields, copy counter, folded advanced settings, command. Theme tokens only. */
+.cpc-field { display: block; margin-bottom: 0.25rem; }
+.cpc-hint { margin: 0.25rem 0 0.75rem; color: var(--text-muted); font-size: 0.8125rem; }
+
+.cpc-step {
+    display: inline-flex;
+    align-items: center;
+    border-radius: var(--radius-12);
+    background: var(--bg-input);
+}
+
+.cpc-step.is-invalid { background: var(--danger-bg); }
+.cpc-step-value { min-width: 2.5rem; text-align: center; font-weight: 600; }
+
+.cpc-switch { display: flex; gap: 0.75rem; align-items: flex-start; margin: 0.5rem 0 0.75rem; }
+.cpc-switch > span { display: flex; flex-direction: column; }
+.cpc-switch small { color: var(--text-muted); }
+
+.cpc-fold {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-secondary);
+    font-weight: 600;
+    font-size: 0.875rem;
+    cursor: pointer;
+}
+
+.cpc-advanced {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+    gap: 0.5rem 1rem;
+    margin: 0.75rem 0;
+    padding: 0.75rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+}
+
+.cpc-wide { grid-column: 1 / -1; }
+.cpc-unit { display: flex; align-items: center; gap: 0.5rem; }
+.cpc-unit > span { color: var(--text-muted); }
+

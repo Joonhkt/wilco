@@ -1,0 +1,587 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject NavigationManager _Navigation
+
+@*
+    Tile of an integration (Integrations page, Settings tab): icon and name, state, figure for the last days (notifications from the
+    log) or what the connector reads, status line (last test, certificate not verified…), enable switch, main
+    button (Test for a ready integration, otherwise Set up) and other actions, including "Assistant". The full settings
+    open in a window (IntegrationForm), the wizard in the page's window (IntegrationAssistant).
+*@
+<article class="itile @HealthCss" aria-label="@Name">
+    <div class="itile-head">
+        <span class="itile-icon"><i class="bi @Icon" aria-hidden="true"></i></span>
+        <div class="itile-title">
+            <div class="itile-name">@Name</div>
+            <div class="itile-sub" title="@Description">@Detail</div>
+        </div>
+        <span class="itile-state" title="@StateHint"><i class="bi @StateIcon" aria-hidden="true"></i><span class="visually-hidden">@StateHint</span></span>
+    </div>
+
+    @if (Integration is { Type: IntegrationType.UptimeKuma, Configured: true })
+    {
+        <button type="button" class="btn btn-cmd btn-sm act-violet" @onclick="OnMigrate"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Migrer vers Gatus")</button>
+    }
+    <div class="itile-figures">
+        @if (_Channel is not null)
+        {
+            @if (Counts is null)
+            {
+                <span class="itile-figure muted"><span class="itile-value">—</span><span class="itile-unit">@T("lecture impossible")</span></span>
+            }
+            else
+            {
+                var (value, inactive) = IntegrationOverview.ChannelFigure(Integration, Counts);
+                <span class="itile-figure @(inactive ? "muted" : "")">
+                    <span class="itile-value">@DisplayFormat.Count(value)</span>
+                    <span class="itile-unit">@T("{0} · {1} j", inactive ? IntegrationOverview.DisabledLabel(value) : ChannelUnit(value), Days)</span>
+                </span>
+                @if (Counts.Failed > 0)
+                {
+                    <span class="itile-figure danger" title="@T("Envois en échec, détaillés dans le journal")">
+                        <span class="itile-value">@Counts.Failed</span>
+                        <span class="itile-unit">@(Counts.Failed == 1 ? T("échec@@nombre") : T("échecs"))</span>
+                    </span>
+                }
+            }
+        }
+        else if (!Integration.Configured)
+        {
+            <span class="itile-figure muted"><span class="itile-value">—</span><span class="itile-unit">@T("rien n'est lu")</span></span>
+        }
+        else if (_FiguresError is not null)
+        {
+            <span class="itile-figure muted" title="@_FiguresError"><span class="itile-value">—</span><span class="itile-unit">@T("lecture impossible")</span></span>
+        }
+        else if (_Figures is null)
+        {
+            <span class="itile-figure muted"><span class="itile-value">…</span><span class="itile-unit">@T("lecture")</span></span>
+        }
+        else
+        {
+            foreach (var figure in _Figures)
+            {
+                <span class="itile-figure @(figure.Alert ? "danger" : "")">
+                    <span class="itile-value">@figure.Value</span>
+                    <span class="itile-unit">@figure.Unit</span>
+                </span>
+            }
+        }
+    </div>
+
+    @if (Integration is { TestMailbox: { } mailbox, TestMailboxUrl: { } mailboxLink })
+    {
+        @* SMTP server = test mailbox (Mailpit, MailHog): the emails stay there; the button opens the mailbox in a new tab. *@
+        <div class="itile-mailbox" title="@T("Le serveur de messagerie est une boîte d'essai : lisez les mails dans son interface web.")">
+            <span class="itile-mailbox-text"><i class="bi bi-inbox" aria-hidden="true"></i> @T("Boîte d'essai ({0}) : les mails restent ici, rien ne part", mailbox)</span>
+            <a class="btn btn-sm btn-outline-secondary" href="@mailboxLink" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir la boîte")</a>
+        </div>
+    }
+
+    @if (Integration is { Type: IntegrationType.Smtp, Configured: true } && CurrentUserEmail?.Trim() is { Length: > 0 } testTo && IntegrationValidator.Email(testTo) is null)
+    {
+        <div class="itile-testto" title="@T("Adresse du message de test : la vôtre par défaut, modifiable dans Régler")"><i class="bi bi-envelope" aria-hidden="true"></i> <span>@T("Le test ira à {0}", testTo)</span></div>
+    }
+
+    <div class="itile-note @NoteCss" title="@NoteHint">
+        <i class="bi @NoteIcon" aria-hidden="true"></i>
+        <span class="itile-note-text">@NoteText</span>
+    </div>
+
+    <div class="itile-foot" data-row-fit="actions">
+        <button type="button" class="itile-switch @(Integration.Enabled ? "on" : "")" data-rf-keep role="switch" aria-checked="@(Integration.Enabled ? "true" : "false")"
+                aria-label="@EnableLabel" title="@EnableLabel" disabled="@(_Sending || _Busy)" @onclick="ToggleAsync">
+            <span class="itile-knob"></span>
+        </button>
+        <span class="itile-spacer"></span>
+        @* Never configured: "Set up" already opens the wizard, a single button is enough. *@
+        @if (HasAssistant && IntegrationOverview.Note(Integration) != IntegrationNote.NotConfigured)
+        {
+            <button type="button" class="btn btn-secondary" title="@T("Réglage pas à pas, vérifié à chaque étape")" disabled="@_Busy"
+                    @onclick="() => OnAssistant.InvokeAsync()"><i class="bi bi-magic" aria-hidden="true"></i> @T("Assistant")</button>
+        }
+        @if (_Primary == IntegrationPrimaryAction.Test)
+        {
+            <button type="button" class="btn btn-primary btn-cmd" title="@TestHint" disabled="@(_Sending || _Busy)" @onclick="TestAsync">
+                @if (_Testing)
+                {
+                    <LoadingSpinner Inline/>
+                }
+                else
+                {
+                    <i class="bi bi-send-check" aria-hidden="true"></i>
+                }
+                @T("Tester")
+            </button>
+        }
+        else
+        {
+            <button type="button" class="btn @ActionTones.Css(ActionTone.Blue)" disabled="@_Busy" @onclick="() => OpenSettingsAsync()"><i class="bi bi-gear" aria-hidden="true"></i> @T("Régler")</button>
+        }
+        @* A single secondary "⋯" menu on all tiles, even for a single entry. *@
+        @if (MenuItems.Count > 0)
+        {
+            <div data-rf-keep>
+            <DropdownMenu @ref="_Menu">
+                <Trigger Context="menu">
+                    <button type="button" class="btn btn-icon page-more-btn" title="@T("Autres actions")" aria-label="@MenuLabel"
+                            aria-expanded="@menu.Expanded" @onclick="menu.Toggle">
+                        <i class="bi bi-three-dots"></i>
+                    </button>
+                </Trigger>
+                <ChildContent>
+                    @foreach (var item in MenuItems)
+                    {
+                        @switch (item)
+                        {
+                            case MenuItem.Test:
+                                <button type="button" class="vm-more-item btn-cmd" title="@TestHint" disabled="@(_Sending || _Busy)" @onclick="TestAsync">
+                                    <i class="bi bi-send-check"></i> @T("Tester")
+                                </button>
+                                break;
+                            case MenuItem.Configure:
+                                <button type="button" class="vm-more-item act-blue" @onclick="() => OpenSettingsAsync()"><i class="bi bi-sliders"></i> @T("Régler")</button>
+                                break;
+                            case MenuItem.Connector:
+                                <button type="button" class="vm-more-item" @onclick="OpenConnector"><i class="bi bi-plug"></i> @T("Voir le connecteur")</button>
+                                break;
+                        }
+                    }
+                </ChildContent>
+            </DropdownMenu>
+            </div>
+        }
+    </div>
+</article>
+
+<DetailDialog @ref="_Dialog" Title="@(T("Régler : {0}", Name))" CssClass="unsaved-guard" OnClose="OnDialogClosed">
+    @if (_SettingsOpen)
+    {
+        <IntegrationForm Integration="Integration" Title="@Name" CurrentUserEmail="@CurrentUserEmail" EnableOnOpen="_EnableOnOpen" TestNotice="@_TestNotice"
+                         OnSaved="OnFormSavedAsync" OnRefreshed="OnChanged"/>
+    }
+</DetailDialog>
+
+@code {
+    [Parameter, EditorRequired]
+    public IntegrationDto Integration { get; set; } = null!;
+
+    /// <summary>Notification channel: its attempts over the summary period (null: connector, or summary unavailable).</summary>
+    [Parameter]
+    public NotificationChannelCountDto? Counts { get; set; }
+
+    /// <summary>Summary period, in days.</summary>
+    [Parameter]
+    public int Days { get; set; } = 30;
+
+    /// <summary>Address of the signed-in user: recipient of the email channel's test message.</summary>
+    [Parameter]
+    public string? CurrentUserEmail { get; set; }
+
+    /// <summary>Opens the wizard ("Assistant" button, and "Set up" while nothing is configured).</summary>
+    [Parameter]
+    public EventCallback OnAssistant { get; set; }
+
+    /// <summary>Opens the "Migrate to Gatus" window (only one, rendered by the page).</summary>
+    [Parameter]
+    public EventCallback OnMigrate { get; set; }
+
+    /// <summary>Settings saved or read again (activation, test): the page replaces the tile.</summary>
+    [Parameter]
+    public EventCallback<IntegrationDto> OnChanged { get; set; }
+
+    private sealed record Figure(int Value, string Unit, bool Alert = false);
+
+    private DetailDialog? _Dialog;
+    private IntegrationDto? _LoadedFrom;
+    private NotificationChannel? _Channel;
+    private IntegrationPrimaryAction _Primary;
+    private IReadOnlyList<Figure>? _Figures;
+    private string? _FiguresError;
+    private bool _SettingsOpen;
+    private bool _EnableOnOpen;
+    private string? _TestNotice;
+    private DropdownMenu? _Menu;
+    private bool _Busy;
+    private bool _Testing;
+
+    private bool IsConnector => IntegrationValidator.IsConnector(Integration.Type);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ReferenceEquals(_LoadedFrom, Integration))
+            return;
+        var connectionChanged = _LoadedFrom is null || _LoadedFrom.Configured != Integration.Configured || _LoadedFrom.Url != Integration.Url
+                                || _LoadedFrom.Options != Integration.Options || _LoadedFrom.UpdatedAt != Integration.UpdatedAt;
+        _LoadedFrom = Integration;
+        _Channel = IntegrationOverview.Channel(Integration.Type);
+        _Primary = IntegrationOverview.PrimaryAction(Integration);
+        if (IsConnector && connectionChanged)
+            await LoadFiguresAsync();
+    }
+
+    /// <summary>What the connector reads, counted (nothing is run): templates and environments, connections, monitors.</summary>
+
+    private async Task LoadFiguresAsync()
+    {
+        _Figures = null;
+        _FiguresError = null;
+        if (!Integration.Configured)
+            return;
+
+        switch (Integration.Type)
+        {
+            case IntegrationType.Semaphore when Integration.Options.ProjectId is { } projectId:
+                var templates = await _Api.GetSemaphoreTemplatesAsync(projectId);
+                var environments = await _Api.GetSemaphoreEnvironmentsAsync(projectId);
+                _FiguresError = templates.Error?.Message ?? environments.Error?.Message;
+                if (_FiguresError is null)
+                    _Figures = [new(templates.Data?.Count ?? 0, Words.Of(templates.Data?.Count ?? 0, T("template@@tuile"), T("templates"))), new(environments.Data?.Count ?? 0, T("env."))];
+                break;
+            case IntegrationType.Semaphore:
+                var projects = await _Api.GetSemaphoreProjectsAsync();
+                _FiguresError = projects.Error?.Message;
+                if (_FiguresError is null)
+                    _Figures = [new(projects.Data?.Count ?? 0, Words.Of(projects.Data?.Count ?? 0, T("projet@@tuile"), T("projets")))];
+                break;
+            case IntegrationType.Guacamole:
+                var connections = await _Api.GetGuacamoleConnectionsAsync();
+                _FiguresError = connections.Error?.Message;
+                if (connections.Data is { } links)
+                {
+                    var (count, active) = IntegrationOverview.GuacamoleFigures(links.Select(l => l.Connection));
+                    _Figures = [new(count, Words.Of(count, T("connexion@@tuile"), T("connexions"))), new(active, Words.Of(active, T("active@@tuile"), T("actives")))];
+                }
+
+                break;
+            case IntegrationType.UptimeKuma:
+                var monitors = await _Api.GetUptimeMonitorsAsync();
+                _FiguresError = monitors.Error?.Message;
+                if (monitors.Data is { } list)
+                {
+                    var (count, down) = IntegrationOverview.UptimeFigures(list);
+                    _Figures = [new(count, Words.Of(count, T("sonde@@tuile"), T("sondes"))), new(down, T("en panne"), down > 0)];
+                }
+
+                break;
+            case IntegrationType.Gatus:
+                var endpoints = await _Api.GetProbeStatusAsync();
+                _FiguresError = endpoints.Error?.Message;
+                if (endpoints.Data is { } read)
+                    _Figures = [new(read.Count, Words.Of(read.Count, T("sonde@@tuile"), T("sondes"))), new(read.Count(e => !e.Healthy), T("en panne"), read.Any(e => !e.Healthy))];
+                break;
+        }
+    }
+
+    private string Name => Integration.Type switch
+    {
+        IntegrationType.Smtp => T("Messagerie"),
+        IntegrationType.Teams => "Microsoft Teams",
+        IntegrationType.Odoo => "Odoo",
+        IntegrationType.Semaphore => "Semaphore",
+        IntegrationType.Guacamole => "Guacamole",
+        IntegrationType.UptimeKuma => "Uptime Kuma",
+        IntegrationType.Gatus => "Gatus",
+        IntegrationType.Terrakube => "Terrakube",
+        _ => Integration.Type.ToString()
+    };
+
+    /// <summary>Short subtitle: type of service and main setting.</summary>
+    private string Detail => Integration.Type switch
+    {
+        IntegrationType.Smtp => Joined("SMTP", Integration.Url),
+        IntegrationType.Teams => string.IsNullOrEmpty(Integration.Url) ? T("Webhook « Workflows »") : Joined("Webhook", Integration.Url),
+        IntegrationType.Odoo => Joined(T("Helpdesk"), IntegrationOverview.Host(Integration.Url)),
+        IntegrationType.Semaphore => Joined("Ansible", IntegrationOverview.Host(Integration.Url)),
+        IntegrationType.Guacamole => Joined(T("Accès distant"), IntegrationOverview.Host(Integration.Url)),
+        IntegrationType.UptimeKuma => Joined(T("Supervision"), IntegrationOverview.Host(Integration.Url)),
+        IntegrationType.Gatus => Joined(T("Sondes"), IntegrationOverview.Host(Integration.Url)),
+        IntegrationType.Terrakube => Joined("OpenTofu", IntegrationOverview.Host(Integration.Url)),
+        _ => ""
+    };
+
+    private static string Joined(string kind, string? value) => string.IsNullOrWhiteSpace(value) ? kind : $"{kind} · {value}";
+
+    private string Description => Integration.Type switch
+    {
+        IntegrationType.Smtp => T("Mails aux destinataires de la messagerie et aux personnes (rappels)."),
+        IntegrationType.Teams => T("Cartes publiées dans un canal par son webhook « Workflows »."),
+        IntegrationType.Odoo => T("Tickets créés dans le helpdesk pour les demandes aux administrateurs."),
+        IntegrationType.Semaphore => T("Templates, environnements des clients et tâches (opérations, mises à jour, déploiements)."),
+        IntegrationType.Guacamole => T("Connexions RDP et SSH des serveurs des clients, ouvertes en un clic."),
+        IntegrationType.UptimeKuma => T("État des sondes des clients, lu sur les pages de statut."),
+        IntegrationType.Gatus => T("Sondes des clients : {app} écrit wilco.yaml, lit leur état et leur disponibilité sur 30 jours."),
+        IntegrationType.Terrakube => T("État OpenTofu des clients, lu seulement : réseau et machines créés, écarts avec Proxmox."),
+        _ => ""
+    };
+
+    private string Icon => Integration.Type switch
+    {
+        IntegrationType.Smtp => "bi-envelope",
+        IntegrationType.Teams => "bi-microsoft-teams",
+        IntegrationType.Odoo => "bi-ticket-perforated",
+        IntegrationType.Semaphore => "bi-play-circle",
+        IntegrationType.Guacamole => "bi-display",
+        IntegrationType.UptimeKuma => "bi-activity",
+        IntegrationType.Gatus => "bi-heart-pulse",
+        IntegrationType.Terrakube => "bi-diagram-3",
+        _ => "bi-plug"
+    };
+
+    /// <summary>Unit of the channel, agreeing with the number ("1 mail · 30 d", "3 mails · 30 d").</summary>
+    private string ChannelUnit(int count) => Integration.Type switch
+    {
+        IntegrationType.Smtp => Words.Of(count, T("mail@@tuile"), T("mails")),
+        IntegrationType.Teams => Words.Of(count, "message", "messages"),
+        IntegrationType.Odoo => Words.Of(count, "ticket", "tickets"),
+        _ => ""
+    };
+
+    private string EnableLabel => Integration.Type switch
+    {
+        IntegrationType.Smtp => T("Envoyer les mails"),
+        IntegrationType.Teams => T("Publier dans Teams"),
+        IntegrationType.Odoo => T("Créer les tickets"),
+        IntegrationType.Semaphore => T("Utiliser Semaphore"),
+        IntegrationType.Guacamole => T("Utiliser Guacamole"),
+        IntegrationType.Terrakube => T("Lire les états OpenTofu"),
+        IntegrationType.UptimeKuma or IntegrationType.Gatus => T("Lire les sondes"),
+        _ => T("Activer")
+    };
+
+    private string TestHint => Integration.Type switch
+    {
+        IntegrationType.Smtp => T("Envoie un message de test à votre adresse (autre adresse : Régler)"),
+        IntegrationType.Teams => T("Publie un message de test dans le canal"),
+        IntegrationType.Odoo => T("Vérifie la connexion, le modèle et ses champs, sans rien créer (ticket de test : Régler)"),
+        IntegrationType.Semaphore => T("Liste les projets visibles avec ce jeton et compte les templates et environnements (rien n'est lancé)"),
+        IntegrationType.Guacamole => T("Se connecte avec le compte de service et compte les connexions visibles"),
+        IntegrationType.UptimeKuma => T("Lit les pages de statut et compte les sondes"),
+        IntegrationType.Gatus => T("Lit l'API de Gatus et compte les sondes"),
+        IntegrationType.Terrakube => T("Compte les espaces de travail visibles avec ce jeton (rien n'est écrit)"),
+        _ => ""
+    };
+
+    /// <summary>State of the tile: a connector whose reading has just failed is not shown as "Configured" in green.</summary>
+    private IntegrationHealth Health => IntegrationOverview.Health(Integration, IsConnector && _FiguresError is not null);
+
+    private string HealthCss => Health switch
+    {
+        IntegrationHealth.Off => "off",
+        IntegrationHealth.Warning => "warning",
+        IntegrationHealth.Failed => "failed",
+        _ => ""
+    };
+
+    private string StateIcon => Health switch
+    {
+        IntegrationHealth.Ok => "bi-check-circle-fill",
+        IntegrationHealth.Warning => "bi-exclamation-triangle-fill",
+        IntegrationHealth.Failed => "bi-x-circle-fill",
+        _ => "bi-dash-circle"
+    };
+
+    private string StateHint => (Health, IsConnector, Integration.UpdatedAt is null) switch
+    {
+        (IntegrationHealth.Failed, true, _) when _FiguresError is not null && IntegrationOverview.Health(Integration) == IntegrationHealth.Ok =>
+            T("Configuré, mais la lecture de ce service a échoué"),
+        (IntegrationHealth.Ok, true, _) => T("Configuré : l'espace Clients lit ce service"),
+        (IntegrationHealth.Ok, false, _) => T("Configuré : les notifications partent par ce canal"),
+        (IntegrationHealth.Failed, _, _) => T("Configuré, mais le dernier test a échoué ou le secret est à ressaisir"),
+        (IntegrationHealth.Warning, _, _) => T("Activé mais incomplet : complétez les réglages"),
+        (_, _, true) => T("Non configuré"),
+        _ => T("Désactivé")
+    };
+
+    private IntegrationNote Note => IntegrationOverview.Note(Integration);
+
+    private string NoteText => Note switch
+    {
+        IntegrationNote.NotConfigured => T("Non configuré"),
+        IntegrationNote.Disabled => T("Désactivé"),
+        IntegrationNote.SecretUnreadable => T("Secret à ressaisir"),
+        IntegrationNote.Incomplete => T("Réglages incomplets"),
+        IntegrationNote.TestFailed => $"{Integration.LastTestMessage} · {IntegrationOverview.ShortDate(Integration.LastTestAt)}",
+        IntegrationNote.InsecureTls => T("Certificat non vérifié"),
+        IntegrationNote.TestSucceeded => T("Test réussi · {0}", IntegrationOverview.ShortDate(Integration.LastTestAt)),
+        _ => T("Jamais testé")
+    };
+
+    private string NoteIcon => Note switch
+    {
+        IntegrationNote.NotConfigured => "bi-dash-circle",
+        IntegrationNote.Disabled => "bi-pause-circle",
+        IntegrationNote.SecretUnreadable => "bi-key",
+        IntegrationNote.Incomplete => "bi-exclamation-triangle",
+        IntegrationNote.TestFailed => "bi-x-circle",
+        IntegrationNote.InsecureTls => "bi-shield-exclamation",
+        IntegrationNote.TestSucceeded => "bi-check-circle",
+        _ => "bi-dash-circle"
+    };
+
+    private string NoteCss => Note switch
+    {
+        IntegrationNote.SecretUnreadable or IntegrationNote.TestFailed => "danger",
+        IntegrationNote.Incomplete or IntegrationNote.InsecureTls => "warning",
+        IntegrationNote.TestSucceeded => "success",
+        _ => ""
+    };
+
+    private string? NoteHint => Note switch
+    {
+        IntegrationNote.TestFailed => T("Dernier test en échec le {0} : {1}", IntegrationOverview.ShortDate(Integration.LastTestAt), Integration.LastTestMessage),
+        IntegrationNote.SecretUnreadable => T("Le secret enregistré ne se déchiffre plus (clé de chiffrement changée) : ressaisissez-le"),
+        IntegrationNote.InsecureTls => T("Certificat non vérifié : la connexion reste chiffrée mais n'est plus authentifiée, à réserver au réseau interne"),
+        _ when Integration.UpdatedAt is { } updatedAt => T("Modifié le {0} par {1}", IntegrationOverview.ShortDate(updatedAt), Integration.UpdatedBy),
+        _ => null
+    };
+
+    private enum MenuItem
+    {
+        Test,
+        Configure,
+        Connector
+    }
+
+    /// <summary>Actions other than the main button: a menu, or the gear when the only one is "Set up".</summary>
+    /// <summary>Only the types that have a wizard open it; the others (Gatus…) keep the settings window.</summary>
+    private bool HasAssistant => OnAssistant.HasDelegate && IntegrationAssistant.KeyOf(Integration.Type) is not null;
+
+    private IReadOnlyList<MenuItem> MenuItems =>
+    [
+        .. _Primary != IntegrationPrimaryAction.Test && Integration.Configured ? [MenuItem.Test] : Array.Empty<MenuItem>(),
+        .. _Primary != IntegrationPrimaryAction.Configure ? [MenuItem.Configure] : Array.Empty<MenuItem>(),
+        .. IsConnector && Integration.Configured ? [MenuItem.Connector] : Array.Empty<MenuItem>()
+    ];
+
+    private string MenuLabel => T("Autres actions : ") + ObjectList.Values(MenuItems.Select(item => item switch
+    {
+        MenuItem.Test => T("tester"),
+        MenuItem.Configure => T("régler"),
+        _ => T("voir le connecteur")
+    }));
+
+    /// <summary>Settings in a window; a never configured connector opens its wizard instead (which enables it at the end).</summary>
+    private async Task OpenSettingsAsync(bool enable = false, string? notice = null)
+    {
+        _Menu?.Close();
+        _TestNotice = notice;
+        if (HasAssistant && IntegrationOverview.Note(Integration) == IntegrationNote.NotConfigured)
+        {
+            await OnAssistant.InvokeAsync();
+            return;
+        }
+
+        _EnableOnOpen = enable;
+        _SettingsOpen = true;
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private void OnDialogClosed()
+    {
+        _SettingsOpen = false;
+        _EnableOnOpen = false;
+    }
+
+    private async Task OnFormSavedAsync(IntegrationDto saved)
+    {
+        await OnChanged.InvokeAsync(saved);
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    /// <summary>
+    ///     Switch: saves the settings as they are, with activation inverted. An incomplete integration is not enabled this way: its
+    ///     settings open, with the "turn on" box checked.
+    /// </summary>
+    private async Task ToggleAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var request = IntegrationOverview.ToRequest(Integration, !Integration.Enabled);
+            if (IntegrationValidator.Settings(Integration.Type, request, Integration.HasSecret, requireComplete: request.Enabled) is not null)
+            {
+                await OpenSettingsAsync(enable: true);
+                return;
+            }
+
+            _Busy = true;
+            var response = await _Api.SaveIntegrationAsync(Integration.Type, request);
+            _Busy = false;
+            if (response.Data is { } saved)
+            {
+                _Toasts.ShowSuccess(saved.Enabled ? T("{0} : activé", Name) : T("{0} : désactivé", Name));
+                await OnChanged.InvokeAsync(saved);
+            }
+            else
+                _Toasts.ShowError(response.Error, T("{0} : réglages non enregistrés", Name));
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>
+    ///     Test of the saved settings (test message to the signed-in user's address for email, Odoo without a ticket); it
+    ///     becomes the tile's "last test". Other address or test ticket: settings window.
+    /// </summary>
+    private async Task TestAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            _Menu?.Close();
+            var request = IntegrationOverview.ToRequest(Integration, Integration.Enabled);
+            var to = Integration.Type == IntegrationType.Smtp ? CurrentUserEmail?.Trim() : null;
+            if (Integration.Type == IntegrationType.Smtp && (to is null || IntegrationValidator.Email(to) is not null))
+            {
+                // Signed-in user's address missing or invalid ("demo@local"): the test is run from the settings, with an entered address;
+                // the reason is shown in the window, next to the field (a toast stayed displayed after the successful test).
+                await OpenSettingsAsync(notice: to is null
+                    ? T("Pas d'adresse de messagerie pour votre compte : saisissez l'adresse de test dans les réglages, puis « Tester ».")
+                    : T("Votre adresse « {0} » n'est pas une adresse de messagerie valide : saisissez l'adresse de test dans les réglages, puis « Tester ».", to));
+                return;
+            }
+
+            _Busy = true;
+            _Testing = true;
+            var response = await _Api.TestIntegrationAsync(Integration.Type, new IntegrationTestRequest { Settings = request, To = to });
+            if (response.Data is { } result)
+            {
+                if (result.Success && result.MailboxUrl is { } mailboxUrl)
+                    _Toasts.Show(ToastType.Success, result.Message, new ToastLink(mailboxUrl, T("Voir le message"), NewTab: true), T("{0} : test réussi", Name));
+                else if (result.Success)
+                    _Toasts.ShowSuccess(result.Message, T("{0} : test réussi", Name));
+                else
+                    _Toasts.ShowError(ErrorDetail.FromMessage(result.Message, result.TechnicalDetails), result.Message, T("{0} : test en échec", Name));
+                if ((await _Api.GetIntegrationsAsync()).Data?.FirstOrDefault(i => i.Type == Integration.Type) is { } refreshed)
+                    await OnChanged.InvokeAsync(refreshed);
+            }
+            else
+                _Toasts.ShowError(response.Error, T("{0} : test impossible", Name));
+
+            _Busy = false;
+            _Testing = false;
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private void OpenConnector() => _Navigation.NavigateTo("/integrations?tab=connectors", replace: true);
+
+}

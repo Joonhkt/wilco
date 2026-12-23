@@ -1,0 +1,15 @@
+@*
+    "In progress" mark of a task, an operation, a job or a step:
+    the two Bootstrap Icons arrows spinning on themselves, the same everywhere. NOT used for loading
+    a page or an area (that is LoadingSpinner, the theme's horizon). Color = the text color (currentColor); reduced motion: still.
+*@
+<i class="bi bi-arrow-repeat running-icon @AdditionalClass" role="@(Label is null ? null : "img")" aria-label="@Label" aria-hidden="@(Label is null ? "true" : null)"></i>
+
+@code {
+    /// <summary>Name read by screen readers ("In progress"); without it, the mark is hidden from them (an "in progress" text follows it).</summary>
+    [Parameter]
+    public string? Label { get; set; }
+
+    [Parameter]
+    public string? AdditionalClass { get; set; }
+}

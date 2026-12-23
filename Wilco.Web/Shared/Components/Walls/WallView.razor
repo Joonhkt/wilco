@@ -1,0 +1,651 @@
+@*
+    Rendering of an already computed wall screen (WallViews.Build): the header (name, state, time) then the blocks, in columns
+    or on the former 16-column grid. The only renderer of the wall: /wall (WallBoard), the editor (Bare, with the bar of each block placed by
+    Frame), the 16/9 preview and the TV of a display link (/tv, without sign-in: neither link nor button).
+*@
+<div class="wall @(ForceDark && !Bare ? "" : "wall-themed") @(Preview && !Framed && !Bare ? "wall-preview" : "") @(Bare ? "wall-bare" : "") @(Framed ? "wall-framed" : "")" data-theme="@(ForceDark && !Bare ? "dark" : null)">
+    @if (!Bare)
+    {
+    <header class="wall-head">
+        <strong class="wall-brand">@AppIdentity.Name<span>.</span></strong>
+        @if (!string.IsNullOrWhiteSpace(Title))
+        {
+            <strong class="wall-title">@Title</strong>
+        }
+        @if (View is not null)
+        {
+            @* New installation: no datacenter, nothing "answers" (no green dot). *@
+            if (View.DatacenterCount == 0)
+            {
+                <span class="wall-status">@T("Aucun datacenter configuré")</span>
+            }
+            else
+            {
+                <span class="wall-status @(View.Down > 0 ? "wall-bad" : "wall-good")">● @(View.Down > 0 ? Words.N(View.Down, T("datacenter injoignable"), T("datacenters injoignables")) : T("tout répond"))</span>
+            }
+        }
+        <span class="wall-spacer"></span>
+        @if (View is { Pages: > 1 })
+        {
+            <span class="wall-page wall-muted">@T("Page") <b data-wall-page-label>@(Page + 1)</b>/@View.Pages</span>
+        }
+        <strong class="wall-clock">@DateTimeOffset.Now.ToString("HH:mm", CultureInfo.CurrentCulture)</strong>
+        @if (ShowExit)
+        {
+            <a class="wall-exit" href="/" title="@T("Revenir au dashboard")" aria-label="@T("Revenir au dashboard")"><i class="bi bi-x-lg" aria-hidden="true"></i></a>
+        }
+    </header>
+    }
+    @if (View is null)
+    {
+        @ChildContent
+    }
+    else
+    {
+        @for (var pageIndex = 0; pageIndex < View.Pages; pageIndex++)
+        {
+            var current = pageIndex;
+            if (View.PageColumns is { } columns)
+            {
+                var count = current < columns.Count ? columns[current] : 3;
+                <div class="wall-cols" style="--wall-cols:@count" data-wall-page="@current" data-wall-page-seconds="@View.PageSeconds" hidden="@(current != Page)">
+                    @for (var column = 0; column < count; column++)
+                    {
+                        var col = column;
+                        <div class="wall-col">
+                            @foreach (var block in View.Blocks.Where(b => b.Page == current && b.Column == col))
+                            {
+                                @if (Frame is not null)
+                                {
+                                    @Frame(new WallBlockFrame(block, Section(block)))
+                                }
+                                else
+                                {
+                                    @Section(block)
+                                }
+                            }
+                            @ColumnEnd?.Invoke(new WallColumnSlot(current, col))
+                        </div>
+                    }
+                </div>
+            }
+            else
+            {
+                var rows = WallGrid.RowLayoutByKind([.. View.Blocks.Where(b => b.Page == current).Select(b => (b.Y, b.H, b.Kind))], View.Rows);
+                <div class="wall-grid" style="--wall-rows:@View.Rows; --wall-template:@rows.Template; --wall-grid-min:@(CssLength.Number(rows.MinHeightRem, 3))rem" data-wall-page="@current" data-wall-page-seconds="@View.PageSeconds" hidden="@(current != Page)">
+                    @foreach (var block in View.Blocks.Where(b => b.Page == current))
+                    {
+                        <section class="wall-block wall-block-@block.Kind.ToString().ToLowerInvariant()"
+                                 style="--wall-col:@(block.X + 1) / span @block.W; --wall-row:@(block.Y + 1) / span @block.H; --wall-block-min:@(CssLength.Number(WallGrid.MinRem(block.Kind), 3))rem">
+                            @Body(block)
+                        </section>
+                    }
+                </div>
+            }
+        }
+    }
+</div>
+
+@code {
+    /// <summary>A block in a column: its section (size, collapsed: its title bar only) and its content.</summary>
+    private RenderFragment Section(WallBlockView block) => __builder =>
+    {
+        <section class="wall-block wall-block-@block.Kind.ToString().ToLowerInvariant() wall-size-@block.Size.ToString().ToLowerInvariant() @(block.Collapsed ? "wall-folded" : "")"
+                 style="--wall-block-min:@(CssLength.Number(WallGrid.MinRem(block.Kind), 3))rem">
+            @if (block.Collapsed)
+            {
+                <div class="wall-card"><span class="wall-card-head"><strong>@(block.Title ?? KindTitle(block))</strong></span></div>
+            }
+            else
+            {
+                @Body(block)
+            }
+        </section>
+    };
+
+    /// <summary>Content of a block, according to its kind (same rendering in columns and on the former grid).</summary>
+    private RenderFragment Body(WallBlockView block) => __builder =>
+    {
+        switch (block.Kind)
+        {
+            case WallBlockKind.Datacenters:
+                <div class="wall-dcs">
+                    @foreach (var dc in block.Datacenters)
+                    {
+                        <article class="wall-dc @(dc.Reachable ? "" : "wall-dc-down")">
+                            <strong class="wall-dc-name">@dc.Name</strong>
+                            @if (dc.Reachable)
+                            {
+                                <ArcGauge Dark="ForceDark" Label="@MetricLabel(block.Measure)" Fraction="Gauge(dc, block.Measure)" Warning="block.Warning" Critical="block.Critical"/>
+                                @if (!block.HideDetail)
+                                {
+                                <span class="wall-dc-line">
+                                    CPU @DisplayFormat.WholePercent(dc.Cpu)
+                                    @if (dc.Ceph is { } ceph)
+                                    {
+                                        <span> · Ceph @DisplayFormat.WholePercent(ceph)</span>
+                                    }
+                                    else if (dc.Storage is { } storage)
+                                    {
+                                        <span> · @T("stockage {0}", DisplayFormat.WholePercent(storage))</span>
+                                    }
+                                </span>
+                                }
+                                <span class="wall-nodes" role="img" aria-label="@T("Nœuds : {0} en ligne sur {1}", dc.Nodes.Count(n => n.Online), dc.Nodes.Count)">
+                                    @foreach (var node in dc.Nodes)
+                                    {
+                                        <span class="wall-node @(!node.Online ? "wall-node-off" : node.Ram >= block.Critical ? "wall-node-bad" : node.Ram >= block.Warning ? "wall-node-warn" : "")"
+                                              title="@T("{0} : {1}", node.Name, $"RAM {DisplayFormat.WholePercent(node.Ram)}")"></span>
+                                    }
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="wall-dc-line wall-bad">@(dc.Slow ? T("lent, non lu") : T("injoignable"))</span>
+                            }
+                        </article>
+                    }
+                    @if (block.HiddenDatacenters > 0)
+                    {
+                        <article class="wall-dc wall-dc-more"><strong class="wall-dc-name">@More(block.HiddenDatacenters)</strong></article>
+                    }
+                </div>
+                break;
+            case WallBlockKind.HealthAlerts:
+                <div class="wall-counts">
+                    @CountsTitle(block)
+                    <span><strong class="@(block.Criticals > 0 ? "wall-bad" : "")">@block.Criticals</strong>@Words.Of(block.Criticals, T("critique"), T("critiques"))
+                        @foreach (var title in block.CriticalTitles)
+                        {
+                            <small class="wall-name">@title</small>
+                        }
+                    </span>
+                    <span><strong class="@(block.Warnings > 0 ? "wall-warn" : "")">@block.Warnings</strong>@Words.Of(block.Warnings, T("avertissement"), T("avertissements"))</span>
+                </div>
+                break;
+            case WallBlockKind.RunningVms:
+                <div class="wall-counts">
+                    @CountsTitle(block)
+                    <span><strong>@block.RunningVms</strong>@T("VM en marche")</span>
+                    @if (block.StoppedVms is { } stopped)
+                    {
+                        <span><strong>@stopped</strong>@Words.Of(stopped, T("VM arrêtée"), T("VM arrêtées"))</span>
+                    }
+                </div>
+                break;
+            case WallBlockKind.ClientIncidents:
+                <div class="wall-counts">
+                    @CountsTitle(block)
+                    <span><strong class="@(block.Incidents > 0 ? "wall-bad" : "")">@block.Incidents</strong>@Words.Of(block.Incidents, T("client en incident"), T("clients en incident"))
+                        @if (block.IncidentClients.Count > 0)
+                        {
+                            <small class="wall-name">@ObjectList.Values(block.IncidentClients)</small>
+                        }
+                    </span>
+                </div>
+                break;
+            case WallBlockKind.Ongoing:
+                <div class="wall-ongoing">
+                    <span class="wall-muted">@(block.Title ?? T("En cours"))</span>
+                    @if (block.Ongoing.Count == 0)
+                    {
+                        <span class="wall-row">@T("Rien en cours.")</span>
+                    }
+                    @foreach (var row in block.Ongoing)
+                    {
+                        <span class="wall-row"><span>@row.Label</span><span class="wall-muted">@row.Right</span></span>
+                    }
+                    @if (block.Failures > 0)
+                    {
+                        @* Counted on GET /tasks: your datacenters and PBS servers only (read scope), and the latest tasks of the list (taches.liste.max). *@
+                        <span class="wall-row wall-bad" title="@(block.TaskCount > 0 ? T("Tâches Proxmox et PBS de vos datacenters, 24 dernières heures, parmi les {0} dernières tâches", block.TaskCount) : T("Tâches Proxmox et PBS de vos datacenters, 24 dernières heures"))">@T("{0} en 24 h", Words.N(block.Failures, T("tâche en échec"), T("tâches en échec")))</span>
+                    }
+                </div>
+                break;
+            case WallBlockKind.Problems:
+                <div class="wall-card wall-problems" data-wall-fit="@(block.Grouped ? null : "")">
+                    <span class="wall-card-head"><strong>@(block.Title ?? T("Machines à problème"))</strong><span class="wall-count @LevelClass(Level(block.MachineCount > 0, block.Machines, block.MachineGroups))">@block.MachineCount</span></span>
+                    @if (block.MachineCount == 0)
+                    {
+                        <span class="wall-allgood">@T("Tout va bien")</span>
+                    }
+                    else if (block.Grouped)
+                    {
+                        @foreach (var group in block.MachineGroups)
+                        {
+                            <span class="wall-group"><strong>@group.Datacenter</strong><small class="wall-muted">@Words.N(group.Count, T("machine"), T("machines"))</small></span>
+                            @foreach (var machine in group.Machines)
+                            {
+                                @Machine(machine, false)
+                            }
+                            @if (group.Hidden > 0)
+                            {
+                                <small class="wall-muted">@More(group.Hidden)</small>
+                            }
+                        }
+                    }
+                    else
+                    {
+                        @foreach (var machine in block.Machines)
+                        {
+                            @Machine(machine, true)
+                        }
+                        @MoreLine(block.HiddenMachines)
+                    }
+                </div>
+                break;
+            case WallBlockKind.ProblemCount:
+                <div class="wall-counts">
+                    @CountsTitle(block)
+                    <span><strong class="@LevelClass(block.Level)">@block.MachineCount</strong>@CountLabel(block)</span>
+                </div>
+                break;
+            case WallBlockKind.NodeRam:
+            case WallBlockKind.NodeCpu:
+            case WallBlockKind.NodeIoWait:
+                <div class="wall-card" data-wall-fit="@(block.Curves.Count == 0 && !block.CurveWaiting ? "" : null)">
+                    <span class="wall-card-head"><strong>@(block.Title ?? (block.Kind switch { WallBlockKind.NodeRam => T("RAM par nœud"), WallBlockKind.NodeCpu => T("Pression CPU"), _ => T("IOwait par nœud") }))</strong></span>
+                    @if (block.Kind != WallBlockKind.NodeRam && block.CurveWaiting)
+                    {
+                        <span class="wall-muted">@T("Pas encore de mesure")</span>
+                        <small class="wall-muted">@T("Les courbes apparaissent après 10 minutes de collecte.")</small>
+                    }
+                    else if (block.Curves.Count > 0)
+                    {
+                        @Curves(block)
+                    }
+                    else
+                    {
+                        @if (block.NodeBars.Count == 0)
+                        {
+                            <span class="wall-muted">@T("Aucun nœud")</span>
+                        }
+                        @foreach (var bar in block.NodeBars)
+                        {
+                            var tone = bar.Value is not { } v ? "" : v >= block.Critical ? "wall-bar-bad" : v >= block.Warning ? "wall-bar-warn" : "";
+                            <span class="wall-bar @tone" title="@bar.Datacenter" data-wall-item>
+                                <span class="wall-bar-name">@bar.Name</span>
+                                <span class="wall-bar-track"><span class="wall-bar-fill" style="width:@CssLength.Percent(bar.Value ?? 0, 0)"></span></span>
+                                <b>@(bar.Value is { } value ? DisplayFormat.WholePercent(value) : "-")</b>
+                            </span>
+                        }
+                        @MoreLine(block.HiddenNodes)
+                    }
+                </div>
+                break;
+            case WallBlockKind.NodeLoss:
+                <div class="wall-card wall-status-card" data-wall-fit>
+                    <span class="wall-card-head"><strong>@(block.Title ?? T("Si un nœud tombe"))</strong></span>
+                    @if (block.Loss.Count == 0)
+                    {
+                        <span class="wall-muted">@T("Il faut au moins deux nœuds")</span>
+                    }
+                    @foreach (var loss in block.Loss)
+                    {
+                        <span class="wall-row" data-wall-item>
+                            <span class="@LevelClass(loss.Level)">@T("{0} : {1}", loss.Datacenter, loss.Node)</span>
+                            <span class="@LevelClass(loss.Level)">@(loss.Fits ? T("Tient") : T("Ne tient pas")) <small class="wall-muted">RAM @(loss.RamPercent is { } ram ? DisplayFormat.WholePercentOf100(ram) : "-")@(loss.CpuPercent is { } cpu ? $", CPU {DisplayFormat.WholePercentOf100(cpu)}" : "")</small></span>
+                        </span>
+                    }
+                    @MoreLine(0)
+                </div>
+                break;
+            case WallBlockKind.FailedBackups:
+                @StatusCard(block, T("Sauvegardes"), Words.N(block.StatusCount, T("ratée ou en retard"), T("ratées ou en retard")), T("Aucune sauvegarde en retard"))
+                break;
+            case WallBlockKind.CephState:
+                @StatusCard(block, "Ceph", block.Lines.Count == 0 ? T("Pas de Ceph") : block.Level == WallLevel.Ok ? T("OK") : block.Level == WallLevel.Critical ? T("Erreur") : T("Avertissement"), null)
+                break;
+            case WallBlockKind.Probes:
+                @StatusCard(block, T("Sondes"), T("en panne"), T("Toutes répondent"))
+                break;
+            case WallBlockKind.FailedTasks:
+                @StatusCard(block, T("Tâches"), block.Hours != 24 ? T("en échec en {0} h", block.Hours) : T("en échec en 24 h"),
+                    block.Hours != 24 ? T("Aucun échec en {0} h", block.Hours) : T("Aucun échec en 24 h"))
+                break;
+            case WallBlockKind.Certificates:
+                @StatusCard(block, T("Certificats"), T("à renouveler"), T("Tous valides"))
+                break;
+            case WallBlockKind.VmList:
+                @VmList(block)
+                break;
+            case WallBlockKind.Chart:
+                <div class="wall-card">
+                    <span class="wall-card-head"><strong>@(block.Title ?? T("{0}, {1}", MetricLabel(block.Measure), WindowLabel(block)))</strong></span>
+                    @if (block.CurveWaiting)
+                    {
+                        <span class="wall-muted">@T("Pas encore de mesure")</span>
+                    }
+                    else
+                    {
+                        @Curves(block)
+                    }
+                </div>
+                break;
+            case WallBlockKind.Module when Entities.Modules.ModuleCatalog.WallBlock(block.Module) is { } declared && (!Public || declared.Public):
+                @* Block of a module: its component on the signed-in wall; on the TV of a display link, only the status card of its computation. *@
+                @if (!Public && ModuleComponents.Find(Entities.Modules.ModuleSlots.WallBlock, declared.Id) is not null)
+                {
+                    <ModuleSlotView Slot="@Entities.Modules.ModuleSlots.WallBlock" Id="@declared.Id" Values="@(new Dictionary<string, object?> { ["Block"] = block })"/>
+                }
+                else
+                {
+                    @StatusCard(block, T(declared.Title), "", T(declared.AllGood))
+                }
+                break;
+        }
+    };
+
+    /// <summary>Name of a collapsed block without a chosen title.</summary>
+    private static string KindTitle(WallBlockView block) => block.Kind switch
+    {
+        WallBlockKind.Datacenters => T("Datacenters"),
+        WallBlockKind.HealthAlerts => T("Alertes Santé"),
+        WallBlockKind.RunningVms => T("VM en marche"),
+        WallBlockKind.ClientIncidents => T("Clients en incident"),
+        WallBlockKind.Problems => T("Machines à problème"),
+        WallBlockKind.ProblemCount => T("Chiffre"),
+        WallBlockKind.NodeRam => T("RAM par nœud"),
+        WallBlockKind.NodeCpu => T("Pression CPU"),
+        WallBlockKind.NodeIoWait => T("IOwait par nœud"),
+        WallBlockKind.FailedBackups => T("Sauvegardes ratées"),
+        WallBlockKind.CephState => T("État Ceph"),
+        WallBlockKind.Probes => T("Sondes en panne"),
+        WallBlockKind.FailedTasks => T("Tâches en échec"),
+        WallBlockKind.Certificates => T("Certificats qui expirent"),
+        WallBlockKind.NodeLoss => T("Si un nœud tombe"),
+        WallBlockKind.VmList => T("Liste de VM"),
+        WallBlockKind.Chart => T("Graphique"),
+        WallBlockKind.Module => Entities.Modules.ModuleCatalog.WallBlock(block.Module) is { } declared ? T(declared.Title) : T("Bloc d'un module"),
+        _ => T("En cours")
+    };
+
+    /// <summary>Chosen title of a figure block (above the figures); nothing without a title.</summary>
+    private RenderFragment CountsTitle(WallBlockView block) => __builder =>
+    {
+        if (block.Title is { } title)
+        {
+            <span class="wall-counts-title">@title</span>
+        }
+    };
+
+    private static string MetricLabel(WallMetric metric) => metric switch
+    {
+        WallMetric.Ram => "RAM",
+        WallMetric.Disk => T("Disque"),
+        WallMetric.IoWait => "IOwait",
+        _ => "CPU"
+    };
+
+    // Gauge of a datacenter: RAM (by default), CPU, or disk (Ceph, otherwise the storage).
+    private static double Gauge(WallDatacenterView dc, WallMetric metric) => metric switch
+    {
+        WallMetric.Cpu => dc.Cpu,
+        WallMetric.Disk => dc.Ceph ?? dc.Storage ?? 0,
+        _ => dc.Ram
+    };
+
+    private static string CountLabel(WallBlockView block) => block.Count switch
+    {
+        WallCount.Alerts => Words.Of(block.MachineCount, T("alerte"), T("alertes")),
+        WallCount.FailedTasks => Words.Of(block.MachineCount, T("tâche en échec"), T("tâches en échec")),
+        WallCount.FailedBackups => Words.Of(block.MachineCount, T("sauvegarde en retard"), T("sauvegardes en retard")),
+        WallCount.RunningVms => T("VM en marche"),
+        _ => Words.Of(block.MachineCount, T("machine à problème"), T("machines à problème"))
+    };
+
+    // Window of a Graph according to its bounds: 1 h, 6 h, 24 h, 7 d.
+    private static string WindowLabel(WallBlockView block) => (block.CurveTo - block.CurveFrom)?.TotalHours switch
+    {
+        >= 160 => T("7 j"),
+        >= 23 => T("24 h"),
+        >= 5 => T("6 h"),
+        _ => T("1 h")
+    };
+
+    /// <summary>VM list: rank, name, chosen columns, bar of the ranking metric and its value.</summary>
+    private RenderFragment VmList(WallBlockView block) => __builder =>
+    {
+        <div class="wall-card wall-vms" data-wall-fit>
+            <span class="wall-card-head"><strong>@(block.Title ?? T("Top {0} {1}", block.VmRows.Count, MetricLabel(block.Measure)))</strong></span>
+            @if (block.VmRows.Count == 0)
+            {
+                <span class="wall-muted">@T("Aucune VM en marche")</span>
+            }
+            @for (var i = 0; i < block.VmRows.Count; i++)
+            {
+                var row = block.VmRows[i];
+                var tone = row.Value is not { } v ? "" : v >= block.Critical ? "wall-bar-bad" : v >= block.Warning ? "wall-bar-warn" : "";
+                <span class="wall-vm @tone" data-wall-item>
+                    <span class="wall-muted">@(i + 1)</span>
+                    <strong class="wall-vm-name">@row.Name</strong>
+                    @if (block.VmColumns.Contains(WallVmColumn.Node))
+                    {
+                        <span class="wall-muted">@row.Node</span>
+                    }
+                    @if (block.VmColumns.Contains(WallVmColumn.Datacenter))
+                    {
+                        <span class="wall-muted">@row.Datacenter</span>
+                    }
+                    @foreach (var (metric, value) in Extra(block, row))
+                    {
+                        <small class="wall-muted">@MetricLabel(metric) @(value is { } x ? DisplayFormat.WholePercent(x) : "-")</small>
+                    }
+                    <span class="wall-bar-track"><span class="wall-bar-fill" style="width:@(Math.Round(Math.Clamp(row.Value ?? 0, 0, 1) * 100))%"></span></span>
+                    <b>@(row.Value is { } shown ? DisplayFormat.WholePercent(shown) : "-")</b>
+                </span>
+            }
+            @MoreLine(block.HiddenVms)
+        </div>
+    };
+
+    // Metrics shown in addition to the ranking (CPU, RAM, Disk columns checked, except the ranking one).
+    private static IEnumerable<(WallMetric Metric, double? Value)> Extra(WallBlockView block, WallVmRow row)
+    {
+        if (block.VmColumns.Contains(WallVmColumn.Cpu) && block.Measure != WallMetric.Cpu)
+            yield return (WallMetric.Cpu, row.Cpu);
+        if (block.VmColumns.Contains(WallVmColumn.Ram) && block.Measure != WallMetric.Ram)
+            yield return (WallMetric.Ram, row.Ram);
+        if (block.VmColumns.Contains(WallVmColumn.Disk) && block.Measure != WallMetric.Disk)
+            yield return (WallMetric.Disk, row.Disk);
+    }
+
+    /// <summary>Displayed page (0 = the first): the others are hidden; the TV rotates them on the browser side (public-wall.js).</summary>
+    [Parameter]
+    public int Page { get; set; }
+
+    /// <summary>"+ 1 more", "+ 3 more": what does not fit in the block, agreeing with the number.</summary>
+    private static string More(int hidden) => "+ " + Words.N(hidden, T("autre"), T("autres"));
+
+    /// <summary>"and 1 other", "and 3 others": the line that closes a list some lines of which do not fit (removed by the server or by wall-fit.js according to the block height).</summary>
+    private static string Others(int hidden) => hidden == 1 ? T("et 1 autre") : T("et {0} autres", hidden);
+
+    /// <summary>Page that lists everything the card sums up (only on the wall of a signed-in user: the TV has neither link nor button).</summary>
+    private static string? MoreHref(WallBlockKind kind) => kind switch
+    {
+        WallBlockKind.FailedBackups or WallBlockKind.Certificates => "/health",
+        WallBlockKind.FailedTasks => "/tasks",
+        _ => null
+    };
+
+    /// <summary>End of list: "and N others" (wall-fit.js adjusts it to the block height; hidden as long as everything fits), link to the full list when it exists.</summary>
+    private RenderFragment MoreLine(int extra, string? href = null) => __builder =>
+    {
+        var text = Others(Math.Max(1, extra));
+        if (href is not null && ShowExit)
+        {
+            <a class="wall-muted wall-more" href="@href" hidden="@(extra == 0)" data-wall-more data-extra="@extra" data-one="@Others(1)" data-many="@T("et {0} autres", "{0}")">@text</a>
+        }
+        else
+        {
+            <small class="wall-muted wall-more" hidden="@(extra == 0)" data-wall-more data-extra="@extra" data-one="@Others(1)" data-many="@T("et {0} autres", "{0}")">@text</small>
+        }
+    };
+
+    private static string LevelClass(WallLevel level) => level switch { WallLevel.Critical => "wall-bad", WallLevel.Warning => "wall-warn", _ => "wall-good" };
+
+    private static WallLevel Level(bool any, IReadOnlyList<WallMachineView> machines, IReadOnlyList<WallMachineGroup> groups) =>
+        !any ? WallLevel.Ok
+        : machines.Concat(groups.SelectMany(g => g.Machines)).Any(m => m.Pills.Any(p => p.Critical)) ? WallLevel.Critical : WallLevel.Warning;
+
+    private static string PillText(WallPill pill) => pill.Measure switch
+    {
+        WallMeasure.Cpu => $"CPU {DisplayFormat.WholePercentOf100(pill.Percent)}",
+        WallMeasure.Ram => $"RAM {DisplayFormat.WholePercentOf100(pill.Percent)}",
+        WallMeasure.Disk => $"{T("Disque")} {DisplayFormat.WholePercentOf100(pill.Percent)}",
+        WallMeasure.ServiceStopped => T("Service arrêté"),
+        _ => T("Arrêtée")
+    };
+
+    /// <summary>A machine: its name, its pool, its datacenter (single list) and one badge per metric at fault.</summary>
+    private RenderFragment Machine(WallMachineView machine, bool withDatacenter) => __builder =>
+    {
+        <span class="wall-machine @(machine.IsNew ? "wall-machine-new" : "")" data-wall-item="@(withDatacenter ? "" : null)">
+            <span class="wall-machine-name"><strong>@machine.Name</strong>
+                @if (!string.IsNullOrEmpty(machine.Pool))
+                {
+                    <small class="wall-muted">@machine.Pool</small>
+                }
+                @if (withDatacenter)
+                {
+                    <small class="wall-muted">@machine.Datacenter</small>
+                }
+                @if (machine.IsNew)
+                {
+                    <small class="wall-new">@T("Nouveau")</small>
+                }
+                else if (machine.SinceMinutes is { } since)
+                {
+                    <small class="wall-muted">@T("depuis {0}", WallTracker.Duration(since))</small>
+                }
+            </span>
+            <span class="wall-pills">
+                @if (machine.Trend != WallTrend.Flat)
+                {
+                    <i class="bi @(machine.Trend == WallTrend.Up ? "bi-arrow-up wall-bad" : "bi-arrow-down wall-good")" title="@(machine.Trend == WallTrend.Up ? T("monte depuis la lecture précédente") : T("redescend depuis la lecture précédente"))" aria-hidden="true"></i>
+                }
+                @foreach (var pill in machine.Pills)
+                {
+                    <span class="wall-pill @(pill.Critical ? "wall-pill-bad" : "wall-pill-warn")">@PillText(pill)</span>
+                }
+            </span>
+        </span>
+    };
+
+    private static readonly string[] _CurveTones = ["wall-curve-a", "wall-curve-b", "wall-curve-c"];
+
+    /// <summary>Curves (0 to 100 %): one line per curve (the node average, or one node each) and their legend.</summary>
+    private RenderFragment Curves(WallBlockView block) => __builder =>
+    {
+        <svg class="wall-curves" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="@T("Courbes : {0}", WindowLabel(block))">
+            <line x1="0" y1="0" x2="100" y2="0" class="wall-grid-line"/>
+            <line x1="0" y1="20" x2="100" y2="20" class="wall-grid-line"/>
+            <line x1="0" y1="40" x2="100" y2="40" class="wall-grid-line"/>
+            @if (block.WarningLine is { } warning)
+            {
+                <line x1="0" y1="@Y(warning)" x2="100" y2="@Y(warning)" class="wall-limit wall-limit-warn"/>
+            }
+            @if (block.CriticalLine is { } critical)
+            {
+                <line x1="0" y1="@Y(critical)" x2="100" y2="@Y(critical)" class="wall-limit wall-limit-bad"/>
+            }
+            @for (var i = 0; i < block.Curves.Count; i++)
+            {
+                <polyline class="wall-curve @_CurveTones[i % _CurveTones.Length]" fill="none" vector-effect="non-scaling-stroke" points="@CurvePoints(block.Curves[i])"/>
+            }
+        </svg>
+        <span class="wall-curve-axis wall-muted">
+            <small>@(block.CurveFrom?.ToLocalTime().ToString(AxisFormat(block), CultureInfo.CurrentCulture))</small>
+            <small>@(block.CurveTo?.ToLocalTime().ToString(AxisFormat(block), CultureInfo.CurrentCulture))</small>
+        </span>
+        @if (block.Kind != WallBlockKind.Chart || block.Curves.Count > 1)
+        {
+        <span class="wall-curve-legend wall-muted">
+            @for (var i = 0; i < block.Curves.Count; i++)
+            {
+                <small><i class="wall-curve-dot @_CurveTones[i % _CurveTones.Length]" aria-hidden="true"></i>@(block.Curves[i].Name.Length == 0 ? T("moyenne des nœuds") : block.Curves[i].Name)</small>
+            }
+        </span>
+        }
+    };
+
+    // Ordinate of a threshold in the 100 x 40 frame (0 at the bottom).
+    private static string Y(double fraction) => FormattableString.Invariant($"{40 - Math.Clamp(fraction, 0, 1) * 40:0.#}");
+
+    // Axis of a curve: the time, or the day over 7 days.
+    private static string AxisFormat(WallBlockView block) => WallCurves.AxisFormat((block.CurveTo - block.CurveFrom) ?? TimeSpan.Zero);
+
+    // Points of a curve in the 100 x 40 frame (0 at the bottom, 100 % at the top); steps without a measurement are skipped.
+    private static string CurvePoints(WallCurve curve) =>
+        string.Join(' ', curve.Values.Select((v, i) => (v, i)).Where(p => p.v is not null).Select(p =>
+            FormattableString.Invariant($"{p.i * 100.0 / Math.Max(1, curve.Values.Count - 1):0.#},{40 - Math.Clamp(p.v!.Value, 0, 1) * 40:0.#}")));
+
+    /// <summary>Status card (backups, Ceph, probes, tasks, certificates): the title, the figure or the state, then the lines at fault.</summary>
+    private RenderFragment StatusCard(WallBlockView block, string title, string state, string? allGood) => __builder =>
+    {
+        <div class="wall-card wall-status-card" data-wall-fit>
+            <span class="wall-card-head"><strong>@(block.Title ?? title)</strong></span>
+            @if (!block.Readable)
+            {
+                <span class="wall-muted">@T("Non lu")</span>
+            }
+            else
+            {
+                <span class="wall-state @LevelClass(block.Level)">
+                    @if (block.Kind != WallBlockKind.CephState)
+                    {
+                        <b>@block.StatusCount</b>
+                    }
+                    @(block.Kind == WallBlockKind.CephState || block.StatusCount > 0 ? state : allGood)
+                </span>
+                @foreach (var line in block.Lines.Where(l => block.Kind != WallBlockKind.CephState || l.Level != WallLevel.Ok))
+                {
+                    <span class="wall-row" data-wall-item><span class="@LevelClass(line.Level)">@line.Label</span>@if (line.Detail is not null){<span class="wall-muted">@line.Detail</span>}</span>
+                }
+                @MoreLine(block.HiddenLines, MoreHref(block.Kind))
+            }
+        </div>
+    };
+
+    /// <summary>The computed wall; null: being read (ChildContent instead of the grid).</summary>
+    [Parameter]
+    public WallViewDto? View { get; set; }
+
+    [Parameter]
+    public string Title { get; set; } = "";
+
+    [Parameter]
+    public bool ForceDark { get; set; }
+
+    /// <summary>Configurator preview: smaller.</summary>
+    [Parameter]
+    public bool Preview { get; set; }
+
+    /// <summary>TV of a display link (rendered with nobody signed in): module blocks only show there their status card computed by the API.</summary>
+    [Parameter]
+    public bool Public { get; set; }
+
+    /// <summary>Cross to go back to the dashboard (never on the TV of a display link nor in the preview).</summary>
+    [Parameter]
+    public bool ShowExit { get; set; }
+
+    /// <summary>Editor: without header, at the page size, in the theme colors.</summary>
+    [Parameter]
+    public bool Bare { get; set; }
+
+    /// <summary>16/9 preview: the wall fills its frame instead of the screen.</summary>
+    [Parameter]
+    public bool Framed { get; set; }
+
+    /// <summary>Editor: each block in a column goes through this template (bar, settings); null: the block alone.</summary>
+    [Parameter]
+    public RenderFragment<WallBlockFrame>? Frame { get; set; }
+
+    /// <summary>Editor: placed at the bottom of each column (drop slot).</summary>
+    [Parameter]
+    public RenderFragment<WallColumnSlot>? ColumnEnd { get; set; }
+
+    /// <summary>Instead of the grid as long as the wall is not computed (hourglass, error).</summary>
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

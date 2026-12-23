@@ -1,0 +1,355 @@
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject IToastService _Toasts
+@inject NavigationManager _Nav
+
+@*
+    A datacenter of the Capacity on failure: "Lost node" pills, vertical RAM bars per host (threshold: 100 %
+    minus the reserve); a click on a host or its pill simulates its loss: its bar hatched, what goes where (HA or by hand), the VMs that
+    would stay stopped ("Ignore…": reason and duration, then a known risk in gray). On the right: quorum, HA, by hand, cannot be relocated,
+    RAM gap and "Rebalance →". At the bottom: CPU and RAM allocated per host.
+*@
+@{
+    var status = Report is null ? (PraStatus?)null : PraView.Status(Report, Decisions);
+    var lost = Report?.Nodes.FirstOrDefault(n => n.Online && n.Node == Lost);
+    var (pill, tone) = status switch
+    {
+        PraStatus.QuorumLost => (T("Quorum perdu"), "bad"),
+        PraStatus.QuorumAtRisk => (T("Quorum fragile"), "bad"),
+        PraStatus.Partial => (T("Partielle"), "warn"),
+        PraStatus.KnownRisks => (T("Risques connus"), "muted"),
+        PraStatus.AllRestart => (T("Tout repart"), "ok"),
+        _ => (Error is null ? T("lecture en cours") : T("illisible"), Error is null ? "muted" : "bad")
+    };
+    var sub = lost is not null ? T("si {0} tombe", lost.Node) : Report is null ? null : Words.N(Report.Nodes.Count, T("nœud"), T("nœuds"));
+}
+<ReportSection Title="@Datacenter.Name" Sub="@sub" Pill="@pill" PillTone="@tone" Open="Open" Anchor="@($"pra-{Datacenter.Id}")">
+    <ApiErrorAlert Error="Error" OnRetry="OnRetry"/>
+    @if (Report is { } report)
+    {
+        var threshold = CapacitySimulation.Threshold(report);
+        var receivers = lost is null ? [] : CapacitySimulation.Receivers(report, lost);
+        var stopped = lost is null ? [] : PraView.Stopped(report.Datacenter.Id, lost, Decisions);
+        <div class="pra-chips" role="radiogroup" aria-label="@T("Nœud perdu")">
+            <span class="pra-muted">@(lost is null ? T("Simuler la perte de") : T("Nœud perdu"))</span>
+            @foreach (var node in report.Nodes)
+            {
+                var selected = node.Node == lost?.Node;
+                var open = node.Online && PraView.Stopped(report.Datacenter.Id, node, Decisions).Any(g => g.Known is null);
+                <button type="button" role="radio" class="pra-chip @(selected ? "selected" : "")" aria-checked="@(selected ? "true" : "false")" disabled="@(!node.Online)"
+                        data-tip="@node.Node" data-tip-sub="@(node.Online ? null : T("hors ligne"))"
+                        aria-label="@(node.Online ? T("Simuler la perte de {0}", node.Node) : T("{0} est hors ligne", node.Node))" @onclick="() => Toggle(node.Node)">
+                    @* Offline host: neither ✓ ("its loss is absorbed") nor !, it is already lost. *@
+                    <span class="pra-chip-mark @(!node.Online ? "" : open ? "pra-tone-warn" : "pra-tone-ok")">@(!node.Online ? "—" : open ? "!" : "✓")</span>@node.Node
+                </button>
+            }
+        </div>
+
+        @if (lost is null)
+        {
+            @* Below the pills, where the eye lands. *@
+            <p class="pra-hint">@T("Aucune perte simulée : un clic sur un nœud simule sa perte.")</p>
+        }
+
+        <div class="pra-grid">
+            <div class="pra-main">
+                <div class="pra-bars" style="--pra-cols:@report.Nodes.Count">
+                    @foreach (var node in report.Nodes)
+                    {
+                        var isLost = node.Node == lost?.Node;
+                        var receiver = receivers.FirstOrDefault(r => r.Node == node.Node);
+                        var before = PraView.Ram(node);
+                        var after = receiver?.After ?? before;
+                        var over = after > threshold + 0.0005;
+                        <div class="pra-col @(isLost ? "pra-col-lost" : "") @(node.Online ? "" : "pra-col-off")">
+                            <span class="pra-col-top @(isLost || over ? "pra-tone-bad" : "")">@(isLost ? T("perdu") : node.Online ? DisplayFormat.WholePercent(after, clamp: false) : T("hors ligne"))</span>
+                            <button type="button" class="pra-column" disabled="@(!node.Online)" @onclick="() => Toggle(node.Node)"
+                                    data-tip="@node.Node" data-tip-sub="@($"RAM {DisplayFormat.Bytes(node.MemUsed)} / {DisplayFormat.Bytes(node.MemTotal)}")"
+                                    aria-label="@T("{0} : {1}", node.Node, isLost ? T("annuler la simulation") : T("simuler sa perte"))">
+                                @if (isLost)
+                                {
+                                    <span class="pra-lost-mark" aria-hidden="true"><i class="bi bi-x-lg"></i></span>
+                                }
+                                else
+                                {
+                                    <span class="pra-fill-used" style="height:@CssLength.Percent(before, 2)"></span>
+                                    @if (receiver is { Received: > 0 })
+                                    {
+                                        var segment = PraView.ReceivedSegment(before, after);
+                                        <span class="pra-fill-received" style="bottom:@CssLength.Percent(segment.Bottom, 2);height:@CssLength.Percent(segment.Height, 2)"></span>
+                                    }
+                                }
+                                <span class="pra-threshold" style="bottom:@CssLength.Percent(threshold, 2)"></span>
+                            </button>
+                            <a class="pra-col-name" href="@AppLinks.Node(report.Datacenter.Id, node.Node)" title="@(T("Fiche de {0}", node.Node))">@node.Node</a>
+                            @if (isLost && node.LossVerdict == NodeLossVerdict.QuorumLost)
+                            {
+                                <span class="pra-col-sub">@T("Quorum perdu")</span>
+                            }
+                            else if (isLost)
+                            {
+                                <span class="pra-col-sub">@T("{0} à reloger · {1} VM", CapacitySimulation.Amount(CapacitySimulation.ToRelocate(node)), node.Placements.Count)</span>
+                            }
+                            else if (receiver is { Received: > 0 })
+                            {
+                                <span class="pra-col-sub">@DisplayFormat.WholePercent(before, clamp: false) → @DisplayFormat.WholePercent(after, clamp: false)</span>
+                            }
+                        </div>
+                    }
+                </div>
+
+                @if (lost is not null)
+                {
+                    @if (lost.LossVerdict == NodeLossVerdict.QuorumLost)
+                    {
+                        <div class="pra-alert"><i class="bi bi-people-fill" aria-hidden="true"></i> @T("Quorum perdu : rien ne serait relancé.")</div>
+                    }
+                    <span class="pra-anchor" id="@Anchor("flows")"></span>
+                    @foreach (var receiver in receivers.Where(r => r.Guests.Count > 0))
+                    {
+                        <div class="pra-flow">
+                            <span class="pra-flow-head"><i class="bi bi-arrow-right" aria-hidden="true"></i>@receiver.Node<span class="pra-muted"> · @CapacitySimulation.Amount(receiver.Received)</span></span>
+                            @foreach (var guest in receiver.Guests)
+                            {
+                                <a class="pra-vm" href="@AppLinks.Guest(report.Datacenter.Id, guest.VmId)" title="@T("{0} : {1}", guest.Name, guest.Ha ? T("relancée par la HA") : T("à relancer à la main"))">
+                                    <i class="bi @(guest.Ha ? "bi-shield-fill-check pra-tone-ok" : "bi-person-fill pra-tone-warn")" aria-hidden="true"></i>@guest.Name<span class="pra-muted"> · @CapacitySimulation.Amount(guest.Mem)</span>
+                                </a>
+                            }
+                        </div>
+                    }
+                    @if (stopped.Count > 0)
+                    {
+                        <h3 class="pra-h3" id="@Anchor("stopped")">@T("Resteraient arrêtées")</h3>
+                        @if (stopped.Any(g => g.NoRoom))
+                        {
+                            @* The common reason only once, above the list. *@
+                            <p class="pra-stop-note">@T("Aucun nœud sous le seuil de {0}.", DisplayFormat.WholePercent(threshold))</p>
+                        }
+                        @foreach (var guest in stopped.OrderBy(g => g.Known is null ? 0 : 1))
+                        {
+                            <div class="pra-stop @(guest.Known is null ? "" : "pra-stop-known")">
+                                <a class="pra-stop-chip" href="@AppLinks.Guest(report.Datacenter.Id, guest.VmId)">@guest.Name · @CapacitySimulation.Amount(guest.Mem)</a>
+                                @if (!guest.NoRoom)
+                                {
+                                    <span class="pra-stop-why">@guest.Reason</span>
+                                }
+                                <span class="pra-spacer"></span>
+                                @if (guest.Known is { } known)
+                                {
+                                    <span class="pra-known" title="@(T("Ignoré par {0} le {1:dd/MM}", Sidebar.DisplayName(known.CreatedBy), known.CreatedAt.ToLocalTime()) + (known.Comment is null ? "" : T(" : {0}", known.Comment)) + (known.ExpiresAt is { } end ? " " + T("(jusqu'au {0:dd/MM})", end.ToLocalTime()) : ""))">@T("risque connu")</span>
+                                }
+                                else if (CanIgnore)
+                                {
+                                    <button type="button" class="btn btn-outline-secondary btn-sm pra-ignore" title="@T("Ignorer cette alerte (raison, durée)")" @onclick="() => StartIgnore(guest.VmId)"><i class="bi bi-bell-slash" aria-hidden="true"></i> @T("Ignorer")</button>
+                                }
+                            </div>
+                            @if (_IgnoreVm == guest.VmId)
+                            {
+                                <form class="pra-form" @onsubmit="() => IgnoreAsync(guest)" @onsubmit:preventDefault>
+                                    <strong>@T("Ignorer « {0} {1} »", guest.Name, guest.NoRoom ? T("sans place") : T("non relogeable"))</strong>
+                                    <label class="pra-muted" for="pra-reason-@guest.VmId">@T("Raison")</label>
+                                    <input id="pra-reason-@guest.VmId" class="form-control" maxlength="@HealthDecisionValidator.MaxCommentLength" @bind="_Reason" @bind:event="oninput"
+                                           placeholder="@T("Redémarrée à la main en cas de perte, accepté par le client")"/>
+                                    <div class="pra-durations" role="radiogroup" aria-label="@T("Durée")">
+                                        <span class="pra-muted">@T("Durée")</span>
+                                        @foreach (var days in Durations)
+                                        {
+                                            <button type="button" role="radio" class="pra-dur @(_Days == days ? "selected" : "")" aria-checked="@(_Days == days ? "true" : "false")" @onclick="() => _Days = days">@Words.N(days, T("jour"), T("jours"))</button>
+                                        }
+                                        <button type="button" role="radio" class="pra-dur @(_Days is null ? "selected" : "")" aria-checked="@(_Days is null ? "true" : "false")" @onclick="() => _Days = null">@T("Toujours")</button>
+                                    </div>
+                                    @if (_FormError is not null)
+                                    {
+                                        <span class="pra-form-error">@_FormError</span>
+                                    }
+                                    <div class="pra-form-actions">
+                                        <button type="button" class="btn btn-outline-secondary" @onclick="() => _IgnoreVm = null"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                                        <button type="submit" class="btn btn-primary" disabled="@(_Busy || string.IsNullOrWhiteSpace(_Reason))"><i class="bi bi-bell-slash" aria-hidden="true"></i> @(_Days is { } d ? T("Ignorer {0}", Words.N(d, T("jour"), T("jours"))) : T("Ignorer toujours"))</button>
+                                    </div>
+                                </form>
+                            }
+                        }
+                    }
+                    @if (lost.GuestsRunning == 0)
+                    {
+                        <p class="pra-hint">@T("Aucune VM en marche sur {0} : rien à reloger.", lost.Node)</p>
+                    }
+                    <div class="pra-legend">
+                        <span><i class="bi bi-shield-fill-check pra-tone-ok" aria-hidden="true"></i>@T("HA")</span>
+                        <span><i class="bi bi-person-fill pra-tone-warn" aria-hidden="true"></i>@T("à la main")</span>
+                        <span><i class="bi bi-pin-angle-fill pra-tone-bad" aria-hidden="true"></i>@T("non relogeable")</span>
+                        <span><i class="pra-key pra-key-used"></i>@T("RAM utilisée")</span>
+                        <span><i class="pra-key pra-key-received"></i>@T("reçue")</span>
+                        <span><i class="pra-key-line"></i>@T("seuil {0}", DisplayFormat.WholePercent(threshold))</span>
+                    </div>
+                }
+            </div>
+
+            <aside class="pra-tiles" data-row-fit="kpi" aria-label="@(T("Cluster {0}", Datacenter.Name))">
+                @{
+                    var quorum = report.Quorum;
+                    // Without a simulated loss, today's state (lost, fragile, kept); with one, the state after the loss.
+                    var quorumTone = quorum.HasQuorum == false ? "bad" : quorum.NodeLossBreaksQuorum switch { true => lost is null ? "warn" : "bad", null => "warn", _ => "ok" };
+                    var quorumTip = PraView.QuorumTip(quorum);
+                    var knownCount = stopped.Count(g => g.Known is not null);
+                    var spread = CapacitySimulation.Spread(report.Nodes);
+                    var advised = CapacitySimulation.RebalanceAdvised(report);
+                }
+                <a class="pra-tile pra-tile-link" href="@AppLinks.Datacenter(report.Datacenter.Id, Wilco.Pages.Datacenters.DatacenterOverview.NodesTab)" title="@quorumTip">
+                    <span class="pra-tile-label"><i class="bi bi-diagram-3" aria-hidden="true"></i> @PraView.QuorumLabel(quorum, lost is not null)</span>
+                    <strong class="pra-tile-value pra-tone-@quorumTone">@(lost is null ? quorum.OnlineNodes : quorum.OnlineNodes - 1) / @quorum.Nodes</strong>
+                </a>
+                @if (lost is null)
+                {
+                    <a class="pra-tile pra-tile-link" href="@($"{AppLinks.Inventory(report.Datacenter.Id)}&ha=managed&status={InventoryFigures.Running}")"
+                       title="@T("VM en marche que la HA relancerait d'elle-même")">
+                        <span class="pra-tile-label"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Sous HA")</span>
+                        <strong class="pra-tile-value">@report.HaGuestsRunning / @report.GuestsRunning</strong>
+                    </a>
+                }
+                else
+                {
+                    <a class="pra-tile pra-tile-link" href="@Here("flows")">
+                        <span class="pra-tile-label" title="@T("Relancées par la HA")"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Par la HA")</span>
+                        <strong class="pra-tile-value pra-tone-ok">@lost.HaRestart</strong>
+                    </a>
+                    <a class="pra-tile pra-tile-link" href="@Here("flows")">
+                        <span class="pra-tile-label" title="@T("À relancer à la main")"><i class="bi bi-hand-index" aria-hidden="true"></i> @T("À la main")</span>
+                        <strong class="pra-tile-value @(lost.ManualRestart > 0 ? "pra-tone-warn" : "")">@lost.ManualRestart</strong>
+                    </a>
+                    <a class="pra-tile pra-tile-link" href="@Here("stopped")">
+                        <span class="pra-tile-label"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Non relogeables")</span>
+                        <strong class="pra-tile-value @(stopped.Count - knownCount > 0 ? "pra-tone-bad" : "")">@stopped.Count</strong>
+                        @if (knownCount > 0)
+                        {
+                            <span class="pra-tile-note">@Words.N(knownCount, T("risque connu"), T("risques connus"))</span>
+                        }
+                    </a>
+                }
+                <div class="pra-tile pra-tile-covered" title="@(T("Écart de RAM entre nœuds : au-delà de {0} points, un rééquilibrage est conseillé", report.RamSpreadThresholdPoints))">
+                    <a class="pra-tile-cover" href="@Here("alloc")" aria-label="@T("Allocation par nœud")"></a>
+                    <span class="pra-tile-label"><i class="bi bi-memory" aria-hidden="true"></i> @T("Écart RAM")</span>
+                    <strong class="pra-tile-value @(advised ? "pra-tone-warn" : "pra-tone-ok")">@DisplayFormat.Points(spread)</strong>
+                    @if (advised)
+                    {
+                        <a class="btn btn-sm pra-rebalance act-green" href="@($"/tools?dc={AppLinks.Dc(report.Datacenter.Id)}&tool={ToolIds.Rebalance}")"
+                           title="@T("Outils › Rééquilibrer la RAM, sur ce cluster")"><i class="bi bi-shuffle" aria-hidden="true"></i> @T("Rééquilibrer →")</a>
+                    }
+                </div>
+            </aside>
+        </div>
+
+        <h3 class="pra-h3" id="@Anchor("alloc")">@T("Allocation par nœud")</h3>
+        <div class="pra-alloc">
+            @foreach (var node in report.Nodes)
+            {
+                var cpu = CapacitySimulation.CpuBar(node, report.Overcommit);
+                var ram = CapacitySimulation.RamBar(node, report.Overcommit);
+                <div class="pra-alloc-card @(node.Online ? "" : "pra-col-off")">
+                    <a class="pra-alloc-name" href="@AppLinks.Node(report.Datacenter.Id, node.Node)">@node.Node</a>
+                    @* Rule: never a % above 100; cores are expressed as vCPUs on cores. *@
+                    @Gauge(T("Cœurs réservés"), T("{0} sur {1} cœurs", node.VcpuRunning, node.Cores), cpu,
+                        T("{0} vCPU en marche sur {1} cœurs (orange à {2}, rouge à {3} vCPU par cœur)", node.VcpuRunning, node.Cores, report.Overcommit.CpuWarning, report.Overcommit.CpuCritical))
+                    @Gauge(T("RAM réservée"), T("{0} sur {1}", DisplayFormat.Bytes(node.VramRunning), DisplayFormat.Bytes(node.MemTotal)), ram,
+                        T("{0} configurés en marche sur {1} (orange à {2}, rouge à {3})", DisplayFormat.Bytes(node.VramRunning), DisplayFormat.Bytes(node.MemTotal), DisplayFormat.WholePercent(report.Overcommit.RamWarning), DisplayFormat.WholePercent(report.Overcommit.RamCritical)))
+                </div>
+            }
+        </div>
+    }
+    else if (Error is null)
+    {
+        <LoadingSpinner Inline/>
+    }
+</ReportSection>
+
+@code {
+    /// <summary>Anchor of a part of this cluster (several clusters on the page): "pra-{dc}-{partie}".</summary>
+    private string Anchor(string part) => $"pra-{RouteNames.Datacenter(Datacenter.Id)}-{part}";
+
+    /// <summary>Link from a tile (clickable key figures) to a part of this cluster, on the open page.</summary>
+    private string Here(string part) => $"{_Nav.Uri.Split('#')[0]}#{Anchor(part)}";
+
+    private int? _IgnoreVm;
+    private string _Reason = "";
+    private int? _Days;
+    private string? _FormError;
+    private bool _Busy;
+    private string? _Lost;
+
+    [Parameter, EditorRequired]
+    public DatacenterDto Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public CapacityReportDto? Report { get; set; }
+
+    [Parameter]
+    public ErrorDetail? Error { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<HealthDecisionDto> Decisions { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<int> Durations { get; set; } = [];
+
+    [Parameter]
+    public bool Open { get; set; } = true;
+
+    [Parameter]
+    public EventCallback OnRetry { get; set; }
+
+    /// <summary>Decision saved: the page reads the decisions again (the VM becomes a known risk).</summary>
+    [Parameter]
+    public EventCallback OnDecided { get; set; }
+
+    /// <summary>Simulated host: the clicked one; none on opening.</summary>
+    private string? Lost => _Lost;
+
+    /// <summary>"Ignore…": as for Health, "Node maintenance" on this datacenter.</summary>
+    private bool CanIgnore => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Datacenter.Id);
+
+    private void Toggle(string node)
+    {
+        _Lost = Lost == node ? null : node;
+        _IgnoreVm = null;
+    }
+
+    /// <summary>Opens "Ignore…" on a VM of the simulated host.</summary>
+    private void StartIgnore(int vmId) =>
+        (_IgnoreVm, _Reason, _Days, _FormError) = (vmId, "", Durations.Count > 1 ? Durations[1] : Durations.FirstOrDefault(), null);
+
+    private async Task IgnoreAsync(PraStoppedGuest guest)
+    {
+        if (_Busy)
+            return;
+
+        var request = new PraIgnoreRequest { DatacenterId = Datacenter.Id, VmId = guest.VmId, Comment = _Reason.Trim(), Days = _Days };
+        // Same rules as the API (which validates again): reason mandatory, duration among those offered.
+        _FormError = HealthDecisionValidator.Validate(new HealthIgnoreRequest
+        {
+            Key = PraView.Key(Datacenter.Id, guest.VmId), Scope = HealthIgnoreScope.Alert, Reason = HealthIgnoreReason.AcceptedRisk, Comment = request.Comment,
+            Days = request.Days
+        }, Durations);
+        if (_FormError is not null)
+            return;
+        _Busy = true;
+        var response = await _Api.IgnorePraRiskAsync(request);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _FormError = response.Error?.Message ?? T("Décision non enregistrée.");
+            return;
+        }
+
+        _IgnoreVm = null;
+        _Toasts.ShowSuccess(request.Days is { } d ? T("{0} : risque connu pour {1}.", guest.Name, Words.N(d, T("jour"), T("jours"))) : T("{0} : risque connu.", guest.Name));
+        await OnDecided.InvokeAsync();
+    }
+
+    private static RenderFragment Gauge(string label, string value, OvercommitBar bar, string title) => __builder =>
+    {
+        <div class="pra-gauge" title="@title">
+            <span class="pra-gauge-head"><span>@label</span><strong>@value</strong></span>
+            <span class="pra-gauge-track"><span class="pra-gauge-fill pra-@bar.Level" style="width:@CssLength.Percent(bar.Fraction, 2)"></span></span>
+        </div>
+    };
+}

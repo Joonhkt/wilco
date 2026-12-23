@@ -1,0 +1,399 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Move the disks…" window, opened by the square of the Disks tile of the summary: disks ticked, target
+    storage as squares (one for all, or one per disk), deletion of the old volumes, then a single job ("1 / n" in the task banner).
+    A running container does not move its volumes: box "Stop it, move, then restart it" (restarted even if a move
+    fails). Target and arming at the bottom of the window (OperationTargetCard), button that acts directly; audit like any operation (the API
+    checks everything again: DiskMovePlanner).
+*@
+<DetailDialog @ref="_Dialog" Title="@DialogTitle" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadStoragesAsync"/>
+
+        @* Scheduling: the step keeps only the target storage; disks, shutdown, snapshots and deletion of the old volumes are not in it. *@
+        @if (!ScheduleMode)
+        {
+            <div class="vmx-chips" role="group" aria-label="@T("Disques à déplacer")">
+                @foreach (var disk in MovableDisks)
+                {
+                    var on = _Chosen.Contains(disk.Key);
+                    <button type="button" class="vmx-chip @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="() => ToggleDisk(disk.Key)"
+                            title="@(on ? T("Ne pas déplacer ce disque") : T("Déplacer aussi ce disque"))">
+                        <i class="bi @(on ? "bi-check-square-fill" : "bi-square")" aria-hidden="true"></i>
+                        <strong>@disk.Key</strong>
+                        <span>@DiskHint(disk)</span>
+                    </button>
+                }
+            </div>
+        }
+
+        @if (!ScheduleMode && NeedsStop)
+        {
+            <div class="vmx-note" role="note">
+                <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                <span class="vmx-note-text">@T("Un conteneur en marche ne peut pas déplacer ses volumes.")</span>
+                <label class="vmx-note-check"><input type="checkbox" class="form-check-input" @bind="_StopAndRestart"/> @T("L'arrêter, déplacer, puis le redémarrer")</label>
+            </div>
+            @if (_StopAndRestart)
+            {
+                <ol class="vmx-steps" aria-label="@T("Étapes")">
+                    <li><span class="vmx-step-n vmx-step-warn">1</span><strong>@T("Arrêt")</strong><small>@T("propre, puis forcé s'il le faut")</small></li>
+                    <li><span class="vmx-step-n">2</span><strong>@T("Déplacement {0}", ObjectList.Values(Moves.Select(m => m.Disk)))</strong><small>@DisplayFormat.Bytes(MovingBytes)</small></li>
+                    <li><span class="vmx-step-n vmx-step-ok">3</span><strong>@T("Redémarrage")</strong><small>@T("même s'il y a une erreur")</small></li>
+                </ol>
+            }
+        }
+
+        <div class="vmx-row">
+            <span class="vmx-label">@T("Vers") <span class="vmx-sub">@T("(stockages de {0})", Guest.Summary.Node)</span></span>
+            @if (!ScheduleMode)
+            {
+                <div class="vmx-seg" role="radiogroup" aria-label="@T("Choix du stockage")">
+                    <button type="button" role="radio" aria-checked="@(!_PerDisk ? "true" : "false")" class="@(!_PerDisk ? "active" : "")" @onclick="() => SetPerDisk(false)">@T("Un pour tous")</button>
+                    <button type="button" role="radio" aria-checked="@(_PerDisk ? "true" : "false")" class="@(_PerDisk ? "active" : "")" @onclick="() => SetPerDisk(true)">@T("Un par disque")</button>
+                </div>
+            }
+        </div>
+
+        @if (_Loading)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Storages.Count == 0 && _Error is null)
+        {
+            <EmptyState Icon="bi-inbox" Title="@(_Access.LimitedToGroups(Capabilities.VmDisks, Datacenter.Id) ? T("Aucun stockage de vos groupes d'objets sur ce nœud.") : T("Aucun stockage de disques sur ce nœud."))" AdditionalClass="empty-state-compact"/>
+        }
+        else if (!_PerDisk)
+        {
+            <PickSquares Label="@T("Stockage cible")" CssClass="vmx-squares">
+                @foreach (var storage in _Storages)
+                {
+                    var plan = PlanFor(storage, ChosenDisks);
+                    // All ticked disks are already there: nothing to move to it.
+                    var already = ChosenDisks.Count > 0 && ChosenDisks.All(d => d.Storage == storage.Storage);
+                    <StorageSquare Icon="bi-database-fill" Storage="storage" Selected="@(storage.Storage == _Target)" Disabled="@(!plan.Fits || already)"
+                                   DisabledReason="@(already ? T("les disques cochés y sont déjà") : T("{0} libres : trop petit", DisplayFormat.Bytes(DiskMovePlanner.Free(storage))))" ShowReason
+                                   IncomingBytes="@(storage.Storage == _Target ? plan.Incoming : null)"
+                                   Hint="@StorageHint(storage, ChosenDisks)" Warning="@LocalWarning(storage)"
+                                   Title="@(T("{0} · {1} utilisés sur {2}", storage.Type, DisplayFormat.Bytes(storage.Used), DisplayFormat.Bytes(storage.Total)))"
+                                   OnClick="() => _Target = storage.Storage"/>
+                }
+            </PickSquares>
+            <div class="vmx-legend"><span><i class="vmx-dot vmx-dot-used"></i> @T("occupé")</span><span><i class="vmx-dot vmx-dot-added"></i> @T("ajouté par le déplacement")</span></div>
+        }
+        else
+        {
+            <div class="vmx-per-disk">
+                @foreach (var disk in MovableDisks.Where(d => _Chosen.Contains(d.Key)))
+                {
+                    <div class="vmx-disk-row">
+                        <span class="vmx-disk-name"><strong>@disk.Key</strong><small>@DiskHint(disk)</small></span>
+                        <PickSquares Label="@(T("Stockage de {0}", disk.Key))" CssClass="vmx-squares vmx-squares-small">
+                            @foreach (var storage in _Storages)
+                            {
+                                var current = storage.Storage == disk.Storage;
+                                <StorageSquare Storage="storage" Selected="@(_PerDiskTargets.GetValueOrDefault(disk.Key) == storage.Storage)"
+                                               Disabled="@(current || !PlanFor(storage, [disk]).Fits)" DisabledReason="@(current ? T("il y est déjà") : T("trop petit"))"
+                                               Title="@StorageSquare.FreeText(storage)" OnClick="() => _PerDiskTargets[disk.Key] = storage.Storage"/>
+                            }
+                        </PickSquares>
+                    </div>
+                }
+            </div>
+        }
+
+        @if (!ScheduleMode && HasSnapshots)
+        {
+            @* VM with snapshots (like Migrate): delete them then move, or keep them and copy the disk (the source stays). *@
+            <div class="vmx-note" role="note">
+                <i class="bi bi-camera" aria-hidden="true"></i>
+                <span class="vmx-note-text">@T("La VM a des snapshots : Proxmox ne supprime pas l'ancien volume tant qu'ils existent.")</span>
+                @if (Guest.Allows(Capabilities.VmSnapshotsDelete))
+                {
+                    <label class="vmx-note-check"><input type="checkbox" class="form-check-input" @bind="_DeleteSnapshots" @bind:after="DeleteSnapshotsChanged"/>
+                        @(SeenCount > 1 ? T("Supprimer les {0} snapshots, puis déplacer", SeenCount) : T("Supprimer le snapshot, puis déplacer"))</label>
+                }
+            </div>
+            @* The snapshots seen at opening, named: those, and only those, go (the API refuses if the VM has more or fewer). *@
+            @if (DeleteSnapshots)
+            {
+                <p class="form-text mb-0"><ObjectLines Text="@(SeenCount > 1
+                    ? T("Ces {0} snapshots seront supprimés : {1}", SeenCount, ObjectList.Below(_SeenSnapshots!))
+                    : T("Ce snapshot sera supprimé : {0}", _SeenSnapshots![0]))"/></p>
+                <p class="form-text mb-0">@T("Les anciens volumes sont supprimés après la copie : c'est ce qui libère la place.")</p>
+            }
+            else
+            {
+                <p class="form-text mb-0">@T("Les snapshots sont gardés : le disque est copié et la source reste, la place n'est pas libérée.")</p>
+            }
+        }
+        @* Ticked by default and highlighted; greyed out and unticked while kept snapshots prevent Proxmox from deleting the source. *@
+        @if (!ScheduleMode)
+        {
+            <label class="vmx-check vmx-check-strong"><input type="checkbox" class="form-check-input" checked="@(_DeleteSource && !SourceLocked)" disabled="@SourceLocked"
+                                                             @onchange="@(e => _DeleteSource = e.Value is true)"/> @T("Supprimer les anciens volumes après la copie")</label>
+        }
+        else
+        {
+            <p class="form-text mb-0">@T("Tous les disques déplaçables de chaque VM vont vers ce stockage ; les anciens volumes sont gardés.")</p>
+        }
+        @if (!ScheduleMode && Refusal is { } refusal && Moves.Count > 0)
+        {
+            <p class="vmx-refusal"><i class="bi bi-x-circle" aria-hidden="true"></i> @refusal</p>
+        }
+        @if (!ScheduleMode)
+        {
+            <ApiErrorAlert Error="_ActionError"/>
+            <OperationTargetCard @ref="_TargetCard" Target="OperationTarget" HeavyTargetName="@(DeleteSnapshots ? Guest.Summary.Name : null)" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <span class="vm-dialog-hint">@FooterHint</span>
+        @if (ScheduleMode)
+        {
+            @* Scheduling: the target storage applies to every VM of the sequence, all their movable disks go there. *@
+            <button type="button" class="btn btn-primary btn-cmd vm-dialog-primary" disabled="@(_Target is null || _PerDisk)" @onclick="ScheduleAsync">
+                <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Valider l'action")
+            </button>
+        }
+        else
+        {
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : Refusal)" Above="true" CssClass="vm-dialog-primary">
+        <button type="button" class="btn btn-cmd @(Request.DeleteSource || Request.StopAndRestart ? "btn-danger" : "btn-primary") vm-dialog-primary"
+                disabled="@(Moves.Count == 0 || Refusal is not null || _Access.IsViewingAs || Locked || _Busy || !_Ready)"
+                title="@(Locked ? GuestLockRules.Tooltip : Refusal)" @onclick="MoveAsync">
+            <i class="bi bi-device-hdd" aria-hidden="true"></i> @PrimaryLabel
+        </button>
+        </DisabledReason>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private IReadOnlyList<StorageSummary> _Storages = [];
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private bool _Busy;
+    private readonly HashSet<string> _Chosen = new(StringComparer.Ordinal);
+    private string? _Target;
+    private bool _PerDisk;
+    private readonly Dictionary<string, string> _PerDiskTargets = new(StringComparer.Ordinal);
+    private bool _DeleteSource = true;
+    private bool _DeleteSnapshots;
+
+    /// <summary>
+    ///     Snapshots deleted to be able to delete the source: "Delete the old volumes" gets ticked with it (otherwise
+    ///     snapshot deleted for nothing, old volume left as unused0).
+    /// </summary>
+    private void DeleteSnapshotsChanged()
+    {
+        if (_DeleteSnapshots)
+            _DeleteSource = true;
+    }
+    private bool _Opened;
+    private bool _StopAndRestart = true;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>VM locked by a task: the move waits for the end, the button is greyed out.</summary>
+    [Parameter]
+    public bool Locked { get; set; }
+
+    /// <summary>
+    ///     Names of the VM's snapshots, if read (read again live by the page): with them Proxmox refuses to delete the source, which is kept.
+    ///     The window keeps a copy frozen at opening (<see cref="_SeenSnapshots" />).
+    /// </summary>
+    [Parameter]
+    public IReadOnlyList<string>? SnapshotNames { get; set; }
+
+    /// <summary>
+    ///     Snapshots seen in the window: frozen copy of <see cref="SnapshotNames" /> at opening (or at their first reading if the page did not
+    ///     have them yet), named on screen and sent as is; a snapshot taken afterwards never gets in, the API then refuses.
+    /// </summary>
+    private List<string>? _SeenSnapshots;
+
+    protected override void OnParametersSet()
+    {
+        if (_Opened && _SeenSnapshots is null && SnapshotNames is { } names)
+            _SeenSnapshots = [.. names];
+    }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Scheduling mode (scheduler): same fields, no arming; "Confirm the action" returns the chosen storage instead of moving.</summary>
+    [Parameter]
+    public bool ScheduleMode { get; set; }
+
+    /// <summary>Scheduling: the action and its settings, returned by "Confirm the action".</summary>
+    [Parameter]
+    public EventCallback<ActionStepEdit> OnScheduled { get; set; }
+
+    private async Task ScheduleAsync()
+    {
+        if (_Target is null)
+            return;
+        await OnScheduled.InvokeAsync(new ActionStepEdit { Kind = ActionStepKind.MoveDisks, Storage = _Target });
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+
+    private bool IsLxc => Guest.Summary.Type == GuestType.Lxc;
+
+    /// <summary>The target and what the passkey signs when the datacenter requires it: the move job, a single action.</summary>
+    private OperationTarget OperationTarget => new(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: DiskMovePlanner.Passkey(Guest.Summary.Type, Guest.Summary.VmId));
+
+    private bool NeedsStop => DiskMovePlanner.NeedsStop(Guest.Summary.Type, Guest.Summary.IsRunning);
+
+    /// <summary>Movable disks: the data ones first, then the small volumes (EFI, TPM).</summary>
+    private List<GuestDisk> MovableDisks => [.. Guest.Disks.Where(d => d.Movable).OrderByDescending(GuestFacts.IsDataDisk)];
+
+    private List<GuestDisk> ChosenDisks => [.. MovableDisks.Where(d => _Chosen.Contains(d.Key))];
+
+    /// <summary>Requested moves: the ticked disks to their target storage (one already there stays where it is).</summary>
+    private List<DiskMoveItem> Moves => _PerDisk
+        ? [.. ChosenDisks.Where(d => _PerDiskTargets.TryGetValue(d.Key, out var t) && t != d.Storage).Select(d => new DiskMoveItem { Disk = d.Key, TargetStorage = _PerDiskTargets[d.Key] })]
+        : _Target is null ? [] : [.. ChosenDisks.Where(d => d.Storage != _Target).Select(d => new DiskMoveItem { Disk = d.Key, TargetStorage = _Target })];
+
+    private MoveDisksRequest Request => new() { Moves = Moves, DeleteSource = _DeleteSource && (!HasSnapshots || DeleteSnapshots), DeleteSnapshots = DeleteSnapshots,
+        ConfirmName = DeleteSnapshots ? Guest.Summary.Name : "", Snapshots = DeleteSnapshots ? [.. _SeenSnapshots!] : [],
+        StopAndRestart = NeedsStop && _StopAndRestart };
+
+    private int SeenCount => _SeenSnapshots?.Count ?? 0;
+
+    private bool HasSnapshots => SeenCount > 0;
+
+    /// <summary>Snapshots kept: Proxmox keeps the source, the box is greyed out and unticked.</summary>
+    private bool SourceLocked => HasSnapshots && !DeleteSnapshots;
+
+    /// <summary>Snapshots to delete first: chosen, allowed, and the VM has some.</summary>
+    private bool DeleteSnapshots => HasSnapshots && _DeleteSnapshots && Guest.Allows(Capabilities.VmSnapshotsDelete);
+
+    private string? Refusal => _Storages.Count == 0
+        ? null
+        : DiskMovePlanner.Refusal(Guest.Summary.Type, Guest.Summary.IsRunning, Guest.Summary.Name, Guest.Disks, _Storages, Request);
+
+    private long MovingBytes => Moves.Sum(m => Guest.Disks.FirstOrDefault(d => d.Key == m.Disk)?.SizeBytes ?? 0);
+
+    private string DialogTitle => IsLxc
+        ? T("Déplacer {0} de {1}", Words.N(_Chosen.Count, "volume", "volumes"), Guest.Summary.Name)
+        : T("Déplacer {0}", Words.N(_Chosen.Count, T("disque"), T("disques")));
+
+    private string PrimaryLabel => NeedsStop && _StopAndRestart
+        ? T("Arrêter, déplacer et redémarrer")
+        : !_PerDisk && _Target is not null ? T("Déplacer {0} vers {1}", Words.N(Moves.Count, T("disque"), T("disques")), _Target) : T("Déplacer {0}", Words.N(_PerDisk ? Moves.Count : _Chosen.Count, T("disque"), T("disques")));
+
+    private string FooterHint => NeedsStop
+        ? T("Coupure le temps de la copie · l'un après l'autre · 1 tâche")
+        : Guest.Summary.IsRunning ? T("À chaud · l'un après l'autre · 1 tâche") : T("VM arrêtée · l'un après l'autre · 1 tâche");
+
+    /// <summary>Opens the window: data disks ticked, and reads the node's storages.</summary>
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        _Chosen.Clear();
+        _Chosen.UnionWith(MovableDisks.Where(GuestFacts.IsDataDisk).Select(d => d.Key));
+        if (_Chosen.Count == 0 || ScheduleMode)
+            _Chosen.UnionWith(MovableDisks.Select(d => d.Key));
+        // "Delete the old volumes" ticked at each opening, greyed out and unticked only while snapshots are kept.
+        (_Target, _PerDisk, _DeleteSource, _DeleteSnapshots, _StopAndRestart, _Busy) = (null, false, true, false, true, false);
+        // The list seen is frozen here: the page reads the snapshots again every second, one taken while the window is open does not get in.
+        _SeenSnapshots = SnapshotNames is { } names ? [.. names] : null;
+        _Opened = true;
+        _PerDiskTargets.Clear();
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        await LoadStoragesAsync();
+    }
+
+    private async Task LoadStoragesAsync()
+    {
+        _Loading = true;
+        StateHasChanged();
+        var response = await _Api.GetDiskTargetStoragesAsync(Datacenter.Id, Guest.Summary.VmId);
+        (_Storages, _Error) = response.Success ? (response.Data ?? [], null) : (_Storages, response.Error);
+        _Loading = false;
+        StateHasChanged();
+    }
+
+    private void ToggleDisk(string key)
+    {
+        if (!_Chosen.Remove(key))
+            _Chosen.Add(key);
+    }
+
+    private void SetPerDisk(bool perDisk)
+    {
+        _PerDisk = perDisk;
+        // Switching to "one per disk": each disk goes to the storage chosen for all (except the one already there).
+        if (perDisk && _Target is not null)
+        {
+            foreach (var disk in ChosenDisks.Where(d => d.Storage != _Target))
+                _PerDiskTargets.TryAdd(disk.Key, _Target);
+        }
+    }
+
+
+
+    /// <summary>Bytes received by this storage if the disks all go there, and whether it has room.</summary>
+    private static (long Incoming, bool Fits) PlanFor(StorageSummary storage, IReadOnlyList<GuestDisk> disks)
+    {
+        var incoming = DiskMovePlanner.Incoming(storage.Storage, disks, [.. disks.Select(d => new DiskMoveItem { Disk = d.Key, TargetStorage = storage.Storage })]);
+        return (incoming, DiskMovePlanner.Fits(storage, incoming));
+    }
+
+    /// <summary>"2.8 TB free · shared", "240 GB free · local · scsi1 is there".</summary>
+    private static string StorageHint(StorageSummary storage, IReadOnlyList<GuestDisk> disks)
+    {
+        var there = disks.Where(d => d.Storage == storage.Storage).Select(d => d.Key).ToList();
+        return T("{0} libres · {1}", DisplayFormat.Bytes(DiskMovePlanner.Free(storage)), (storage.Shared ? T("partagé") : "local"))
+               + (there.Count == 0 ? "" : " · " + (there.Count > 1 ? T("{0} y sont", ObjectList.Values(there)) : T("{0} y est", there[0])));
+    }
+
+    private string? LocalWarning(StorageSummary storage) =>
+        storage.Shared || IsLxc ? null : T("local : bloque la migration à chaud");
+
+    private static string DiskHint(GuestDisk disk)
+    {
+        var size = disk.SizeBytes is { } bytes ? DisplayFormat.Bytes(bytes) : disk.Size;
+        var kind = disk.IsEfiOrTpm ? disk.Key.StartsWith("efidisk", StringComparison.Ordinal) ? "EFI" : "TPM" : null;
+        return string.Join(" · ", new[] { kind, size, disk.Storage }.Where(p => !string.IsNullOrEmpty(p)));
+    }
+
+    private async Task MoveAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = Request;
+        if (request.Moves.Count == 0)
+            return;
+        var g = Guest.Summary;
+        var title = string.Format(CultureInfo.CurrentCulture, Messages.Ui_MoveDisks_Title, request.Moves.Count, g.Name);
+        _Busy = true;
+        _ActionError = null;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.MoveDisksAsync(Datacenter.Id, g.VmId, request), title, null, error => _ActionError = error);
+        _Busy = false;
+        if (job is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

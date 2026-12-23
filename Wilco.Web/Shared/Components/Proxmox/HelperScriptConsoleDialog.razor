@@ -1,0 +1,106 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+@inject PublicSettingsState _Settings
+
+@*
+    "Open the console" of a Helper-Scripts script: the output of the script run on the node, live (read again
+    every 2 s while it runs), read-only; the script runs without asking questions, there is nothing to type. The job stays in the
+    tasks menu; closing the window does not stop it.
+*@
+<dialog @ref="_DialogRef" class="form-dialog task-log-dialog" @onclose="Stop">
+    <header class="dialog-header">
+        <h3><i class="bi bi-terminal" aria-hidden="true"></i> @(_Job?.Title ?? "Console")</h3>
+        <button type="button" class="dialog-close-btn" @onclick="CloseAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
+    </header>
+    <div class="dialog-content">
+        @if (_Job is { } job)
+        {
+            <div class="task-log-meta">
+                <OperationNo Number="@job.OperationNumber"/>
+                <JobStateBadge State="@job.State"/>
+                <span><i class="bi bi-buildings" aria-hidden="true"></i> @job.DatacenterName</span>
+            </div>
+        }
+        @if (_Lines is null)
+        {
+            <LoadingSpinner/>
+        }
+        else
+        {
+            <pre class="task-log follow-output">@(_Lines.Count == 0 ? T("(rien encore)") : ClipboardText.Lines(_Lines))</pre>
+        }
+    </div>
+    <footer class="dialog-footer">
+        @if (_Job is { } shown)
+        {
+            <a class="btn btn-secondary" href="@JobRules.PagePath(shown.Id)" @onclick="CloseAsync"><i class="bi bi-journal-text" aria-hidden="true"></i> @T("Voir l'opération")</a>
+        }
+        <button type="button" class="btn btn-secondary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+    </footer>
+</dialog>
+
+@code {
+    private ElementReference _DialogRef;
+    private JobDto? _Job;
+    private IReadOnlyList<string>? _Lines;
+    private readonly CtsSlot _Follow = new();
+
+    /// <summary>Opens the job's console (script step: the first) and follows its output until the end of the script.</summary>
+    public async Task ShowAsync(JobDto job)
+    {
+        Stop();
+        (_Job, _Lines) = (job, null);
+        StateHasChanged();
+        await _Js.TryVoidAsync("dialogHelper.showModal", _DialogRef);
+        _Follow.Renew();
+        _ = FollowAsync(job.Id, _Follow.Token);
+    }
+
+    // Live log: the last line stays in view, unless the person scrolls up to read.
+    protected override Task OnAfterRenderAsync(bool firstRender) => FollowOutput.StickAsync(_Js);
+
+    private async Task FollowAsync(string jobId, CancellationToken ct)
+    {
+        try
+        {
+            // Pace of the logs (setting "taches.journal.rafraichissement"), no longer a hard-coded 2 s.
+            var refresh = TimeSpan.FromSeconds(Math.Max(1, await _Settings.GetIntegerAsync(Entities.Settings.TasksSettings.LogRefreshSeconds)));
+            while (!ct.IsCancellationRequested)
+            {
+                var output = (await _Api.GetJobStepOutputAsync(jobId, 0)).Data;
+                var read = await _Api.GetJobAsync(jobId);
+                // Job forgotten by the API (purged): nothing left to follow, the re-reading stops instead of going on as long as the window stays open.
+                if (read.Error?.Code == ApiErrorCodes.NotFound)
+                    return;
+                var job = read.Data;
+                await InvokeAsync(() =>
+                {
+                    _Lines = output?.Lines ?? _Lines ?? [];
+                    _Job = job ?? _Job;
+                    StateHasChanged();
+                });
+                if (output is { Running: false } && job is { IsFinished: true })
+                    return;
+                await Task.Delay(refresh, ct);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or ObjectDisposedException)
+        {
+            // Window closed or API unreachable: the re-reading stops, the job goes on.
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        Stop();
+        await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+    }
+
+    private void Stop()
+    {
+        _Follow.Cancel();
+    }
+
+    public void Dispose() => _Follow.Dispose();
+}

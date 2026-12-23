@@ -1,0 +1,564 @@
+@using Entities.Settings
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject HubService _Hub
+@inject IJSRuntime _Js
+@inject PublicSettingsState _PublicSettings
+
+@* Content of a PBS datastore: groups of all namespaces, matched with the VMs of the datacenters, inconsistent owners. *@
+
+<div class="px-section pbs-content" @ref="_Root">
+    @* Bulk action bar placed at the top (My account): over the content title and the "Written by" line, never over the tabs, the
+       datastore choice, the search or the filters (otherwise the click on Jobs would not get through); below the tabs
+       that stick on scroll. *@
+    <BulkBarTopSlot/>
+    @if (InitialActionLabel is { } pickedAction && _Selected.Count == 0)
+    {
+        <p class="small text-muted mb-2" role="status"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Cochez les groupes concernés, puis choisissez « {0} » dans la barre d'actions.", pickedAction)</p>
+    }
+    <h2 class="px-section-title">
+        <i class="bi bi-folder2-open"></i> @T("Contenu de « {0} »", Store)
+        @if (_Content is not null)
+        {
+            <span class="text-muted small fw-normal">@Words.N(_Content.Groups.Count, T("groupe"), T("groupes")), @Words.N(_Content.Namespaces.Count, T("namespace"), T("namespaces")) @T("— lu à") @DisplayFormat.TimeSeconds(_Content.ReadAt)</span>
+        }
+        <span class="ms-auto d-flex gap-1 align-items-center">
+            @Actions
+            <a class="btn btn-link btn-sm" href="@WebLinks.PbsDatastoreContent(Server.ActiveUrl, Store)" target="_blank" rel="noopener" title="@T("Contenu dans l'interface PBS")">
+                @T("PBS") <i class="bi bi-arrow-up-right" aria-hidden="true"></i>
+            </a>
+            <RefreshButton OnClick="() => LoadAsync(true)" Loading="@_Loading" Title="@T("Relire le contenu")" />
+            @if (OnClose.HasDelegate)
+            {
+                <button class="btn btn-link btn-sm btn-icon" @onclick="OnClose" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
+            }
+        </span>
+    </h2>
+
+    <ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync(false)"/>
+    @if (_Content is null && _Error is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (_Content is { } content)
+    {
+        @if (content.AccessLimited)
+        {
+            <div class="alert alert-danger"><i class="bi bi-shield-x"></i> @T("Le jeton n'a pas Datastore.Audit sur « {0} » : PBS ne lui montre pas les groupes des autres. Voir le diagnostic des droits en haut de la page.", Store)</div>
+        }
+        @foreach (var warning in content.Warnings)
+        {
+            <div class="alert alert-warning py-2 mb-2"><i class="bi bi-exclamation-triangle"></i> @warning</div>
+        }
+
+        <div class="pbs-writers">
+            <i class="bi bi-hdd-network"></i>
+            @if (content.Writers.Count == 0)
+            {
+                <span class="text-muted">
+                    @T("Aucun stockage PVE connu n'écrit ici : les groupes sont rapprochés des VM par leur seul VMID.")
+                </span>
+            }
+            else
+            {
+                <span>@T("Écrit par :")</span>
+                @foreach (var writer in content.Writers)
+                {
+                    <span class="pbs-writer @(writer.Disabled ? "text-muted" : "")" title="@(T("Stockage {0} : serveur {1}, utilisateur {2}", writer.Storage, writer.Server, writer.Username ?? "?"))">
+                        <strong>@writer.DatacenterName</strong> @T("· stockage") <code>@writer.Storage</code> @T("· namespace") <code>@PbsContentRules.NamespaceLabel(writer.Namespace)</code>
+                        · @(writer.Username ?? T("utilisateur inconnu"))@(writer.Disabled ? T(" (désactivé)") : "")
+                    </span>
+                }
+            }
+        </div>
+
+        var rows = Filtered;
+        var alerts = content.Groups.Count(g => g.OwnerAlert is not null);
+        @if (alerts > 0)
+        {
+            <div class="alert alert-danger pbs-owner-summary">
+                <div>
+                    <i class="bi bi-person-x"></i>
+                    <strong>@T("{0} au propriétaire incohérent : leurs prochaines sauvegardes échoueront", Words.N(alerts, T("groupe"), T("groupes")))</strong> @T("(« backup owner check failed »). Ouvrez un groupe pour la correction.")
+                </div>
+                @if (!OnlyOwnerMismatch)
+                {
+                    <button class="btn btn-sm btn-outline-danger" @onclick="() => SetFilter(() => _Owners = OwnerMismatchOnly())"><i class="bi bi-eye" aria-hidden="true"></i> @T("Afficher ces groupes")</button>
+                }
+            </div>
+        }
+
+        <div class="search-wrapper pbs-search">
+            <i class="bi bi-search"></i>
+            <input class="form-control form-control-sm search-input" placeholder="@T("VMID, nom de la VM, commentaire, propriétaire")" aria-label="@T("Rechercher")"
+                   @bind="_Search" @bind:event="oninput" @bind:after="ResetPage"/>
+        </div>
+        <div class="filters-bar pbs-filters" data-row-fit="filters">
+            @* Checkbox filters: counters computed on the groups kept by the other filters (Apply). *@
+            <MultiSelect TValue="string" Label="@T("Type")" AllLabel="@T("Tous les types")" Icon="bi-pc-display" Options="TypeOptions" @bind-Selected="_Types"
+                         @bind-Selected:after="ResetPage"/>
+            <MultiSelect TValue="string" Label="@T("Namespace")" AllLabel="@T("Tous les namespaces")" Icon="bi-folder" Options="NamespaceOptions" @bind-Selected="_Namespaces"
+                         @bind-Selected:after="ResetPage"/>
+            <MultiSelect TValue="string" Label="@T("État")" AllLabel="@T("Tous les états")" Icon="bi-flag" Options="StateOptions" @bind-Selected="_States"
+                         @bind-Selected:after="ResetPage"/>
+            <MultiSelect TValue="string" Label="@T("Propriétaire")" AllLabel="@T("Tous les propriétaires")" Icon="bi-person" Options="OwnerOptions" @bind-Selected="_Owners"
+                         @bind-Selected:after="ResetPage"/>
+            <MultiSelect TValue="PbsMatchKind" Label="@T("Correspondance")" AllLabel="@T("Toutes les correspondances")" Icon="bi-link-45deg" Options="MatchOptions"
+                         @bind-Selected="_Matches" @bind-Selected:after="ResetPage"/>
+            <span class="ms-auto d-flex align-items-center gap-2" data-rf-keep>
+                <span class="text-muted small">@rows.Count / @content.Groups.Count</span>
+                <CsvExportButton FileName="@($"pbs-groupes-{Store}")" Build="Export"/>
+            </span>
+        </div>
+
+        <div class="table-responsive">
+            <table class="table table-sm pbs-groups">
+                <thead>
+                <tr>
+                    @if (CanOperate)
+                    {
+                        <th class="pbs-check">
+                            <input type="checkbox" class="form-check-input" checked="@(rows.Count > 0 && rows.All(g => _Selected.Contains(g.Key)))"
+                                   @onchange="() => ToggleAll(rows)" aria-label="@T("Cocher les groupes affichés")" title="@T("Cocher les groupes affichés")"/>
+                        </th>
+                    }
+                    @Header(T("Groupe"), PbsGroupSort.Group)
+                    @Header(T("VM / CT"), PbsGroupSort.Vm, "pbs-col-vm")
+                    @Header(T("Dernière sauvegarde"), PbsGroupSort.Last, "pbs-col-last")
+                    @Header(T("Snapshots"), PbsGroupSort.Count, "pbs-col-count")
+                    @Header(T("Taille"), PbsGroupSort.Size, "pbs-col-size")
+                    <th class="pbs-col-verify">@T("Vérification")</th>
+                    @Header(T("Propriétaire"), PbsGroupSort.Owner, "pbs-col-owner")
+                    <th><span class="visually-hidden">@T("Actions")</span></th>
+                </tr>
+                </thead>
+                <tbody>
+                @if (rows.Count == 0)
+                {
+                    <tr>
+                        <td colspan="@Columns" class="text-muted text-center py-3">
+                            @(content.Groups.Count == 0
+                                ? content.AccessLimited ? T("Aucune sauvegarde visible par le jeton dans ce datastore.") : T("Aucune sauvegarde dans ce datastore.")
+                                : T("Aucun groupe ne correspond aux filtres."))
+                        </td>
+                    </tr>
+                }
+                @foreach (var group in rows.Take(_Visible))
+                {
+                    var open = _Open == group.Key;
+                    <tr class="pbs-group-row @(open || _Selected.Contains(group.Key) ? "row-selected" : "") @(group.OwnerAlert is not null ? "pbs-row-alert" : "")" @onclick="() => ToggleAsync(group)">
+                        @if (CanOperate)
+                        {
+                            <td class="pbs-check" @onclick:stopPropagation="true">
+                                <input type="checkbox" class="form-check-input" checked="@_Selected.Contains(group.Key)" @onchange="() => Toggle(group)"
+                                       aria-label="@(T("Cocher {0}/{1}", group.BackupType, group.BackupId))"/>
+                            </td>
+                        }
+                        <td>
+                            <i class="bi @(open ? "bi-chevron-down" : "bi-chevron-right") text-muted"></i>
+                            <i class="bi @(group.BackupType switch { "vm" => "bi-pc-display", "ct" => "bi-box", _ => "bi-hdd" }) pbs-type-icon"></i>
+                            @* The name first (VM found, otherwise the PBS comment), the "vm/101" group below. *@
+                            @if ((group.Match.Name ?? group.Comment) is { Length: > 0 } name)
+                            {
+                                <strong class="text-truncate pbs-comment" title="@name">@name</strong>
+                                <div class="text-muted small">
+                                    @group.BackupType/@group.BackupId
+                                    @if (group.Namespace.Length > 0)
+                                    {
+                                        <span class="badge badge-secondary pbs-ns" title="@T("Namespace")">@group.Namespace</span>
+                                    }
+                                </div>
+                            }
+                            else
+                            {
+                                <strong>@group.BackupType/@group.BackupId</strong>
+                                @if (group.Namespace.Length > 0)
+                                {
+                                    <span class="badge badge-secondary pbs-ns" title="@T("Namespace")">@group.Namespace</span>
+                                }
+                            }
+                        </td>
+                        <td class="pbs-col-vm">@MatchCell(group.Match)</td>
+                        <td class="pbs-col-last pbs-age-@AgeLevel(group)">
+                            @if (group.LastBackup is { } last)
+                            {
+                                <span title="@DisplayFormat.DateTime(last)">@Age(last)</span>
+                                <div class="small text-muted">@DisplayFormat.ShortDateTime(last)</div>
+                            }
+                            else
+                            {
+                                <span>@T("jamais")</span>
+                            }
+                            @if (group.LastFailure is { } failure)
+                            {
+                                <div class="small text-danger" title="@failure.Message"><i class="bi bi-x-circle"></i> @T("échec vzdump le {0}", DisplayFormat.ShortDateTime(failure.Time))</div>
+                            }
+                        </td>
+                        <td class="pbs-col-count">
+                            @group.Count
+                            @if (group.ProtectedCount > 0)
+                            {
+                                <span class="text-muted small" title="@T("Snapshots protégés (ni purgés ni supprimés)")"><i class="bi bi-lock-fill"></i> @group.ProtectedCount</span>
+                            }
+                        </td>
+                        <td class="pbs-col-size" title="@(group.TotalSize is { } total ? T("Cumul des snapshots (avant déduplication) : {0}", DisplayFormat.Bytes(total)) : null)">
+                            @(group.LastSize is { } size ? DisplayFormat.Bytes(size) : "—")
+                            @if (PbsContentRules.SizeDrop(group.LastSize, group.PreviousSize, _SizeDropPercent) is { } drop)
+                            {
+                                <span class="badge badge-warning" title="@T("Plus petite de {0} % que la sauvegarde précédente ({1})", drop, DisplayFormat.Bytes(group.PreviousSize ?? 0))"><i class="bi bi-arrow-down-right"></i> @T("Taille anormale")</span>
+                            }
+                        </td>
+                        <td class="pbs-col-verify">
+                            @switch (group.LastVerification)
+                            {
+                                case "ok":
+                                    <span class="badge badge-success"><i class="bi bi-patch-check"></i> @T("OK")</span>
+                                    break;
+                                case null:
+                                    <span class="badge badge-secondary">@(group.SnapshotsRead ? T("non vérifiée") : "—")</span>
+                                    break;
+                                default:
+                                    <span class="badge badge-danger"><i class="bi bi-patch-exclamation"></i> @group.LastVerification</span>
+                                    break;
+                            }
+                            @if (group.FailedVerifications > 0 && group.LastVerification != "failed")
+                            {
+                                <span class="small text-danger" title="@T("Snapshots dont la vérification a échoué")">@T("{0} en échec", group.FailedVerifications)</span>
+                            }
+                        </td>
+                        <td class="pbs-col-owner">
+                            <span class="small">@group.Owner</span>
+                            @if (group.OwnerAlert is { } alert)
+                            {
+                                <span class="badge badge-danger" title="@(T("Attendu : {0}", alert.ExpectedOwner))"><i class="bi bi-person-x"></i> @T("incohérent")</span>
+                            }
+                        </td>
+                        @* "…": the operations on this group alone (the same window as the bulk bar). *@
+                        <td class="text-end" @onclick:stopPropagation="true">
+                            @if (CanRecover(group))
+                            {
+                                <button type="button" class="btn btn-cmd btn-sm act-yellow" @onclick="() => RecoverAsync(group)"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Récupérer la VM")</button>
+                            }
+                            @if (CanOperate)
+                            {
+                                <span class="pbs-more-wrap">
+                                    <button type="button" class="btn btn-icon btn-sm" aria-label="@(T("Actions sur {0}/{1}", group.BackupType, group.BackupId))" aria-haspopup="menu"
+                                            aria-expanded="@(_Menu == group.Key ? "true" : "false")" @onclick="() => _Menu = _Menu == group.Key ? null : group.Key">
+                                        <i class="bi bi-three-dots" aria-hidden="true"></i>
+                                    </button>
+                                    @if (_Menu == group.Key)
+                                    {
+                                        <span class="vm-more-backdrop" @onclick="() => _Menu = null"></span>
+                                        <span class="vm-more-menu pbs-more-menu dk-menu-fixed" role="menu">
+                                            @if (CanRecover(group))
+                                            {
+                                                <button type="button" class="vm-more-item act-yellow" role="menuitem" @onclick="() => RecoverAsync(group)">
+                                                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Récupérer la VM")
+                                                </button>
+                                            }
+                                            <button type="button" class="vm-more-item act-blue" role="menuitem" @onclick="() => OpenAsync(PbsGroupAction.Verify, [group])">
+                                                <i class="bi bi-patch-check" aria-hidden="true"></i> @T("Vérifier")
+                                            </button>
+                                            <button type="button" class="vm-more-item act-yellow" role="menuitem" @onclick="() => OpenAsync(PbsGroupAction.Prune, [group])"
+                                                    title="@T("Retirer les sauvegardes en trop, selon la rétention du job de purge du datastore")">
+                                                <i class="bi bi-scissors" aria-hidden="true"></i> @T("Purger")
+                                            </button>
+                                            @if (group.OwnerAlert is not null)
+                                            {
+                                                <button type="button" class="vm-more-item" role="menuitem" @onclick="() => OpenAsync(PbsGroupAction.ChangeOwner, [group])">
+                                                    <i class="bi bi-person-check" aria-hidden="true"></i> @T("Changer le propriétaire")
+                                                </button>
+                                            }
+                                            <button type="button" class="vm-more-item" role="menuitem" @onclick="() => OpenAsync(PbsGroupAction.Protect, [group])">
+                                                <i class="bi bi-lock" aria-hidden="true"></i> @T("Protéger")
+                                            </button>
+                                            @if (group.ProtectedCount > 0)
+                                            {
+                                                <button type="button" class="vm-more-item" role="menuitem" @onclick="() => OpenAsync(PbsGroupAction.Unprotect, [group])">
+                                                    <i class="bi bi-unlock" aria-hidden="true"></i> @T("Déprotéger")
+                                                </button>
+                                            }
+                                            <button type="button" class="vm-more-item act-red" role="menuitem" @onclick="() => OpenAsync(PbsGroupAction.Delete, [group])">
+                                                <i class="bi @CommandIcons.Delete" aria-hidden="true"></i> @T("Supprimer")
+                                            </button>
+                                        </span>
+                                    }
+                                </span>
+                            }
+                        </td>
+                    </tr>
+                    @if (open)
+                    {
+                        <tr class="pbs-group-detail">
+                            <td colspan="@Columns">@Detail(group)</td>
+                        </tr>
+                    }
+                }
+                </tbody>
+            </table>
+        </div>
+        @if (rows.Count > _Visible)
+        {
+            <div class="text-center">
+                <button class="btn btn-outline-secondary btn-sm" @onclick="() => _Visible += _PageSize">
+                    <i class="bi bi-chevron-down" aria-hidden="true"></i> @T("Afficher {0} de plus ({1})", Words.N(Math.Min(_PageSize, rows.Count - _Visible), T("groupe"), T("groupes")), Words.N(rows.Count - _Visible, T("restant"), T("restants")))
+                </button>
+            </div>
+        }
+    }
+</div>
+
+@if (CanOperate && _Content is not null)
+{
+    var selected = SelectedGroups;
+    var hidden = selected.Count - Filtered.Count(g => _Selected.Contains(g.Key));
+    var size = PbsOperationRules.TotalSize(selected);
+    var owner = selected.Any(g => g.OwnerAlert is not null);
+    var unprotect = selected.Any(g => g.ProtectedCount > 0 || !g.SnapshotsRead);
+    <BulkBar Count="selected.Count" Noun="@(selected.Count == 1 ? T("groupe") : T("groupes"))" OnClear="() => _Selected.Clear()"
+             Where="@(size is { } total ? T("{0} · {1} avant déduplication", Store, DisplayFormat.Bytes(total)) : Store)"
+             Note="@(hidden > 0 ? T("dont {0}", Words.N(hidden, T("masqué"), T("masqués"))) : null)" NoteShort="@(hidden > 0 ? hidden.ToString(CultureInfo.CurrentCulture) : null)">
+        <Actions>
+            <BulkButton Icon="bi-patch-check" Label="@T("Vérifier")" OnClick="() => OpenAsync(PbsGroupAction.Verify, selected)"/>
+            <BulkButton Icon="bi-scissors" Label="@T("Purger")" Title="@T("Retirer les sauvegardes en trop, selon la rétention du job de purge du datastore")"
+                        OnClick="() => OpenAsync(PbsGroupAction.Prune, selected)"/>
+            <BulkButton Icon="bi-person-check" Label="@T("Propriétaire")" Disabled="@(!owner)" CssClass="gbar-wide"
+                        Title="@(owner ? T("Rendre au propriétaire attendu") : T("Aucun groupe coché au propriétaire incohérent"))"
+                        OnClick="() => OpenAsync(PbsGroupAction.ChangeOwner, selected)"/>
+            <BulkButton Icon="bi-lock" Label="@T("Protéger")" CssClass="gbar-wide" OnClick="() => OpenAsync(PbsGroupAction.Protect, selected)"/>
+            <BulkButton Icon="bi-unlock" Label="@T("Déprotéger")" Disabled="@(!unprotect)" CssClass="gbar-wide"
+                        Title="@(unprotect ? null : T("Aucune sauvegarde protégée dans les groupes cochés"))"
+                        OnClick="() => OpenAsync(PbsGroupAction.Unprotect, selected)"/>
+            <BulkButton Icon="@CommandIcons.Delete" Label="@T("Supprimer")" CssClass="gbar-wide" OnClick="() => OpenAsync(PbsGroupAction.Delete, selected)"/>
+        </Actions>
+        <Menu>
+            @* Phone: Verify and Prune in the bar, the rest in "⋯" (six buttons got squashed there at 390 px). *@
+            <button type="button" role="menuitem" class="btn-cmd gbar-menu-item gbar-phone-only" disabled="@(!owner)" @onclick="() => OpenAsync(PbsGroupAction.ChangeOwner, selected)">
+                <i class="bi bi-person-check" aria-hidden="true"></i> @T("Propriétaire")
+            </button>
+            <button type="button" role="menuitem" class="btn-cmd gbar-menu-item gbar-phone-only" @onclick="() => OpenAsync(PbsGroupAction.Protect, selected)">
+                <i class="bi bi-lock" aria-hidden="true"></i> @T("Protéger")
+            </button>
+            <button type="button" role="menuitem" class="btn-cmd gbar-menu-item gbar-phone-only" disabled="@(!unprotect)" @onclick="() => OpenAsync(PbsGroupAction.Unprotect, selected)">
+                <i class="bi bi-unlock" aria-hidden="true"></i> @T("Déprotéger")
+            </button>
+            <button type="button" role="menuitem" class="btn-cmd gbar-menu-item gbar-phone-only @ActionTones.Css(ActionTone.Red)" @onclick="() => OpenAsync(PbsGroupAction.Delete, selected)">
+                <i class="bi @CommandIcons.Delete" aria-hidden="true"></i> @T("Supprimer")
+            </button>
+        </Menu>
+    </BulkBar>
+}
+
+<PbsGroupsDialog @ref="_GroupsDialog" Server="Server" Store="@Store" Jobs="Jobs" OnLaunched="OnLaunched"/>
+<PbsSnapshotDialog @ref="_SnapshotDialog" Server="Server" Store="@Store" OnDone="ReloadSnapshotsAsync"/>
+<PbsRestoreDialog @ref="_RestoreDialog" ServerId="@ServerId" Store="@Store"/>
+<PbsRestoreTestDialog @ref="_TestDialog" ServerId="@ServerId" Store="@Store" OnDone="ReloadTestsAsync"/>
+
+@code {
+    private RenderFragment Header(string label, PbsGroupSort key, string? css = null) => __builder =>
+    {
+        <th class="sortable-header @css" @onclick="() => SortBy(key)" aria-sort="@(_Sort == key ? _Descending ? "descending" : "ascending" : "none")">
+            @label
+            @if (_Sort == key)
+            {
+                <i class="bi @(_Descending ? "bi-caret-down-fill" : "bi-caret-up-fill") small"></i>
+            }
+        </th>
+    };
+    private static RenderFragment MatchCell(PbsGuestMatchDto match) => __builder =>
+    {
+        switch (match.Kind)
+        {
+            case PbsMatchKind.Matched or PbsMatchKind.Probable when match.OfEarlierGuest:
+                <span class="badge badge-secondary" title="@match.Note"><i class="bi bi-clock-history" aria-hidden="true"></i> @T("Ancienne VM n° {0}", match.VmId ?? 0)</span>
+                <div class="small text-muted">@(match.Name is { } oldName ? $"{oldName} · {match.DatacenterName}" : match.DatacenterName)</div>
+                break;
+            case PbsMatchKind.Matched or PbsMatchKind.Probable when match.OutOfScope:
+                <span title="@T("VM hors de vos droits")">@match.Name</span>
+                <div class="small text-muted">@match.DatacenterName</div>
+                break;
+            case PbsMatchKind.Matched or PbsMatchKind.Probable:
+                <a href="@($"{AppLinks.Datacenter(match.DatacenterId ?? "")}/vms/{match.VmId}?tab=backups")" @onclick:stopPropagation="true">
+                    <span class="status-dot status-@(match.Status == "running" ? "running" : "stopped")" title="@match.Status"></span> @match.Name
+                </a>
+                <div class="small text-muted">
+                    @match.DatacenterName
+                    @if (match.IsTemplate)
+                    {
+                        <span class="badge badge-secondary"><i class="bi bi-layers" aria-hidden="true"></i> @T("template")</span>
+                    }
+                    @if (match.Kind == PbsMatchKind.Probable)
+                    {
+                        <span class="badge badge-warning" title="@match.Note">@T("par VMID")</span>
+                    }
+                </div>
+                break;
+            case PbsMatchKind.Ambiguous:
+                <span class="badge badge-danger" title="@match.Note"><i class="bi bi-intersect"></i> @T("collision")</span>
+                <div class="small text-muted"><ObjectLines Text="@(string.Join('\n', match.Candidates))"/></div>
+                break;
+            case PbsMatchKind.Host:
+                <span class="text-muted">@T("hôte")</span>
+                break;
+            case PbsMatchKind.Unread:
+                <span class="badge badge-warning" title="@match.Note"><i class="bi bi-question-circle"></i> @T("non vérifiable")</span>
+                break;
+            default:
+                <span class="badge badge-secondary" title="@match.Note"><i class="bi bi-question-circle"></i> @T("orpheline")</span>
+                break;
+        }
+    };
+    private RenderFragment Detail(PbsGroupDto group) => __builder =>
+    {
+        <div class="pbs-group-panel">
+            @if (group.Match.Note is { } note)
+            {
+                <p class="small mb-2"><i class="bi bi-info-circle"></i> @note</p>
+            }
+            @if (group.OwnerAlert is { } alert)
+            {
+                <div class="alert alert-danger mb-2">
+                    <p class="mb-2">
+                        <strong>@T("Les prochaines sauvegardes de ce groupe échoueront.")</strong> @T("Il appartient à") <code>@alert.Owner</code>@T(", or")
+                        @if (alert.Storage is not null)
+                        {
+                            <span>@T("le stockage") <code>@alert.Storage</code> @T("de {0} sauvegarde avec", alert.DatacenterName) <code>@alert.ExpectedOwner</code></span>
+                        }
+                        else
+                        {
+                            <span>@T("{0} sauvegarde avec", alert.DatacenterName) <code>@alert.ExpectedOwner</code></span>
+                        }
+                        @T(": PBS refuse alors la sauvegarde (« backup owner check failed ({0} != {1}) »){2}.", alert.ExpectedOwner, alert.Owner, (alert.ConfirmedByTask ? T(", comme le dit l'échec vzdump récent") : ""))
+                    </p>
+                    <p class="mb-1">
+                        @T("Corrigez le propriétaire dans PBS (Datastore « {0} » › Contenu › clic droit sur le groupe ›", Store) <em>@T("Changer le propriétaire")</em>@T("), ou avec un compte qui a Datastore.Modify sur ce datastore :")
+                    </p>
+                    <div class="copy-block"><pre>@alert.ChangeOwnerCommand</pre><CopyButton Text="@alert.ChangeOwnerCommand" Compact Title="@T("Copier la commande")"/></div>
+                    <p class="small mb-0 mt-2">
+                        <i class="bi bi-exclamation-triangle"></i> @T("Avant de changer le propriétaire, vérifiez que ce groupe contient bien les sauvegardes de cette VM : deux clusters qui écrivent dans le même namespace avec le même VMID mélangent leurs sauvegardes dans un même groupe (donnez un namespace à chaque cluster).")
+                    </p>
+                </div>
+            }
+            @if (group.LastFailure is { } failure)
+            {
+                <div class="alert alert-warning py-2 mb-2">
+                    <i class="bi bi-x-circle"></i> <span>@T("Dernier échec vzdump ({0}, {1}) :", failure.DatacenterName, DisplayFormat.DateTime(failure.Time)) <code>@failure.Message</code></span>
+                </div>
+            }
+
+            @if (CanTest(group) || _Tests is { Count: > 0 })
+            {
+                <div class="d-flex align-items-center gap-2 mb-2 small">
+                    @if (_Tests?.FirstOrDefault() is { } test)
+                    {
+                        <span class="badge @PbsContentPanelRules.TestBadgeClass(test.Status)">
+                            <i class="bi @PbsContentPanelRules.TestBadgeIcon(test.Status)" aria-hidden="true"></i>
+                            @PbsContentPanelRules.TestBadgeText(test.Status)
+                        </span>
+                        <span title="@T("Sauvegarde du {0}, par {1}, sur {2}", DisplayFormat.DateTime(test.BackupTime), test.By, test.DatacenterName)">@PbsRestoreRules.TestLine(DisplayFormat.DateTime(test.FinishedAt ?? test.StartedAt), test.Message)</span>
+                    }
+                    else
+                    {
+                        <span class="text-muted">@T("Restauration jamais testée")</span>
+                    }
+                    @if (CanTest(group))
+                    {
+                        <button type="button" class="btn btn-outline-secondary btn-sm ms-auto" @onclick="() => OpenTestAsync(group)"><i class="bi bi-clipboard-check" aria-hidden="true"></i> @T("Tester la restauration")</button>
+                    }
+                </div>
+            }
+            <ApiErrorAlert Error="_SnapshotsError"/>
+            @if (_Snapshots is null && _SnapshotsError is null)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else if (_Snapshots is { } snapshots)
+            {
+                <div class="d-flex align-items-center mb-1">
+                    <span class="section-title-uppercase">@Words.N(snapshots.Count, T("snapshot"), T("snapshots"))</span>
+                    <span class="ms-auto"><CsvExportButton FileName="@($"pbs-snapshots-{group.BackupType}-{group.BackupId}")" Build="ExportSnapshots"/></span>
+                </div>
+                <div class="table-responsive pbs-snapshots">
+                    <table class="table table-sm mb-0">
+                        <thead><tr><th>@T("Date")</th><th>@T("Taille")</th><th>@T("Vérification")</th><th>@T("Protégée")</th><th>@T("Notes")</th>@if (CanRestore(group)) { <th><span class="visually-hidden">@T("Restaurer")</span></th> }@if (CanOperate) { <th><span class="visually-hidden">@T("Actions")</span></th> }</tr></thead>
+                        <tbody>
+                        @foreach (var snapshot in snapshots)
+                        {
+                            <tr>
+                                <td>
+                                    @DisplayFormat.DateTime(snapshot.Time)
+                                    @if (group.OwnSince is { } ownSince && snapshot.Time < ownSince)
+                                    {
+                                        <span class="badge badge-secondary" title="@T("Faite avant la création de cette VM : celle d'une VM qui avait ce n° avant elle")">@T("ancienne VM")</span>
+                                    }
+                                </td>
+                                <td>@DisplayFormat.Bytes(snapshot.Size)</td>
+                                <td>
+                                    @switch (snapshot.Verification)
+                                    {
+                                        case "ok":
+                                            <span class="badge badge-success"><i class="bi bi-patch-check"></i> @T("OK")</span>
+                                            break;
+                                        case null:
+                                            <span class="badge badge-secondary">@T("non vérifiée")</span>
+                                            break;
+                                        default:
+                                            <span class="badge badge-danger"><i class="bi bi-patch-exclamation"></i> @snapshot.Verification</span>
+                                            break;
+                                    }
+                                    @if (PbsEncryptionRules.IsEncrypted(snapshot.Encrypted))
+                                    {
+                                        <span class="badge badge-crypt" title="@(PbsEncryptionRules.Fingerprint(snapshot.Encrypted) is { } key ? T("Chiffrée, clé {0}", PbsEncryptionRules.Short(key)) : T("Chiffrée"))">
+                                            <i class="bi bi-lock" aria-hidden="true"></i> @T("chiffrée")
+                                        </span>
+                                    }
+                                </td>
+                                <td>@if (snapshot.Protected) { <i class="bi bi-lock-fill" title="@T("Protégée : ni purgée ni supprimée")"></i> }</td>
+                                <td class="text-muted small">@snapshot.Comment</td>
+                                @if (CanRestore(group))
+                                {
+                                    @* Restore: even a deleted VM, to a new VM or in its place. *@
+                                    <td class="text-end">
+                                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => OpenRestoreAsync(snapshot, group)"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Restaurer")</button>
+                                    </td>
+                                }
+                                @if (CanOperate)
+                                {
+                                    var menu = PbsContentPanelRules.SnapshotMenuKey(snapshot);
+                                    <td class="text-end">
+                                        <span class="pbs-more-wrap">
+                                            <button type="button" class="btn btn-icon btn-sm" aria-label="@(T("Actions sur la sauvegarde du {0}", DisplayFormat.DateTime(snapshot.Time)))"
+                                                    aria-haspopup="menu" aria-expanded="@(_Menu == menu ? "true" : "false")" @onclick="() => _Menu = _Menu == menu ? null : menu">
+                                                <i class="bi bi-three-dots" aria-hidden="true"></i>
+                                            </button>
+                                            @if (_Menu == menu)
+                                            {
+                                                <span class="vm-more-backdrop" @onclick="() => _Menu = null"></span>
+                                                <span class="vm-more-menu pbs-more-menu dk-menu-fixed" role="menu">
+                                                    <button type="button" class="vm-more-item" role="menuitem"
+                                                            @onclick="() => OpenSnapshotAsync(snapshot.Protected ? PbsSnapshotAction.Unprotect : PbsSnapshotAction.Protect, snapshot)">
+                                                        <i class="bi @(snapshot.Protected ? "bi-unlock" : "bi-lock")" aria-hidden="true"></i> @(snapshot.Protected ? T("Déprotéger") : T("Protéger"))
+                                                    </button>
+                                                    <button type="button" class="vm-more-item act-blue" role="menuitem" @onclick="() => OpenSnapshotAsync(PbsSnapshotAction.Notes, snapshot)">
+                                                        <i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier la note")
+                                                    </button>
+                                                    <button type="button" class="vm-more-item act-red" role="menuitem" disabled="@snapshot.Protected"
+                                                            title="@(snapshot.Protected ? T("Protégée : déprotégez-la d'abord") : null)"
+                                                            @onclick="() => OpenSnapshotAsync(PbsSnapshotAction.Delete, snapshot)">
+                                                        <i class="bi @CommandIcons.Delete" aria-hidden="true"></i> @T("Supprimer")
+                                                    </button>
+                                                </span>
+                                            }
+                                        </span>
+                                    </td>
+                                }
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    };
+}

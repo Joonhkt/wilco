@@ -1,0 +1,188 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@*
+    Vault rescue code (State of wilco): a status line, "Create a rescue code" and "Restore with the rescue code".
+    One window per action; the arming card (OperationTargetCard) arms production, then the action runs (RunInFormAsync, the API requires
+    arming). The code is shown only once, in the window that created it; "I wrote it down" closes it and forgets it.
+    Reserved for ManageVaultRescue (AuthorizeView of the page; the API rechecks).
+*@
+<section class="csc-row" aria-label="@T("Code de secours du coffre")" data-testid="vault-rescue">
+    <i class="bi bi-safe" aria-hidden="true"></i>
+    <span class="csc-label">@T("Code de secours du coffre")</span>
+    <span class="csc-state" data-testid="vault-rescue-state">
+        @if (_Etat is { Exists: true } etat)
+        {
+            @T("créé le {0} par {1}", Date(etat.CreatedAt), etat.CreatedBy ?? "")
+        }
+        else if (_Etat is not null)
+        {
+            <span class="csc-none">@T("aucun code")</span>
+        }
+    </span>
+    <span class="csc-actions">
+        <button type="button" class="btn btn-sm @ActionTones.Css(ActionTone.Neutral)" @onclick="OpenCreateAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Créer un code de secours")</button>
+        @if (_Etat is { Exists: true })
+        {
+            <button type="button" class="btn btn-sm @ActionTones.Css(ActionTone.Neutral)" @onclick="OpenRestoreAsync"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Restaurer avec le code de secours")</button>
+        }
+    </span>
+</section>
+
+<ArmedDialog @ref="_Create" CssClass="csc-dialog" Title="@T("Créer un code de secours")" CloseButton="@(_Code is null)" CloseCross="@(_Code is null)" OnClose="Forget">
+    <ChildContent>
+        @if (_Code is { } shown)
+        {
+            <p class="csc-once">@T("Notez ce code maintenant : il ne sera plus jamais affiché.")</p>
+            <div class="csc-code" data-testid="vault-rescue-code"><code>@shown</code><CopyButton Text="@shown" Title="@T("Copier le code")" Compact/></div>
+            <p class="csc-note">@T("À garder hors de {app}, à deux personnes.")</p>
+        }
+        else
+        {
+            <p class="csc-note">@T("Il chiffre une copie des secrets du coffre et de la clé de l'audit, gardée dans la base : si le coffre est perdu, ce code les rend.")</p>
+            @if (_Etat is { Exists: true })
+            {
+                <p class="csc-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("L'ancien code n'ouvrira plus rien.")</p>
+            }
+            @if (_Erreur is { } erreur)
+            {
+                <p class="csc-err" role="alert">@erreur</p>
+            }
+            @if (_Cible is { } cible)
+            {
+                <OperationTargetCard @ref="_CreateCard" Target="cible" ReadyChanged="@(ready => _Pret = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Code is null)
+        {
+            <ArmedSubmit Ready="_Pret" Busy="_Occupe" Blocked="@(_Cible is null)" OnClick="CreateAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Créer le code")</ArmedSubmit>
+        }
+        else
+        {
+            <button type="button" class="btn btn-primary" @onclick="NotedAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Je l'ai noté")</button>
+        }
+    </Footer>
+</ArmedDialog>
+
+<ArmedDialog @ref="_Restore" CssClass="csc-dialog" Title="@T("Restaurer avec le code de secours")" CloseLabel="@(_Restaure is null ? T("Annuler") : T("Fermer"))" OnClose="Forget">
+    <ChildContent>
+        @if (_Restaure is { } fait)
+        {
+            <p class="csc-ok"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Coffre restauré. Secrets remis : {0}.", fait.Restored)</p>
+            <p class="csc-note">@(fait.ChainKeyRestored ? T("Clé de la chaîne d'audit remise : la chaîne est revérifiée.") : T("Clé de la chaîne d'audit déjà la bonne."))</p>
+        }
+        else
+        {
+            <p class="csc-note">@T("Remet au coffre les secrets qui y manquent et la clé de la chaîne d'audit. Un secret ressaisi depuis la perte est gardé.")</p>
+            <label class="csc-field">
+                <span>@T("Code de secours")</span>
+                <input type="text" class="form-control csc-input" autocomplete="off" spellcheck="false" @bind="_Saisie" @bind:event="oninput" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"/>
+            </label>
+            @if (_Erreur is { } erreur)
+            {
+                <p class="csc-err" role="alert">@erreur</p>
+            }
+            @if (_Cible is { } cible)
+            {
+                <OperationTargetCard @ref="_RestoreCard" Target="cible" ReadyChanged="@(ready => _Pret = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Restaure is null)
+        {
+            <ArmedSubmit Ready="@(_Pret && !string.IsNullOrWhiteSpace(_Saisie))" Busy="_Occupe" Blocked="@(_Cible is null)" OnClick="RestoreAsync"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Restaurer")</ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Create = null!;
+    private ArmedDialog _Restore = null!;
+    private OperationTargetCard? _CreateCard;
+    private OperationTargetCard? _RestoreCard;
+    private OperationTarget? _Cible;
+    private CoffreSecoursEtatDto? _Etat;
+    private CoffreSecoursRestaureDto? _Restaure;
+    private string? _Code;
+    private string _Saisie = "";
+    private string? _Erreur;
+    private bool _Pret;
+    private bool _Occupe;
+
+    protected override async Task OnInitializedAsync() => _Etat = (await _Api.GetCoffreSecoursAsync()).Data;
+
+    private static string Date(DateTimeOffset? quand) => quand is { } at ? DisplayFormat.DateTimeMinutes(at) : "";
+
+    /// <summary>Production datacenter to arm (first offered), like "Change the core key" without a passkey.</summary>
+    private async Task PrepareAsync()
+    {
+        (_Code, _Restaure, _Erreur, _Saisie, _Pret, _Cible) = (null, null, null, "", false, null);
+        var tous = (await _Api.GetDatacentersAsync()).Data ?? [];
+        var dc = ProductionArmingRules.ToArm(tous, d => d.Protection).FirstOrDefault();
+        _Cible = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("coffre de {app}"));
+        StateHasChanged();
+    }
+
+    private async Task OpenCreateAsync()
+    {
+        await PrepareAsync();
+        await _Create.ShowAsync();
+        if (_CreateCard is not null)
+            await _CreateCard.ResetAsync();
+    }
+
+    private async Task OpenRestoreAsync()
+    {
+        await PrepareAsync();
+        await _Restore.ShowAsync();
+        if (_RestoreCard is not null)
+            await _RestoreCard.ResetAsync();
+    }
+
+    private async Task CreateAsync()
+    {
+        if (_Occupe)
+            return;
+        (_Occupe, _Erreur) = (true, null);
+        ApiResponse<CoffreSecoursCreeDto>? reponse = null;
+        await _Runner.RunInFormAsync(async () =>
+        {
+            reponse = await _Api.CreateCoffreSecoursAsync();
+            return reponse.Success ? ApiResponse<OperationResult>.Ok(new OperationResult()) : ApiResponse<OperationResult>.Fail(reponse.Error?.Code ?? "error", reponse.Error?.Message ?? "");
+        }, T("créer le code de secours du coffre"), T("Code de secours créé."), error => _Erreur = error?.Message);
+        if (reponse?.Data is { } cree)
+            (_Code, _Etat) = (cree.Code, cree.State);
+        _Occupe = false;
+    }
+
+    private async Task NotedAsync()
+    {
+        _Code = null;
+        await _Create.CloseAsync();
+    }
+
+    private async Task RestoreAsync()
+    {
+        if (_Occupe)
+            return;
+        (_Occupe, _Erreur) = (true, null);
+        ApiResponse<CoffreSecoursRestaureDto>? reponse = null;
+        await _Runner.RunInFormAsync(async () =>
+        {
+            reponse = await _Api.RestoreCoffreSecoursAsync(new CoffreSecoursRestaurerRequest { Code = _Saisie });
+            return reponse.Success ? ApiResponse<OperationResult>.Ok(new OperationResult()) : ApiResponse<OperationResult>.Fail(reponse.Error?.Code ?? "error", reponse.Error?.Message ?? "");
+        }, T("restaurer le coffre"), T("Coffre restauré."), error => _Erreur = error?.Message);
+        if (reponse?.Data is { } fait)
+        {
+            (_Restaure, _Saisie) = (fait, "");
+            _Etat = (await _Api.GetCoffreSecoursAsync()).Data ?? _Etat;
+        }
+
+        _Occupe = false;
+    }
+
+    /// <summary>Any closing forgets the shown code and the input.</summary>
+    private void Forget() => (_Code, _Saisie, _Erreur) = (null, "", null);
+}

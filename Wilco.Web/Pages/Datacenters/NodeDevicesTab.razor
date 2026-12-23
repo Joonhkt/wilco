@@ -1,0 +1,196 @@
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    "Hardware" tab of a node: IOMMU stated, PCI and USB devices read (address, class, name, IOMMU group,
+    state free / mapped / system); "Create a mapping" on a free line, greyed out as long as the token lacks Mapping.Modify.
+*@
+@if (Detail.Node.Summary.Online)
+{
+    <div class="px-card mb-3">
+        <div class="section-header"><h6><i class="bi bi-memory" aria-hidden="true"></i> @T("Mémoire") <span class="text-muted small">@T("lecture seule")</span></h6></div>
+        @if (_Specs is null)
+        {
+            <LoadingSpinner/>
+        }
+        else
+        {
+            @if (_Specs.Ram?.Source is { } source)
+            {
+                <p class="text-muted small">@(source == "ssh" ? T("Lu par la clé SSH de maintenance (dmidecode).") : T("Lu par l'IPMI."))</p>
+            }
+            <SortableTable TItem="NodeRamSlot" ExportFileName="@($"memoire-{Detail.Node.Summary.Name}")" Items="_Specs.Ram?.Slots ?? []" ColumnCount="5" ContainerCssClass="px-table-auto">
+                <HeaderTemplate Context="sort">
+                    @sort.Header("Emplacement", s => s.Locator)
+                    @sort.Header("Taille", s => s.SizeBytes)
+                    @sort.Header("Type", s => s.Type)
+                    @sort.Header("Vitesse", s => s.SpeedMtPerSecond)
+                    @sort.Header("État", null, null, s => s.Populated ? T("occupé") : T("vide"))
+                </HeaderTemplate>
+                <RowTemplate Context="slot">
+                    <td class="font-mono">@slot.Locator</td>
+                    <td>@(slot.SizeBytes is > 0 ? DisplayFormat.Bytes(slot.SizeBytes.Value) : "—")</td>
+                    <td>@(slot.Type ?? "—")</td>
+                    <td>@(slot.SpeedMtPerSecond is > 0 ? $"{slot.SpeedMtPerSecond} MT/s" : "—")</td>
+                    <td>@(slot.Populated ? T("occupé") : T("vide"))</td>
+                </RowTemplate>
+                <EmptyTemplate>@T("Barrettes non lues : ni IPMI Redfish, ni clé SSH de maintenance sur ce nœud.")</EmptyTemplate>
+            </SortableTable>
+        }
+    </div>
+}
+@if (!Detail.Node.Summary.Online)
+{
+    <p class="text-muted">@T("Nœud hors ligne : son matériel n'est pas lisible.")</p>
+}
+else if (_Error is not null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+else if (_Devices is not { } devices)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    <p class="ndv-iommu @(devices.Iommu ? "ndv-on" : "ndv-off")">
+        <strong>@(devices.Iommu ? T("IOMMU actif") : T("IOMMU inactif"))</strong>
+        @(devices.Iommu ? T("sur {0} : le passage (passthrough) est possible.", Detail.Node.Summary.Name) : T("sur {0} : le passage PCI demande d'activer l'IOMMU (BIOS et noyau).", Detail.Node.Summary.Name))
+        @if (MappingRefusal is { } why)
+        {
+            @(" ")<span>@why</span>
+        }
+    </p>
+    <div class="px-card">
+        <div class="section-header"><h6><i class="bi bi-gpu-card" aria-hidden="true"></i> @T("Périphériques PCI") <span class="text-muted small">@T("lecture seule")</span></h6></div>
+        @if (devices.PciError is { } pciError)
+        {
+            <p class="text-danger small">@pciError</p>
+        }
+        <SortableTable TItem="NodePciDeviceDto" ExportFileName="@($"pci-{Detail.Node.Summary.Name}")" Items="devices.Pci" ColumnCount="6" ContainerCssClass="px-table-auto">
+            <HeaderTemplate Context="sort">
+                @sort.Header("Adresse", p => p.Path)
+                @sort.Header("Classe", null, null, p => PciClass(p.ClassName))
+                @sort.Header("Périphérique", p => p.Name)
+                @sort.Header("IOMMU", p => p.IommuGroup)
+                @sort.Header("État", null, null, p => State(p.State, p.Mapping))
+                <th><span class="visually-hidden">@T("Actions")</span></th>
+            </HeaderTemplate>
+            <RowTemplate Context="pci">
+                <td class="font-mono">@pci.Path</td>
+                <td>@PciClass(pci.ClassName)</td>
+                <td>@pci.Name</td>
+                <td>@(pci.IommuGroup is >= 0 ? T("groupe {0}", pci.IommuGroup) : "—")</td>
+                <td>@State(pci.State, pci.Mapping)</td>
+                <td>@MappingButton(pci.State, "pci", pci.Path, pci.VendorDevice, pci.Name)</td>
+            </RowTemplate>
+            <EmptyTemplate>@T("Aucun périphérique PCI lu.")</EmptyTemplate>
+        </SortableTable>
+    </div>
+    <div class="px-card mt-3">
+        <div class="section-header"><h6><i class="bi bi-usb-plug" aria-hidden="true"></i> @T("Périphériques USB") <span class="text-muted small">@T("lecture seule")</span></h6></div>
+        @if (devices.UsbError is { } usbError)
+        {
+            <p class="text-danger small">@usbError</p>
+        }
+        <SortableTable TItem="NodeUsbDeviceDto" ExportFileName="@($"usb-{Detail.Node.Summary.Name}")" Items="devices.Usb" ColumnCount="5" ContainerCssClass="px-table-auto">
+            <HeaderTemplate Context="sort">
+                @sort.Header("Port", u => u.Port)
+                @sort.Header("Périphérique", u => u.Name)
+                @sort.Header("Identifiant", u => u.VendorDevice)
+                @sort.Header("État", null, null, u => State(u.State, u.Mapping))
+                <th><span class="visually-hidden">@T("Actions")</span></th>
+            </HeaderTemplate>
+            <RowTemplate Context="usb">
+                <td class="font-mono">@usb.Port</td>
+                <td>@usb.Name</td>
+                <td class="font-mono">@usb.VendorDevice</td>
+                <td>@State(usb.State, usb.Mapping)</td>
+                <td>@MappingButton(usb.State, "usb", usb.Port, usb.VendorDevice, usb.Name)</td>
+            </RowTemplate>
+            <EmptyTemplate>@T("Aucun périphérique USB lu.")</EmptyTemplate>
+        </SortableTable>
+    </div>
+}
+
+<HardwareMappingDialog @ref="_Mapping" Datacenter="@(new DatacenterRef(Detail.Datacenter.Id, Detail.Datacenter.Name, Detail.Datacenter.Protection))"
+                       Nodes="@(Detail.ClusterNodes.Count > 0 ? Detail.ClusterNodes : [Detail.Node.Summary.Name])" OnCreated="LoadAsync"/>
+
+@code {
+    private NodeHardwareListDto? _Devices;
+    private NodeHardwareSpecs? _Specs;
+    private HardwareMappingsDto? _Mappings;
+    private ErrorDetail? _Error;
+    private HardwareMappingDialog? _Mapping;
+    private int _LoadedKey = -1;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Changes on the page's Refresh button: PCI, USB, memory and mappings are read again.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    /// <summary>Reason why reading the mappings failed (null: read, or being read).</summary>
+    private string? _MappingsError;
+
+    /// <summary>Why "Create a mapping" is greyed out: the real cause (reading, "view as", your rights, token right), null if allowed.</summary>
+    private string? MappingRefusal => NodeDeviceRules.MappingRefusal(_Mappings, _MappingsError, _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Detail.Datacenter.Id),
+        _Access.IsViewingAs);
+
+    private bool CanModify => MappingRefusal is null;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == ReloadKey || !Detail.Node.Summary.Online)
+            return;
+        _LoadedKey = ReloadKey;
+        // Memory read separately (SSH key or IPMI, sometimes slow): the PCI and USB tables do not wait.
+        await Task.WhenAll(LoadSpecsAsync(), LoadAsync());
+    }
+
+    private async Task LoadSpecsAsync()
+    {
+        var response = await _Api.GetNodeHardwareSpecsAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        _Specs = response.Success && response.Data is { } specs ? specs : new NodeHardwareSpecs();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetNodeDevicesAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        (_Devices, _Error) = response.Success ? (response.Data, (ErrorDetail?)null) : (_Devices, response.Error);
+        var mappings = await _Api.GetHardwareMappingsAsync(Detail.Datacenter.Id);
+        (_Mappings, _MappingsError) = mappings.Success ? (mappings.Data, null) : (_Mappings, mappings.Error?.Message ?? T("Lecture impossible"));
+        StateHasChanged();
+    }
+
+    private RenderFragment MappingButton(NodeDeviceState state, string type, string key, string? vendorDevice, string? name) => __builder =>
+    {
+        if (state == NodeDeviceState.Free)
+        {
+            <DisabledReason Reason="@MappingRefusal">
+                <button type="button" class="btn btn-link btn-sm" disabled="@(!CanModify)"
+                        @onclick="() => _Mapping!.ShowAsync(type, Detail.Node.Summary.Name, key, vendorDevice, name)"><i class="bi bi-gpu-card" aria-hidden="true"></i> @T("Créer un mapping")</button>
+            </DisabledReason>
+        }
+    };
+
+    private static string State(NodeDeviceState state, string? mapping) => state switch
+    {
+        NodeDeviceState.Mapped => T("mappé ({0})", mapping),
+        NodeDeviceState.System => T("système"),
+        _ => T("libre")
+    };
+
+    private static string PciClass(string? code) => (code ?? "").ToLowerInvariant() switch
+    {
+        var c when c.StartsWith("0x03", StringComparison.Ordinal) => T("Carte graphique"),
+        var c when c.StartsWith("0x02", StringComparison.Ordinal) => T("Carte réseau"),
+        var c when c.StartsWith("0x01", StringComparison.Ordinal) => T("Contrôleur de stockage"),
+        var c when c.StartsWith("0x0c03", StringComparison.Ordinal) => T("Contrôleur USB"),
+        var c when c.StartsWith("0x04", StringComparison.Ordinal) => T("Audio, vidéo"),
+        var c when c.StartsWith("0x06", StringComparison.Ordinal) => T("Pont du bus"),
+        _ => code ?? ""
+    };
+}

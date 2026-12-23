@@ -1,0 +1,166 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+@inject PublicSettingsState _Settings
+
+@*
+    Log of a Semaphore task: status, dates, account that started it, variables passed, then the log line by line, read again as long
+    as the task is running (interval: setting clients.semaphore.rafraichissement). Read-only; Copy gives the header and the log.
+*@
+<dialog @ref="_DialogRef" class="detail-dialog task-log-dialog" @onclose="OnClosed">
+    <header class="dialog-header">
+        <h3><i class="bi bi-play-circle"></i> @(_Task?.TemplateName ?? T("Tâche Semaphore")) <span class="text-muted">@(_Task is null ? "" : T("n° {0}", _Task.Id))</span></h3>
+        <button type="button" class="dialog-close-btn" @onclick="CloseAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
+    </header>
+    <div class="dialog-content">
+        @if (_Task is not null)
+        {
+            <div class="task-log-meta">
+                <SemaphoreTaskBadge Status="_Task.Status" Title="@_Task.Message"/>
+                @if (_ProjectName is not null)
+                {
+                    <span><i class="bi bi-folder2"></i> @_ProjectName</span>
+                }
+                @if (_Task.Start is { } start)
+                {
+                    <span title="@T("Début")"><i class="bi bi-clock"></i> @DisplayFormat.DateTime(start)</span>
+                    <span title="@T("Durée")"><i class="bi bi-hourglass-split"></i> @ConnectorText.Duration(_Task, DateTimeOffset.UtcNow)</span>
+                }
+                else if (_Task.Created is { } created)
+                {
+                    <span title="@T("Créée")"><i class="bi bi-clock"></i> @DisplayFormat.DateTime(created)</span>
+                }
+                @if (_Task.User is not null)
+                {
+                    <span title="@T("Lancée par")"><i class="bi bi-person"></i> @_Task.User</span>
+                }
+            </div>
+            @if (ConnectorText.HasVars(_Task.ExtraVarsJson))
+            {
+                <details class="semaphore-vars">
+                    <summary>@T("Variables passées au lancement")</summary>
+                    <div class="copy-block">
+                        <pre>@ConnectorText.PrettyJson(_Task.ExtraVarsJson)</pre>
+                        <CopyButton Text="@ConnectorText.PrettyJson(_Task.ExtraVarsJson)" Compact Title="@T("Copier les variables")"/>
+                    </div>
+                </details>
+            }
+        }
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Output is not null)
+        {
+            <pre class="detail-content task-log follow-output">@(_Output.Count == 0 ? T("Journal vide pour l'instant.") : ClipboardText.SemaphoreOutput(_Output))</pre>
+        }
+        else if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    </div>
+    <footer class="dialog-footer">
+        @if (_Task is not null && _Output is not null)
+        {
+            <CopyButton @key="_Task.Id" GetText="CopyText" Label="@T("Copier le journal")"
+                        Title="@T("Copier l'en-tête de la tâche (template, projet, statut, dates, compte, variables) puis son journal, pour un ticket")"/>
+        }
+        <button type="button" class="btn btn-secondary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+    </footer>
+</dialog>
+
+@code {
+    private ElementReference _DialogRef;
+    private int _ProjectId;
+    private string? _ProjectName;
+    private SemaphoreTaskDto? _Task;
+    private IReadOnlyList<SemaphoreOutputLine>? _Output;
+    private ErrorDetail? _Error;
+    private Timer? _Timer;
+    private bool _Loading;
+
+    // Live log: the last line stays in view, unless the person scrolls up to read.
+    protected override Task OnAfterRenderAsync(bool firstRender) => FollowOutput.StickAsync(_Js);
+
+    /// <summary>Opens the log of a task; read again as long as it is not finished.</summary>
+    public async Task ShowAsync(int projectId, string? projectName, SemaphoreTaskDto task)
+    {
+        _ProjectId = projectId;
+        _ProjectName = projectName;
+        _Task = task;
+        _Output = null;
+        _Error = null;
+        StateHasChanged();
+        var opening = ++_Opened;
+        await _Js.InvokeVoidAsync("dialogHelper.showModal", _DialogRef);
+        await LoadAsync();
+
+        _Timer?.Dispose();
+        var interval = await RefreshIntervalAsync();
+        // Closed (or reopened) during the reads: no timer that would follow the task until the page is left.
+        if (opening != _Opened || _Disposed)
+            return;
+        _Timer = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            if (_Task is { IsFinished: false } && !_Loading)
+                await LoadAsync();
+        }), null, interval, interval);
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_Task is not { } shown)
+            return;
+        _Loading = true;
+        try
+        {
+            var task = await _Api.GetSemaphoreTaskAsync(_ProjectId, shown.Id);
+            var output = await _Api.GetSemaphoreTaskOutputAsync(_ProjectId, shown.Id);
+            // Another task has been opened in the meantime: this read is no longer valid.
+            if (_Task?.Id != shown.Id)
+                return;
+            // The detail of a task (GET …/tasks/{id}) carries neither the account that started it nor always the template name, which the
+            // list gives: those already known are kept.
+            if (task.Data is { } fresh)
+                _Task = fresh with { User = fresh.User ?? shown.User, TemplateName = fresh.TemplateName ?? shown.TemplateName };
+            if (output.Data is { } lines)
+                _Output = lines;
+            _Error = task.Error ?? output.Error;
+        }
+        finally
+        {
+            _Loading = false;
+        }
+
+        StateHasChanged();
+    }
+
+    // Public setting: reread interval of a running task (kept for the circuit).
+    private async Task<TimeSpan> RefreshIntervalAsync() =>
+        TimeSpan.FromSeconds(Math.Max(1, await _Settings.GetIntegerAsync(Entities.Settings.ConnectorsSettings.SemaphoreRefreshSeconds)));
+
+    // Computed on click: the log of a running task grows on every reread.
+    private string CopyText() => _Task is null ? "" : ClipboardText.SemaphoreTask(_Task, _Output ?? [], _ProjectName, DateTimeOffset.UtcNow);
+
+    private async Task CloseAsync()
+    {
+        StopTimer();
+        await _Js.InvokeVoidAsync("dialogHelper.close", _DialogRef);
+    }
+
+    // Closing with Escape: the tracking stops too.
+    private void OnClosed() => StopTimer();
+
+    private void StopTimer()
+    {
+        _Opened++;
+        _Timer?.Dispose();
+        _Timer = null;
+    }
+
+    private int _Opened;
+    private bool _Disposed;
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        StopTimer();
+    }
+}

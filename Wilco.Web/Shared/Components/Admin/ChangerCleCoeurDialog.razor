@@ -1,0 +1,224 @@
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+@inject GuestActionRunner _Runner
+@*
+    "Change the core key": the key that signs orders, its age, and a single window to change it. The window shows the
+    current key, the configured overlap, the productions that will receive the new key, then the admin passkey signs (challenge, browser,
+    rotation); with the passkeys setting off, never in one click: the arming card (OperationTargetCard) arms a datacenter, then
+    "Change the key" acts (RunInFormAsync, the API requires arming). Reserved for ManageSettings (AuthorizeView of the page; the API rechecks).
+*@
+@if (_Etat is { } etat)
+{
+    <div class="ccc-row">
+        <span class="ccc-label">@T("Clé des ordres")</span>
+        <span class="ccc-kid" title="@etat.CleKid">@etat.CleKid</span>
+        <span class="ccc-age" title="@Date(etat.CleDepuis)">@Age(etat)</span>
+        <button type="button" class="btn btn-sm @ActionTones.Css(ActionTone.Neutral) ccc-open" @onclick="OpenAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Changer la clé")</button>
+    </div>
+}
+
+<ArmedDialog @ref="_Dialog" CssClass="changer-cle" Title="@T("Changer la clé du cœur")" CloseLabel="@(_Fait is null ? T("Annuler") : T("Fermer"))" OnClose="Ferme">
+    <ChildContent>
+        @if (_Etat is { } courant)
+        {
+            @if (_Fait is { } fait)
+            {
+                <p class="ccc-ok"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Clé changée : {0}.", fait.Kid)</p>
+                <p class="ccc-note">@T("L'ancienne clé reste acceptée jusqu'au {0}.", Date(fait.FinPrecedente))</p>
+                <p class="ccc-note">@T("Connecteurs prévenus tout de suite : {0}.", fait.Prevenus)</p>
+            }
+            else
+            {
+                <div class="ccc-target">
+                    <i class="bi bi-key" aria-hidden="true"></i>
+                    <span class="ccc-target-text">
+                        <strong class="ccc-kid">@courant.CleKid</strong>
+                        <small>@(courant.CleDepuis is { } depuis ? T("Créée le {0}", Date(depuis)) : T("Clé d'origine"))</small>
+                    </span>
+                </div>
+                <p class="ccc-note">@T("L'ancienne clé reste acceptée {0} h : les ordres en cours finissent sans coupure.", courant.RecouvrementHeures)</p>
+                <p class="ccc-head">@T("Reçoivent la nouvelle clé")</p>
+                @if (Prods(courant) is { Count: > 0 } prods)
+                {
+                    <ul class="ccc-prods">
+                        @foreach (var prod in prods)
+                        {
+                            <li><i class="bi bi-hdd-network" aria-hidden="true"></i> @prod.Nom <span class="ccc-when">@(prod.Connecte ? T("tout de suite") : T("à sa connexion"))</span></li>
+                        }
+                    </ul>
+                }
+                else
+                {
+                    <p class="ccc-note">@T("Aucune prod liée : seul le cœur change de clé.")</p>
+                }
+                @if (!courant.PasskeyRequise)
+                {
+                    <p class="ccc-info"><i class="bi bi-info-circle" aria-hidden="true"></i> @(_Cible is { } aArmer ? T("Passkeys éteintes sur ce serveur : armez {0} pour changer la clé.", aArmer.Datacenter.Name) : T("Passkeys éteintes sur ce serveur : armez un datacenter pour changer la clé."))</p>
+                }
+                else if (_Passkeys is { Available: false })
+                {
+                    <p class="ccc-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Passkeys indisponibles sur ce serveur : réglez l'adresse de {app} dans Paramètres › Sécurité.")</p>
+                }
+                else if (_Passkeys is { } miennes && !miennes.Items.Any(p => !p.Pending))
+                {
+                    <p class="ccc-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <a href="/account">@T("Aucune passkey active : ajoutez-en une dans Mon compte › Passkeys.")</a></p>
+                }
+                @if (_Etape is { } etape)
+                {
+                    <p class="ccc-wait" role="status"><LoadingSpinner Inline="true" AdditionalClass="ccc-spin"/> @etape</p>
+                }
+            }
+            @if (_Erreur is { } erreur)
+            {
+                <p class="ccc-err" role="alert">@erreur</p>
+            }
+            @if (_Fait is null && !courant.PasskeyRequise && _Cible is { } cible)
+            {
+                <OperationTargetCard @ref="_Carte" Target="cible" ReadyChanged="@(ready => _Pret = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Etat is { } etat2 && _Fait is null)
+        {
+            @if (etat2.PasskeyRequise)
+            {
+                <button type="button" class="btn btn-primary" disabled="@(_Occupe || Bloque(etat2))" @onclick="ChangerAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Signer avec ma passkey")</button>
+            }
+            else
+            {
+                <ArmedSubmit Ready="_Pret" Busy="_Occupe" Blocked="@(_Cible is null)" OnClick="ChangerSansPasskeyAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Changer la clé")</ArmedSubmit>
+            }
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _Carte;
+    private OperationTarget? _Cible;
+    private bool _Pret;
+    private ConnecteursDto? _Etat;
+    private PasskeysDto? _Passkeys;
+    private CleCoeurDto? _Fait;
+    private string? _Etape;
+    private string? _Erreur;
+    private bool _Occupe;
+
+    protected override async Task OnInitializedAsync() => _Etat = (await _Api.GetConnecteursAsync()).Data;
+
+    private static List<ConnecteurDto> Prods(ConnecteursDto etat) => [.. etat.Items.Where(c => c.Etat == "Lie")];
+
+    /// <summary>Signing impossible beforehand: passkeys required but unavailable on this server, or no active passkey.</summary>
+    private bool Bloque(ConnecteursDto etat) =>
+        etat.PasskeyRequise && _Passkeys is { } miennes && (!miennes.Available || !miennes.Items.Any(p => !p.Pending));
+
+    private string Age(ConnecteursDto etat) => etat.CleDepuis is { } depuis
+        ? T("créée il y a {0}", Durations.Format((long)(DateTimeOffset.UtcNow - depuis).TotalSeconds))
+        : T("clé d'origine");
+
+    private static string Date(DateTimeOffset? quand) => quand is { } at ? DisplayFormat.DateTimeMinutes(at) : "";
+
+    private async Task OpenAsync()
+    {
+        (_Fait, _Etape, _Erreur, _Passkeys, _Cible, _Pret) = (null, null, null, null, null, false);
+        _Etat = (await _Api.GetConnecteursAsync()).Data ?? _Etat;
+        if (_Etat?.PasskeyRequise == true)
+        {
+            _Passkeys = (await _Api.GetMyPasskeysAsync()).Data;
+        }
+        else
+        {
+            // Without a passkey: the API requires being armed on production; the card offers the first production datacenter.
+            var tous = (await _Api.GetDatacentersAsync()).Data ?? [];
+            var dc = ProductionArmingRules.ToArm(tous, d => d.Protection).FirstOrDefault();
+            _Cible = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("clé du cœur, une fois"));
+        }
+
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_Carte is not null)
+            await _Carte.ResetAsync();
+    }
+
+    /// <summary>Passkey required: challenge (next key prepared), browser assertion, then rotation; otherwise direct rotation.</summary>
+    private async Task ChangerAsync()
+    {
+        if (_Occupe)
+            return;
+
+        if (_Etat is not { } etat)
+            return;
+        (_Occupe, _Erreur) = (true, null);
+        try
+        {
+            PasskeyResponseRequest? signee = null;
+            if (etat.PasskeyRequise)
+            {
+                _Etape = T("Préparation de la nouvelle clé");
+                var defi = await _Api.DefiCleCoeurAsync();
+                if (defi.Data is not { } emis)
+                {
+                    _Erreur = defi.Error?.Message;
+                    return;
+                }
+
+                _Etape = T("En attente de votre passkey");
+                StateHasChanged();
+                var outcome = PasskeyOutcome.Parse(await _Js.InvokeAsync<string>("passkeyHelper.get", emis.Options));
+                if (!outcome.Ok)
+                {
+                    _Erreur = outcome.Cancelled ? T("Passkey annulée : rien n'a changé.") : outcome.Error == "Unsupported" ? T("Ce navigateur ne gère pas les passkeys.") : T("La passkey n'a pas répondu.");
+                    return;
+                }
+
+                signee = new PasskeyResponseRequest { ChallengeId = emis.ChallengeId, Response = outcome.Response };
+            }
+
+            _Etape = T("Annonce aux connecteurs");
+            StateHasChanged();
+            var reponse = await _Api.RenouvelerCleCoeurAsync(signee);
+            if (reponse.Data is { } fait)
+            {
+                _Fait = fait;
+                _Etat = (await _Api.GetConnecteursAsync()).Data ?? _Etat;
+            }
+            else
+            {
+                _Erreur = reponse.Error?.Message;
+            }
+        }
+        catch (JSException)
+        {
+            _Erreur = T("Passkey indisponible dans ce navigateur.");
+        }
+        finally
+        {
+            (_Occupe, _Etape) = (false, null);
+        }
+    }
+
+    /// <summary>Passkeys setting off: arming of the card, then rotation; a refusal stays in the window.</summary>
+    private async Task ChangerSansPasskeyAsync()
+    {
+        if (_Occupe)
+            return;
+
+        (_Occupe, _Erreur) = (true, null);
+        ApiResponse<CleCoeurDto>? reponse = null;
+        await _Runner.RunInFormAsync(async () =>
+        {
+            reponse = await _Api.RenouvelerCleCoeurAsync(null);
+            return reponse.Success ? ApiResponse<OperationResult>.Ok(new OperationResult()) : ApiResponse<OperationResult>.Fail(reponse.Error?.Code ?? "error", reponse.Error?.Message ?? "");
+        }, T("changer la clé du cœur"), T("Clé du cœur changée."), error => _Erreur = error?.Message);
+        if (reponse?.Data is { } fait)
+        {
+            _Fait = fait;
+            _Etat = (await _Api.GetConnecteursAsync()).Data ?? _Etat;
+        }
+
+        _Occupe = false;
+    }
+
+    private void Ferme() => (_Etape, _Erreur) = (null, null);
+}

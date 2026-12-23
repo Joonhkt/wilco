@@ -1,0 +1,84 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Set up" the repositories, NTP or DNS of a node in place (node page, "Set up the host"): the check of the
+    Checks step of "Add a node" (same message, same change shown before acting), in a window of its own which carries the target and
+    arming (OperationTargetCard); the fix goes through the SSH key, audited. A single window, no confirmation on top.
+*@
+<ArmedDialog @ref="_Dialog" Title="@T("{0} de {1}", Check?.Label ?? "", Node)" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Open && Check is { } check)
+        {
+            <p class="nw-msg">@check.Message</p>
+            @if (check.Change is { } change)
+            {
+                <div class="nw-change"><span>@change</span></div>
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, Node, Passkey: PasskeyPlan.ForAudits([AuditActions.NodeSetup, AuditActions.NodeMtu], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+            <ApiErrorAlert Error="_Error"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (Check is { State: NodeCheckState.Fix })
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Tone="ActionTone.Blue" OnClick="FixAsync"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Régler")</ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private ErrorDetail? _Error;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _Changed;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    /// <summary>On closing, if a setting was applied: the page reads the three lines again.</summary>
+    [Parameter]
+    public EventCallback<NodeChecksDto?> OnDone { get; set; }
+
+    private NodeChecksDto? _Result;
+
+    private NodeCheckDto? Check { get; set; }
+
+    public async Task ShowAsync(NodeCheckDto check)
+    {
+        (Check, _Open, _Ready, _Busy, _Error, _Changed, _Result) = (check, true, false, false, null, false, null);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task FixAsync()
+    {
+        if (_Busy)
+            return;
+        if (Check is not { } check)
+            return;
+        (_Busy, _Error) = (true, null);
+        var result = await _Runner.RunClientInFormAsync(() => _Api.FixNodeSettingAsync(Datacenter.Id, Node, check.Code), T("Régler « {0} »", check.Label), null,
+            error => _Error = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        (_Changed, _Result) = (true, result.Checks);
+        await _Dialog.CloseAsync();
+    }
+
+    private async Task OnClosed()
+    {
+        _Open = false;
+        if (_Changed)
+            await OnDone.InvokeAsync(_Result);
+    }
+}

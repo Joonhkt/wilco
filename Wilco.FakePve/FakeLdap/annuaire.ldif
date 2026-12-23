@@ -1,0 +1,105 @@
+# Fake directory of the demo: same people and same groups as the fake OpenID provider (FakeDirectoryPerson.All).
+# @PASSWORD@ (DEMO_PASSWORD) and @BIND_PASSWORD@ (LDAP_BIND_PASSWORD) are replaced by their hash at the first start.
+# Fixed entryUUID: the person's identifier in wilco ("ldap:<entryUUID>").
+
+dn: dc=example,dc=local
+objectClass: dcObject
+objectClass: organization
+dc: example
+o: Example
+
+dn: ou=personnes,dc=example,dc=local
+objectClass: organizationalUnit
+ou: personnes
+
+dn: ou=groupes,dc=example,dc=local
+objectClass: organizationalUnit
+ou: groupes
+
+dn: ou=services,dc=example,dc=local
+objectClass: organizationalUnit
+ou: services
+
+dn: cn=wilco-lecture,ou=services,dc=example,dc=local
+objectClass: organizationalRole
+objectClass: simpleSecurityObject
+cn: wilco-lecture
+description: Compte de lecture de wilco
+userPassword: @BIND_PASSWORD@
+
+dn: uid=hugo.blanc,ou=personnes,dc=example,dc=local
+objectClass: inetOrgPerson
+uid: hugo.blanc
+cn: Hugo Blanc
+sn: Blanc
+givenName: Hugo
+displayName: Hugo Blanc
+mail: hugo.blanc@example.com
+entryUUID: 6f1d2c3b-0000-4000-9000-000000000011
+userPassword: @PASSWORD@
+
+dn: uid=lroux,ou=personnes,dc=example,dc=local
+objectClass: inetOrgPerson
+uid: lroux
+cn: Léa Roux
+sn: Roux
+givenName: Léa
+displayName: Léa Roux
+mail: lea.roux@example.com
+entryUUID: 6f1d2c3b-0000-4000-9000-00000000000b
+userPassword: @PASSWORD@
+
+dn: uid=ines.moreau,ou=personnes,dc=example,dc=local
+objectClass: inetOrgPerson
+uid: ines.moreau
+cn: Inès Moreau
+sn: Moreau
+givenName: Inès
+displayName: Inès Moreau
+mail: ines.moreau@example.com
+entryUUID: 6f1d2c3b-0000-4000-9000-000000000012
+userPassword: @PASSWORD@
+
+dn: uid=nina.faure,ou=personnes,dc=example,dc=local
+objectClass: inetOrgPerson
+uid: nina.faure
+cn: Nina Faure
+sn: Faure
+givenName: Nina
+displayName: Nina Faure
+mail: nina.faure@example.com
+entryUUID: 6f1d2c3b-0000-4000-9000-000000000013
+userPassword: @PASSWORD@
+
+dn: cn=DevOps,ou=groupes,dc=example,dc=local
+objectClass: groupOfNames
+cn: DevOps
+description: Équipe DevOps
+member: uid=hugo.blanc,ou=personnes,dc=example,dc=local
+member: uid=nina.faure,ou=personnes,dc=example,dc=local
+
+dn: cn=Opérateurs Proxmox,ou=groupes,dc=example,dc=local
+objectClass: groupOfNames
+cn: Opérateurs Proxmox
+description: Exploitation des clusters
+member: uid=lroux,ou=personnes,dc=example,dc=local
+
+dn: cn=Support,ou=groupes,dc=example,dc=local
+objectClass: groupOfNames
+cn: Support
+description: Support client
+member: uid=ines.moreau,ou=personnes,dc=example,dc=local
+
+dn: cn=Prestataires,ou=groupes,dc=example,dc=local
+objectClass: groupOfNames
+cn: Prestataires
+description: Intervenants extérieurs
+member: uid=nina.faure,ou=personnes,dc=example,dc=local
+
+dn: cn=Tous les salariés,ou=groupes,dc=example,dc=local
+objectClass: groupOfNames
+cn: Tous les salariés
+description: Toute l'entreprise
+member: uid=hugo.blanc,ou=personnes,dc=example,dc=local
+member: uid=lroux,ou=personnes,dc=example,dc=local
+member: uid=ines.moreau,ou=personnes,dc=example,dc=local

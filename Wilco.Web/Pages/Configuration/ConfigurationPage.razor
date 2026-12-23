@@ -1,0 +1,114 @@
+@page "/configuration"
+@attribute [Authorize(Roles = UserRoles.TransferConfiguration)]
+
+@*
+    Administration › Export / Import: two actions, each in a single window.
+    Export: the checked parts, secrets excluded or encrypted with an export password, never in clear. Import: the file checked
+    part by part before any write, Merge or Replace per part. Administrator only.
+*@
+<PageTitle>@T("Exporter / Importer - {app}")</PageTitle>
+
+<div class="page-header">
+    <h1>@T("Exporter / Importer")<span class="title-dot" aria-hidden="true">.</span></h1>
+</div>
+
+<section class="tile-grid">
+    @if (_Demo)
+    {
+        <div class="cfg-card">
+            <span class="cfg-disc" aria-hidden="true"><i class="bi bi-stars"></i></span>
+            <div class="cfg-text">
+                <b>@T("Charger les données de démo")</b>
+                <small>@T("Cette installation est en mode démo. Paquet fourni avec la démo : {0}", ConfigurationDemo.FileName)</small>
+            </div>
+            <button type="button" class="btn btn-cmd @ActionTones.Css(ActionTone.Green)" disabled="@_Loading" @onclick="LoadDemoAsync">
+                <i class="bi bi-stars" aria-hidden="true"></i> @T("Charger les données de démo")
+            </button>
+        </div>
+    }
+    <div class="cfg-card">
+        <span class="cfg-disc" aria-hidden="true"><i class="bi bi-box-arrow-up"></i></span>
+        <div class="cfg-text">
+            <b>@T("Exporter la configuration")</b>
+            <small>@T("Un fichier .zip : manifeste et un JSON par partie.")</small>
+        </div>
+        <button type="button" class="btn btn-cmd @ActionTones.Css(ActionTone.Blue)" @onclick="() => _Export!.ShowAsync()">
+            <i class="bi bi-box-arrow-up" aria-hidden="true"></i> @T("Exporter")
+        </button>
+    </div>
+    <div class="cfg-card">
+        <span class="cfg-disc" aria-hidden="true"><i class="bi bi-box-arrow-in-down"></i></span>
+        <div class="cfg-text">
+            <b>@T("Importer une configuration")</b>
+            <small>@T("Le fichier est vérifié partie par partie. Rien n'est modifié avant votre accord.")</small>
+        </div>
+        <button type="button" class="btn btn-cmd @ActionTones.Css(ActionTone.Blue)" @onclick="() => _Import!.ShowAsync()">
+            <i class="bi bi-box-arrow-in-down" aria-hidden="true"></i> @T("Importer")
+        </button>
+    </div>
+</section>
+
+<ConfigurationExportDialog @ref="_Export"/>
+<ConfigurationImportDialog @ref="_Import"/>
+
+@code {
+    private ConfigurationExportDialog? _Export;
+    private ConfigurationImportDialog? _Import;
+    private bool _Demo;
+    private bool _Loading;
+
+    [Inject] private IProxmoxApiClient Api { get; set; } = null!;
+    [Inject] private IToastService Toasts { get; set; } = null!;
+
+    // Demo mode on an empty database (package present in the demo image, no datacenter): the green button, without arming.
+    // Pre-rendering (F5, typed address): the page right away, the reading once the page is interactive.
+    protected override async Task OnInitializedAsync()
+    {
+        if (!RendererInfo.IsInteractive)
+            return;
+        _Demo = (await Api.GetConfigurationDemoAsync()).Data?.Available == true;
+    }
+
+    private async Task LoadDemoAsync()
+    {
+        _Loading = true;
+        var response = await Api.LoadConfigurationDemoAsync();
+        _Loading = false;
+        if (!response.Success)
+        {
+            Toasts.ShowError(response.Error, T("Chargement impossible : rien n'a été modifié."));
+            return;
+        }
+
+        _Demo = false;
+        Toasts.ShowSuccess(T("Données de démo chargées."));
+    }
+
+    /// <summary>Name of a part in both windows.</summary>
+    internal static string PartName(string key) => key switch
+    {
+        ConfigurationParts.Settings => T("Réglages"),
+        ConfigurationParts.Datacenters => T("Datacenters et PBS"),
+        ConfigurationParts.Rights => T("Droits et groupes"),
+        ConfigurationParts.Themes => T("Thèmes et marque"),
+        ConfigurationParts.Schedules => T("Programmations"),
+        ConfigurationParts.FirewallProfiles => T("Profils de pare-feu"),
+        ConfigurationParts.Integrations => T("Intégrations et clés SSH"),
+        _ => key
+    };
+
+    /// <summary>What a part contains.</summary>
+    internal static string PartHint(string key) => key switch
+    {
+        ConfigurationParts.Settings => T("Seuils, durées et options de Paramètres"),
+        ConfigurationParts.Datacenters => T("Adresses, nœuds, comptes de connexion et hôtes Docker"),
+        ConfigurationParts.Rights => T("Comptes, groupes et rôles"),
+        ConfigurationParts.Themes => T("Couleurs, logos et fonds"),
+        ConfigurationParts.Schedules => T("Actions planifiées et leur calendrier"),
+        ConfigurationParts.FirewallProfiles => T("Profils de pare-feu et modèles"),
+        ConfigurationParts.Integrations => T("Messagerie, Teams, Odoo, connecteurs, reverse proxy ; clés SSH seulement chiffrées"),
+        _ => ""
+    };
+    /// <summary>Database size, in MB (at least 1).</summary>
+    internal static string Megabytes(long bytes) => T("{0} Mo", Math.Max(1, (bytes + 1024 * 1024 - 1) / (1024 * 1024)));
+}

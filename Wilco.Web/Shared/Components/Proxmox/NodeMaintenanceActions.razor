@@ -1,0 +1,154 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject AccessState _Access
+
+@*
+    Maintenance buttons of a node in node tables (a node page has its own: NodeActions; the wizard is in Tools): "Evacuate,
+    update and bring back" (the wizard, operations to tick), "Bring back the VMs (N)" when VMs evacuated from this node are waiting
+    to return ("N VMs evacuated on … by …, to bring back"), "Evacuate only". During a maintenance of the node: the current
+    subtask and the link to the operation page, in place of the buttons. Without a state provided by the page, the component reads it itself and
+    follows it live (a page showing several, such as a node table, reads the state once and passes it to each). The buttons
+    follow node maintenance on this whole datacenter, as the API checks it.
+*@
+@if (Compact)
+{
+    @* Line of the host table (datacenter page): same actions, as icons with a tooltip and an accessible label. *@
+    @if (_Status is { ActiveJobId: { } activeJob } activeStatus)
+    {
+        <a data-tone="none" class="btn btn-outline-warning btn-sm btn-icon" href="@JobRules.PagePath(activeJob)" aria-label="@T("Maintenance en cours : voir l'opération")"
+           title="@(T("Maintenance en cours{0} : voir l'opération", (activeStatus.ActivePhase is { } running ? $" : {running}" : "")))">
+            <LoadingSpinner Inline="true" />
+        </a>
+    }
+    else
+    {
+        @if (CanMaintain)
+        {
+            <span class="node-maintenance-compact">
+                <a class="btn btn-outline-primary btn-sm btn-icon" href="@MaintenancePlanner.WizardPath(DatacenterId, Node)"
+                   title="@T("Évacuer, mettre à jour et récupérer (assistant de maintenance, opérations à cocher)")" aria-label="@T("Évacuer, mettre à jour et récupérer")">
+                    <i class="bi bi-wrench-adjustable-circle"></i>
+                </a>
+                @if (_Status is { PendingReturn: > 0 } back)
+                {
+                    <a class="btn btn-outline-primary btn-sm icon-count" href="@MaintenancePlanner.WizardPath(DatacenterId, Node, MaintenancePlanner.PresetReturn)"
+                       title="@(T("Récupérer les VM évacuées de {0} ({1})", Node, back.PendingReturn))" aria-label="@T("Récupérer les VM évacuées")">
+                        <i class="bi bi-box-arrow-in-left"></i> @back.PendingReturn
+                    </a>
+                }
+                <a class="btn btn-sm btn-icon act-red" href="@MaintenancePlanner.WizardPath(DatacenterId, Node, MaintenancePlanner.PresetEvacuate)"
+                   title="@T("Évacuer seulement (vider le nœud, avec le contrôle du nœud vide)")" aria-label="@T("Évacuer seulement")">
+                    <i class="bi bi-box-arrow-right"></i>
+                </a>
+            </span>
+        }
+    }
+}
+else if (_Status is { ActiveJobId: { } active } status)
+{
+    <div class="node-maintenance node-maintenance-active">
+        <LoadingSpinner Inline="true" />
+        <span>
+            @T("Maintenance en cours{0}", (status.ActivePhase is { } phase ? $" : {phase}" : ""))
+            @if (status.ActiveState == JobState.Waiting)
+            {
+                <span class="badge badge-warning"><i class="bi bi-person-raised-hand"></i> @T("action attendue")</span>
+            }
+        </span>
+        <a class="btn btn-outline-primary btn-sm" href="@JobRules.PagePath(active)">@T("Voir l'opération") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+    </div>
+}
+else
+{
+    @if (_Status is { PendingReturn: > 0 } pending)
+    {
+        <div class="node-maintenance-return small">
+            <i class="bi bi-box-arrow-in-left"></i>
+            @T("{0}{1}{2}, à récupérer", Words.N(pending.PendingReturn, T("VM évacuée"), T("VM évacuées")), (pending.EvacuatedAt is { } at ? T(" le {0}", DisplayFormat.DateTime(at)) : ""), (pending.EvacuatedBy is { } by ? T(" par {0}", Sidebar.DisplayName(by)) : ""))
+        </div>
+    }
+    @if (CanMaintain)
+    {
+        <div class="node-maintenance">
+            <a class="btn btn-primary btn-sm" href="@MaintenancePlanner.WizardPath(DatacenterId, Node)"
+               title="@T("Assistant de maintenance : opérations à cocher, une seule opération suivie jusqu'au bout")">
+                @T("Évacuer, mettre à jour et récupérer") <i class="bi bi-arrow-right" aria-hidden="true"></i>
+            </a>
+            @if (_Status is { PendingReturn: > 0 } toReturn)
+            {
+                <a class="btn btn-cmd btn-sm act-yellow" href="@MaintenancePlanner.WizardPath(DatacenterId, Node, MaintenancePlanner.PresetReturn)"
+                   title="@T("Ramener sur {0} les VM qui en ont été évacuées", Node)">
+                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Récupérer les VM ({0})", toReturn.PendingReturn) <i class="bi bi-arrow-right" aria-hidden="true"></i>
+                </a>
+            }
+            <a class="btn btn-sm act-red" href="@MaintenancePlanner.WizardPath(DatacenterId, Node, MaintenancePlanner.PresetEvacuate)"
+               title="@T("Vider le nœud seulement (avec le contrôle du nœud vide)")">
+                @T("Évacuer seulement") <i class="bi bi-arrow-right" aria-hidden="true"></i>
+            </a>
+        </div>
+    }
+}
+
+@code {
+    private NodeMaintenanceStatusDto? _Status;
+    private string? _LoadedKey;
+
+    /// <summary>Current phase of a followed maintenance: the state is only read again when it changes (not at every step).</summary>
+    private string? _FollowedPhase;
+
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    /// <summary>Node state already read by the page (one reading for all its cards); null: the component reads and follows it itself.</summary>
+    [Parameter]
+    public NodeMaintenanceStatusDto? Status { get; set; }
+
+    /// <summary>Icons only, for a line of the host table (datacenter page); a node page keeps the labels.</summary>
+    [Parameter]
+    public bool Compact { get; set; }
+
+    private bool CanMaintain => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, DatacenterId);
+
+    protected override void OnInitialized() => _Hub.JobUpdated += OnJobUpdated;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        if (Status is not null)
+        {
+            _Status = Status;
+            return;
+        }
+
+        var key = $"{DatacenterId}|{Node}";
+        if (key == _LoadedKey)
+            return;
+        _LoadedKey = key;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync() =>
+        _Status = (await _Api.GetMaintenanceStatusAsync(DatacenterId)).Data?.FirstOrDefault(s => s.Node == Node) ?? _Status;
+
+    // Without a provided state: a maintenance, an evacuation or a return on this datacenter changes what must be shown.
+    private void OnJobUpdated(JobDto job)
+    {
+        if (Status is not null || job.DatacenterId != DatacenterId || job.Tool is not (ToolIds.Maintenance or ToolIds.Evacuate or ToolIds.ReturnGuests))
+            return;
+        var phase = JobPhases.Current(job)?.Label;
+        if (!job.IsFinished && phase == _FollowedPhase && _Status?.ActiveJobId == job.Id)
+            return;
+        _FollowedPhase = phase;
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+}

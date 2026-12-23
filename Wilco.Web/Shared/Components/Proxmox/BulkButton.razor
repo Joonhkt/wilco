@@ -1,0 +1,53 @@
+@*
+    Big button of a bulk action bar (VM inventory, Docker): icon above the label, the size of "Migrate…" from
+    PowerButtons. Colour: that of the action (ActionTones, by default based on the label); without a colour, discreet outline (like Migrate).
+    Expands: the button opens a panel under the bar (Back up…), Active when it is open. Greyed out, its reason (Title) goes into the
+    tooltip under the button (DisabledReason).
+*@
+<DisabledReason Reason="@(Disabled ? Title : null)" CssClass="@CssClass" Above="true">
+    <button type="button" class="btn-cmd na-btn bb-btn @ToneCss @(Active ? "bb-active" : "") @CssClass" disabled="@Disabled" title="@(Disabled ? null : Title)"
+            aria-label="@AriaLabel" aria-expanded="@(Expands ? Active ? "true" : "false" : null)" @onclick="OnClick">
+        <i class="bi @Icon" aria-hidden="true"></i><span>@Label</span>
+    </button>
+</DisabledReason>
+
+
+@code {
+    [Parameter, EditorRequired]
+    public string Icon { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = "";
+
+    /// <summary>Action colour (ActionTones); null: that of the verb in the label, otherwise neutral.</summary>
+    [Parameter]
+    public ActionTone? Tone { get; set; }
+
+    private string ToneCss => (Tone ?? ActionTones.OfLabel(Label) ?? ActionTone.Neutral) is var tone && tone == ActionTone.Neutral
+        ? "bb-neutral"
+        : ActionTones.Css(tone);
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    /// <summary>Tooltip (reason of a greyed-out button).</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>Name for a screen reader when it says more than the label (reason of a greyed-out button, no hover on touch).</summary>
+    [Parameter]
+    public string? AriaLabel { get; set; }
+
+    [Parameter]
+    public bool Expands { get; set; }
+
+    [Parameter]
+    public bool Active { get; set; }
+
+    /// <summary>Added class ("gbar-wide": moves into the "⋯" menu on a phone).</summary>
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    [Parameter]
+    public EventCallback OnClick { get; set; }
+}

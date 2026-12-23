@@ -1,0 +1,70 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Accept the new fingerprint" (Certificates): the datacenter presents another certificate than the pinned one
+    (ACME renewal). The old and new fingerprints side by side, with the issuer and end of the certificate read; the API rereads it at
+    the time of the action and only re-pins if it is exactly this one. Target and arming in the same window; audited (no. 2156).
+    Nothing automatic.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Accepter la nouvelle empreinte")" CssClass="vm-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        @if (_Open && _Datacenter is { } datacenter && _Entry is { } entry)
+        {
+            <div class="crt-form">
+                <div><span class="form-label">@T("Empreinte épinglée")</span><code>@entry.Fingerprint</code></div>
+                <div><span class="form-label">@T("Empreinte présentée")</span><code>@entry.PresentedFingerprint</code></div>
+                @if (entry.PresentedIssuer is { } issuer)
+                {
+                    <div><span class="form-label">@T("Émetteur")</span><b>@issuer</b></div>
+                }
+                @if (entry.PresentedNotAfter is { } notAfter)
+                {
+                    <div><span class="form-label">@T("Valable")</span><b>@T("jusqu'au {0}", DisplayFormat.Date(notAfter))</b></div>
+                }
+                <p class="crt-hint"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Comparez cette empreinte à celle du nœud avant d'accepter : {app} ne fera plus confiance qu'à elle.")</p>
+                <OperationTargetCard Target="@(new OperationTarget(datacenter, T("empreinte épinglée"), Passkey: PasskeyPlan.ForAudits([AuditActions.DatacenterFingerprintAccept], count: 1)))" ReadyChanged="ready => _Ready = ready"/>
+            </div>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || !_Ready)" @onclick="AcceptAsync"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Accepter")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private bool _Open, _Ready, _Busy;
+    private DatacenterRef? _Datacenter;
+    private CertificateEntryDto? _Entry;
+
+    /// <summary>Fingerprint re-pinned: the page rereads the list.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    public async Task ShowAsync(DatacenterRef datacenter, CertificateEntryDto entry)
+    {
+        (_Datacenter, _Entry, _Open, _Ready, _Busy) = (datacenter, entry, true, false, false);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private async Task AcceptAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var request = new FingerprintAcceptRequest { OldFingerprint = _Entry!.Fingerprint ?? "", NewFingerprint = _Entry.PresentedFingerprint ?? "" };
+        var result = await _Runner.RunInFormAsync(() => _Api.AcceptFingerprintAsync(_Datacenter!.Id, request), T("Accepter la nouvelle empreinte"),
+            T("Nouvelle empreinte épinglée pour {0}.", _Datacenter!.Name));
+        _Busy = false;
+        if (result is null)
+            return;
+        _Open = false;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+}

@@ -1,0 +1,44 @@
+/* Unblock and restart a Ceph service: the service, its cause, the numbered steps, the log one click away, then the target and the
+   arming. */
+
+.csf-lead {
+    margin: 0 0 0.75rem;
+}
+
+.csf-steps {
+    margin: 0 0 1rem;
+    padding-left: 1.25rem;
+    color: var(--text-secondary);
+}
+
+.csf-steps li + li {
+    margin-top: 0.375rem;
+}
+
+.csf-steps small {
+    display: block;
+    color: var(--text-muted);
+}
+
+.csf-journal {
+    margin: 0 0 1rem;
+    font-size: 0.8125rem;
+}
+
+.csf-journal summary {
+    cursor: pointer;
+    color: var(--text-secondary);
+}
+
+.csf-journal pre {
+    margin: 0.5rem 0 0;
+    padding: 0.625rem 0.75rem;
+    max-height: 12rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    border-radius: var(--radius-8);
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+}

@@ -1,0 +1,24 @@
+.job-answer {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-top: 0.25rem;
+    font-weight: 400;
+}
+
+.job-answer-instruction {
+    white-space: pre-line;
+}
+
+.job-answer-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 0.5rem 1.25rem;
+}
+
+/* "Without an answer, HA in 9 min 40": discreet, under the buttons. */
+.job-answer-default {
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+}

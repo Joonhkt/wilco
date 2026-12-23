@@ -1,0 +1,94 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Stopped Ceph services (OSD "down", monitor out of quorum) with their cause in plain words and the button that fixes it (first-level
+    troubleshooting): on the Ceph page and in Health. The cause is read with the maintenance SSH key (read only); "Unblock and restart"
+    (OSD) and "Restart the monitor" open CephServiceFixDialog. Nothing is displayed as long as everything is running.
+*@
+@if (_Failures is { Items.Count: > 0 } failures)
+{
+    <section class="cfp" aria-label="@T("Services Ceph arrêtés")">
+        @foreach (var item in failures.Items)
+        {
+            <div class="cfp-row @(item.InMaintenance ? "cfp-expected" : "")">
+                <i class="bi @(item.InMaintenance ? "bi-tools" : "bi-exclamation-octagon") cfp-icon" aria-hidden="true"></i>
+                <div class="cfp-main">
+                    <span class="cfp-name"><strong>@item.Service</strong> <span class="text-muted">@item.Node</span></span>
+                    <span class="cfp-cause">@CauseOf(item)</span>
+                    @if (item.Journal.Count > 0)
+                    {
+                        <details class="cfp-journal">
+                            <summary>@T("Journal du service")</summary>
+                            <pre>@string.Join('\n', item.Journal)</pre>
+                        </details>
+                    }
+                </div>
+                @if (item.CanFix && failures.Datacenter is not null)
+                {
+                    <button type="button" class="btn btn-sm btn-cmd act-blue" disabled="@(failures.RunningJobId is not null)"
+                            title="@(failures.RunningJobId is null ? T("Une fenêtre : la cause, les étapes, l'armement") : T("Opération Ceph en cours{0}.", failures.RunningJobTitle is { } running ? $" : {running}" : ""))"
+                            @onclick="() => OpenAsync(item)">
+                        <i class="bi @(item.Kind == "mon" ? CommandIcons.Reboot : "bi-unlock")" aria-hidden="true"></i> @CephRescueRules.ButtonText(item.Kind)
+                    </button>
+                }
+            </div>
+        }
+    </section>
+    @if (_Failures.Datacenter is { } datacenter)
+    {
+        <CephServiceFixDialog @ref="_Dialog" Datacenter="datacenter" OnLaunched="OnLaunchedAsync"/>
+    }
+}
+
+@code {
+    private CephFailuresDto? _Failures;
+    private CephServiceFixDialog? _Dialog;
+    private string? _Loaded;
+
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    /// <summary>Stopped services seen by the page (OSD "down", monitors out of quorum): the read is only redone if they change.</summary>
+    [Parameter]
+    public string? Signature { get; set; }
+
+    /// <summary>Job launched: the page rereads Ceph (and again when it ends).</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = $"{DatacenterId}|{Signature}";
+        if (_Loaded == key)
+            return;
+        _Loaded = key;
+        await LoadAsync();
+    }
+
+    // Datacenter or signature changed during a read: the older answer never replaces the newer one.
+    private readonly RequestSequence _Reads = new();
+
+    private async Task LoadAsync()
+    {
+        var read = _Reads.Next();
+        var response = await _Api.GetCephFailuresAsync(DatacenterId);
+        if (_Reads.IsCurrent(read))
+            _Failures = response.Data;
+    }
+
+    private static string CauseOf(CephFailureDto item) =>
+        item.Diagnosed ? CephRescueRules.CauseText(item.Kind, new CephFailure(item.Cause, item.BeforeQuorum)) + (CephRescueRules.AdviceText(item.Cause) is { } advice ? $" {advice}" : "")
+        : item.Note ?? "";
+
+    private async Task OpenAsync(CephFailureDto item)
+    {
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync(item);
+    }
+
+    private async Task OnLaunchedAsync(JobDto job)
+    {
+        await OnLaunched.InvokeAsync(job);
+        await LoadAsync();
+    }
+}

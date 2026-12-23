@@ -1,0 +1,62 @@
+/* "Upgrade the release" window: versions, checks read, point of no return, name to type. */
+.du-versions {
+    align-items: center;
+    gap: .5rem;
+}
+
+.du-checks {
+    list-style: none;
+    margin: 0 0 .5rem;
+    padding: 0;
+    display: grid;
+    gap: .25rem;
+}
+
+.du-check {
+    display: grid;
+    grid-template-columns: 1.25rem minmax(9rem, auto) 1fr;
+    gap: .5rem;
+    align-items: baseline;
+    font-size: .875rem;
+}
+
+.du-check span {
+    color: var(--text-secondary);
+}
+
+.du-ok i {
+    color: var(--success);
+}
+
+.du-warning i {
+    color: var(--warning);
+}
+
+.du-blocking i {
+    color: var(--danger);
+}
+
+.du-noreturn i {
+    color: var(--danger);
+}
+
+.du-confirm-label {
+    display: block;
+    margin-top: .5rem;
+    font-size: .875rem;
+}
+
+.du-confirm {
+    max-width: 22rem;
+    margin-bottom: .5rem;
+}
+
+@media (max-width: 600px) {
+    .du-check {
+        grid-template-columns: 1.25rem 1fr;
+    }
+
+    .du-check span {
+        grid-column: 2;
+    }
+}

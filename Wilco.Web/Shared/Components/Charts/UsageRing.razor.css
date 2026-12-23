@@ -1,0 +1,75 @@
+/* Load ring: rail visible in light as in dark mode (--bar-track), filling in the colors of the page hosting it. */
+.usage-ring {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.25rem;
+    min-width: 0;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    text-align: center;
+    text-decoration: none;
+}
+
+.usage-ring-link:hover,
+.usage-ring-link:focus-visible {
+    color: var(--primary-text);
+    text-decoration: none;
+}
+
+.usage-ring-link:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+    border-radius: var(--radius-8);
+}
+
+.usage-ring-svg {
+    width: 58px;
+    height: 58px;
+    flex-shrink: 0;
+}
+
+.usage-ring-track,
+.usage-ring-fill {
+    fill: none;
+    stroke-width: 3.6;
+}
+
+.usage-ring-track { stroke: var(--bar-track); }
+
+.usage-ring-fill {
+    stroke-linecap: round;
+}
+
+.ring-ok .usage-ring-fill { stroke: var(--ring-ok, var(--primary)); }
+.ring-warning .usage-ring-fill { stroke: var(--ring-warning, var(--warning)); }
+.ring-critical .usage-ring-fill { stroke: var(--ring-critical, var(--danger)); }
+.ring-good .usage-ring-fill { stroke: var(--ring-good, var(--success)); }
+
+.usage-ring-value {
+    fill: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 9px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-anchor: middle;
+    dominant-baseline: central;
+}
+
+.ring-warning .usage-ring-value { fill: var(--warning-text); }
+.usage-ring-value.usage-ring-unreadable { fill: var(--warning-text); font-size: 5.2px; font-weight: 600; }
+.ring-critical .usage-ring-value { fill: var(--danger-text); }
+
+.usage-ring-label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (max-width: 639px) {
+    .usage-ring-svg { width: 48px; height: 48px; }
+}
+
+/* "%" of a share, smaller than the figure (every ring in % says its unit). */
+.ring-unit { font-size: 0.6em; font-weight: 600; }

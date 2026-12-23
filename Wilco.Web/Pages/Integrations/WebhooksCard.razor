@@ -1,0 +1,141 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Outgoing webhooks (Integrations): each one is an additional sending system, a pill in "To"
+    of Settings › Notifications. "Add a webhook", "Edit" open the form (test included).
+*@
+<article class="rp-card wh-card @(_Webhooks is { Count: 0 } ? "off" : "")" aria-label="@T("Webhooks sortants")">
+    <div class="rp-card-head">
+        <span class="rp-card-icon"><i class="bi bi-broadcast" aria-hidden="true"></i></span>
+        <div>
+            <div class="rp-card-name">@T("Webhooks sortants")</div>
+            <div class="rp-card-sub">@T("JSON, Slack, Mattermost ou déclencheur GitLab : un système d'envoi de plus")</div>
+        </div>
+    </div>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_Webhooks is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else if (_Webhooks.Count == 0)
+    {
+        <p class="text-muted mb-0">@T("Aucun webhook.")</p>
+    }
+    else
+    {
+        <ul class="rp-card-list">
+            @foreach (var hook in _Webhooks)
+            {
+                <li @key="hook.Id">
+                    <i class="bi @StateIcon(hook)" aria-hidden="true" title="@StateTitle(hook)"></i>
+                    <strong>@hook.Name</strong>
+                    <span class="text-muted">@WebhookDialog.FormatName(hook.Format) · @hook.Host</span>
+                    <span class="small @NoteCss(hook)" title="@hook.LastTestMessage"><i class="bi @NoteIcon(hook)" aria-hidden="true"></i> @NoteText(hook)
+                        @if (hook.LastTestSuccess == false && !string.IsNullOrWhiteSpace(hook.LastTestMessage))
+                        {
+                            <span class="d-block">@hook.LastTestMessage</span>
+                        }</span>
+                    <span class="d-inline-flex gap-1 ms-auto">
+                        <button type="button" class="btn btn-sm btn-outline-secondary btn-icon" @onclick="() => TestAsync(hook)" disabled="@(_Sending || _Testing is not null || !hook.Enabled)"
+                                title="@T("Tester")" aria-label="@T("Tester")"><i class="bi @(_Testing == hook.Id ? "bi-hourglass-split" : "bi-send-check")" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="() => _Dialog!.ShowAsync(hook)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                    </span>
+                </li>
+            }
+        </ul>
+    }
+
+    <div class="rp-card-foot" data-row-fit="actions">
+        <a class="rp-link" href="/settings/notifications">@T("Choisir les événements")</a>
+        <button type="button" class="btn btn-primary ms-auto" data-rf-keep @onclick="() => _Dialog!.ShowAsync(null)"><i class="bi bi-broadcast" aria-hidden="true"></i> @T("Ajouter un webhook")</button>
+    </div>
+</article>
+
+<WebhookDialog @ref="_Dialog" OnSaved="LoadAsync"/>
+
+@code {
+    private IReadOnlyList<WebhookDto>? _Webhooks;
+    private ErrorDetail? _Error;
+    private WebhookDialog? _Dialog;
+    private string? _Testing;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetWebhooksAsync();
+        _Error = response.Error;
+        _Webhooks = response.Data ?? _Webhooks;
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    /// <summary>Test of the saved webhook (same call as "Send a test" in the window): it becomes its last test.</summary>
+    private async Task TestAsync(WebhookDto hook)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            _Testing = hook.Id;
+            var response = await _Api.TestWebhookAsync(hook.Id, new WebhookRequest { Name = hook.Name, Format = hook.Format, Enabled = hook.Enabled });
+            _Testing = null;
+            if (response.Data is { Success: true } ok)
+                _Toasts.ShowSuccess(ok.Message);
+            else if (response.Data is { } failed)
+                _Toasts.ShowError(failed.Message);
+            else
+                _Toasts.ShowError(response.Error, T("Essai impossible."));
+            await LoadAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    // Last test, like the note of the other channels: succeeded, failed (reason in a tooltip) or never tested.
+    private static string NoteText(WebhookDto hook) => hook.LastTestSuccess switch
+    {
+        true => T("Test réussi · {0}", IntegrationOverview.ShortDate(hook.LastTestAt)),
+        false => T("Test en échec · {0}", IntegrationOverview.ShortDate(hook.LastTestAt)),
+        null => T("Jamais testé")
+    };
+
+    private static string NoteIcon(WebhookDto hook) => hook.LastTestSuccess switch
+    {
+        true => "bi-check-circle",
+        false => "bi-x-circle",
+        null => "bi-dash-circle"
+    };
+
+    private static string NoteCss(WebhookDto hook) => hook.LastTestSuccess switch
+    {
+        true => "text-success",
+        false => "text-danger",
+        null => "text-muted"
+    };
+
+    private static string StateIcon(WebhookDto hook) => hook switch
+    {
+        { Enabled: false } => "bi-dash-circle",
+        { SecretUnreadable: true } or { LastTestSuccess: false } => "bi-x-circle-fill danger",
+        _ => "bi-check-circle-fill success"
+    };
+
+    private static string StateTitle(WebhookDto hook) => hook switch
+    {
+        { Enabled: false } => T("Désactivé"),
+        { SecretUnreadable: true } => T("Adresse ou secret illisible : à ressaisir"),
+        { LastTestSuccess: false } => T("Dernier essai en échec : {0}", hook.LastTestMessage),
+        _ => T("Activé")
+    };
+}

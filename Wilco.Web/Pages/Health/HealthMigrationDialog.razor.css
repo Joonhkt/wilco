@@ -1,0 +1,10 @@
+.hm-alert { display: flex; flex-direction: column; gap: 0.125rem; margin-bottom: 0.5rem; }
+.hm-cat { color: var(--text-muted); font-size: 0.8125rem; }
+.hm-log { margin: 0 0 0.75rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-8); background: var(--bg-secondary); color: var(--text-primary); font-size: 0.8125rem; white-space: pre-wrap; max-height: 10rem; overflow: auto; }
+.hm-field { display: grid; grid-template-columns: 6rem minmax(0, 1fr); align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+.hm-checks { list-style: none; margin: 0.5rem 0; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: var(--radius-8); display: flex; flex-direction: column; gap: 0.25rem; }
+.hm-ok i { color: var(--success-text); }
+.hm-warn i { color: var(--warning-text); }
+.hm-block i { color: var(--danger-text); }
+.hm-block { color: var(--danger-text); }
+.hm-local { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }

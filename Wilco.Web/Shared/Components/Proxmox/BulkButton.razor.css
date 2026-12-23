@@ -1,0 +1,23 @@
+/* Big button of a bulk bar: common size of the big buttons (na-btn of proxmox.css), label on one line. Theme tokens only. */
+.bb-btn { flex: 0 0 auto; white-space: nowrap; }
+
+/* Colours: act-* classes of proxmox.css (ActionTones). Without an action colour: discreet outline, like "Migrate". */
+.bb-neutral {
+    border: 1px solid var(--border-color);
+    background: var(--bg-card);
+    color: var(--primary-text);
+}
+
+.bb-neutral:hover:not(:disabled) { filter: none; background: var(--tab-hover-bg); }
+
+/* Open panel (Back up…): blue border and light background. */
+.bb-btn.bb-active {
+    border-color: var(--primary);
+    background: var(--primary-light);
+}
+
+/* Dark theme: "Stop" less garish, like "Shut down". */
+[data-theme="dark"] .bb-btn.act-red { background: var(--bg-secondary); }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .bb-btn.act-red { background: var(--bg-secondary); }
+}

@@ -1,0 +1,136 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    Actions of a node's Network tab in a window that carries the target and arming: apply (steps and
+    automatic rollback delay), cancel the pending changes, keep, revert now, remove an interface.
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="nif-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @switch (_Action)
+        {
+            case "apply":
+                <ol class="nif-steps">
+                    <li>@T("Poser le retour automatique sur {0} par la clé de maintenance", Node)</li>
+                    <li>@T("Appliquer, puis vérifier que le nœud répond encore")</li>
+                    <li>@T("Sans « Garder » dans {0} s, ou si le nœud ne répond plus : l'ancienne configuration revient seule", Seconds)</li>
+                </ol>
+                @if (Changes is { Length: > 0 } changes)
+                {
+                    <pre class="nif-changes">@changes</pre>
+                }
+                <p class="text-muted small">@T("Un nœud à la fois : les autres nœuds restent intacts.")</p>
+                break;
+            case "cancel":
+                <p>@T("Les changements en attente sur {0} sont effacés ; rien n'a été appliqué.", Node)</p>
+                break;
+            case "keep":
+                <p>@T("Vérification que {0} répond encore (API et clé), puis le retour automatique est arrêté.", Node)</p>
+                break;
+            case "revert":
+                <p>@T("L'ancienne configuration de {0} est remise tout de suite par la clé de maintenance.", Node)</p>
+                break;
+            default:
+                <p>@T("{0} est retiré en attente : rien ne change avant « Appliquer ».", _Iface)</p>
+                break;
+        }
+        <ApiErrorAlert Error="_Error"/>
+        <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, _Action == "delete" ? $"{Node} · {_Iface}" : Node, Passkey: PasskeyPlan.ForAudit(_Action == "delete" ? AuditActions.NodeNetworkEdit : AuditActions.NodeNetworkApply)))"
+                             ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-cmd @(_Action is "apply" or "delete" or "revert" ? "btn-danger" : "btn-primary") vm-dialog-primary" disabled="@(_Busy || !_Ready)" @onclick="RunAsync">
+            <i class="bi @Icon" aria-hidden="true"></i> @Button
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private ErrorDetail? _Error;
+    private string _Action = "apply";
+    private string _Iface = "";
+    private bool _Busy;
+    private bool _Ready;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    [Parameter]
+    public int Seconds { get; set; }
+
+    [Parameter]
+    public string? Changes { get; set; }
+
+    [Parameter]
+    public EventCallback<NodeNetworkStateDto?> OnDone { get; set; }
+
+    private string Title => _Action switch
+    {
+        "apply" => T("Appliquer le réseau de {0}", Node),
+        "cancel" => T("Annuler les changements"),
+        "keep" => T("Garder le réseau appliqué"),
+        "revert" => T("Revenir maintenant"),
+        _ => T("Retirer {0}", _Iface)
+    };
+
+    private string Icon => _Action switch
+    {
+        "apply" => "bi-play-fill",
+        "cancel" => "bi-x-lg",
+        "keep" => "bi-check-lg",
+        "revert" => "bi-arrow-counterclockwise",
+        _ => "bi-trash"
+    };
+
+    private string Button => _Action switch
+    {
+        "apply" => T("Appliquer"),
+        "cancel" => T("Annuler les changements"),
+        "keep" => T("Garder"),
+        "revert" => T("Revenir maintenant"),
+        _ => T("Retirer en attente")
+    };
+
+    /// <summary>Opens the window of an action: apply, cancel, keep, revert, or delete (with <paramref name="iface" />).</summary>
+    public async Task ShowAsync(string action, string iface = "")
+    {
+        _Busy = false;
+        (_Action, _Iface, _Error, _Busy) = (action, iface, null, false);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        _Error = null;
+        var action = _Action;
+        var iface = _Iface;
+        var state = await _Runner.RunClientInFormAsync(
+            () => action switch
+            {
+                "delete" => _Api.DeleteNodeInterfaceAsync(Datacenter.Id, Node, iface),
+                "cancel" => _Api.CancelNodeNetworkAsync(Datacenter.Id, Node),
+                "keep" => _Api.KeepNodeNetworkAsync(Datacenter.Id, Node),
+                "revert" => _Api.RevertNodeNetworkAsync(Datacenter.Id, Node),
+                _ => _Api.ApplyNodeNetworkAsync(Datacenter.Id, Node)
+            },
+            T("Réseau de {0}", Node), Title, error => _Error = error);
+        _Busy = false;
+        // Failure: the window stays open with the reason, the tab is read again (a rollback may have been done).
+        if (state is not null && _Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync(state);
+    }
+}

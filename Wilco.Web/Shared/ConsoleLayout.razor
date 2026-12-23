@@ -1,0 +1,21 @@
+@inherits LayoutComponentBase
+@inject HubService _Hub
+
+@*
+    Layout of the console of a VM opened in a separate window (inventory): the page alone, full screen, without menu or header;
+    toasts and confirmations (arming) remain available.
+*@
+<div class="console-window">
+    @Body
+</div>
+
+<ToastContainer/>
+<DialogContainer/>
+
+@code {
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await _Hub.InitializeAsync();
+    }
+}

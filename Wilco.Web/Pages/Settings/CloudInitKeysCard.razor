@@ -1,0 +1,123 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    The team's SSH keys: offered in the Cloud-init window of the VM page, checked by default or not; add
+    a public key (OpenSSH line), remove it. Every change is audited.
+*@
+<section class="sk-card" aria-label="@T("Clés SSH de l'équipe")">
+    <div class="sk-head">
+        <h3 class="sk-title">@T("Clés SSH de l'équipe")<span class="sk-dot">.</span></h3>
+        <span class="sk-sub">@T("proposées dans la fenêtre Cloud-init de la fiche VM")</span>
+    </div>
+    @if (_Keys is null)
+    {
+        @if (_Error is not null)
+        {
+            <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        }
+        else
+        {
+            <LoadingSpinner Inline/>
+        }
+    }
+    else
+    {
+        @if (_Keys.Count == 0)
+        {
+            <EmptyState Icon="bi-inbox" Title="@T("Aucune clé pour l'instant.")" AdditionalClass="empty-state-compact"/>
+        }
+        @foreach (var key in _Keys)
+        {
+            <div class="sk-row">
+                <strong class="sk-name">@key.Name</strong>
+                <code class="sk-print">@key.Type · @key.Fingerprint</code>
+                <span class="sk-by">@T("par {0}, {1}", key.AddedBy, DisplayFormat.ShortDate(key.AddedAt))</span>
+                <label class="sk-default">
+                    <input type="checkbox" class="form-check-input" checked="@key.Default" disabled="@(!CanEdit || _Busy)" @onchange="e => SetDefaultAsync(key, e.Value is true)"/>
+                    @T("cochée d'office")
+                </label>
+                @if (CanEdit)
+                {
+                    <button type="button" class="btn btn-icon btn-sm" aria-label="@T("Retirer {0}", key.Name)" title="@T("Retirer")" disabled="@_Busy" @onclick="() => DeleteAsync(key)">
+                        <i class="bi bi-x-lg" aria-hidden="true"></i>
+                    </button>
+                }
+            </div>
+        }
+        @if (CanEdit)
+        {
+            <label class="sk-add">
+                @T("Ajouter une clé publique")
+                <textarea class="form-control font-mono" rows="2" placeholder="@T("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExemple nom")" @bind="_Line" @bind:event="oninput"></textarea>
+            </label>
+            @if (_Line.Length > 0 && ProxmoxValidator.SshPublicKey(_Line) is { } error)
+            {
+                <span class="text-danger small">@error</span>
+            }
+            <div class="sk-actions">
+                <button type="button" class="btn btn-primary" disabled="@(_Busy || ProxmoxValidator.SshPublicKey(_Line) is not null)" @onclick="AddAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Ajouter")</button>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    private IReadOnlyList<CloudInitTeamKeyDto>? _Keys;
+    private ErrorDetail? _Error;
+    private string _Line = "";
+    private bool _Busy;
+
+    /// <summary>Management allowed ("Change the settings" role); otherwise the list is read only.</summary>
+    [Parameter]
+    public bool CanEdit { get; set; }
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    // Failed reading: the error shows with "Retry"; the list already read stays, never "No key" instead.
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetCloudInitKeysAsync();
+        (_Keys, _Error) = response.Success ? (response.Data ?? [], null) : (_Keys, response.Error);
+    }
+
+    private async Task AddAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.AddCloudInitKeyAsync(new CloudInitTeamKeyRequest { Line = _Line, Default = true });
+        _Busy = false;
+        if (response.Success)
+        {
+            _Line = "";
+            await LoadAsync();
+        }
+        else
+            _Toasts.ShowError(response.Error, T("Clé non ajoutée."));
+    }
+
+    private async Task SetDefaultAsync(CloudInitTeamKeyDto key, bool value)
+    {
+        _Busy = true;
+        var response = await _Api.SetCloudInitKeyDefaultAsync(key.Id, value);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, T("Clé non changée."));
+        await LoadAsync();
+    }
+
+    private async Task DeleteAsync(CloudInitTeamKeyDto key)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.DeleteCloudInitKeyAsync(key.Id);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, T("Clé non retirée."));
+        await LoadAsync();
+    }
+}

@@ -1,0 +1,129 @@
+/* Tabs of a detail page: white pill bar packed to the left, small icon before each
+   label, counter in a badge; active on a light orange background with weight 600. Tokens only (light and dark). */
+
+/* Sticky at the top of the page when scrolling: the page keeps its tabs at hand, on a full-width band of the page
+   background (no content visible around the tabs, in light as in dark mode). */
+.sheet-tabs-band {
+    position: sticky;
+    top: 0; /* the top margin of .content-area is a spacer (::before): the stuck band touches the top of the area */
+    z-index: 20;
+    margin-bottom: 0;
+    padding-top: 0.5rem;
+    padding-bottom: 0.875rem; /* the margin under the tabs is part of the band: the content is not seen there */
+    background: var(--page-bg, var(--bg-primary));
+    /* side shadows only: the band covers the sides of the area, never the content above */
+    box-shadow: -40vw 0 0 0 var(--page-bg, var(--bg-primary)), 40vw 0 0 0 var(--page-bg, var(--bg-primary)), -80vw 0 0 0 var(--page-bg, var(--bg-primary)), 80vw 0 0 0 var(--page-bg, var(--bg-primary));
+}
+
+.sheet-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow: visible; /* the "⋯" menu overflows the bar; the band clips on the right before the first measurement */
+    gap: 0.125rem;
+    width: fit-content;
+    max-width: 100%;
+    padding: 0.25rem;
+    border-radius: var(--tab-bar-radius, var(--radius-pill));
+    background: var(--tab-bar-bg);
+    box-shadow: var(--shadow-card);
+}
+
+.sheet-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0.45rem 1rem;
+    border: none;
+    border-radius: var(--tab-radius, var(--radius-pill));
+    background: transparent;
+    color: var(--tab-text, var(--text-primary));
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 500;
+    white-space: nowrap;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.sheet-tab > i { color: var(--text-muted); }
+
+.sheet-tab:hover {
+    background: var(--tab-hover-bg);
+    color: var(--text-primary);
+    text-decoration: none;
+}
+
+.sheet-tab:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+.sheet-tab.active,
+.sheet-tab.active:hover {
+    background: var(--tab-active-bg);
+    color: var(--tab-active-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.sheet-tab.active > i { color: var(--tab-active-text); }
+
+/* Counter as discreet text, not as a badge: the figure alone; severity is still said by the text color. */
+.sheet-tab-badge {
+    padding: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 400;
+    letter-spacing: 0;
+}
+
+.sheet-tab-badge-ok { color: var(--success-text); }
+.sheet-tab-badge-warning { color: var(--warning-text); }
+.sheet-tab-badge-critical { color: var(--danger-text); }
+.sheet-tab.active .sheet-tab-badge { color: inherit; }
+
+/* Fitting in place (tab-fit.js, common rules in proxmox.css): "⋯" for the tabs that do not fit, then icons only.
+   Before the first measurement: all in full, clipped by the band. Tabs brought 2 px closer. */
+.sheet-tab { flex: none; }
+.sheet-tab > i { flex-shrink: 0; }
+.sheet-tabs-band { overflow-x: clip; }
+.sheet-tabs.tab-fit-icons .sheet-tab { gap: 0.3rem; padding: 0.45rem 0.75rem; }
+/* Medium screen (1024 px, sidebar reduced): tighter tabs. */
+@media (min-width: 640px) and (max-width: 1279px) {
+    .sheet-tab { gap: 0.35rem; padding: 0.45rem 0.65rem; }
+}
+
+@media (min-width: 640px) {
+    .sheet-tabs { border-radius: var(--radius-22); }
+}
+
+/* Phone: tighter tabs, the bar keeps its pill ("⋯" then icons only set by the script). */
+@media (max-width: 639px) {
+    .sheet-tabs { width: 100%; }
+    .sheet-tab { gap: 0.3rem; padding: 0.45rem 0.7rem; font-size: 0.8125rem; }
+}
+
+/* Sliding marker (tab-slide.js): a single active tab background that slides from one tab to another, never a background that goes off then on.
+   Without the script (or before the first measurement), the active tab keeps its own background. Reduced motion: skin.css already freezes
+   the transition. */
+.sheet-tabs { position: relative; }
+.sheet-tabs[data-slide]::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: var(--ind-w, 0);
+    height: var(--ind-h, 0);
+    transform: translate(var(--ind-x, 0), var(--ind-y, 0));
+    border-radius: var(--tab-radius, var(--radius-pill));
+    background: var(--tab-active-bg);
+    pointer-events: none;
+}
+.sheet-tabs[data-slide="on"]::before {
+    transition: transform var(--dur-base) var(--ease-out), width var(--dur-base) var(--ease-out), height var(--dur-base) var(--ease-out);
+}
+.sheet-tabs[data-slide] .sheet-tab { position: relative; }
+.sheet-tabs[data-slide] .sheet-tab.active,
+.sheet-tabs[data-slide] .sheet-tab.active:hover { background: transparent; }
+@media (min-width: 640px) {
+    .sheet-tabs[data-slide]::before { border-radius: var(--tab-radius, var(--radius-22)); }
+}

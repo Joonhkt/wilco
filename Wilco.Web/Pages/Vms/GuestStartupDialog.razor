@@ -1,0 +1,186 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Boot order", opened by the pencil of the "Autostart" card: the node's order (this VM in its
+    place, as it is typed; shutdown in the reverse order), then order, delay at startup and shutdown timeout; empty: Proxmox's value.
+    Under HA, Proxmox ignores the order at startup: the window says so, the order can still be saved. Checks under the field (StartupRules),
+    the API checks again; the target and arming at the bottom, "Save" once armed.
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Ordre de démarrage · {0}", Guest.Summary.Name))" CssClass="vm-dialog vsd-dialog" CloseLabel="@T("Fermer")">
+    <ChildContent>
+        @if (_Data?.Ha ?? Guest.HaManaged)
+        {
+            <div class="vsd-alert" role="note">
+                <i class="bi bi-shield-exclamation" aria-hidden="true"></i>
+                <span><strong>@T("Sous HA, Proxmox ignore cet ordre")</strong>@T(" : ")@T("HA démarre la VM dès que son nœud est prêt. L'ordre sert encore à l'arrêt complet et au démarrage groupé.")</span>
+            </div>
+        }
+
+        <p class="vsd-seq-title">
+            <i class="bi bi-list-ol" aria-hidden="true"></i>@T("Démarrage de {0}", Guest.Summary.Node)
+            <small>· @T("arrêt dans l'ordre inverse")</small>
+        </p>
+        <ul class="vsd-seq">
+            @if (_Data is null)
+            {
+                <li class="vsd-free"><span class="vsd-n">…</span>@T("Lecture de l'ordre des VM du nœud")</li>
+            }
+            else
+            {
+                @foreach (var item in Sequence)
+                {
+                    var me = item.VmId == Guest.Summary.VmId;
+                    <li class="@(me ? "vsd-me" : item.Order is null ? "vsd-free" : "")">
+                        <span class="vsd-n">@(item.Order?.ToString(CultureInfo.CurrentCulture) ?? "—")</span>
+                        <span class="vsd-name">@item.Name</span>
+                        @if (me)
+                        {
+                            <span class="vsd-this">· @T("cette VM")</span>
+                        }
+                        <small>@(item.Order is null ? T("sans ordre") : item.Up is > 0 ? T("pause {0} s", item.Up) : "")</small>
+                    </li>
+                }
+                @if (_Data.HiddenGuests > 0)
+                {
+                    <li class="vsd-free"><span class="vsd-n">—</span><span class="vsd-name">@GuestMask.Others(_Data.HiddenGuests)</span></li>
+                }
+            }
+        </ul>
+
+        <div class="vsd-fields">
+            <div class="vsd-field">
+                <span class="form-label"><i class="bi bi-sort-numeric-down" aria-hidden="true"></i>@T("Ordre")</span>
+                <NumberStepper @bind-Value="_Order" @bind-Value:after="() => _OrderText = Text(_Order)" TextChanged="t => _OrderText = t" Min="0"
+                               AriaLabel="@T("Ordre")" Placeholder="—" Invalid="@(OrderError is not null)"/>
+                @if (OrderError is { } orderError)
+                {
+                    <div class="invalid-feedback">@orderError</div>
+                }
+                else
+                {
+                    <div class="form-text">@T("Vide : après les VM numérotées")</div>
+                }
+            </div>
+            <div class="vsd-field">
+                <span class="form-label"><i class="bi bi-hourglass-split" aria-hidden="true"></i>@T("Pause au démarrage")</span>
+                <NumberStepper @bind-Value="_Up" @bind-Value:after="() => _UpText = Text(_Up)" TextChanged="t => _UpText = t" Min="0" Max="StartupRules.MaxDelay"
+                               Step="10" Unit="s" AriaLabel="@T("Pause au démarrage")" Placeholder="0" Invalid="@(UpError is not null)"/>
+                @if (UpError is { } upError)
+                {
+                    <div class="invalid-feedback">@upError</div>
+                }
+                else
+                {
+                    <div class="form-text">@T("Avant de démarrer la suivante")</div>
+                }
+            </div>
+            <div class="vsd-field">
+                <span class="form-label"><i class="bi bi-stopwatch" aria-hidden="true"></i>@T("Délai d'arrêt")</span>
+                <NumberStepper @bind-Value="_Down" @bind-Value:after="() => _DownText = Text(_Down)" TextChanged="t => _DownText = t" Min="0" Max="StartupRules.MaxDelay"
+                               Step="30" StartAt="StartupRules.DefaultDown" Unit="s" AriaLabel="@T("Délai d'arrêt")" Placeholder="@StartupRules.DefaultDown.ToString(CultureInfo.CurrentCulture)"
+                               Invalid="@(DownError is not null)"/>
+                @if (DownError is { } downError)
+                {
+                    <div class="invalid-feedback">@downError</div>
+                }
+                else
+                {
+                    <div class="form-text">@T("Puis arrêt forcé ; vide : {0} s", StartupRules.DefaultDown)</div>
+                }
+            </div>
+        </div>
+        <ApiErrorAlert Error="_ReadError"/>
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.SetStartup))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        @if (_Ready)
+        {
+            <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(HasError || _Busy || _Access.IsViewingAs)" @onclick="SaveAsync">
+                <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+            </button>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    /// <summary>Reading the node's order failed: the list only shows this VM, the error says so.</summary>
+    private ErrorDetail? _ReadError;
+
+    private OperationTargetCard? _TargetCard;
+    private GuestStartupDto? _Data;
+    private int? _Order, _Up, _Down;
+    private string? _OrderText, _UpText, _DownText;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Saved: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private string? OrderError => StartupRules.OrderError(_OrderText);
+    private string? UpError => StartupRules.DelayError(_UpText);
+    private string? DownError => StartupRules.DelayError(_DownText);
+    private bool HasError => OrderError is not null || UpError is not null || DownError is not null;
+
+    /// <summary>The node's order, this VM at the place the input gives it.</summary>
+    private IReadOnlyList<StartupSequenceItem> Sequence =>
+        _Data is null ? []
+            : StartupRules.Sequence(_Data.Sequence.Select(i => i.VmId == Guest.Summary.VmId ? i with { Order = OrderError is null ? _Order : i.Order, Up = UpError is null ? _Up : i.Up } : i));
+
+    private static string? Text(int? value) => value?.ToString(CultureInfo.InvariantCulture);
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        var current = Guest.Startup;
+        (_Order, _Up, _Down) = (current.Order, current.Up, current.Down);
+        (_OrderText, _UpText, _DownText) = (Text(_Order), Text(_Up), Text(_Down));
+        (_Data, _Busy, _ActionError) = (null, false, null);
+        _ReadError = null;
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        var response = await _Api.GetGuestStartupAsync(Datacenter.Id, Guest.Summary.VmId);
+        _ReadError = response is { Success: true, Data: not null } ? null : response.Error;
+        _Data = response is { Success: true, Data: { } data }
+            ? data
+            : new GuestStartupDto { Node = Guest.Summary.Node, Startup = current, Ha = Guest.HaManaged, Sequence = [new StartupSequenceItem(Guest.Summary.VmId, Guest.Summary.Name, current.Order, current.Up)] };
+        StateHasChanged();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (HasError)
+            return;
+        var g = Guest.Summary;
+        var request = new GuestStartupRequest { Order = _Order, Up = _Up, Down = _Down };
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.SetGuestStartupAsync(Datacenter.Id, g.VmId, request),
+            T("Ordre de démarrage — {0}", g.Name), T("{0} : {1}", g.Name, StartupRules.Detail(new GuestStartup(_Order, _Up, _Down))), error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

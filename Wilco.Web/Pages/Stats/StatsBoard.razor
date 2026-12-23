@@ -1,0 +1,353 @@
+@using Entities.Settings
+@using static Wilco.Pages.Stats.StatsCards
+@inject IJSRuntime _Js
+@inject NavigationManager _Navigation
+@inject PublicSettingsState _Settings
+@*
+    Stats page of a host or a VM (breadcrumb: the one at the top of the page): "Back", title, state badges, one period for
+    the whole page, cards grouped under their type (CPU, Memory, Disk, Network). The card opened from the page (?m=) is highlighted and
+    scrolled into view. A click on a card opens it large, in the layout chosen as in the Inventory: full page, side by
+    side (cards in a column on the left) or panel on the right over the grid (Escape closes); the layout is remembered by the browser.
+    Dedicated page of a metric, large: a button next to the periods opens it in a new tab ("?m=cpu&seule=1",
+    same page, period kept); it shows only this card, large, with its periods, its min / avg / max and "All stats".
+    The charts share a hover (StatsHover): same time and values of every chart at once.
+*@
+<CascadingValue Value="_Hover" IsFixed="true">
+<div class="stats-page @LayoutClass @(OpenMetric is not null ? "stats-open" : "") @(Solo ? "stats-solo-page" : "") @(Wide ? "stats-wide" : "")" data-own-enter @onkeydown="OnKeyDown">
+    <header class="stats-head">
+        <a class="btn btn-outline-secondary btn-sm stats-back" href="@BackHref" title="@T("Retour à la fiche")">
+            <i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")
+        </a>
+        <h1 class="stats-title">@(SoloCard is { } titled ? T("{0} · {1}", titled.Title, Name) : T("{0} · Statistiques", Name))<span class="title-accent">.</span></h1>
+        @Chips
+        <span class="stats-tools">
+            <span class="stats-seg" role="group" aria-label="@T("Période")">
+                @foreach (var (timeframe, label) in Periods)
+                {
+                    <button type="button" class="@(timeframe == Timeframe ? "active" : "")" aria-pressed="@(timeframe == Timeframe ? "true" : "false")"
+                            @onclick="() => OnTimeframe.InvokeAsync(timeframe)">@label</button>
+                }
+            </span>
+            @if (Solo)
+            {
+                <a class="btn btn-outline-secondary btn-sm stats-solo-all" href="@BoardHref" title="@T("Revenir à toutes les mesures")">
+                    <i class="bi bi-grid" aria-hidden="true"></i> @T("Toutes les stats")
+                </a>
+            }
+            else
+            {
+                @if (OpenCard is { } soloable)
+                {
+                    @SoloButton(soloable.Metric)
+                }
+                @LayoutButtons("stats-layout-bar")
+            }
+        </span>
+    </header>
+    @* The note under the header: on a VM page (3 badges) the bar thus fits on a single row at 1400 px. *@
+    @if (ReadAt is { } readAt)
+    {
+        <p class="stats-note">@(Step is { } step ? T("moyenne par {0}, lue à {1}", StepLabel(step), DisplayFormat.Time(readAt)) : T("lue à {0}", DisplayFormat.Time(readAt)))</p>
+    }
+
+    <ApiErrorAlert Error="Error" OnRetry="OnRetry"/>
+    @if (Message is not null)
+    {
+        <p class="stats-empty">@Message</p>
+    }
+    else if (Loading && Cards.Count == 0)
+    {
+        <LoadingSpinner/>
+    }
+    else
+    {
+        <div class="stats-body">
+            @if (Solo)
+            {
+                @if (SoloCard is { } solo)
+                {
+                    <div class="stats-card stats-card-big stats-solo"><StatsCardBody Card="solo" Times="Times" Xs="Xs" Ticks="Ticks" HitMax="_HitMax" Big="true"/></div>
+                }
+                else
+                {
+                    <EmptyState Icon="bi-inbox" Title="@T("Cette mesure n'existe pas pour cet objet.")" AdditionalClass="empty-state-compact"/>
+                }
+            }
+            else
+            {
+            @if (!(_Layout == StatsLayout.Full && OpenCard is not null))
+            {
+                <div class="stats-grid-col">
+                    @foreach (var section in StatsRules.Sections([.. Cards.Select(c => c.Slot)]))
+                    {
+                        <section class="stats-section" aria-label="@SectionTitle(section)">
+                            <h2>@SectionTitle(section) <small>@SectionNote(section)</small></h2>
+                            <div class="tile-grid stats-cards">
+                                @foreach (var card in Cards.Where(c => c.Slot.Section == section))
+                                {
+                                    <article id="stats-@card.Metric" class="stats-card @(card.Metric == Highlight ? "stats-card-hl" : "") @(card.Metric == OpenMetric ? "stats-card-open" : "")"
+                                             role="button" tabindex="0" title="@T("Ouvrir en grand")" aria-label="@card.Title"
+                                             @onclick="() => Open(card.Metric)" data-own-space data-own-enter @onkeydown="e => OnCardKey(e, card.Metric)">
+                                        <StatsCardBody Card="card" Times="Times" Xs="Xs" Ticks="Ticks" HitMax="_HitMax"/>
+                                    </article>
+                                }
+                            </div>
+                        </section>
+                    }
+                </div>
+            }
+            @if (OpenCard is { } open)
+            {
+                <aside class="stats-big" tabindex="-1" @ref="_BigRef" aria-label="@open.Title">
+                    <div class="stats-big-bar">
+                        @if (_Layout == StatsLayout.Full)
+                        {
+                            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="CloseAsync">
+                                <i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Toutes les statistiques")
+                            </button>
+                        }
+                        @if (_Layout == StatsLayout.Panel)
+                        {
+                            @* The panel covers the header: the layout buttons are repeated here to go back to another layout without closing. *@
+                            @LayoutButtons("stats-layout-bar stats-panel-modes")
+                            @SoloButton(open.Metric)
+                        }
+                        @if (Card is not null)
+                        {
+                        <button type="button" class="btn btn-icon stats-big-close" @onclick="CloseAsync" title="@T("Fermer")" aria-label="@T("Fermer")">
+                            <i class="bi bi-x-lg" aria-hidden="true"></i>
+                        </button>
+                        }
+                    </div>
+                    <div class="stats-card stats-card-big"><StatsCardBody Card="open" Times="Times" Xs="Xs" Ticks="Ticks" HitMax="_HitMax" Big="true"/></div>
+                </aside>
+            }
+            }
+        </div>
+    }
+</div>
+</CascadingValue>
+
+@code {
+    private RenderFragment LayoutButtons(string cssClass) => @<span class="stats-seg @cssClass" role="group" aria-label="@T("Disposition")">
+        @foreach (var (layout, icon, label, hint) in Layouts)
+        {
+            <button type="button" class="@(layout == _Layout ? "active" : "")" aria-pressed="@(layout == _Layout ? "true" : "false")" aria-label="@label"
+                    title="@hint" @onclick="() => SetLayoutAsync(layout)">
+                <i class="bi @icon" aria-hidden="true"></i><span class="stats-lbl">@label</span>
+            </button>
+        }
+    </span>;
+
+    /// <summary>"Dedicated page" button: the metric alone in a new tab (shareable address, period kept).</summary>
+    private RenderFragment SoloButton(string metric) => @<a class="btn btn-outline-secondary btn-sm stats-solo-link" href="@_Navigation.GetUriWithQueryParameters(StatsRules.SoloQuery(metric))"
+                                                              target="_blank" rel="noopener" title="@T("Ouvrir cette mesure seule dans un nouvel onglet")">
+        <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Page dédiée")
+    </a>;
+
+    private readonly StatsHover _Hover = new();
+    private StatsLayout _Layout = StatsLayout.Full;
+    private bool _LayoutFromUrl;
+    private bool _OpenedByPush;
+    private ElementReference _BigRef;
+    private bool _FocusBig;
+    private bool _Revealed;
+    private int _HitMax = int.Parse(InterfaceSettings.ChartHitZones.Default, CultureInfo.InvariantCulture);
+
+    /// <summary>Name of the host or VM (title "name · Statistics.").</summary>
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string BackHref { get; set; } = "";
+
+    /// <summary>State badges to the right of the title.</summary>
+    [Parameter]
+    public RenderFragment? Chips { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<StatsCard> Cards { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<DateTimeOffset> Times { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<double> Xs { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<string> Ticks { get; set; } = [];
+
+    [Parameter]
+    public string Timeframe { get; set; } = StatsRules.DefaultTimeframe;
+
+    [Parameter]
+    public EventCallback<string> OnTimeframe { get; set; }
+
+    /// <summary>Metric opened from the page: its card is highlighted and scrolled into view.</summary>
+    [Parameter]
+    public string? Highlight { get; set; }
+
+    [Parameter]
+    public Func<StatsSection, string> SectionNote { get; set; } = _ => "";
+
+    [Parameter]
+    public DateTimeOffset? ReadAt { get; set; }
+
+    [Parameter]
+    public TimeSpan? Step { get; set; }
+
+    [Parameter]
+    public ErrorDetail? Error { get; set; }
+
+    [Parameter]
+    public EventCallback OnRetry { get; set; }
+
+    [Parameter]
+    public bool Loading { get; set; }
+
+    /// <summary>Sentence instead of the charts (node offline, VM stopped).</summary>
+    [Parameter]
+    public string? Message { get; set; }
+
+    /// <summary>Layout from the address ("?v="); absent: the one the browser remembers.</summary>
+    [Parameter]
+    public string? View { get; set; }
+
+    /// <summary>Dedicated page of a metric ("?seule=1"): only the card of "?m=" is shown, large.</summary>
+    [Parameter]
+    public bool Solo { get; set; }
+
+    /// <summary>Few metrics (datacenter: CPU and RAM): large cards side by side, tall curve, instead of 22 rem tiles.</summary>
+    [Parameter]
+    public bool Wide { get; set; }
+
+    /// <summary>Card of the dedicated page; null outside the dedicated page or as long as the metric is not read.</summary>
+    private StatsCard? SoloCard => Solo && Highlight is not null ? Cards.FirstOrDefault(c => c.Metric == Highlight) : null;
+
+    private string BoardHref => _Navigation.GetUriWithQueryParameters(StatsRules.BoardQuery(Highlight));
+
+    /// <summary>Card opened large, from the address ("?c="): the browser's Back button closes the large view instead of leaving the page.</summary>
+    [Parameter]
+    public string? Card { get; set; }
+
+    /// <summary>Large card: the one in the address; in side-by-side view the highlighted one or the first (the right panel is never empty).</summary>
+    private string? OpenMetric => Solo ? null : StatsRules.BigCard(Card, Highlight, _Layout, [.. Cards.Select(c => c.Slot)]);
+
+    private StatsCard? OpenCard => OpenMetric is null ? null : Cards.FirstOrDefault(c => c.Metric == OpenMetric);
+
+    private string LayoutClass => _Layout switch
+    {
+        StatsLayout.SideBySide => "stats-split",
+        StatsLayout.Panel => "stats-panel",
+        _ => "stats-full"
+    };
+
+    // Same three layouts, icons and names as the Inventory.
+    private static (StatsLayout Layout, string Icon, string Label, string Hint)[] Layouts =>
+    [
+        (StatsLayout.Full, "bi-window", T("Pleine page"), T("Pleine page : la mesure cliquée s'ouvre en grand dans la page")),
+        (StatsLayout.SideBySide, "bi-layout-split", T("Côte à côte"), T("Côte à côte : les cartes à gauche, la mesure cliquée en grand à droite")),
+        (StatsLayout.Panel, "bi-layout-sidebar-inset-reverse", T("Panneau"), T("Panneau : la mesure cliquée s'ouvre à droite, par-dessus les cartes"))
+    ];
+
+    private static string SectionTitle(StatsSection section) => section switch
+    {
+        StatsSection.Cpu => "CPU",
+        StatsSection.Memory => T("Mémoire"),
+        StatsSection.Disk => T("Disque"),
+        _ => T("Réseau")
+    };
+
+    protected override void OnParametersSet()
+    {
+        if (StatsRules.LayoutFromQuery(View) is { } fromUrl)
+        {
+            _Layout = fromUrl;
+            _LayoutFromUrl = true;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _HitMax = (int)await _Settings.GetIntegerAsync(InterfaceSettings.ChartHitZones);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                var preference = StatsRules.Layout(await _Js.InvokeAsync<string?>("uiPrefs.get", StatsRules.LayoutPreference));
+                if (!_LayoutFromUrl)
+                    _Layout = preference;
+                StateHasChanged();
+            }
+            catch (JSException)
+            {
+                // Browser without storage: full page.
+            }
+        }
+
+        if (!_Revealed && !Solo && Highlight is not null && Cards.Any(c => c.Metric == Highlight))
+        {
+            _Revealed = true;
+            await _Js.TryVoidAsync("scrollHelper.reveal", $"stats-{Highlight}");
+        }
+
+        if (_FocusBig && OpenCard is not null)
+        {
+            _FocusBig = false;
+            await _BigRef.FocusAsync();
+        }
+    }
+
+    // The large view is in the address ("?c=cpu&v=full"): opening adds a history entry, closing removes it (so Back closes the view).
+    private void Open(string metric)
+    {
+        _FocusBig = true;
+        _OpenedByPush = true;
+        _Navigation.NavigateTo(_Navigation.GetUriWithQueryParameters(StatsRules.BigQuery(metric, _Layout)));
+    }
+
+    private async Task CloseAsync()
+    {
+        if (Card is null)
+            return;
+        if (_OpenedByPush)
+        {
+            _OpenedByPush = false;
+            await _Js.TryVoidAsync("historyHelper.back");
+        }
+        else
+            _Navigation.NavigateTo(_Navigation.GetUriWithQueryParameters(StatsRules.BigQuery(null, _Layout)), replace: true);
+    }
+
+    private void OnCardKey(KeyboardEventArgs e, string metric)
+    {
+        if (e.Key is "Enter" or " ")
+            Open(metric);
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && Card is not null)
+            await CloseAsync();
+    }
+
+    private async Task SetLayoutAsync(StatsLayout layout)
+    {
+        _Layout = layout;
+        // Card already open: the layout of the address follows (without a new history entry).
+        if (Card is not null)
+            _Navigation.NavigateTo(_Navigation.GetUriWithQueryParameters(StatsRules.BigQuery(Card, layout)), replace: true);
+        try
+        {
+            await _Js.TryVoidAsync("uiPrefs.set", StatsRules.LayoutPreference, StatsRules.Preference(layout));
+        }
+        catch (JSException)
+        {
+            // Remembered for this page only.
+        }
+    }
+}

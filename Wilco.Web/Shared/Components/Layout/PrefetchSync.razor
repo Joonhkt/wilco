@@ -1,0 +1,94 @@
+@implements IAsyncDisposable
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+@inject NavigationManager _Navigation
+@inject PublicSettingsState _Settings
+@code {
+    // Read-ahead for the next click (performance): the browser reports the visible page links (VMs on the inventory,
+    // datacenters and nodes everywhere) and the hovered one; the API reads their pages ahead. Nothing is shown. Page left: its pending
+    // requests are cancelled. At most "Read-ahead requests at a time per tab" requests at once.
+    private DotNetObjectReference<PrefetchSync>? _Ref;
+    private readonly CtsSlot _Page = new();
+    private SemaphoreSlim? _Gate;
+    private int _Max;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        var window = await _Settings.GetIntegerAsync(Entities.Settings.PerformanceSettings.PrefetchWindowSeconds);
+        if (window <= 0)
+            return;
+        _Max = (int)Math.Max(1, await _Settings.GetIntegerAsync(Entities.Settings.PerformanceSettings.PrefetchMaxItems));
+        _Gate = new SemaphoreSlim((int)Math.Max(1, await _Settings.GetIntegerAsync(Entities.Settings.PerformanceSettings.PrefetchPerCircuit)));
+        _Navigation.LocationChanged += OnLocationChanged;
+        _Ref = DotNetObjectReference.Create(this);
+        try
+        {
+            await _Js.InvokeVoidAsync("wilcoPrefetch.init", _Ref, _Max, window * 1000);
+        }
+        catch (Exception ex) when (SafeJs.Ignorable(ex))
+        {
+        }
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        _Page.Renew();
+    }
+
+    [JSInvokable]
+    public Task Visible(string[] paths) => SendAsync(paths, false);
+
+    [JSInvokable]
+    public Task Focus(string path) => SendAsync([path], true);
+
+    private async Task SendAsync(IEnumerable<string> paths, bool focus)
+    {
+        var targets = PrefetchLinks.Parse(paths, _Max);
+        if (targets.Count == 0 || _Gate is null)
+            return;
+        CancellationToken ct;
+        try
+        {
+            ct = _Page.Token;
+            await _Gate.WaitAsync(ct);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            return;
+        }
+
+        try
+        {
+            await _Api.PrefetchAsync(new PrefetchRequest(targets, focus), ct);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException)
+        {
+            // Read-ahead lost: the next click will read live, as without it.
+        }
+        finally
+        {
+            _Gate.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _Navigation.LocationChanged -= OnLocationChanged;
+        _Page.Dispose();
+        // Static render ("not found" page, prerender): never started, nothing to stop. A call to the browser there throws an exception at the
+        // end of the request, which cut off the response (NS_ERROR_NET_PARTIAL_TRANSFER).
+        if (_Ref is null)
+            return;
+        try
+        {
+            await _Js.TryVoidAsync("wilcoPrefetch.stop");
+        }
+        catch (Exception ex) when (SafeJs.Ignorable(ex))
+        {
+        }
+
+        _Ref.Dispose();
+    }
+}

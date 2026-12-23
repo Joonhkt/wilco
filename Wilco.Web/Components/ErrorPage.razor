@@ -1,0 +1,59 @@
+@* Unexpected server-side error (UseExceptionHandler("/Error")): standalone page rendered outside the Blazor router, without circuit
+   or authentication, like the login page — it is displayed even when the application no longer starts a circuit. Same screen as the
+   application's error pages (ErrorScreen), on a light card laid on the navy with the round shapes of the login. *@
+<!DOCTYPE html>
+<html lang="@CultureInfo.CurrentUICulture.TwoLetterISOLanguageName">
+<head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>@T("Erreur") - @AppIdentity.Name</title>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg"/>
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png"/>
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
+    <link href="/css/theme.css" rel="stylesheet"/>
+    <link href="/css/proxmox.css" rel="stylesheet"/>
+    <link href="/Wilco.Web.styles.css" rel="stylesheet"/>
+    <link href="/css/skin.css" rel="stylesheet"/>
+    <ThemeStyle UseDefault="true"/>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css" integrity="sha384-CK2SzKma4jA5H/MXDUU7i1TqZlCFaD4T01vtyDFvPlD97JQyS+IsSh1nI2EFbpyk" crossorigin="anonymous">
+    <script>
+        try {
+            var chosenTheme = localStorage.getItem('theme');
+            if (chosenTheme) document.documentElement.setAttribute('data-theme', chosenTheme);
+        } catch (e) { }
+    </script>
+</head>
+<body class="login-body">
+<div class="error-backdrop" aria-hidden="true">
+    <span class="login-shape login-shape-1"></span>
+    <span class="login-shape login-shape-3"></span>
+    <span class="login-shape login-shape-4"></span>
+</div>
+<img src="/logo.svg" alt="@AppIdentity.Name" class="error-logo"/>
+<main class="login-card error-card">
+    <ErrorScreen Icon="bi-exclamation-octagon-fill" Tone="ErrorScreen.Tones.Clients" Title="@T("Une erreur est survenue")"
+                 Message="@T("La page n'a pas pu s'afficher. Réessayez dans un instant.")">
+        <Actions>
+            <button type="button" class="btn btn-primary btn-lg" onclick="location.reload()"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")</button>
+            <a class="btn btn-secondary btn-lg" href="/">@T("Accueil") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        </Actions>
+        <Note>
+            @if (string.IsNullOrEmpty(RequestId))
+            {
+                <text>@T("Si l'erreur revient, signalez-la au support.")</text>
+            }
+            else
+            {
+                <text>@T("Si l'erreur revient, donnez au support la référence") <code>@RequestId</code>.</text>
+            }
+        </Note>
+    </ErrorScreen>
+</main>
+</body>
+</html>
+
+@code {
+    /// <summary>Id of the failed request (server logs).</summary>
+    [Parameter]
+    public string? RequestId { get; set; }
+}

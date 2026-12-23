@@ -1,0 +1,39 @@
+@* "Alerts" entry of the Clients space, with the number of alerts of the visible clients, read again on every page change. *@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+
+<NavItem Href="@AppLinks.ClientsAlerts" Icon="bi-bell" Text="@T("Alertes")" Badge="@(_Count > 0 ? DisplayFormat.Count(_Count) : null)"
+         BadgeTitle="@Words.N(_Count, T("alerte"), T("alertes"))"/>
+
+@code {
+    private int _Count;
+
+    protected override void OnInitialized()
+    {
+        _Navigation.LocationChanged += OnLocationChanged;
+        // The number comes from connectors that may not answer (5 s timeout): never awaited before showing the page; the badge arrives
+        // once it is read (nothing in the prerender).
+        if (RendererInfo.IsInteractive)
+            _ = InvokeAsync(async () =>
+            {
+                await RefreshAsync();
+                StateHasChanged();
+            });
+    }
+
+    private async Task RefreshAsync()
+    {
+        // Indicative counter: an error (API unavailable) simply leaves the entry without a badge.
+        var response = await _Api.GetClientAlertsAsync(count: true);
+        _Count = response.Data?.Items.Count ?? 0;
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => _ = InvokeAsync(async () =>
+    {
+        await RefreshAsync();
+        StateHasChanged();
+    });
+
+    public void Dispose() => _Navigation.LocationChanged -= OnLocationChanged;
+}

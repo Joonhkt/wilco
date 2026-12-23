@@ -1,0 +1,267 @@
+@implements IAsyncDisposable
+@using Wilco.Pages.Vms
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+
+@*
+    Console block of the AI conversation: each "It doesn't work" adds one under the message, without changing page. It is the
+    existing console of the target, with its rights and audit: the VM console (GuestConsoleTab, opened without arming) or, for a
+    command to run on the host, the node shell (arming asked in the block itself). "Paste the command" types the
+    command of the answer into the terminal, never followed by Enter: the person reads it again and validates. Nothing is run by itself.
+*@
+<div class="ai-console">
+    <button type="button" class="ai-console-head" aria-expanded="@(Open ? "true" : "false")" title="@(Open ? T("Replier la console") : T("Déplier la console"))" @onclick="ToggleAsync">
+        <i class="bi @(Host ? "bi-terminal" : "bi-display")" aria-hidden="true"></i>
+        <span>@(Host ? T("Console {0} : shell de {1}", Index, Node) : T("Console {0} : {1}", Index, Target.Name))</span>
+        <i class="bi @(Open ? "bi-chevron-up" : "bi-chevron-down") ai-console-chevron" aria-hidden="true"></i>
+    </button>
+    <div class="ai-console-body" hidden="@(!Open)">
+        @if (_Error is not null)
+        {
+            <span class="ai-card-error">@_Error</span>
+        }
+        else if (_Datacenter is null)
+        {
+            <LoadingSpinner Inline/>
+        }
+        else if (!Host && _Guest is not null)
+        {
+            <GuestConsoleTab Guest="_Guest" Datacenter="_Datacenter" PasteCommands="Commands" AiConversationId="ConversationId"/>
+        }
+        else if (Host)
+        {
+            @* Target and arming before the shell; removed once the shell is open (the terminal takes the space). *@
+            @if (!_Started)
+            {
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(_Datacenter, T("Shell de {0}", Node), Passkey: PasskeyPlan.ForAudit(AuditActions.NodeShell, targets: Node is null ? null : [PasskeyPlan.NodeTarget(Node)])))" ReadyChanged="@(ready => _Ready = ready)"/>
+                @if (_Arming)
+                {
+                    <div class="ai-card-actions">
+                        <button type="button" class="btn btn-primary btn-sm" disabled="@(!_Ready)" @onclick="OpenArmedAsync"><i class="bi bi-terminal" aria-hidden="true"></i> @T("Ouvrir")</button>
+                    </div>
+                }
+            }
+            <div class="dk-term ai-console-term" @ref="_Element" hidden="@(!_Started)"></div>
+            @if (_Started)
+            {
+                <p class="dk-term-status text-muted small mb-0">
+                    @if (_Status is null)
+                    {
+                        <LoadingSpinner Inline/>
+                        <span>@T("Connexion en cours")</span>
+                    }
+                    else
+                    {
+                        @_Status
+                    }
+                </p>
+            }
+            @if (Commands is { Count: > 0 })
+            {
+                <div class="console-paste">
+                    @foreach (var command in Commands)
+                    {
+                        <div class="console-paste-row">
+                            <code class="console-paste-cmd">@command</code>
+                            @if (_TermReady)
+                            {
+                                <button type="button" class="btn btn-outline-secondary btn-sm" title="@T("La commande est tapée sans Entrée : vous la relisez, puis la lancez vous-même")"
+                                        @onclick="() => PasteAsync(command)"><i class="bi bi-keyboard" aria-hidden="true"></i> @T("Coller la commande")</button>
+                            }
+                            else
+                            {
+                                <CopyButton Text="@command" CssClass="btn btn-outline-secondary btn-sm"/>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        }
+    </div>
+</div>
+
+@code {
+    private DatacenterRef? _Datacenter;
+    private GuestDetailDto? _Guest;
+    private string? _Error;
+    private ElementReference _Element;
+    private OperationTargetCard? _TargetCard;
+    private IJSObjectReference? _Module;
+    private DotNetObjectReference<AiConsoleBlock>? _Self;
+    private string? _Status;
+    private bool _Started;
+    private bool _Arming;
+    private bool _Ready;
+    private bool _TermReady;
+    private bool _Checked;
+    private bool _Disposed;
+
+    /// <summary>VM of the conversation: its console, or the node that carries it for a host command.</summary>
+    [Parameter, EditorRequired]
+    public AiSolutionTarget Target { get; set; } = null!;
+
+    /// <summary>Command to run on the host: the shell of node <see cref="Node" /> rather than the VM console.</summary>
+    [Parameter]
+    public bool Host { get; set; }
+
+    [Parameter]
+    public string? Node { get; set; }
+
+    /// <summary>Commands of the AI answer that go into this terminal: each has its "Paste the command".</summary>
+    [Parameter]
+    public IReadOnlyList<string>? Commands { get; set; }
+
+    [Parameter]
+    public long? ConversationId { get; set; }
+
+    /// <summary>Number of the block in the conversation (1 for the first "It doesn't work").</summary>
+    [Parameter]
+    public int Index { get; set; } = 1;
+
+    [Parameter]
+    public bool Open { get; set; } = true;
+
+    [Parameter]
+    public EventCallback<bool> OpenChanged { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var datacenter = await _Api.GetDatacenterAsync(Target.DatacenterId);
+            _Datacenter = new DatacenterRef(Target.DatacenterId, Target.DatacenterName, datacenter.Data?.Protection ?? DatacenterProtection.Production);
+            if (!Host)
+            {
+                var guest = await _Api.GetGuestAsync(Target.DatacenterId, Target.VmId);
+                if (guest.Data is { } data)
+                    _Guest = data;
+                else
+                    _Error = guest.Error?.Message ?? Messages.Ai_Unavailable;
+            }
+        }
+        catch (HttpRequestException)
+        {
+            _Error = Messages.Ai_Unavailable;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Node shell: already armed (or test datacenter), the session opens by default; otherwise arming is done in the card, then "Open".
+        if (_Checked || !Host || _Datacenter is null || _TargetCard is null || _Disposed)
+            return;
+        _Checked = true;
+        await _TargetCard.ResetAsync();
+        if (_TargetCard.Locked)
+        {
+            _Arming = true;
+            StateHasChanged();
+            return;
+        }
+
+        await StartAsync();
+    }
+
+    /// <summary>Collapse or expand the block: the terminal stays open (the session continues), only the display changes.</summary>
+    private async Task ToggleAsync()
+    {
+        Open = !Open;
+        await OpenChanged.InvokeAsync(Open);
+    }
+
+    private async Task OpenArmedAsync()
+    {
+        if (_TargetCard is null || !_Ready || !await _TargetCard.ArmAsync())
+            return;
+        _Arming = false;
+        await StartAsync();
+    }
+
+    /// <summary>Session opened by the API (arming veto, "Node maintenance" right, audit), then linked to the terminal.</summary>
+    private async Task StartAsync()
+    {
+        var response = await _Api.OpenNodeShellAsync(Target.DatacenterId, Node ?? "", ConversationId);
+        if (_Disposed)
+        {
+            if (response.Data is { } abandoned)
+                await _Api.AbandonNodeShellAsync(Target.DatacenterId, Node ?? "", abandoned.SessionId);
+            return;
+        }
+
+        if (!response.Success || response.Data is not { } session)
+        {
+            _Error = response.Error?.Message ?? Messages.Ai_Unavailable;
+            StateHasChanged();
+            return;
+        }
+
+        _Started = true;
+        StateHasChanged();
+        try
+        {
+            _Module ??= await _Js.InvokeAsync<IJSObjectReference>("import", "./js/docker-terminal.js");
+        }
+        catch (JSException)
+        {
+            // Failed import (page left, circuit cut): the opened session is abandoned, not left open without a screen.
+            await _Api.AbandonNodeShellAsync(Target.DatacenterId, Node ?? "", session.SessionId);
+            return;
+        }
+
+        // Page left during the module import: same, and the imported module is released.
+        if (_Disposed)
+        {
+            await _Api.AbandonNodeShellAsync(Target.DatacenterId, Node ?? "", session.SessionId);
+            try
+            {
+                await _Module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // Circuit already cut: nothing to release.
+            }
+
+            return;
+        }
+
+        _Self ??= DotNetObjectReference.Create(this);
+        await _Module.InvokeVoidAsync("open", _Element, session.SessionId, true, _Self, "node-shell/ws", null);
+    }
+
+    private async Task PasteAsync(string command)
+    {
+        if (_Module is null || !await _Module.InvokeAsync<bool>("type", _Element, command))
+            _Status = T("La commande n'a pas pu être collée : copiez-la.");
+    }
+
+    [JSInvokable]
+    public Task OnTerminalStatus(string status, string reason)
+    {
+        (_Status, _TermReady) = status switch
+        {
+            "connected" => (T("Connexion au nœud."), false),
+            "ready" => (T("Session ouverte : exit pour la fermer."), true),
+            _ => (string.IsNullOrEmpty(reason) ? T("Session fermée.") : T("Session fermée : {0}", reason), false)
+        };
+        return InvokeAsync(StateHasChanged);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _Disposed = true;
+        try
+        {
+            if (_Module is not null)
+            {
+                await _Module.InvokeVoidAsync("close", _Element);
+                await _Module.DisposeAsync();
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit closed: the browser has already cut everything.
+        }
+
+        _Self?.Dispose();
+    }
+}

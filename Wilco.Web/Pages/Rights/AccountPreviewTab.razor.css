@@ -1,0 +1,22 @@
+/* Permissions › Test an account. */
+.rt-card { display: flex; flex-direction: column; gap: 0.75rem; padding: 1.375rem 1.5rem; border-radius: var(--radius-14); background: var(--bg-card); box-shadow: var(--shadow-card); }
+.rt-card-title { margin: 0; font-size: 1.2rem; font-weight: 600; }
+.rt-dot { color: var(--primary); }
+.rt-empty { margin: 0; color: var(--text-muted); font-size: 0.8rem; }
+.rt-table-wrap { position: relative; overflow-x: auto; }
+.rt-table { width: 100%; min-width: 480px; border-collapse: collapse; font-size: 0.85rem; }
+.rt-table th { padding: 0.5rem 0.625rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; text-align: left; }
+.rt-table td { padding: 0.5rem 0.625rem; border-top: 1px solid var(--border-light); }
+.rt-role { font-weight: 600; }
+.rt-by { color: var(--text-muted); }
+.ap-sub, .ap-where { color: var(--text-muted); font-size: 0.8rem; }
+.ap-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.ap-ask input { flex: 1 1 260px; max-width: 420px; }
+.ap-lab { margin-top: 0.25rem; font-size: 0.75rem; font-weight: 600; color: var(--text-muted); }
+.ap-chips, .ap-spaces { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.ap-chip, .ap-space { padding: 0.25rem 0.7rem; border-radius: var(--radius-pill); background: var(--bg-secondary); font-size: 0.8rem; font-weight: 500; }
+.ap-space { color: var(--text-muted); }
+.ap-space.on { background: var(--success-bg); color: var(--success-text); font-weight: 600; }
+.ap-warn { display: flex; align-items: flex-start; gap: 0.5rem; padding: 0.6rem 0.75rem; border-radius: var(--radius-10); background: var(--warning-bg); color: var(--warning-text); font-size: 0.85rem; font-weight: 500; }
+.ap-open { align-self: flex-start; }
+.ap-lab-row { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }

@@ -1,0 +1,206 @@
+@* Local mode: login page, rendered server side outside the Blazor router (classic HTML form, without circuit). *@
+<!DOCTYPE html>
+<html lang="@CultureInfo.CurrentUICulture.TwoLetterISOLanguageName">
+<head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>@T("Connexion - {app}")</title>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg"/>
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png"/>
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
+    <link href="/css/theme.css" rel="stylesheet"/>
+    <link href="/css/proxmox.css" rel="stylesheet"/>
+    <link href="/css/skin.css" rel="stylesheet"/>
+    <ThemeStyle UseDefault="true"/>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css" integrity="sha384-CK2SzKma4jA5H/MXDUU7i1TqZlCFaD4T01vtyDFvPlD97JQyS+IsSh1nI2EFbpyk" crossorigin="anonymous">
+    <script>
+        try {
+            var chosenTheme = localStorage.getItem('theme');
+            if (chosenTheme) document.documentElement.setAttribute('data-theme', chosenTheme);
+        } catch (e) { }
+    </script>
+</head>
+<body class="login-body login-split-body">
+@* Split slide: the form on a white panel in both themes, for contrast,
+   and the navy panel with round shapes that presents the three spaces. *@
+<div class="login-split">
+    <main class="login-side">
+        <div class="login-brand">
+            <img src="/logo.svg" alt="" class="login-logo"/>
+            <span class="login-brand-name">@AppIdentity.Name</span>
+        </div>
+
+        <div class="login-content">
+            <div class="login-heading">
+                <h1 class="login-title">@T("Connexion@@page de connexion")<span class="login-dot">.</span></h1>
+            </div>
+
+            @switch (Error)
+            {
+                case "invalid":
+                    <div class="alert alert-danger login-alert" role="alert">
+                        <i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i><span>@T("Identifiant ou mot de passe incorrect.")</span>
+                    </div>
+                    break;
+                case "unavailable":
+                    <div class="alert alert-warning login-alert" role="alert">
+                        <i class="bi bi-hourglass-split" aria-hidden="true"></i><span>@T("Service indisponible : réessayez dans un instant.")</span>
+                    </div>
+                    break;
+                case "sso":
+                    <div class="alert alert-danger login-alert" role="alert">
+                        <i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i><span>@T("Connexion refusée ou périmée : recommencez.")</span>
+                    </div>
+                    break;
+                case "expired":
+                    <div class="alert alert-warning login-alert" role="alert">
+                        <i class="bi bi-clock-history" aria-hidden="true"></i><span>@T("Session trop ancienne : reconnectez-vous.")</span>
+                    </div>
+                    break;
+                case "locked":
+                    <div class="alert alert-warning login-alert" role="alert">
+                        <i class="bi bi-lock-fill" aria-hidden="true"></i><span>@T("Trop d'échecs : connexion bloquée pendant {0}.", Words.N(LockMinutes, T("minute"), T("minutes")))</span>
+                    </div>
+                    break;
+                case "locked-ip":
+                    <div class="alert alert-warning login-alert" role="alert">
+                        <i class="bi bi-lock-fill" aria-hidden="true"></i><span>@T("Trop d'échecs depuis votre adresse : connexion bloquée pendant {0}.", Words.N(LockMinutes, T("minute"), T("minutes")))</span>
+                    </div>
+                    break;
+            }
+
+            @* One button per OpenID provider (the first one put forward), then "or sign in with a local account" which unfolds the form:
+               local account first (break-glass accounts included), then the directory. Without a provider, or after a refusal, the form is open. *@
+            @if (Buttons.Count > 0)
+            {
+                <div class="login-providers">
+                    @foreach (var (button, index) in Buttons.Select((b, i) => (b, i)))
+                    {
+                        <a class="login-provider btn btn-lg w-100 @(index == 0 ? "btn-primary" : "btn-secondary")"
+                           href="@($"/signin/with/{Uri.EscapeDataString(button.ProviderId)}?returnUrl={Uri.EscapeDataString(ReturnUrl)}")">
+                            <i class="bi @ProviderIcon(button.Kind)" aria-hidden="true"></i>@ProviderLabel(button)
+                        </a>
+                    }
+                </div>
+            }
+
+            @if (Buttons.Count > 0)
+            {
+                <details class="login-local" open="@FormOpen">
+                    <summary class="login-local-toggle">@T("ou se connecter avec un compte local")</summary>
+                    @LocalForm
+                </details>
+            }
+            else
+            {
+                @LocalForm
+            }
+
+            @if (Entities.Services.BrandRules.SupportUrlLabel(SupportUrl) is { } support)
+            {
+                <span class="login-mode">
+                    <i class="bi bi-life-preserver" aria-hidden="true"></i>
+                    @T("Besoin d'aide :") <a href="@SupportUrl!.Trim()" target="_blank" rel="noopener noreferrer">@support</a>
+                </span>
+            }
+        </div>
+    </main>
+
+    <aside class="login-hero" aria-label="@T("Les espaces de {app}")">
+        <span class="login-shape login-shape-1" aria-hidden="true"></span>
+        <span class="login-shape login-shape-2" aria-hidden="true"></span>
+        <span class="login-shape login-shape-3" aria-hidden="true"></span>
+        <span class="login-shape login-shape-4" aria-hidden="true"></span>
+        <img src="/logo-grand.svg" alt="" class="login-hero-logo"/>
+        <ul class="login-spaces">
+            <li><i class="bi bi-hdd-rack-fill login-space-infra" aria-hidden="true"></i><span><strong class="login-space-infra">@T("Infrastructure")</strong>@T("Datacenters Proxmox")</span></li>
+            <li><i class="bi bi-eyedropper login-space-labo" aria-hidden="true"></i><span><strong class="login-space-labo">@T("Labo")</strong>@T("Environnements de test")</span></li>
+            <li><i class="bi bi-buildings-fill login-space-clients" aria-hidden="true"></i><span><strong class="login-space-clients">@T("Clients")</strong>@T("Suivi des clients")</span></li>
+        </ul>
+    </aside>
+</div>
+<script src="/js/login.js" defer></script>
+</body>
+</html>
+
+@code {
+    [Parameter]
+    public string ReturnUrl { get; set; } = "/";
+
+    [Parameter]
+    public string? Error { get; set; }
+
+    /// <summary>Login typed on the last failed attempt (kept for one minute, never the password): not to be retyped on each mistake.</summary>
+    [Parameter]
+    public string? Username { get; set; }
+
+    /// <summary>Duration of the lockout after too many failures (Settings › Security), for the message.</summary>
+    [Parameter]
+    public int LockMinutes { get; set; } = 5;
+
+    [Parameter]
+    public string AntiforgeryField { get; set; } = "";
+
+    [Parameter]
+    public string? AntiforgeryValue { get; set; }
+
+    /// <summary>OpenID providers set up in Settings › Security (one button each).</summary>
+    [Parameter]
+    public IReadOnlyList<SignInButtonDto> Buttons { get; set; } = [];
+
+    /// <summary>Directory domain, if a directory is set up.</summary>
+    [Parameter]
+    public string? DirectoryDomain { get; set; }
+
+    /// <summary>Support link of the brand (Settings › Branding), shown under the form; empty: nothing.</summary>
+    [Parameter]
+    public string? SupportUrl { get; set; }
+
+    /// <summary>Login and password: local account, break-glass account, then the directory.</summary>
+    private RenderFragment LocalForm => __builder =>
+    {
+        <form method="post" action="/auth/login" class="login-form">
+            <input type="hidden" name="@AntiforgeryField" value="@AntiforgeryValue"/>
+            <input type="hidden" name="returnUrl" value="@ReturnUrl"/>
+            <div class="login-field">
+                <label for="username">@T("Identifiant")</label>
+                <div class="login-input">
+                    <i class="bi bi-person-fill" aria-hidden="true"></i>
+                    <input id="username" name="username" autocomplete="username" value="@Username" required autofocus="@(FormOpen && string.IsNullOrEmpty(Username))"/>
+                </div>
+            </div>
+            <div class="login-field">
+                <label for="password">@T("Mot de passe")</label>
+                <div class="login-input">
+                    <i class="bi bi-lock-fill" aria-hidden="true"></i>
+                    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus="@(FormOpen && !string.IsNullOrEmpty(Username))"/>
+                    <button type="button" class="login-reveal" data-reveal="password" aria-pressed="false" aria-label="@T("Afficher le mot de passe")" title="@T("Afficher")" data-label-show="@T("Afficher le mot de passe")" data-label-hide="@T("Masquer le mot de passe")" data-title-show="@T("Afficher")" data-title-hide="@T("Masquer")">
+                        <i class="bi bi-eye-fill" aria-hidden="true"></i>
+                    </button>
+                </div>
+            </div>
+            <button type="submit" class="btn @(Buttons.Count > 0 ? "btn-secondary" : "btn-primary") btn-lg w-100 login-submit"><i class="bi bi-box-arrow-in-right" aria-hidden="true"></i> @T("Se connecter")</button>
+        </form>
+
+        <span class="login-mode">
+            <i class="bi bi-person-badge-fill" aria-hidden="true"></i>
+            @(DirectoryDomain is { Length: > 0 } domain ? T("Compte local, ou compte de l'annuaire {0}.", domain) : T("Compte local"))
+        </span>
+    };
+
+    /// <summary>Form open by default: without a provider, or coming back from a form refusal (wrong login, lockout, API absent).</summary>
+    private bool FormOpen => LocalLoginRules.FormOpen(Buttons.Count, Error);
+
+    /// <summary>Button label: "Sign in with your Entra ID account" for Entra, "Sign in with {0}" otherwise.</summary>
+    private static string ProviderLabel(SignInButtonDto button) =>
+        button.Kind == SignInProviderKind.Entra ? T("Se connecter avec votre compte Entra ID") : T("Se connecter avec {0}", button.Name);
+
+    private static string ProviderIcon(SignInProviderKind kind) => kind switch
+    {
+        SignInProviderKind.Entra => "bi-microsoft",
+        SignInProviderKind.Google => "bi-google",
+        SignInProviderKind.Keycloak => "bi-key-fill",
+        SignInProviderKind.Authentik => "bi-shield-lock-fill",
+        _ => "bi-box-arrow-in-right"
+    };
+}

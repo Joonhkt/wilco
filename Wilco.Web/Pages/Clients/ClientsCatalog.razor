@@ -1,0 +1,420 @@
+@page "/clients/catalog"
+@attribute [Authorize(Roles = UserRoles.ManageClientsCatalog)]
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject AccessState _Access
+
+@*
+    Operations catalogue: one line per Semaphore template, from the template (navy badge) to the
+    support button (clickable card: badge of the step or category, label, confirmation as an icon) and to the place where it
+    appears (block of the page, wizard, destruction zone). Bands: page, life cycle, then
+    templates not yet in the catalogue ("Propose" opens the proposed operation). The sortable table (CSV export) and the grouped
+    addition of the proposals remain behind two discreet buttons. Read only in "View as".
+*@
+<PageTitle>@T("Catalogue des opérations - {app}")</PageTitle>
+
+<div class="ops-page">
+    <section class="ops-head" data-row-fit="actions">
+        <h1 class="ops-title">@T("Catalogue des opérations")<span class="ops-dot">.</span></h1>
+        <span class="ops-head-spacer"></span>
+        <div class="ops-legend" aria-label="@T("Légende des confirmations")">
+            <span title="@ClientOperationRules.ConfirmationLabel(ClientOperationConfirmation.Simple)"><i class="bi @ConfirmationIcon(ClientOperationConfirmation.Simple) ops-confirm-simple" aria-hidden="true"></i>@T("simple")</span>
+            <span title="@ClientOperationRules.ConfirmationLabel(ClientOperationConfirmation.Retype)"><i class="bi @ConfirmationIcon(ClientOperationConfirmation.Retype) ops-confirm-retype" aria-hidden="true"></i>@T("code client")</span>
+            <span title="@ClientOperationRules.ConfirmationLabel(ClientOperationConfirmation.RetypeArmed)"><i class="bi @ConfirmationIcon(ClientOperationConfirmation.RetypeArmed) ops-confirm-armed" aria-hidden="true"></i>@T("armement")</span>
+        </div>
+        <button class="btn btn-icon page-more-btn @(_Table ? "active" : "")" data-rf-keep @onclick="ToggleTable" aria-pressed="@(_Table ? "true" : "false")"
+                title="@(_Table ? T("Voir la carte") : T("Voir le tableau (tri, export CSV)"))" aria-label="@(_Table ? T("Voir la carte") : T("Voir le tableau (tri, export CSV)"))">
+            <i class="bi @(_Table ? "bi-diagram-3" : "bi-table")"></i>
+        </button>
+        <RefreshButton OnClick="LoadAsync" data-rf-keep />
+        <button class="btn btn-primary" @onclick="() => _Form.ShowAsync(null)" disabled="@_Access.IsViewingAs"
+                title="@T("Une opération à partir d'un template du projet Semaphore des clients (rien n'est écrit dans Semaphore)")"><i class="bi bi-stars" aria-hidden="true"></i> @T("Ajouter depuis un template")</button>
+    </section>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (_ProposalsOpen)
+    {
+        <section class="card-section client-catalog-proposals">
+            <h2 class="section-title">@T("Ajout groupé des templates")</h2>
+            @if (_Proposals is null)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else if (!_Proposals.Configured)
+            {
+                <ConnectorNotConfigured Name="Semaphore"/>
+            }
+            else if (_Proposals.Error is { } proposalsError)
+            {
+                <div class="alert alert-warning"><i class="bi bi-plug"></i> @proposalsError</div>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle">
+                        <thead>
+                        <tr>
+                            <th style="width:36px"><span class="visually-hidden">@T("Ajouter")</span></th>
+                            <th>@T("Template")</th>
+                            <th>@T("Opération proposée")</th>
+                            <th>@T("Catégorie")</th>
+                            <th>@T("Fonction exigée")</th>
+                            <th>@T("Confirmation")</th>
+                            <th>@T("Paramètres")</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var proposal in _Proposals.Proposals)
+                        {
+                            var op = proposal.Operation;
+                            <tr class="@(proposal.Known ? "text-muted" : "")">
+                                <td>
+                                    <input type="checkbox" class="form-check-input" checked="@_Chosen.Contains(op.TemplateId)" aria-label="@(T("Ajouter « {0} »", op.Label))"
+                                           @onchange="e => Choose(op.TemplateId, e.Value is true)"/>
+                                </td>
+                                <td>
+                                    @op.TemplateName <span class="text-muted small">@T("n° {0}", op.TemplateId)</span>
+                                    @if (proposal.Known)
+                                    {
+                                        <span class="badge badge-secondary" title="@T("Ce template a déjà une opération au catalogue")">@T("déjà au catalogue")</span>
+                                    }
+                                </td>
+                                <td>@op.Label</td>
+                                <td>
+                                    @ClientOperationRules.CategoryLabel(op.Category)
+                                </td>
+                                <td>@(FunctionCatalog.Find(op.Capability)?.Label ?? op.Capability)</td>
+                                <td>@ClientOperationRules.ConfirmationLabel(op.Confirmation)</td>
+                                <td class="small">@ParametersText(op.Parameters)</td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+                <div class="d-flex gap-2 align-items-center">
+                    <button class="btn btn-primary btn-sm" @onclick="ImportAsync" disabled="@(_Chosen.Count == 0 || _Importing || _Access.IsViewingAs)">
+                        <i class="bi bi-stars" aria-hidden="true"></i> @T("Ajouter {0}", Words.N(_Chosen.Count, T("opération"), T("opérations")))
+                    </button>
+                    <button class="btn btn-link btn-sm" @onclick="() => _ProposalsOpen = false">@T("Fermer")</button>
+                    <span class="text-muted small">@T("Chaque opération se retouche ensuite.")</span>
+                </div>
+            }
+        </section>
+    }
+
+    @if (_Operations is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else if (_Table)
+    {
+        @if (_Operations.Count == 0)
+        {
+            <EmptyState Icon="bi-ui-checks-grid" Title="@T("Le catalogue est vide.")"
+                        Reason="@T("Chaque template Semaphore proposé devient une opération du catalogue.")"/>
+        }
+        else
+        {
+            <div class="card-section">
+                <SortableTable TItem="ClientOperationDto" Items="_Operations" ExportFileName="catalogue-operations" ColumnCount="8">
+                    <HeaderTemplate Context="sort">
+                        @sort.Header("Opération", o => o.Label)
+                        @sort.Header("Catégorie", o => o.Category)
+                        @sort.Header("Template", o => o.TemplateName)
+                        @sort.Header("Fonction exigée", o => o.Capability)
+                        @sort.Header("Confirmation", o => o.Confirmation)
+                        @sort.Header("Paramètres", "")
+                        @sort.Header("État", o => o.Active, "width:90px")
+                        @sort.Header("", null, "width:60px")
+                    </HeaderTemplate>
+                    <RowTemplate Context="o">
+                        <td>
+                            <span class="fw-semibold">@o.Label</span>
+                            @if (!string.IsNullOrWhiteSpace(o.Description))
+                            {
+                                <div class="text-muted small">@o.Description</div>
+                            }
+                        </td>
+                        <td>
+                            <i class="bi @ClientOperationDialog.CategoryIcon(o.Category)"></i> @ClientOperationRules.CategoryLabel(o.Category)
+                        </td>
+                        <td>@o.TemplateName <span class="text-muted small">@o.ProjectId/@o.TemplateId</span></td>
+                        <td>@(FunctionCatalog.Find(o.Capability)?.Label ?? o.Capability)</td>
+                        <td>@ClientOperationRules.ConfirmationLabel(o.Confirmation)</td>
+                        <td class="small">@ParametersText(o.Parameters)</td>
+                        <td>
+                            @if (o.Active)
+                            {
+                                <span class="badge badge-success">@T("active")</span>
+                            }
+                            else
+                            {
+                                <span class="badge badge-secondary">@T("désactivée")</span>
+                            }
+                        </td>
+                        <td class="text-end">
+                            <button class="btn btn-sm btn-outline-secondary btn-icon" @onclick="() => _Form.ShowAsync(o)" title="@EditVerb" aria-label="@EditVerb">
+                                <i class="bi @(_Access.IsViewingAs ? "bi-eye" : "bi-pencil")"></i>
+                            </button>
+                        </td>
+                    </RowTemplate>
+                </SortableTable>
+            </div>
+        }
+    }
+    else
+    {
+        var rows = ClientCatalogMap.Rows(_Operations, _Proposals?.Proposals);
+        <section class="ops-map" aria-label="@T("Carte des opérations")">
+            <div class="ops-map-inner">
+                <div class="ops-row ops-row-head" aria-hidden="true">
+                    <span><i class="bi bi-play-circle-fill"></i>@T("Template Semaphore")</span><span></span>
+                    <span><i class="bi bi-ui-checks-grid"></i>@T("Bouton du support")</span><span></span>
+                    <span><i class="bi bi-people-fill"></i>@T("Où il apparaît")</span>
+                </div>
+
+                @if (rows.Count == 0)
+                {
+                    <EmptyState Icon="bi-inbox" Title="@T("Le catalogue est vide : aucune opération sur les fiches des clients.")" AdditionalClass="empty-state-compact"/>
+                }
+
+                @{
+                    ClientCatalogLane? lane = null;
+                }
+                @foreach (var row in rows)
+                {
+                    @if (lane is not null && lane != row.Lane)
+                    {
+                        <div class="ops-separator" role="separator"></div>
+                    }
+                    lane = row.Lane;
+                    @if (row.Operation is { } op)
+                    {
+                        var accent = Accent(row);
+                        <div class="ops-row @(op.Active ? "" : "ops-row-off")">
+                            <span class="ops-template" title="@(T("Template Semaphore n° {0} (projet {1})", op.TemplateId, op.ProjectId))">
+                                <span class="ops-template-name">@op.TemplateName</span><span class="ops-template-id">@T("n° {0}", op.TemplateId)</span>
+                            </span>
+                            <span class="ops-link @(op.Active ? "" : "ops-link-dashed")" aria-hidden="true">
+                                <span class="ops-link-line"></span>
+                                @if (op.Active)
+                                {
+                                    <i class="bi bi-chevron-right"></i>
+                                }
+                            </span>
+                            <button type="button" data-tone="none" class="ops-map-card ops-accent-@accent @(op.Active ? "" : "ops-map-card-off")" @onclick="() => _Form.ShowAsync(op)"
+                                    title="@(op.Active ? EditTitle(op) : T("« {0} » est désactivée : elle n'apparaît sur aucune fiche", op.Label))">
+                                @if (!op.Active)
+                                {
+                                    <i class="bi bi-toggle-off ops-off-icon" aria-label="@T("Désactivée")"></i>
+                                }
+                                else
+                                {
+                                    <span class="ops-badge"><i class="bi @ClientOperationDialog.CategoryIcon(op.Category)" aria-hidden="true"></i></span>
+                                }
+                                <span class="ops-card-label">@op.Label</span>
+                                @if (op.Active)
+                                {
+                                    <i class="bi @ConfirmationIcon(op.Confirmation) @ConfirmationCss(op.Confirmation)" aria-label="@ClientOperationRules.ConfirmationLabel(op.Confirmation)"></i>
+                                }
+                            </button>
+                            @if (op.Active)
+                            {
+                                <span class="ops-link" aria-hidden="true"><span class="ops-link-line"></span><i class="bi bi-chevron-right"></i></span>
+                            }
+                            else
+                            {
+                                <span></span>
+                            }
+                            @if (row.Place == ClientCatalogPlace.DeployWizard)
+                            {
+                                <a class="ops-place" href="@AppLinks.ClientsDeploy"><i class="bi @PlaceIcon(row) ops-place-@accent" aria-hidden="true"></i>@row.PlaceLabel</a>
+                            }
+                            else if (row.Place is ClientCatalogPlace.Disabled or ClientCatalogPlace.Unused)
+                            {
+                                <span class="ops-place ops-place-muted"
+                                      title="@(row.Place == ClientCatalogPlace.Unused ? T("Une autre opération de la même catégorie passe avant (rang plus petit) : celle-ci n'est jamais lancée") : null)">@row.PlaceLabel</span>
+                            }
+                            else
+                            {
+                                <span class="ops-place"><i class="bi @PlaceIcon(row) ops-place-@accent" aria-hidden="true"></i>@row.PlaceLabel</span>
+                            }
+                        </div>
+                    }
+                    else if (row.Proposal is { } proposal)
+                    {
+                        <div class="ops-row">
+                            <span class="ops-template ops-template-new" title="@T("Template pas encore au catalogue")">
+                                <span class="ops-template-name">@row.TemplateName</span><span class="ops-template-id">@T("n° {0}", row.TemplateId)</span>
+                            </span>
+                            <span class="ops-link ops-link-propose" aria-hidden="true"><span class="ops-link-line"></span></span>
+                            <button type="button" class="ops-map-card ops-propose" @onclick="() => _Form.ShowAsync(null, proposal)" disabled="@_Access.IsViewingAs"
+                                    title="@ProposeTitle(proposal)">
+                                <i class="bi bi-magic" aria-hidden="true"></i>@T("Proposer")
+                            </button>
+                            <span></span>
+                            <span class="ops-place ops-place-muted">@row.PlaceLabel</span>
+                        </div>
+                    }
+                }
+
+                @if (_Proposals is { Configured: false })
+                {
+                    <div class="ops-separator" role="separator"></div>
+                    <p class="ops-note"><i class="bi bi-plug" aria-hidden="true"></i> @T("Semaphore n'est pas réglé : pas de templates à proposer.")</p>
+                }
+                else if (_Proposals?.Error is { } error)
+                {
+                    <div class="ops-separator" role="separator"></div>
+                    <p class="ops-note"><i class="bi bi-plug" aria-hidden="true"></i> @error</p>
+                }
+                else if (_Proposals is not null && !_Access.IsViewingAs && _Proposals.Proposals.Count(p => !p.Known) > 1 && !_ProposalsOpen)
+                {
+                    <div class="ops-map-foot">
+                        <button class="btn btn-link btn-sm" @onclick="ToggleProposalsAsync"
+                                title="@T("Choisir plusieurs templates et les ajouter d'un coup")">@T("Ajout groupé")</button>
+                    </div>
+                }
+            </div>
+        </section>
+    }
+</div>
+
+<ClientCatalogDialog @ref="_Form" ReadOnly="_Access.IsViewingAs" OnSaved="_ => LoadAsync()"/>
+
+@code {
+    private IReadOnlyList<ClientOperationDto>? _Operations;
+    private ErrorDetail? _Error;
+    private ClientCatalogDialog _Form = null!;
+    private bool _ProposalsOpen;
+    private ClientCatalogProposalsDto? _Proposals;
+    private readonly HashSet<int> _Chosen = [];
+    private bool _Importing;
+
+    /// <summary>Table view (sort, CSV export) instead of the map.</summary>
+    private bool _Table;
+
+    private string EditVerb => _Access.IsViewingAs ? T("Voir l'opération (lecture seule)") : T("Modifier l'opération");
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+        // Empty catalogue: the grouped addition opens by default.
+        if (_Operations is { Count: 0 } && !_Access.IsViewingAs)
+            _ProposalsOpen = true;
+    }
+
+    /// <summary>Catalogue, then the proposals (templates not yet in the catalogue) read from Semaphore.</summary>
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetClientCatalogAsync();
+        _Error = response.Error;
+        _Operations = response.Data ?? (_Error is null ? _Operations : null);
+        StateHasChanged();
+        await LoadProposalsAsync();
+    }
+
+    private async Task LoadProposalsAsync()
+    {
+        var response = await _Api.GetClientCatalogProposalsAsync();
+        _Proposals = response.Data ?? new ClientCatalogProposalsDto { Configured = true, Error = response.Error?.Message };
+        _Chosen.Clear();
+        foreach (var proposal in _Proposals.Proposals.Where(p => !p.Known))
+            _Chosen.Add(proposal.Operation.TemplateId);
+        StateHasChanged();
+    }
+
+    private void ToggleTable() => _Table = !_Table;
+
+    private async Task ToggleProposalsAsync()
+    {
+        _ProposalsOpen = !_ProposalsOpen;
+        if (_ProposalsOpen && _Proposals is null)
+            await LoadProposalsAsync();
+    }
+
+    private void Choose(int templateId, bool chosen)
+    {
+        if (chosen)
+            _Chosen.Add(templateId);
+        else
+            _Chosen.Remove(templateId);
+    }
+
+    private async Task ImportAsync()
+    {
+        if (_Importing)
+            return;
+
+        if (_Proposals is null || _Access.IsViewingAs)
+            return;
+        _Importing = true;
+        var operations = _Proposals.Proposals.Where(p => _Chosen.Contains(p.Operation.TemplateId)).Select(p => p.Operation).ToList();
+        var response = await _Api.ImportClientOperationsAsync(new ClientCatalogImportRequest { Operations = operations });
+        _Importing = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Ajout au catalogue impossible"));
+            return;
+        }
+
+        _Toasts.ShowSuccess(T("{0} au catalogue.", Words.N(response.Data.Count, T("opération ajoutée"), T("opérations ajoutées"))));
+        _ProposalsOpen = false;
+        await LoadAsync();
+    }
+
+    private string EditTitle(ClientOperationDto op) =>
+        _Access.IsViewingAs ? T("Voir « {0} » (lecture seule)", op.Label) : ClientCatalogMap.EditTitle(op.Label, op.Parameters);
+
+    private static string ProposeTitle(ClientOperationUpsertRequest op) =>
+        T("Proposer : {0}, {1}, confirmation « {2} »", ClientOperationRules.CategoryLabel(op.Category), FunctionCatalog.Find(op.Capability)?.Label ?? op.Capability,
+            ClientOperationRules.ConfirmationLabel(op.Confirmation));
+
+    /// <summary>Colour of the card: that of the category.</summary>
+    private static string Accent(ClientCatalogMapRow row) => row.Category switch
+    {
+        ClientOperationCategory.Update => "blue",
+        ClientOperationCategory.Deploy => "deep",
+        ClientOperationCategory.Destroy => "red",
+        _ => "warn"
+    };
+
+    private static string PlaceIcon(ClientCatalogMapRow row) => row.Place switch
+    {
+        ClientCatalogPlace.DeployWizard => "bi-plus-square-fill",
+        ClientCatalogPlace.DestroyZone => "bi-exclamation-octagon-fill",
+        _ => row.Category switch
+        {
+            ClientOperationCategory.Update => "bi-arrow-up-circle-fill",
+            _ => "bi-wrench-adjustable"
+        }
+    };
+
+    private static string ConfirmationIcon(ClientOperationConfirmation confirmation) => confirmation switch
+    {
+        ClientOperationConfirmation.Simple => "bi-shield-fill-check",
+        ClientOperationConfirmation.Retype => "bi-input-cursor-text",
+        _ => "bi-lock-fill"
+    };
+
+    private static string ConfirmationCss(ClientOperationConfirmation confirmation) => confirmation switch
+    {
+        ClientOperationConfirmation.Simple => "ops-confirm-simple",
+        ClientOperationConfirmation.Retype => "ops-confirm-retype",
+        _ => "ops-confirm-armed"
+    };
+
+    private static string ParametersText(IReadOnlyList<ClientOperationParameter> parameters)
+    {
+        var asked = ClientOperationRules.Asked(parameters);
+        return asked.Count == 0 ? "—" : ObjectList.Values(asked.Select(p => p.Required ? p.Label + " *" : p.Label));
+    }
+}

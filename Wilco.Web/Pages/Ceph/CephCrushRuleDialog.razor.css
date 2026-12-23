@@ -1,0 +1,24 @@
+/* "New CRUSH rule", "Edit", "Delete": fields, rule in plain words, preview and command folded. Theme tokens only. */
+.crd-field { display: block; margin-bottom: 0.25rem; }
+.crd-hint { margin: 0.25rem 0 0.75rem; color: var(--text-muted); font-size: 0.8125rem; }
+.crd-warn { margin: 0.25rem 0 0.75rem; color: var(--warning-text); font-size: 0.875rem; }
+.crd-sentence { display: flex; gap: 0.5rem; align-items: baseline; margin: 0.75rem 0 0.25rem; color: var(--text-primary); font-size: 1rem; }
+.crd-folds { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; margin-bottom: 0.5rem; }
+
+.crd-fold {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-secondary);
+    font-weight: 600;
+    font-size: 0.875rem;
+    cursor: pointer;
+}
+
+/* Command: folded common component ("View the command"), on the row of folds. */
+.crd-folds ::deep .fcmd {
+    margin: 0;
+}

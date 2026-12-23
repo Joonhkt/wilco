@@ -1,0 +1,32 @@
+.gld-svg { display: block; font-family: inherit; }
+.gld-col { fill: var(--text-muted); font-size: 12px; font-weight: 600; }
+.gld-port { fill: var(--text-muted); font-size: 0.75rem; }
+.gld-frame { fill: var(--bg-secondary); stroke: var(--primary); stroke-width: 1.5; }
+.gld-frame-name { fill: var(--text-primary); font-size: 13px; font-weight: 600; }
+.gld-frame-sub { fill: var(--text-muted); font-size: 0.75rem; }
+.gld-path { fill: none; stroke-width: 2; }
+.gld-path.gld-vm { stroke: var(--text-primary); }
+.gld-path.gld-docker { stroke: var(--info); stroke-dasharray: 5 3; }
+.gld-path.gld-fw { stroke: var(--warning); stroke-dasharray: 2 4; }
+.gld-head-vm { fill: var(--text-primary); }
+.gld-head-docker { fill: var(--info); }
+.gld-head-fw { fill: var(--warning); }
+
+.gld-box rect { fill: var(--bg-card); stroke: var(--border-color); stroke-width: 1; }
+.gld-box-link { cursor: pointer; outline: none; }
+.gld-box-link:hover rect, .gld-box-link:focus-visible rect { stroke: var(--primary); stroke-width: 1.5; }
+.gld-box-name { fill: var(--text-primary); font-size: 12.5px; font-weight: 600; }
+.gld-box-sub { fill: var(--text-muted); font-size: 0.75rem; }
+.gld-box-web rect { fill: var(--primary-light); stroke: transparent; }
+.gld-box-web .gld-box-sub { fill: var(--primary); }
+.gld-box-data rect, .gld-box-internet rect { fill: var(--warning-bg); stroke: transparent; }
+.gld-box-data .gld-box-sub, .gld-box-internet .gld-box-sub { fill: var(--warning-text); }
+.gld-box-remote rect { fill: var(--success-bg); stroke: transparent; }
+.gld-box-remote .gld-box-sub { fill: var(--success-text); }
+.gld-box-files rect { fill: var(--info-bg); stroke: transparent; }
+
+.gld-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; color: var(--text-muted); font-size: 0.75rem; }
+.gld-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.gld-line { width: 18px; border-top: 2px solid var(--text-primary); }
+.gld-line.gld-docker { border-top-style: dashed; border-top-color: var(--info); }
+.gld-line.gld-fw { border-top-style: dotted; border-top-color: var(--warning); }

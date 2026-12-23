@@ -1,0 +1,33 @@
+@* Common Refresh button: the icon square of page headers (refresh-btn), a "Refresh" tooltip, a spinner while reading; data-* attributes (data-rf-keep…) are passed to the button. *@
+<button type="button" class="btn btn-icon refresh-btn @Class" @onclick="OnClick" disabled="@Loading" title="@(Title ?? T("Rafraîchir"))"
+        aria-label="@(Title ?? T("Rafraîchir"))" aria-busy="@(Loading ? "true" : "false")" @attributes="Attributes">
+    @if (Loading)
+    {
+        <LoadingSpinner Inline="true" />
+    }
+    else
+    {
+        <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+    }
+</button>
+
+@code {
+    /// <summary>Relire maintenant.</summary>
+    [Parameter, EditorRequired]
+    public EventCallback OnClick { get; set; }
+
+    /// <summary>Reading in progress: button greyed out and icon replaced by the spinner.</summary>
+    [Parameter]
+    public bool Loading { get; set; }
+
+    /// <summary>Tooltip and accessible name; empty: "Refresh". Only when the tooltip tells something more (e.g. reread every 30 s).</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>Extra class (placement: ms-auto, health-block-refresh).</summary>
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter(CaptureUnmatchedValues = true)]
+    public Dictionary<string, object>? Attributes { get; set; }
+}

@@ -1,0 +1,9 @@
+{
+  "Créer sur quel datacenter ?": "Create on which datacenter?",
+  "armé jusqu'à {0}": "armed until {0}",
+  "armé d'office": "armed by default",
+  "non armé": "not armed",
+  "injoignable": "unreachable",
+  "sans droit de création": "no creation right",
+  "Changer de datacenter": "Change datacenter"
+}

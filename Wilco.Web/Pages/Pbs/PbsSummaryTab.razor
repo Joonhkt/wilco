@@ -1,0 +1,336 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Summary tab of a PBS page, modeled on the summary of a host: CPU, RAM
+    and each datastore as tiles; Characteristics and "Who backs up here" side by side; the largest groups and the jobs; the curves of the
+    last 24 h (CPU, RAM, disk, network); the usage of each datastore over 30 days.
+*@
+@{
+    var o = Overview;
+    var now = DateTimeOffset.UtcNow;
+    var memFraction = DisplayFormat.Ratio(o.MemUsed, o.MemTotal);
+}
+<section class="ps-now tile-grid-s" aria-label="@T("Maintenant")" data-row-fit="kpi">
+    @if (o.StatusReadable)
+    {
+        <StatCard Icon="bi-cpu" Value="@DisplayFormat.CompactPercent(o.CpuUsage)" Label="@(o.CpuCount is { } cpus ? T("CPU · {0} cœurs", cpus) : "CPU")"
+                  Fraction="o.CpuUsage" Peak="o.CpuPeak" Href="@CurvesHref"/>
+        <StatCard Icon="bi-memory" Value="@DisplayFormat.CompactPercent(memFraction)" Label="@(T("RAM · {0} / {1}", DisplayFormat.Bytes(o.MemUsed), DisplayFormat.Bytes(o.MemTotal)))"
+                  Fraction="memFraction" Peak="o.MemPeak" Title="@PbsSummary.MemoryNote" Href="@CurvesHref"/>
+    }
+    @foreach (var store in o.Datastores)
+    {
+        double? fraction = store.UsageReadable ? DisplayFormat.Ratio(store.Used, store.Total) : null;
+        <StatCard Icon="bi-database" Value="@(fraction is { } f ? DisplayFormat.CompactPercent(f) : "—")" Label="@StoreLabel(store, now)"
+                  Fraction="fraction" Peak="store.UsedPeak" Title="@(store.UsageReadable ? $"{DisplayFormat.Bytes(store.Used)} / {DisplayFormat.Bytes(store.Total)}" : T("Occupation non lisible (droits du jeton)"))"
+                  OnClick="() => OnOpenStore.InvokeAsync(store.Name)"/>
+    }
+    @* Availability over 30 days (SLA): PBS reachable with its datastores. *@
+    <AvailabilityTile Id="@o.Server.Id" Kind="AvailabilityKind.Pbs"/>
+</section>
+
+<div class="ps-row">
+    <section class="np-card" aria-label="@T("Caractéristiques")">
+        <h2 class="np-section-title">@T("Caractéristiques")</h2>
+        <dl class="ps-specs">
+            @if (o.Version is { } version)
+            {
+                <dt>@T("Version")</dt>
+                <dd>
+                    <b>@T("PBS {0}", version)</b>
+                    @if (o.Kernel is { } kernel)
+                    {
+                        <small>@T("noyau {0}", kernel)</small>
+                    }
+                </dd>
+            }
+            @if (o.CpuCount is { } cores)
+            {
+                <dt>@T("Processeur")</dt>
+                <dd><b>@T("{0} cœurs", cores)</b></dd>
+            }
+            @if (o.MemTotal > 0)
+            {
+                <dt>@T("RAM")</dt>
+                <dd><b>@DisplayFormat.Bytes(o.MemTotal)</b></dd>
+            }
+            <dt>@T("Jeton")</dt>
+            <dd><b>@o.Server.TokenId</b><small>@(PbsSummary.TokenState(o.Access) != PbsTokenState.Complete ? T("droits à revoir : Droits du jeton") : PbsSummary.MissingOptional(o.Access) is { Count: > 0 } optional ? T("droits à compléter : {0}", ObjectList.Values(optional)) : T("droits complets"))</small></dd>
+            @if (o.Server.TlsFingerprint is { Length: > 0 } fingerprint)
+            {
+                <dt>@T("Empreinte")</dt>
+                <dd class="ps-fingerprint"><b title="@fingerprint">@ShortFingerprint(fingerprint)</b> <CopyButton Text="@fingerprint" Compact Title="@T("Copier l'empreinte")"/></dd>
+            }
+        </dl>
+    </section>
+
+    <section class="np-card" aria-label="@T("Qui y sauvegarde")">
+        <h2 class="np-section-title">@T("Qui y sauvegarde")</h2>
+        @if (o.Writers.Count == 0)
+        {
+            <p class="text-muted small mb-0">@T("Aucun stockage PVE des datacenters déclarés ne pointe sur ce PBS (adresse ou empreinte).")</p>
+        }
+        else
+        {
+            <ul class="ps-list">
+                @foreach (var writer in o.Writers.OrderBy(w => w.DatacenterName, StringComparer.CurrentCulture).ThenBy(w => w.Storage, StringComparer.Ordinal))
+                {
+                    <li>
+                        <a href="@AppLinks.Datacenter(writer.DatacenterId)"><b>@writer.DatacenterName</b></a>
+                        <span class="text-muted">
+                            @T("· stockage {0} → {1} · {2}{3}", writer.Storage, writer.Datastore, PbsContentRules.NamespaceLabel(writer.Namespace), (writer.Username is { } user ? $" · {user}" : ""))
+                        </span>
+                    </li>
+                }
+            </ul>
+        }
+        @if (OwnerAlerts > 0)
+        {
+            <a class="ps-warn" href="@OwnerHref">
+                <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                <b>@Words.N(OwnerAlerts, T("groupe au propriétaire incohérent"), T("groupes au propriétaire incohérent"))</b>@T(" : leurs prochaines sauvegardes échoueront")
+            </a>
+        }
+    </section>
+</div>
+
+<div class="ps-row">
+    <section class="np-card" aria-label="@T("Groupes les plus gros")">
+        <h2 class="np-section-title">@T("Groupes les plus gros") <span class="text-muted small fw-normal">@T("dernière sauvegarde")</span></h2>
+        @if (Contents.Count == 0)
+        {
+            <p class="text-muted small mb-0">@T("Contenu des datastores en cours de lecture")</p>
+        }
+        else if (PbsSheetRules.TopGroups(Contents.Values, 5) is { Count: > 0 } top)
+        {
+            <ul class="ps-list ps-top">
+                @foreach (var (store, group) in top)
+                {
+                    var label = PbsOperationRules.Label(group.BackupType, group.BackupId);
+                    <li>
+                        <a href="@ContentHref(store, label)">
+                            <b>@(group.Match.Name ?? group.Comment ?? label)</b>
+                            <span class="text-muted">@label@(group.Match.Kind == PbsMatchKind.Orphan ? T(" · orpheline") : "")@(Contents.Count > 1 ? $" · {store}" : "")</span>
+                        </a>
+                        <span class="ps-size">@DisplayFormat.Bytes(PbsSheetRules.Size(group) ?? 0)</span>
+                    </li>
+                }
+            </ul>
+        }
+        else
+        {
+            <p class="text-muted small mb-0">@T("Tailles des sauvegardes non lues.")</p>
+        }
+    </section>
+
+    <section class="np-card" aria-label="@T("Jobs")">
+        <h2 class="np-section-title">@T("Jobs")</h2>
+        @if (!o.JobsReadable)
+        {
+            <p class="text-muted small mb-0"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("Jobs non lisibles (droits du jeton).")</p>
+        }
+        else if (o.Jobs.Count == 0)
+        {
+            <p class="text-muted small mb-0">@T("Aucun job planifié.")</p>
+        }
+        else
+        {
+            <ul class="ps-list">
+                @foreach (var job in o.Jobs.OrderByDescending(j => j.Failed).ThenBy(j => j.Type, StringComparer.Ordinal).Take(6))
+                {
+                    <li>
+                        <span class="badge @(job.Failed ? "badge-danger" : job.Warned ? "badge-warning" : job.LastRunState is null ? "badge-secondary" : "badge-success")">
+                            @(job.Failed ? T("échec") : job.Warned ? T("avertissement") : job.LastRunState is null ? T("jamais") : "OK")
+                        </span>
+                        <b>@PbsSummary.JobLabel(job, o.Writers)</b>
+                        <span class="text-muted">
+                            @(job.Failed || job.Warned ? $"· {job.LastRunState}" : job.NextRun is { } next ? T("· prochain {0}", DisplayFormat.DateTime(next)) : "")
+                        </span>
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+</div>
+
+<section class="np-card" id="ps-24h" aria-label="@T("Dernières 24 h")">
+    <div class="np-card-head">
+        <h2 class="np-section-title">@T("Dernières 24 h")</h2>
+        @if (_History is { Readable: true } && Peak() is { } peak)
+        {
+            <span class="text-muted small">@peak</span>
+        }
+    </div>
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_History is null && _Error is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (_History is { Readable: false })
+    {
+        <p class="text-muted small mb-0"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("Historique non lisible : {0}.", (_History.Error ?? T("raison inconnue")).TrimEnd('.'))</p>
+    }
+    else if (_History is { } history)
+    {
+        var points = Day(history.Points);
+        var times = points.Select(p => p.Time).ToList();
+        var cpu = points.Select(p => p.Cpu).ToList();
+        var ram = points.Select(p => StatsCards.Ratio(p.MemUsed, p.MemTotal)).ToList();
+        var read = points.Select(p => p.DiskRead).ToList();
+        var write = points.Select(p => p.DiskWrite).ToList();
+        var netIn = points.Select(p => p.NetIn).ToList();
+        var netOut = points.Select(p => p.NetOut).ToList();
+        <div class="ps-curves">
+            <PbsCurve Title="CPU" Current="@DisplayFormat.CompactPercent(o.CpuUsage)" Times="times" Series="@([("CPU", cpu)])" Top="1"
+                      Format="DisplayFormat.CompactPercent" Foot="@PeakFoot(cpu, times, DisplayFormat.CompactPercent)"/>
+            <PbsCurve Title="RAM" Current="@DisplayFormat.CompactPercent(memFraction)" Times="times" Series="@([("RAM", ram)])" Top="1"
+                      Format="DisplayFormat.CompactPercent" Foot="@($"{DisplayFormat.Bytes(o.MemUsed)} / {DisplayFormat.Bytes(o.MemTotal)}")"/>
+            <PbsCurve Title="@T("Datastores")" Current="@Rate(Last(read) + Last(write))" Times="times" Series="@([(T("lecture@@débit"), read), (T("écriture"), write)])"
+                      Top="@RateTop(read, write)" Format="Rate" Foot="@T("lecture, écriture en pointillés")"/>
+            <PbsCurve Title="@T("Réseau")" Current="@Rate(Last(netIn) + Last(netOut))" Times="times" Series="@([(T("entrant"), netIn), (T("sortant"), netOut)])"
+                      Top="@RateTop(netIn, netOut)" Format="Rate" Foot="@T("entrant, sortant en pointillés")"/>
+        </div>
+    }
+</section>
+
+@if (_History is { Stores.Count: > 0 } monthly)
+{
+    <section class="np-card" aria-label="@T("Occupation sur 30 jours")">
+        <h2 class="np-section-title">@T("Occupation sur 30 jours")</h2>
+        <div class="ps-curves">
+            @foreach (var store in monthly.Stores)
+            {
+                // Without the empty slots at the end, over 30 days from the last point: curve up to the right edge; a shorter history
+                // stays in its place (empty on the left) and the axis gives the real dates.
+                var month = LoadChart.Trim(store.Points, p => p.Time, p => StatsCards.Ratio(p.Used, p.Total) is not null, LoadChart.Window("month"));
+                var times = month.Select(p => p.Time).ToList();
+                var used = month.Select(p => StatsCards.Ratio(p.Used, p.Total)).ToList();
+                var current = o.Datastores.FirstOrDefault(d => d.Name == store.Store);
+                var nights = current is { UsageReadable: true } ? PbsSummary.DaysToFull(current.EstimatedFull, store.Points, current.Available, MinHistoryDays, DateTimeOffset.UtcNow) : null;
+                <PbsCurve Nights="@(nights is { } n ? T("Plein dans environ {0}", Words.N(n, T("jour"), T("jours"))) : null)" NightsWarn="@(nights < NightsWarning)" Title="@store.Store" Times="times" Series="@([(T("occupé"), used)])" Top="1" Format="DisplayFormat.CompactPercent"
+                          Current="@(current is { UsageReadable: true } c ? DisplayFormat.CompactPercent(DisplayFormat.Ratio(c.Used, c.Total)) : "—")"
+                          Foot="@(current?.EstimatedFull is { } full ? T("plein vers le {0}", DisplayFormat.Date(full)) : null)"
+                          TimeFormat="dd/MM" Ticks="@LoadChart.DateTicks(times, T("aujourd'hui"))"/>
+            }
+        </div>
+    </section>
+}
+
+@* PBS identities: the block of a datacenter page, for the Infra admin only. *@
+<Wilco.Pages.Datacenters.DatacenterIdentities Pbs Datacenter="@(new DatacenterRef(Overview.Server.Id, Overview.Server.Name, Overview.Server.Protection))"/>
+
+@code {
+    /// <summary>CPU and RAM key figures (clickable): their curves of the last 24 h, further down.</summary>
+    private string CurvesHref => $"{AppLinks.Pbs(Overview.Server.Id)}#ps-24h";
+
+    private PbsHistoryDto? _History;
+    private ErrorDetail? _Error;
+    private string? _LoadedKey;
+
+    [Parameter, EditorRequired]
+    public PbsOverviewDto Overview { get; set; } = null!;
+
+    /// <summary>Already read content of each datastore (largest groups, inconsistent owners).</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, PbsDatastoreContentDto> Contents { get; set; } = new Dictionary<string, PbsDatastoreContentDto>();
+
+    /// <summary>Link to the Content tab of a datastore, with a search.</summary>
+    [Parameter, EditorRequired]
+    public Func<string, string?, string> ContentHref { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback<string> OnOpenStore { get; set; }
+
+    [Parameter]
+    public long SaturationDays { get; set; } = 30;
+
+    /// <summary>Below this number of nights of space, the line turns orange (Settings).</summary>
+    [Parameter]
+    public long NightsWarning { get; set; } = 14;
+
+    /// <summary>Days of usage history needed for the estimate (setting pbs.historique.minimum).</summary>
+    [Parameter]
+    public long MinHistoryDays { get; set; } = 2;
+
+    /// <summary>Changes at each "Refresh" of the page: the curves are read again too.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    private int OwnerAlerts => Contents.Values.Sum(c => c.Groups.Count(g => g.OwnerAlert is not null));
+
+    private string OwnerHref => Contents.Values.FirstOrDefault(c => c.Groups.Any(g => g.OwnerAlert is not null)) is { } content
+        ? ContentHref(content.Store, null) + "&filter=owner"
+        : "";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = $"{Overview.Server.Id}|{ReloadKey}";
+        if (_LoadedKey == key)
+            return;
+        _LoadedKey = key;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetPbsHistoryAsync(Overview.Server.Id);
+        (_History, _Error) = response.Success ? (response.Data, null) : (_History, response.Error);
+    }
+
+    private string StoreLabel(PbsDatastoreDto store, DateTimeOffset now)
+    {
+        var parts = new List<string> { store.Name };
+        if (store.UsageReadable)
+            parts.Add($"{DisplayFormat.Bytes(store.Used)} / {DisplayFormat.Bytes(store.Total)}");
+        if (PbsSummary.GcFailed(store))
+            parts.Add(T("GC en échec"));
+        else if (PbsSummary.GcWarned(store))
+            parts.Add(T("GC avec avertissements"));
+        else if (store.EstimatedFull is { } full && PbsSummary.SaturatesSoon(full, now, SaturationDays))
+            parts.Add(T("plein le {0}", DisplayFormat.ShortDate(full)));
+        return string.Join(" · ", parts);
+    }
+
+    /// <summary>The last 24 hours (PBS returns a bit more: cut from the last point).</summary>
+    private static IReadOnlyList<PbsLoadPointDto> Day(IReadOnlyList<PbsLoadPointDto> points)
+    {
+        if (points.Count == 0)
+            return points;
+        var since = points[^1].Time - LoadChart.Window("day");
+        return [.. points.Where(p => p.Time >= since)];
+    }
+
+    private static double Last(IReadOnlyList<double?> values) => values.LastOrDefault(v => v is not null) ?? 0;
+
+    private static double RateTop(params IReadOnlyList<double?>[] series) =>
+        Math.Max(1, series.SelectMany(s => s).Select(v => v ?? 0).DefaultIfEmpty(0).Max() * 1.2);
+
+    /// <summary>Rate in bytes per second: "12 MB/s".</summary>
+    private static string Rate(double bytesPerSecond) => $"{DisplayFormat.Bytes((long)Math.Round(bytesPerSecond))}/s";
+
+    private static string? PeakFoot(IReadOnlyList<double?> values, IReadOnlyList<DateTimeOffset> times, Func<double, string> format) =>
+        LoadChart.Peak(values) is { } peak && peak.Index < times.Count
+            ? T("max {0} à {1}", format(peak.Value), times[peak.Index].ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture))
+            : null;
+
+    /// <summary>"write peak from 02:00 to 04:00": around the highest point, the range continues above half the peak (datastores).</summary>
+    private string? Peak()
+    {
+        var points = Day(_History?.Points ?? []);
+        var write = points.Select(p => p.DiskWrite ?? 0).ToList();
+        if (write.Count == 0 || write.Max() <= 0)
+            return null;
+        var top = write.IndexOf(write.Max());
+        var half = write[top] / 2;
+        var (first, last) = (top, top);
+        while (first > 0 && write[first - 1] >= half)
+            first--;
+        while (last < write.Count - 1 && write[last + 1] >= half)
+            last++;
+        string At(int i) => points[i].Time.ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture);
+        return first == last ? T("pic d'écriture à {0}", At(first)) : T("pic d'écriture de {0} à {1}", At(first), At(last));
+    }
+
+    private static string ShortFingerprint(string fingerprint) =>
+        fingerprint.Length > 16 ? $"{fingerprint[..5]}…{fingerprint[^5..]}" : fingerprint;
+}

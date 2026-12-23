@@ -1,0 +1,68 @@
+@*
+    Dropdown menu ("⋯", "More actions", arrow button): the page's trigger (Trigger, which receives the menu for Toggle and
+    Expanded), then the backdrop that closes on click and the list (classes vm-more-backdrop and vm-more-menu, items vm-more-item). A click
+    in the list closes it (CloseOnClick), and so does Escape.
+*@
+<div class="vm-more @CssClass" data-own-enter @onkeydown="OnKeyDown">
+    @Trigger?.Invoke(this)
+    @if (IsOpen)
+    {
+        <div class="vm-more-backdrop" @onclick="Close"></div>
+        @if (CloseOnClick)
+        {
+            <div class="vm-more-menu @MenuClass" role="menu" aria-label="@MenuLabel" @onclick="Close">@ChildContent</div>
+        }
+        else
+        {
+            <div class="vm-more-menu @MenuClass" role="menu" aria-label="@MenuLabel">@ChildContent</div>
+        }
+    }
+</div>
+
+@code {
+    /// <summary>The button that opens the menu: <c>@onclick="menu.Toggle"</c>, <c>aria-expanded="@menu.Expanded"</c>.</summary>
+    [Parameter]
+    public RenderFragment<DropdownMenu>? Trigger { get; set; }
+
+    /// <summary>The menu items (class vm-more-item, role menuitem).</summary>
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>Classes added to the vm-more container.</summary>
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    /// <summary>Classes added to the vm-more-menu list (page-specific placement).</summary>
+    [Parameter]
+    public string? MenuClass { get; set; }
+
+    /// <summary>Accessible name of the list (already translated), if the button is not enough.</summary>
+    [Parameter]
+    public string? MenuLabel { get; set; }
+
+    /// <summary>A click in the list closes it (default); no for a menu that keeps its checkboxes open.</summary>
+    [Parameter]
+    public bool CloseOnClick { get; set; } = true;
+
+    public bool IsOpen { get; private set; }
+
+    /// <summary>Value of the trigger's aria-expanded.</summary>
+    public string Expanded => IsOpen ? "true" : "false";
+
+    public void Toggle() => IsOpen = !IsOpen;
+
+    /// <summary>Closes the menu (from the page, after an action started outside the menu).</summary>
+    public void Close()
+    {
+        if (!IsOpen)
+            return;
+        IsOpen = false;
+        StateHasChanged();
+    }
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            Close();
+    }
+}

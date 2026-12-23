@@ -1,0 +1,167 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Edit a storage" (menu of a line of the Storage tab), a single window: server and share
+    read-only, then content, nodes, enabled (and retention under "Advanced settings"), target and arming at the bottom. A removal that
+    would break VMs (content, node, disabling with disks on it) is refused as you type, with the list; the API validates again.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="sad" Title="@T("Modifier le stockage {0}", _Storage)" OnClose="() => _Form = null">
+    <ChildContent>
+        @if (_Form is { } form)
+        {
+            <dl class="sed-facts">
+                <dt>@T("Stockage")</dt><dd class="font-mono">@form.Id</dd>
+                <dt>@T("Type")</dt><dd>@form.Type, @(form.Shared ? T("partagé") : T("local"))</dd>
+                @if (form.Target is { Length: > 0 } target)
+                {
+                    <dt>@T("Données")</dt><dd class="font-mono">@target</dd>
+                }
+            </dl>
+            @* Only for a network storage: a directory, an LVM or a ZFS has no server, share or password. *@
+            @if (form.Type is "nfs" or "cifs" or "pbs" or "iscsi" or "iscsidirect" or "cephfs" or "rbd")
+            {
+                <p class="sed-note">@T("Le serveur, le partage et le mot de passe ne changent pas ici : retirer le stockage puis le rajouter (les données ne bougent pas).")</p>
+            }
+            <div class="form-grid">
+                @if (form.AllowedContent.Count > 1)
+                {
+                    <div class="sed-wide">
+                        <span class="form-label">@T("Contenu")</span>
+                        <MultiSelect TValue="string" Label="Contenu" Icon="bi-collection" Choice="true" Options="ContentOptions" Selected="_Contents"
+                                     SelectedChanged="v => _Contents = new HashSet<string>(v)"/>
+                    </div>
+                }
+                <div class="sed-wide">
+                    <span class="form-label">@T("Nœuds")</span>
+                    <MultiSelect TValue="string" Label="Nœuds" Icon="bi-hdd-rack" Choice="true" AllLabel="Tous les nœuds" Options="NodeOptions" Selected="_Nodes"
+                                 SelectedChanged="v => _Nodes = new HashSet<string>(v)"/>
+                    <div class="sed-hint">@T("Vide ou « Tous » : monté sur tous les nœuds.")</div>
+                </div>
+                <div class="sed-wide">
+                    <label class="sed-check"><input type="checkbox" checked="@_Enabled" @onchange="e => _Enabled = e.Value is true"/> @T("Activé")</label>
+                    <div class="sed-hint">@T("Décoché : Proxmox ne monte plus le stockage ; les données restent.")</div>
+                </div>
+                @if (form.Type == "pbs" || _Contents.Contains("backup"))
+                {
+                    <div>
+                        <span class="form-label">@T("Rétention des sauvegardes")</span>
+                        <SingleSelect TValue="string" Icon="bi-clock-history" Options="RetentionOptions" @bind-Value="_Retention" AriaLabel="@T("Rétention des sauvegardes")"/>
+                    </div>
+                }
+            </div>
+            @if (StorageEditRules.BackupJobsWarning(form, Request) is { } jobs)
+            {
+                <div class="alert alert-warning"><ObjectLines Text="@jobs"/></div>
+            }
+            @foreach (var refusal in StorageEditRules.Refusals(form, Request))
+            {
+                <p class="sed-invalid">@refusal</p>
+            }
+            @if (_Error is { } error)
+            {
+                <p class="sed-invalid">@error</p>
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("stockage {0}", form.Id), Passkey: PasskeyPlan.ForAudit(StorageEditRules.AuditAction(form, Request))))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+        else if (_Error is { } loadError)
+        {
+            <p class="sed-invalid">@loadError</p>
+        }
+        else
+        {
+            <LoadingSpinner ShowMessage="true" Message="@T("Lecture du stockage")"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Form is { } current)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(StorageEditRules.Validate(current, Request) is not null)" Tone="ActionTone.Blue" OnClick="RunAsync">
+                <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private StorageEditFormDto? _Form;
+    private string _Storage = "";
+    private HashSet<string> _Contents = new(StringComparer.Ordinal);
+    private HashSet<string> _Nodes = new(StringComparer.Ordinal);
+    private bool _Enabled = true;
+    private string _Retention = StorageRetention.KeepAll;
+    private string? _Error;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Saved: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    private StorageEditRequest Request => new()
+    {
+        Content = [.. _Contents], Nodes = [.. _Nodes.Order(StringComparer.Ordinal)], Enabled = _Enabled, Retention = _Retention
+    };
+
+    private IReadOnlyList<SelectOption<string>> ContentOptions => [.. (_Form?.AllowedContent ?? []).Select(c => new SelectOption<string>(c, StorageLabels.Content(c)))];
+
+    private IReadOnlyList<SelectOption<string>> NodeOptions => [.. (_Form?.ClusterNodes ?? []).Select(n => new SelectOption<string>(n, n))];
+
+    private IReadOnlyList<SelectOption<string>> RetentionOptions => _Form?.Retention == StorageRetention.Custom
+        ? [new(StorageRetention.Custom, T("Réglage posé dans Proxmox")), .. StorageLabels.Retentions]
+        : StorageLabels.Retentions;
+
+    /// <summary>Opens the storage window; <paramref name="enable" /> presets the "Enabled" box (Enable and Disable buttons of the line).</summary>
+    public async Task ShowAsync(string storage, bool? enable = null)
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_Storage, _Form, _Error, _Busy, _Ready) = (storage, null, null, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var response = await _Api.GetStorageEditAsync(Datacenter.Id, storage);
+        if (ct.IsCancellationRequested)
+            return;
+        if (response.Data is not { } form)
+        {
+            _Error = response.Error?.Message ?? T("Stockage illisible.");
+            StateHasChanged();
+            return;
+        }
+
+        _Form = form;
+        _Contents = new HashSet<string>(form.Content, StringComparer.Ordinal);
+        _Nodes = new HashSet<string>(form.Nodes, StringComparer.Ordinal);
+        (_Enabled, _Retention) = (enable ?? form.Enabled, form.Retention);
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        _Error = null;
+        var done = await _Runner.RunInFormAsync(() => _Api.EditStorageAsync(Datacenter.Id, _Storage, Request), T("Modifier le stockage {0}", _Storage),
+            T("Stockage {0} enregistré.", _Storage), error => _Error = error?.Message);
+        _Busy = false;
+        if (done is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+}

@@ -1,0 +1,84 @@
+/* Recent tasks of a VM summary: white card, one line per task (state, clickable name, detail, start). */
+
+.vm-recent {
+    margin-top: 1rem;
+    padding: 0.5rem 1.375rem 0.75rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.vm-recent-head {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.75rem 0 0.25rem;
+}
+
+.vm-recent-head h2 {
+    flex: 1;
+    margin: 0;
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.vm-recent-dot { color: var(--primary); }
+
+.vm-recent-empty { margin: 0.5rem 0; font-size: 0.8125rem; color: var(--text-muted); }
+
+.vm-recent-list { margin: 0; padding: 0; list-style: none; }
+
+.vm-recent-row {
+    display: flex;
+    align-items: baseline;
+    gap: 0.875rem;
+    padding: 0.75rem 0;
+    border-bottom: 1px solid var(--border-light);
+    font-size: 0.8125rem;
+}
+
+.vm-recent-row:last-child { border-bottom: none; }
+
+.vm-recent-state { flex: none; font-size: 1rem; }
+.vm-recent-no { flex: none; min-width: 4.75rem; margin-right: 0.5rem; }
+.vm-recent-running { color: var(--primary); }
+.vm-recent-ok { color: var(--success); }
+.vm-recent-warning { color: var(--warning); }
+.vm-recent-error { color: var(--danger); }
+
+.vm-recent-name {
+    flex: 0 1 260px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font-size: inherit;
+    font-weight: 600;
+    text-align: left;
+    /* Whole name: wrapped, never cut (HA suffix included). */
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
+/* Only the button opens the log: the name of a wilco action without a Proxmox task (span) has no hand cursor. */
+button.vm-recent-name { cursor: pointer; }
+button.vm-recent-name:hover { color: var(--primary-text); }
+.vm-recent-name:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: var(--radius-4); }
+
+.vm-recent-detail {
+    flex: 1;
+    min-width: 0;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+}
+
+.vm-recent-date { flex: none; color: var(--text-muted); white-space: nowrap; }
+
+@media (max-width: 639px) {
+    .vm-recent { padding: 0.25rem 1rem 0.5rem; }
+    .vm-recent-row { flex-wrap: wrap; gap: 0.25rem 0.625rem; }
+    .vm-recent-name { flex: 1; }
+    .vm-recent-detail { flex-basis: 100%; order: 3; padding-left: 1.625rem; }
+}

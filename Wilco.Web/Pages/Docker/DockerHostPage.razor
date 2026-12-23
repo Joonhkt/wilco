@@ -1,0 +1,474 @@
+@page "/docker/{DatacenterId}/{VmId:int}"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@implements IDisposable
+@using Wilco.Pages.Infrastructure
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@inject GuestActionRunner _Runner
+@inject UiState _Ui
+@inject RouteResolver _Routes
+@inject DockerActionRunner _Docker
+@inject DockerReturnState _Return
+
+<PageTitle>@(_Host?.VmName ?? T("Hôte Docker")) - @AppIdentity.Name</PageTitle>
+
+@*
+    A Docker host (a VM): its stacks and containers, with the same actions as the Docker page, and its connection (test, edit,
+    forget). Each action goes through a single confirmation, then a job; the page reads the host again at the end of the job.
+*@
+<div class="dk-page">
+    @if (!IsNotFound && (_Host is null))
+    {
+        @* Page opened right away: the back link and the name known from the address, the host loads below with its spinner. *@
+        <div class="page-header dk-head" data-row-fit="actions">
+            <button type="button" class="sheet-back" data-rf-keep @onclick="GoBack" title="@T("Retour à Docker")" aria-label="@T("Retour à Docker")">
+                <i class="bi bi-arrow-left" aria-hidden="true"></i>
+            </button>
+            <h1>@T("Hôte Docker")<span class="dk-dot" aria-hidden="true">.</span></h1>
+        </div>
+    }
+
+    @if (IsNotFound)
+    {
+        @* Unknown datacenter, host or VM, or outside one's rights (404): the same "not found" as any address, no "Retry". *@
+        <NotFoundScreen/>
+    }
+    else if (_Error is not null)
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    }
+    else if (_Host is null)
+    {
+        <LoadingSpinner/>
+    }
+    else
+    {
+        var host = _Host;
+        <div class="page-header dk-head" data-row-fit="actions">
+            @* Back to the Docker page with its filters; a host page keeps the inventory template (list), not that of a page sheet. *@
+            <button type="button" class="sheet-back" data-rf-keep @onclick="GoBack" title="@T("Retour à Docker")" aria-label="@T("Retour à Docker")">
+                <i class="bi bi-arrow-left" aria-hidden="true"></i>
+            </button>
+            <h1>@host.VmName<span class="dk-dot" aria-hidden="true">.</span></h1>
+            <span class="dk-where">@host.DatacenterName</span>
+            @if (_Datacenter is not null)
+            {
+                @* TEST / Armed at the top, like the Inventory and the VM page. *@
+                <span class="dk-head-arming" data-rf-keep><ArmingControl Datacenter="_Datacenter"/></span>
+            }
+            else
+            {
+                <ProtectionBadge Protection="host.Protection"/>
+            }
+            <a class="btn btn-link btn-sm" href="@AppLinks.Guest(host.DatacenterId, host.VmId)">@T("Fiche VM")</a>
+            <span class="dk-head-end" data-rf-keep>
+                <SyncStamp ReadAt="_Read?.ReadAt" Loading="@(_Reading > 0)" OnRefresh="() => ReadAsync()" Title="@T("Lu par SSH")"/>
+            </span>
+        </div>
+
+        <section class="card-section dk-connection" aria-label="@T("Connexion")">
+            <span class="dk-conn-state dk-tone-@(host.State == DockerHostState.Connected ? "running" : host.State == DockerHostState.Failed ? "error" : "pending")">
+                <i class="bi @(host.State == DockerHostState.Failed ? "bi-exclamation-triangle-fill" : "bi-circle-fill")" aria-hidden="true"></i>
+                @(host.State switch { DockerHostState.Connected => T("Connectée"), DockerHostState.Failed => T("En échec"), _ => T("Pas encore testée") })
+            </span>
+            <code class="dk-mono">@($"{host.User}@{host.Address}:{host.Port}")</code>
+            @* Level set by "Connect": "Read" (fixed read script, outside the docker group) or "Read and written" (docker group). *@
+            <span class="dk-where" title="@(host.Access == DockerAccessLevel.Read ? T("Lecture seule : tout geste d'écriture est refusé") : T("Compte du groupe docker"))">@(host.Access == DockerAccessLevel.Read ? T("Lu") : T("Lu et écrit"))</span>
+            <span class="dk-where">@T("Piles :") <code>@host.StacksDir</code></span>
+            @if (host.HostKey is { } key)
+            {
+                <span class="dk-where" title="@T("Empreinte de la clé d'hôte retenue à la première connexion")">@key</span>
+            }
+            @if (CanConnect)
+            {
+                <span class="dk-conn-actions">
+                    <button type="button" class="btn btn-secondary btn-sm btn-cmd" disabled="@_Testing" @onclick="TestAsync"><i class="bi bi-send-check" aria-hidden="true"></i>@T("Tester")</button>
+                    <button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="() => EditAsync()"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                    @if (host.Access == DockerAccessLevel.Read)
+                    {
+                        <button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="() => EditAsync(true)"><i class="bi bi-pencil-square" aria-hidden="true"></i> @T("Passer en lecture et écriture")</button>
+                    }
+                    <button type="button" class="btn btn-link btn-sm text-danger" @onclick="ForgetAsync">@T("Oublier")</button>
+                </span>
+            }
+            @* "Check rights" of the host: connection, docker group, plugins, stacks folder; nothing is modified. *@
+            <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                <button type="button" class="btn btn-sm btn-cmd act-blue" @onclick="OpenRightsAsync"
+                        title="@T("Ce que le compte permet sur cet hôte, fonction par fonction, et les commandes qui corrigent ; rien n'est modifié")">
+                    <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier les droits")
+                </button>
+                <HostRightsDialog @ref="_Rights"/>
+            </AuthorizeView>
+            @if (host.Error is { } error && _Read is not { Stopped: true })
+            {
+                <span class="dk-conn-error text-danger small">@error</span>
+            }
+        </section>
+
+        @if (_Disk is { Error: null } disk && disk.Total > 0)
+        {
+            @* What Docker occupies on the host (docker system df); Clean up touches neither containers, nor used images, nor volumes. *@
+            <section class="card-section dk-disk" aria-label="@T("Espace disque")">
+                <strong>@T("Docker utilise {0}", DisplayFormat.Bytes(disk.Total))</strong>
+                <span class="dk-disk-bar" aria-hidden="true">
+                    <span class="dk-disk-seg dk-disk-images" style="width:@Share(disk.Images, disk.Total)%"></span>
+                    <span class="dk-disk-seg dk-disk-containers" style="width:@Share(disk.Containers, disk.Total)%"></span>
+                    <span class="dk-disk-seg dk-disk-volumes" style="width:@Share(disk.Volumes, disk.Total)%"></span>
+                    <span class="dk-disk-seg dk-disk-cache" style="width:@Share(disk.BuildCache, disk.Total)%"></span>
+                </span>
+                <span class="dk-where dk-disk-legend">
+                    @T("Images") @DisplayFormat.Bytes(disk.Images) · @T("Conteneurs") @DisplayFormat.Bytes(disk.Containers) · @T("Volumes") @DisplayFormat.Bytes(disk.Volumes) · @T("Cache") @DisplayFormat.Bytes(disk.BuildCache)
+                </span>
+                @if (CanConnect)
+                {
+                    <button type="button" class="btn btn-cmd btn-sm act-green" @onclick="CleanAsync" disabled="@(host.Access == DockerAccessLevel.Read)"
+                            title="@(host.Access == DockerAccessLevel.Read ? T("Lecture seule : « Passer en lecture et écriture » d'abord") : T("Supprime les images sans étiquette et le cache de build, jamais les volumes"))">
+                        <i class="bi bi-trash3" aria-hidden="true"></i> @T("Nettoyer")
+                    </button>
+                }
+            </section>
+        }
+
+        @if (_Read is null)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Read is { Stopped: true } stopped)
+        {
+            @* Host VM stopped: not a failure, "Start" next to it (alert = direct action). *@
+            <div class="alert alert-warning dk-host-stopped">
+                @stopped.Error
+                @if (!_Access.IsViewingAs && _Host is { } powered && _Access.HoldsOnGuest(Capabilities.VmPower, powered.DatacenterId, powered.VmId, powered.Pool))
+                {
+                    <button type="button" class="btn btn-sm btn-cmd act-green" disabled="@_StartBusy" @onclick="StartHostAsync">
+                        <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Démarrer")
+                    </button>
+                }
+            </div>
+        }
+        else if (_Read.Error is { } readError)
+        {
+            <div class="alert alert-warning">
+                @readError
+                @* Key refused (account absent or key missing): the reading writes nothing, the automatic connection is offered. *@
+                @if (_Host is { } refusedHost && DockerRules.SaysKeyRefused(readError, refusedHost.User))
+                {
+                    @if (CanConnect)
+                    {
+                        <button type="button" class="btn btn-cmd btn-sm act-blue ms-2" @onclick="() => EditAsync()"
+                                title="@T("Pose la clé de {app} par l'agent QEMU : compte et groupe créés s'ils manquent, groupe docker")">
+                            <i class="bi bi-plug" aria-hidden="true"></i> @T("Connecter automatiquement")
+                        </button>
+                    }
+                }
+            </div>
+        }
+        else
+        {
+            var read = _Read;
+            <section aria-label="@T("Piles")">
+                <h2 class="dk-section-title">@T("Piles") <span class="dk-count">@read.Stacks.Count</span></h2>
+                <SortableTable TItem="DockerStackDto" ExportFileName="docker-piles" Items="read.Stacks" DefaultSortColumn="Nom_0" ColumnCount="4" CssClass="dk-table dk-stacks">
+                    <HeaderTemplate Context="sort">
+                        @sort.Header("Nom", s => s.Name)
+                        @sort.Header("État", s => s.Running, "width:160px")
+                        @sort.Header("Dossier", s => s.Directory)
+                        <th style="width:56px"><span class="visually-hidden">@T("Actions")</span></th>
+                    </HeaderTemplate>
+                    <RowTemplate Context="stack">
+                        <td>
+                            <span class="dk-name-cell">
+                                <i class="bi bi-circle-fill dk-state dk-tone-@DockerRules.StackTone(stack.State)"
+                                   role="img" aria-label="@DockerRules.StateLabel(stack.State)" title="@DockerRules.StateLabel(stack.State)"></i>
+                                <a class="dk-name" href="@DockerRules.StackUrl(host.DatacenterId, host.VmId, stack.Name)">@stack.Name</a>
+                            </span>
+                        </td>
+                        <td>@(stack.Total > 0 ? T("{0}/{1} en marche", stack.Running, stack.Total) : DockerRules.StateLabel(stack.State))</td>
+                        <td class="dk-mono">@(stack.Editable ? $"{stack.Directory}/{stack.ComposeFile}" : stack.Directory)</td>
+                        <td class="dk-actions">
+                            <DockerRowMenu Host="host" Kind="DockerTargetKind.Stack" Name="@stack.Name" EmptyStack="@(stack.Total == 0)" Allowed="@(a => DockerRules.IsAllowed(stack, a))" Editable="stack.Editable"
+                                           Running="@(stack.Running > 0)" OnLogs="() => _Console!.OpenAsync(host, DockerTargetKind.Stack, stack.Name, false)"
+                                           OnTerminal="() => GoStack(stack.Name, DockerRules.TabTerminal)" OnEdit="() => GoStack(stack.Name, DockerRules.TabCompose)"
+                                           OnStarted="_ => Task.CompletedTask"/>
+                        </td>
+                    </RowTemplate>
+                    <EmptyTemplate>@T("Aucune pile dans {0}.", host.StacksDir)</EmptyTemplate>
+                </SortableTable>
+            </section>
+
+            <section aria-label="@T("Conteneurs")">
+                <h2 class="dk-section-title">@T("Conteneurs") <span class="dk-count">@read.Containers.Count</span></h2>
+                <SortableTable TItem="DockerContainerDto" ExportFileName="docker-hote-conteneurs" Items="read.Containers" DefaultSortColumn="Pile_1" ColumnCount="6" CssClass="dk-table dk-containers">
+                    <HeaderTemplate Context="sort">
+                        @sort.Header("Nom", c => c.Name)
+                        @sort.Header("Pile", c => c.Stack ?? "\uffff", "width:140px", c => c.Stack ?? "")
+                        @sort.Header("Image", c => c.Image)
+                        @sort.Header("Ports", c => c.Ports.FirstOrDefault()?.HostPort ?? 0, "width:150px", c => ObjectList.Values(c.Ports.Select(DockerRules.PortLabel)))
+                        @sort.Header("Statut", c => c.Status, "width:170px")
+                        <th style="width:56px"><span class="visually-hidden">@T("Actions")</span></th>
+                    </HeaderTemplate>
+                    <RowTemplate Context="c">
+                        <td>
+                            <span class="dk-name-cell">
+                                <i class="bi @(c.IsRunning ? "bi-circle-fill" : "bi-square-fill") dk-state dk-tone-@DockerRules.Tone(c.State)" role="img"
+                                   aria-label="@DockerRules.StateLabel(c.State)" title="@DockerRules.StateLabel(c.State)"></i>
+                                <strong class="dk-name" title="@c.Name">@c.Name</strong>
+                            </span>
+                        </td>
+                        <td>
+                            @if (c.Stack is { } stackName)
+                            {
+                                <a href="@DockerRules.StackUrl(host.DatacenterId, host.VmId, stackName)">@stackName</a>
+                            }
+                        </td>
+                        <td class="dk-mono dk-image" title="@DockerPageRules.ImageTitle(c.Image)">@DockerPageRules.ImageLabel(c.Image)</td>
+                        <td>
+                            @foreach (var port in c.Ports.Take(3))
+                            {
+                                @if (DockerViewRules.PortUrl(_Host!.Address, port) is { } web)
+                                {
+                                    <a class="dk-port" href="@web" target="_blank" rel="noopener" title="@T("Publié sur la VM · interface web, ouvrir")">@DockerRules.PortLabel(port)</a>
+                                }
+                                else
+                                {
+                                    <span class="dk-port @(port.HostPort is null ? "dk-port-internal" : "")"
+                                          title="@(port.HostPort is null ? T("Interne au conteneur") : T("Publié sur la VM"))">@DockerRules.PortLabel(port)</span>
+                                }
+                            }
+                            @if (c.Ports.Count > 3)
+                            {
+                                <MoreChip Items="@c.Ports.Skip(3).Select(DockerRules.PortLabel).ToList()" Label="@T("Autres ports")"/>
+                            }
+                        </td>
+                        <td class="text-muted small" title="@c.Status">@DockerRules.StatusLabel(c.Status)</td>
+                        <td class="dk-actions">
+                            <DockerRowMenu Host="host" Kind="DockerTargetKind.Container" Name="@c.Name" Running="c.IsRunning"
+                                           Allowed="@(a => DockerRules.IsAllowed(c, a, read.Stacks.FirstOrDefault(s => s.Name == c.Stack)))"
+                                           OnLogs="() => _Console!.OpenAsync(host, DockerTargetKind.Container, c.Name, false)"
+                                           OnTerminal="() => _Console!.OpenAsync(host, DockerTargetKind.Container, c.Name, true)" OnStarted="_ => Task.CompletedTask"/>
+                        </td>
+                    </RowTemplate>
+                    <EmptyTemplate>@T("Aucun conteneur.")</EmptyTemplate>
+                </SortableTable>
+            </section>
+        }
+    }
+</div>
+
+<DockerConnectDialog @ref="_Connect" PublicKey="" OnSaved="OnSavedAsync"/>
+<DockerConsoleWindow @ref="_Console"/>
+
+@code {
+    private HostRightsDialog? _Rights;
+
+    private Task OpenRightsAsync() =>
+        _Rights?.OpenAsync(T("Droits · {0}", _Host?.VmName ?? ""), ct => _Api.GetDockerRightsAsync(DatacenterId, VmId, ct)) ?? Task.CompletedTask;
+
+    private DockerHostDto? _Host;
+    private DockerHostReadDto? _Read;
+    private DockerDiskDto? _Disk;
+    private ErrorDetail? _Error;
+    private bool _StartBusy;
+    private bool IsNotFound => _Error is { Code: ApiErrorCodes.NotFound } && _Host is null;
+    private int _Reading;
+    private bool _Testing;
+    private DockerConnectDialog? _Connect;
+    private DockerConsoleWindow? _Console;
+    private (string, int) _Loaded;
+    private DatacenterDto? _Datacenter;
+
+    [Parameter]
+    public string DatacenterId { get; set; } = "";
+
+    /// <summary>Address by name: "/docker/labo/101" leads to the same host as the technical identifier.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        DatacenterId = await _Routes.DatacenterIdAsync(DatacenterId);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    [Parameter]
+    public int VmId { get; set; }
+
+    private bool CanConnect => !_Access.IsViewingAs && _Host is { } host && _Access.HoldsOnGuest(Capabilities.VmConfig, host.DatacenterId, host.VmId, host.Pool);
+
+    private string Url => DockerRules.HostUrl(DatacenterId, VmId);
+
+    /// <summary>"‹ Docker": the Docker page, its filters restored (DockerReturnState).</summary>
+    private void GoBack()
+    {
+        _Return.RequestRestore();
+        _Navigation.NavigateTo("/docker");
+    }
+
+    private void GoStack(string stack, string? tab) => _Navigation.NavigateTo(DockerRules.StackUrl(DatacenterId, VmId, stack, tab));
+
+    protected override void OnInitialized() => _Hub.JobUpdated += OnJobUpdated;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive || _Loaded == (DatacenterId, VmId))
+            return;
+        _Loaded = (DatacenterId, VmId);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        // Other host: the header (arming) never keeps the datacenter of the previous one.
+        (_Host, _Read, _Error, _Disk, _Datacenter) = (null, null, null, null, null);
+        // Host A then host B (same page): A's late responses never land on B.
+        var shown = (DatacenterId, VmId);
+        var response = await _Api.GetDockerHostAsync(DatacenterId, VmId);
+        if (shown != (DatacenterId, VmId))
+            return;
+        _Error = response.Error;
+        _Host = response.Data;
+        if (_Host is null)
+            return;
+        _Ui.SetGuestName(_Host.DatacenterId, _Host.VmId, _Host.VmName);
+        if (AskWrite && !_AskedWrite && CanConnect && _Host.Access == DockerAccessLevel.Read)
+        {
+            _AskedWrite = true;
+            await EditAsync(true);
+        }
+        // The host is displayed before the datacenter reading (arming): each part arrives when it is ready.
+        StateHasChanged();
+        var datacenter = (await _Api.GetDatacenterAsync(_Host.DatacenterId)).Data;
+        if (shown != (DatacenterId, VmId))
+            return;
+        _Datacenter = datacenter;
+        StateHasChanged();
+        await ReadAsync(false);
+        await LoadDiskAsync();
+    }
+
+    /// <summary>Docker disk space: read over SSH after reading the host; absent if the reading failed.</summary>
+    private async Task LoadDiskAsync()
+    {
+        if (_Read is not { Error: null })
+            return;
+        var shown = (DatacenterId, VmId);
+        var disk = (await _Api.GetDockerDiskAsync(DatacenterId, VmId)).Data;
+        if (shown == (DatacenterId, VmId))
+            _Disk = disk;
+    }
+
+    private static int Share(long part, long total) => total <= 0 ? 0 : (int)Math.Round(100d * part / total);
+
+    private async Task CleanAsync()
+    {
+        if (_Host is { } host)
+            await _Docker.CleanAsync(host);
+    }
+
+    /// <summary>Containers and stacks: the last background reading on opening, read again over SSH afterwards ("Read again", after an
+    /// action).</summary>
+    private async Task ReadAsync(bool refresh = true)
+    {
+        // Readings counted (Refresh and re-reading after a job can overlap) and uncounted even on exception.
+        _Reading++;
+        try
+        {
+            var (datacenterId, vmId) = (DatacenterId, VmId);
+            var response = await _Api.ReadDockerHostAsync(datacenterId, vmId, refresh);
+            if ((datacenterId, vmId) != (DatacenterId, VmId))
+                return;
+            _Read = response.Data ?? new DockerHostReadDto { DatacenterId = datacenterId, VmId = vmId, Error = response.Error?.Message ?? "?" };
+            // The connection state follows the reading (reached, or the reason for the failure).
+            if (await _Api.GetDockerHostAsync(datacenterId, vmId) is { Data: { } host } && (datacenterId, vmId) == (DatacenterId, VmId))
+                _Host = host;
+        }
+        finally
+        {
+            _Reading--;
+        }
+    }
+
+    /// <summary>"Start" the stopped host VM: confirmation and arming of the VM page; the reading then resumes.</summary>
+    private async Task StartHostAsync()
+    {
+        if (_Host is not { } host)
+            return;
+        _StartBusy = true;
+        try
+        {
+            var guest = new GuestSummary
+            {
+                DatacenterId = host.DatacenterId, DatacenterName = host.DatacenterName, VmId = host.VmId, Type = host.GuestType, Name = host.VmName,
+                Node = host.Node, Status = GuestStatuses.Stopped
+            };
+            var datacenter = new DatacenterRef(host.DatacenterId, host.DatacenterName, host.Protection);
+            if (await Wilco.Pages.Vms.VmDetail.RunPowerAsync(_Runner, _Api, datacenter, guest, PowerAction.Start) is not null)
+                await ReadAsync();
+        }
+        finally
+        {
+            _StartBusy = false;
+        }
+    }
+
+    private async Task TestAsync()
+    {
+        if (_Testing)
+            return;
+
+        _Testing = true;
+        var host = await _Runner.RunClientInFormAsync(() => _Api.TestDockerHostAsync(DatacenterId, VmId), T("Tester"), T("Connexion testée."));
+        _Testing = false;
+        if (host is null)
+            return;
+        _Host = host;
+        await ReadAsync();
+    }
+
+    /// <summary>"Edit" the connection; "Switch to read and write" (<paramref name="write" />): the same window, this level chosen.</summary>
+    private async Task EditAsync(bool? write = null)
+    {
+        if (_Host is not { } host || _Connect is null)
+            return;
+        var key = await _Api.GetDockerAsync() is { Data: { } overview } ? overview.PublicKey : "";
+        await _Connect.OpenAsync(host, host.DatacenterId, host.DatacenterName, host.Protection, host.VmId, host.VmName, host.Address, host.StacksDir, key, write);
+    }
+
+    /// <summary>"Switch to read and write" from a menu of another page (?ecriture=1): the window opened once, this level chosen.</summary>
+    [SupplyParameterFromQuery(Name = "ecriture")]
+    public bool AskWrite { get; set; }
+
+    private bool _AskedWrite;
+
+    private async Task ForgetAsync()
+    {
+        if (_Host is not { } host)
+            return;
+        var forgotten = await _Runner.RunClientAsync(
+            new ConfirmDialogRequest(T("Oublier {0} ?", host.VmName), T("{app} ne lit plus Docker sur cette VM. Sa clé reste dans authorized_keys : à retirer à la main."),
+                T("Oublier"), Danger: true),
+            () => _Api.ForgetDockerHostAsync(host.DatacenterId, host.VmId), T("Oublier {0}", host.VmName));
+        if (forgotten is not null)
+            _Navigation.NavigateTo("/docker");
+    }
+
+    private async Task OnSavedAsync(DockerHostDto host)
+    {
+        _Host = host;
+        await ReadAsync();
+    }
+
+    /// <summary>End of a Docker action started from this page (or the Docker page, on this host): the host is read again.</summary>
+    private void OnJobUpdated(JobDto job)
+    {
+        if (DockerViewRules.RereadsHost(job, Url))
+            _ = InvokeAsync(async () =>
+            {
+                await ReadAsync();
+                await LoadDiskAsync();
+                StateHasChanged();
+            });
+    }
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+}

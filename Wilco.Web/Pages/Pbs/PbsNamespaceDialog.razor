@@ -1,0 +1,95 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "New namespace" (Datastores tab): a single window. The datastore tree (where to place it), the name; one
+    client per namespace keeps its backups apart. Refusals said as you type (PbsConfigRules), validated again by the API; armed.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="pbn" Title="@T("Nouveau namespace")" TitleIcon="bi-folder-plus" OnClose="() => _Store = null">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Store is { } store)
+        {
+            <p class="mb-2"><span class="text-muted">@T("Datastore")</span> <strong>@store.Name</strong></p>
+            <span class="form-label">@T("Dans quel namespace")</span>
+            <div class="pbn-tree" role="radiogroup" aria-label="@T("Dans quel namespace")">
+                @foreach (var ns in Tree(store))
+                {
+                    <button type="button" role="radio" aria-checked="@(_Parent == ns ? "true" : "false")" class="pbn-node pbn-d@(Math.Min(PbsContentRules.Depth(ns), 7)) @(_Parent == ns ? "active" : "")" @onclick="() => _Parent = ns">
+                        <i class="bi @(ns.Length == 0 ? "bi-database" : "bi-folder")" aria-hidden="true"></i>
+                        @(ns.Length == 0 ? T("{0} (racine)", store.Name) : ns.Split('/')[^1])
+                    </button>
+                }
+            </div>
+            <label class="d-block mt-2">
+                <span class="form-label">@T("Nom")</span>
+                <input type="text" class="form-control" maxlength="64" @bind="_Name" @bind:event="oninput"/>
+                <small class="pbn-hint">@T("Un client par namespace : ses sauvegardes restent séparées.")</small>
+            </label>
+            @* No red error on opening; the refusal is said as soon as something is typed, "Create" stays grayed out with its reason. *@
+            <FormError Message="@(_Name.Length > 0 ? Refusal : null)"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(new DatacenterRef(Server.Id, Server.Name, Server.Protection), T("namespace {0}", Full), EndpointKind.Pbs, Passkey: PasskeyPlan.ForAudits([AuditActions.PbsNamespace], count: 1, kind: EndpointKind.Pbs)))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Refusal is not null)" Title="@Refusal" OnClick="RunAsync">
+            <i class="bi bi-folder-plus" aria-hidden="true"></i> @T("Créer")
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private ErrorDetail? _Error;
+    private bool _Ready;
+    private bool _Busy;
+    private PbsDatastoreDto? _Store;
+    private string _Parent = "";
+    private string _Name = "";
+
+    [Parameter, EditorRequired]
+    public DatacenterDto Server { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private PbsNamespaceRequest Request => new() { Parent = _Parent, Name = _Name.Trim() };
+
+    private string Full => PbsConfigRules.Full(Request);
+
+    private string? Refusal => _Store is { } store ? PbsConfigRules.NamespaceRefusal(Request, Tree(store)) : null;
+
+    /// <summary>The root then each namespace, in tree order (a parent before its children).</summary>
+    private static IReadOnlyList<string> Tree(PbsDatastoreDto store) => PbsConfigRules.NamespaceTree(store.Namespaces);
+
+
+    public async Task ShowAsync(PbsDatastoreDto store)
+    {
+        _Busy = false;
+        (_Store, _Parent, _Name, _Error, _Busy, _Ready) = (store, "", "", null, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Store is not { } store || Refusal is not null)
+            return;
+        var request = Request;
+        _Busy = true;
+        var done = await _Runner.RunInFormAsync(() => _Api.CreatePbsNamespaceAsync(Server.Id, store.Name, request), T("Nouveau namespace"),
+            T("Namespace {0} créé.", PbsConfigRules.Full(request)), error => _Error = error);
+        _Busy = false;
+        if (done is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+}

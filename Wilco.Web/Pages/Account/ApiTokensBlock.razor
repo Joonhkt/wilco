@@ -1,0 +1,379 @@
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject NavigationManager _Navigation
+
+@*
+    My account › API/MCP keys: create (name, expiry date, rights), the key displayed only once with the Claude Code command, the list
+    (creation, last use, expiry), revoke. In "View as": read only.
+*@
+<p class="tokens-intro">@T("Pour l'API et Claude Code. Une clé agit avec les droits que vous lui donnez, jamais plus que les vôtres.") <a href="/help/compte#appeler-l-api">@T("Comment")</a></p>
+
+@if (_List is null)
+{
+    <FormError Message="@_LoadError"/>
+}
+else if (!_List.Enabled)
+{
+    <p class="tokens-off"><i class="bi bi-slash-circle" aria-hidden="true"></i> @T("Clés désactivées par un administrateur.")</p>
+}
+else
+{
+    @if (_Created is { } created)
+    {
+        <div class="tokens-created" role="status">
+            <p class="tokens-created-title"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("Copiez-la maintenant : elle ne sera plus affichée.")</p>
+            <div class="tokens-secret">
+                <code>@created.Token</code>
+                <CopyButton Text="@created.Token" Compact="true" Title="@T("Copier la clé")"/>
+            </div>
+            <p class="tokens-created-hint">@T("Droits :") <ApiTokenRightsChips Token="created.Info"/> · @T("expire le {0}", DisplayFormat.Date(created.Info.ExpiresAt))</p>
+            <p class="tokens-created-hint">@T("Où :") <ApiTokenPerimeterChips Token="created.Info"/></p>
+            @if (_List.McpEnabled)
+            {
+                <p class="tokens-created-hint">@T("Claude Code :")</p>
+                <div class="tokens-secret">
+                    <code>@McpCommand(created.Token)</code>
+                    <CopyButton Text="@McpCommand(created.Token)" Compact="true" Title="@T("Copier la commande")"/>
+                </div>
+            }
+            <button type="button" class="btn btn-link btn-sm" @onclick="() => _Created = null">@T("Masquer")</button>
+        </div>
+    }
+
+    @if (_List.BreakGlass)
+    {
+        @* Break-glass account: no token (the API refuses too), it logs in every time, monitored login. *@
+        @* The wording follows the list: "no token" only without any, "no valid token" if only expired ones remain. *@
+        @switch (ApiTokenRules.BreakGlassNote([.. _List.Tokens.Select(t => t.Expired)]))
+        {
+            case BreakGlassTokenNote.NoToken:
+                <p class="tokens-off"><i class="bi bi-slash-circle" aria-hidden="true"></i> @T("Compte de secours : pas de clé API/MCP, il se connecte à chaque fois.")</p>
+                break;
+            case BreakGlassTokenNote.NoValidToken:
+                <p class="tokens-off"><i class="bi bi-slash-circle" aria-hidden="true"></i> @T("Compte de secours : aucune clé valide, il se connecte à chaque fois.")</p>
+                break;
+        }
+    }
+    else
+    {
+        @* Form: Enter creates; the name is read on every keystroke ("Create" active without leaving the field). Without the browser's
+           validation (novalidate): an out-of-range duration states its reason under the form instead of a bubble that goes unnoticed. *@
+        <form class="tokens-form" @onsubmit="CreateAsync" novalidate>
+            <label class="form-label">@T("Nom")<input class="form-control" @bind="_Name" @bind:event="oninput" @bind:after="OnNameInput" maxlength="@ApiTokenValidator.NameMaxLength"
+                                                placeholder="Claude Code" disabled="@ViewAs"/></label>
+            <label class="form-label">@T("Expire le")<input class="form-control" type="date" min="@Iso(Today.AddDays(1))" max="@Iso(Today.AddDays(_List.MaxDays))" @bind="_Expires" @bind:event="oninput" @bind:after="OnInput" disabled="@ViewAs"/>
+                <span class="tkr-choice-hint">@T("Au plus {0}", Words.N(_List.MaxDays, T("jour"), T("jours")))</span></label>
+            @* IP addresses or CIDR networks the token is accepted from; empty, from anywhere. The API checks the real address of the call. *@
+            <label class="form-label tokens-ips">@T("Adresses permises")<input class="form-control" @bind="_Ips" @bind:event="oninput" @bind:after="OnInput" maxlength="@ApiTokenIps.MaxLength" placeholder="@T("Toutes")" disabled="@ViewAs"/>
+                <span class="tkr-choice-hint">@T("IP ou réseau, ex. 10.0.0.0/8")</span></label>
+            <ApiTokenRightsPicker @bind-Scope="_Scope" Available="_List.Available" Disabled="ViewAs"/>
+            @* Where: everywhere I have rights, or only object groups that I have. *@
+            <ApiTokenPerimeterPicker Choices="_List.Groups" @bind-OnlyHere="_OnlyHere" @bind-Ticked="_Ticked" Disabled="ViewAs"/>
+            @* Production armed by passkey: a token that writes gets its scope signed (families of its rights, until its expiry) on
+               every production where it will write; the API checks, the connector limits each write of the token to it. *@
+            @if (_List.PasskeyProductions.Count > 0 && ApiTokenGestures.Writes(_Scope) && !ViewAs)
+            {
+                <div class="tokens-passkeys">
+                    <span class="tkr-choice-hint">@T("Production : signez la clé avec votre passkey là où elle écrira.")</span>
+                    @foreach (var production in _List.PasskeyProductions)
+                    {
+                        <ArmingCodePrompt @key="@($"{production.Id}|{_Scope}|{Days}")" @ref="_Prompts[production.Id]" Id="@production.Id" Name="@production.Name"
+                                          Kind="@production.Kind" Inline="true" ShowCancel="false" JobKind="jeton" Plan="@PasskeyPlan.ForToken(_Scope)"
+                                          TokenScope="@_Scope" TokenDays="@Days"/>
+                    }
+                </div>
+            }
+            @* Stuck to the bottom of the screen: with "Advanced" the form is long, "Create" stays in view. *@
+            <div class="tokens-form-actions">
+                <button type="submit" class="btn btn-primary" disabled="@(_Busy || ViewAs || Invalid is not null || string.IsNullOrEmpty(_Scope) || !ApiTokenPerimeterRules.CanSave(_OnlyHere, _Ticked))"><i class="bi bi-key" aria-hidden="true"></i> @T("Créer")</button>
+            </div>
+        </form>
+        <FormError Message="@(_Editing is null ? _Error ?? LiveError : LiveError)"/>
+    }
+
+    @if (_List.Tokens.Count == 0)
+    {
+        <EmptyState Icon="bi-key" Title="@T("Aucune clé.")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        @if (_List.Tokens.Any(t => t.Expired))
+        {
+            <div class="tokens-purge">
+                <button type="button" class="btn btn-outline-danger btn-sm" @onclick="PurgeExpiredAsync" disabled="@(_Busy || ViewAs)"><i class="bi bi-trash" aria-hidden="true"></i> @T("Retirer les expirés")</button>
+            </div>
+        }
+        <ul class="tokens-list">
+            @foreach (var token in _List.Tokens)
+            {
+                <li class="tokens-item @(token.Expired ? "expired" : "")">
+                    <span class="tokens-name">@token.Name</span>
+                    <code class="tokens-hint" title="@T("Début de la clé")">@token.Hint</code>
+                    <span class="tokens-dates" title="@T("Créé le {0}", DisplayFormat.DateTime(token.CreatedAt))">
+                        @if (token.LastUsedAt is { } used) { @T("utilisé le {0}", DisplayFormat.Date(used)) } else { <span class="badge badge-warning">@T("jamais utilisé")</span> } ·
+                        @* Calls accepted over the last 24 hours. *@
+                        @T("{0} en 24 h", Words.N(token.Calls24h, T("appel"), T("appels"))) ·
+                        @(token.Expired ? T("expiré") : T("expire le {0}", DisplayFormat.Date(token.ExpiresAt)))
+                        @if (token.ExpiresInDays is { } left) { <span class="badge badge-warning ms-1">@T("expire dans {0} j", left)</span> }
+                    </span>
+                    <ApiTokenRightsChips Token="token"/>
+                    <ApiTokenPerimeterChips Token="token">
+                        @if (token.AllowedIps is { } ips)
+                        {
+                            <span class="tokens-ips-chip" title="@T("Accepté seulement depuis ces adresses")"><i class="bi bi-diagram-3" aria-hidden="true"></i> @ips</span>
+                        }
+                    </ApiTokenPerimeterChips>
+                    @if (!_List.BreakGlass)
+                    {
+                        @* Rights: change them, widening included, within the limit of mine; in the same window, under the token. *@
+                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => Edit(token)" disabled="@(_Busy || ViewAs)"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Droits")</button>
+                        @* Renew: same name and same duration, new secret shown once; the old one is revoked. *@
+                        <button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="() => RenewAsync(token)" disabled="@(_Busy || ViewAs)"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Renouveler")</button>
+                    }
+                    @if (!_List.BreakGlass && !token.Expired)
+                    {
+                        @* Mandates: what the key does on its own, without asking for the code again; under the key, one click. *@
+                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => ToggleMandates(token)" aria-expanded="@(_Mandates == token.Id ? "true" : "false")"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Mandats")</button>
+                    }
+                    <button type="button" class="btn btn-outline-danger btn-sm" @onclick="() => RevokeAsync(token)" disabled="@(_Busy || ViewAs)"><i class="bi bi-slash-circle" aria-hidden="true"></i> @T("Révoquer")</button>
+                    @if (_Mandates == token.Id)
+                    {
+                        <ApiTokenMandatesBlock Token="token" ViewAs="ViewAs" Renew="@_MandateRenew" Gesture="@_MandateGesture"/>
+                    }
+                    @if (_Editing == token.Id)
+                    {
+                        <div class="tkr-edit">
+                            <ApiTokenRightsPicker @bind-Scope="_EditScope" Available="_List.Available"/>
+                            <ApiTokenPerimeterPicker Choices="_List.Groups" @bind-OnlyHere="_EditOnlyHere" @bind-Ticked="_EditTicked" Lost="@LostNames(token)"/>
+                            <label class="form-label tokens-ips">@T("Adresses permises")<input class="form-control" @bind="_EditIps" maxlength="@ApiTokenIps.MaxLength" placeholder="@T("Toutes")"/>
+                                <span class="tkr-choice-hint">@T("IP ou réseau, ex. 10.0.0.0/8")</span></label>
+                            <FormError Message="@_Error"/>
+                            <button type="button" class="btn btn-primary btn-sm" @onclick="() => SaveScopeAsync(token)" disabled="@(_Busy || string.IsNullOrEmpty(_EditScope) || !ApiTokenPerimeterRules.CanSave(_EditOnlyHere, _EditTicked))"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                            <button type="button" class="btn btn-link btn-sm" @onclick="Cancel">@T("Annuler")</button>
+                        </div>
+                    }
+                </li>
+            }
+        </ul>
+    }
+}
+
+@code {
+
+    private ApiTokenListDto? _List;
+    private ApiTokenCreatedDto? _Created;
+    private string _Name = "";
+    private DateTime? _Expires;
+    private string? _Scope = ApiTokenScopes.ReadAll;
+    private long? _Editing;
+    private string? _EditScope;
+    private bool _OnlyHere;
+    private IReadOnlySet<string> _Ticked = new HashSet<string>();
+    private bool _EditOnlyHere;
+    private IReadOnlySet<string> _EditTicked = new HashSet<string>();
+    private string? _Ips;
+    private string? _EditIps;
+    private string? _Error;
+    private string? _LoadError;
+    private bool _Busy;
+
+    /// <summary>"View as": read-only.</summary>
+    [Parameter]
+    public bool ViewAs { get; set; }
+
+    // Mandates open under this key; bell or request link ("?key=12&renew=3", "?key=12&gesture=stop"): opened, window filled.
+    private long? _Mandates;
+    private long? _MandateRenew;
+    private string? _MandateGesture;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(_Navigation.Uri).Query);
+        if (long.TryParse(query.GetValueOrDefault("key").ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var key))
+        {
+            _Mandates = key;
+            _MandateRenew = long.TryParse(query.GetValueOrDefault("renew").ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var renew) ? renew : null;
+            _MandateGesture = query.GetValueOrDefault("gesture").ToString() is { Length: > 0 } gesture ? gesture : null;
+        }
+
+        await LoadAsync();
+    }
+
+    private void ToggleMandates(ApiTokenDto token) =>
+        (_Mandates, _MandateRenew, _MandateGesture) = (_Mandates == token.Id ? null : token.Id, null, null);
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetMyTokensAsync();
+        _LoadError = response.Error?.Message;
+        _List = response.Data;
+        if (_List is not null && _Expires is null)
+            _Expires = Today.AddDays(_List.DefaultDays);
+    }
+
+    /// <summary>Token signatures per production (passkey), read at creation.</summary>
+    private readonly Dictionary<string, ArmingCodePrompt> _Prompts = new(StringComparer.Ordinal);
+
+    private int Days => _Expires is { } expires ? (int)(expires.Date - Today).TotalDays : 0;
+
+    private bool _NameTouched;
+
+    /// <summary>Reason for refusing the form as it is (name, expiry date, addresses); null if it is valid: "Create" waits.</summary>
+    private string? Invalid => _List is null ? null
+        : ApiTokenValidator.Create(new ApiTokenCreateRequest { Name = _Name.Trim(), Days = Days, Scope = _Scope, AllowedIps = _Ips }, Days, _List.MaxDays);
+
+    /// <summary>The reason as soon as one types; "name missing" only once the name has been touched (not on the empty form).</summary>
+    private string? LiveError => Invalid is { } error && (_NameTouched || error != Messages.Validation_ApiTokenName) ? error : null;
+
+    private void OnNameInput() => (_NameTouched, _Error) = (true, null);
+
+    private void OnInput() => _Error = null;
+
+    private async Task CreateAsync()
+    {
+        if (_Busy)
+            return;
+
+        var days = Days;
+        var signed = _List?.PasskeyProductions.Count > 0 && ApiTokenGestures.Writes(_Scope)
+            ? _Prompts.Where(p => p.Value.SignedJob is not null && _List.PasskeyProductions.Any(d => d.Id == p.Key))
+                .Select(p => new ApiTokenPasskeyProof { DatacenterId = p.Key, Proof = p.Value.SignedJob! }).ToList()
+            : [];
+        var request = new ApiTokenCreateRequest { Name = _Name.Trim(), Days = days, Scope = _Scope, AllowedIps = _Ips, Passkeys = signed, Perimeter = ApiTokenPerimeterRules.Request(_OnlyHere, _Ticked) };
+        _Error = ApiTokenValidator.Create(request, days, _List?.MaxDays ?? 0);
+        if (_Error is not null)
+            return;
+
+        _Busy = true;
+        var response = await _Api.CreateMyTokenAsync(request);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Error = response.Error?.Message;
+            return;
+        }
+
+        _Created = response.Data;
+        _Name = "";
+        _NameTouched = false;
+        _Ips = null;
+        (_OnlyHere, _Ticked) = (false, new HashSet<string>());
+        await LoadAsync();
+    }
+
+    private void Edit(ApiTokenDto token)
+    {
+        _Editing = token.Id;
+        _Error = null;
+        // Old token (without recorded rights): shown as "Write everything" by the selector, so set the same way to be able to save it.
+        _EditScope = token.Scope ?? ApiTokenScopes.WriteAll;
+        _EditIps = token.AllowedIps;
+        // Object groups of the key: a lost group cannot be checked again, it is said under the list.
+        _EditTicked = ApiTokenPerimeterRules.InitialTicks(token.PerimeterGroups, _List?.Groups ?? []).ToHashSet(StringComparer.Ordinal);
+        _EditOnlyHere = token.PerimeterGroups.Count > 0;
+    }
+
+    private static IReadOnlyList<string> LostNames(ApiTokenDto token) => [.. token.PerimeterGroups.Where(g => g.Lost).Select(g => g.Name)];
+
+    private void Cancel() => (_Editing, _Error) = (null, null);
+
+    private async Task SaveScopeAsync(ApiTokenDto token)
+    {
+        if (_Busy)
+            return;
+
+        _Error = null;
+        if (ApiTokenValidator.AllowedIps(_EditIps) is { } invalid)
+        {
+            _Error = invalid;
+            return;
+        }
+
+        _Busy = true;
+        var response = await _Api.UpdateMyTokenScopeAsync(token.Id, _EditScope ?? "", _EditIps ?? "", ApiTokenPerimeterRules.Request(_EditOnlyHere, _EditTicked));
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Error = response.Error?.Message;
+            return;
+        }
+
+        _Editing = null;
+        // The banner of the token just created follows its new rights.
+        if (_Created is { } created && created.Info.Id == token.Id && response.Data is { } updated)
+            _Created = created with { Info = updated };
+        await LoadAsync();
+    }
+
+    private async Task RenewAsync(ApiTokenDto token)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Renouveler « {0} » ?", token.Name), T("Même nom et même durée ; l'ancien secret est refusé dès l'appel suivant."),
+                T("Renouveler"), icon: "bi-arrow-repeat"))
+            return;
+
+        _Error = null;
+        _Busy = true;
+        var response = await _Api.RenewMyTokenAsync(token.Id);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Error = response.Error?.Message;
+            return;
+        }
+
+        _Created = response.Data;
+        await LoadAsync();
+    }
+
+    private async Task RevokeAsync(ApiTokenDto token)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Révoquer « {0} » ?", token.Name), T("Elle est refusée dès l'appel suivant."), T("Révoquer"), danger: true))
+            return;
+
+        _Error = null;
+        _Busy = true;
+        var response = await _Api.RevokeMyTokenAsync(token.Id);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Error = response.Error?.Message;
+            return;
+        }
+
+        if (_Created?.Info.Id == token.Id)
+            _Created = null;
+        await LoadAsync();
+    }
+
+    /// <summary>"Remove expired": revokes my expired tokens, one by one through the existing action (audit of each).</summary>
+    private async Task PurgeExpiredAsync()
+    {
+        var expired = _List?.Tokens.Where(t => t.Expired).ToList() ?? [];
+        if (expired.Count == 0 || !await _Dialogs.ConfirmAsync(T("Retirer les clés expirées ?"), Words.Format(expired.Count, T("{0} clé expirée, déjà refusée ; elle quitte la liste."), T("{0} clés expirées, déjà refusées ; elles quittent la liste.")),
+                T("Retirer"), danger: true))
+            return;
+
+        _Error = null;
+        _Busy = true;
+        foreach (var token in expired)
+        {
+            var response = await _Api.RevokeMyTokenAsync(token.Id);
+            if (!response.Success)
+            {
+                _Error = response.Error?.Message;
+                break;
+            }
+        }
+
+        _Busy = false;
+        await LoadAsync();
+    }
+
+    private string McpCommand(string token) =>
+        $"claude mcp add --transport http {Entities.Constants.Product.Id} {_Navigation.BaseUri.TrimEnd('/')}/mcp --header \"Authorization: Bearer {token}\"";
+
+    private static DateTime Today => DateTime.Today;
+
+    private static string Iso(DateTime value) => value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+}

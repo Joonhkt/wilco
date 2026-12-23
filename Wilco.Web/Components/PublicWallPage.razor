@@ -1,0 +1,28 @@
+@* TV of a display link: page served without login or circuit, outside the Blazor router. The token stays after
+   "#" (never sent in an address); public-wall.js presents it to /tv/view and places the rendered wall, reread at the wall's pace. No
+   menu, no button, no link to the application. *@
+<!DOCTYPE html>
+<html lang="@CultureInfo.CurrentUICulture.TwoLetterISOLanguageName">
+<head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <meta name="referrer" content="no-referrer"/>
+    <meta name="robots" content="noindex, nofollow"/>
+    <title>@AppIdentity.Name</title>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg"/>
+    <link href="/css/theme.css" rel="stylesheet"/>
+    <link href="/css/proxmox.css" rel="stylesheet"/>
+    <link href="/Wilco.Web.styles.css" rel="stylesheet"/>
+    <link href="/css/skin.css" rel="stylesheet"/>
+    <ThemeStyle UseDefault="true"/>
+</head>
+<body class="tv-body">
+<main id="tv-wall" class="wall-layout" aria-live="polite"></main>
+<section id="tv-invalid" class="tv-invalid" hidden>
+    <strong>@T("Ce lien d'affichage n'est plus valide")</strong>
+    <span>@T("Demandez un nouveau lien à l'équipe {app}.")</span>
+</section>
+<script src="/js/wall-fit.js"></script>
+<script src="/js/public-wall.js"></script>
+</body>
+</html>

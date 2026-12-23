@@ -1,0 +1,18 @@
+.pa-strip { display: flex; align-items: center; gap: .5rem; min-width: 0; padding: .5rem .75rem; margin-bottom: 1rem; border-radius: var(--radius-8); background: var(--bg-secondary); font-size: .85rem; }
+.pa-strip > .bi { color: var(--primary); }
+.pa-label { font-weight: 600; white-space: nowrap; }
+.pa-url { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: .8rem; overflow-wrap: anywhere; min-width: 0; }
+.pa-missing { color: var(--warning-text); }
+.pa-open { margin-left: auto; white-space: nowrap; }
+.pa-row { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .75rem; font-size: .85rem; }
+.pa-row + .pa-row { margin-top: .5rem; }
+.pa-source, .pa-note { color: var(--text-muted); font-size: .8rem; }
+.pa-proxies code { font-family: var(--font-mono); font-size: .8rem; }
+.pa-edit { display: flex; gap: .5rem; align-items: center; }
+.pa-edit .form-control { flex: 1 1 auto; min-width: 0; }
+.pa-edit .btn { white-space: nowrap; }
+.pa-head { margin: .75rem 0 .25rem; font-weight: 600; font-size: .85rem; }
+.pa-list { list-style: none; margin: 0 0 .75rem; padding: 0; display: flex; flex-direction: column; gap: .25rem; font-size: .85rem; }
+.pa-ok { color: var(--success); font-weight: 600; font-size: .85rem; }
+.pa-warn { color: var(--warning-text); font-size: .85rem; }
+.pa-err { color: var(--danger); font-size: .85rem; }

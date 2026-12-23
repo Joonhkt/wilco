@@ -1,0 +1,203 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject IToastService _Toasts
+@inject AccessState _Access
+
+@*
+    Recovery of a failed client deployment ("Deploy a client" on the client's datacenter), on the client page and in
+    the wizard: the last attempt, then Relaunch (same Semaphore environment, parameters of the previous attempt pre-filled and
+    editable, confirmation according to the deployment operation) or Abandon (the wizard's Semaphore environment deleted, page removed,
+    code freed; code to type again). Pool already present in Proxmox: no abandoning, "Destroy a client" from the page. Deployment in
+    progress: its live follow-up. Everything is greyed out in "View as".
+*@
+@if (_Error is not null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+else if (_Recovery is { } recovery)
+{
+    var client = recovery.Client;
+    var last = recovery.LastRun;
+    <section class="client-recovery @(recovery.State == ClientDeployState.Failed ? "client-recovery-failed" : "")" aria-label="@T("Déploiement du client")">
+        @if (recovery.State == ClientDeployState.Failed && last is not null)
+        {
+            <h2 class="section-title">
+                <i class="bi bi-exclamation-octagon"></i> @T("Déploiement en échec le {0}", last.EndedAt.GetValueOrDefault(last.StartedAt).ToLocalTime().ToString(T("dd/MM/yyyy à HH:mm"), CultureInfo.CurrentCulture))
+            </h2>
+            <p class="small mb-2">
+                @T("Tentative n° {0}, lancée par {1} : « {2} », tâche Semaphore n° {3}", recovery.Attempts, last.User, last.Label, last.TaskId)
+                <SemaphoreTaskBadge Status="last.Status" Title="@last.Message"/>
+                @if (last.Message is { } message)
+                {
+                    <br/><span class="text-danger">@message</span>
+                }
+            </p>
+            <p class="small text-muted">
+                @T("La fiche de {0} reste inactive et son environnement Semaphore « {1} » est en place. Lisez le journal de la tentative (onglet Opérations de la fiche), corrigez la cause, puis relancez le déploiement, ou abandonnez-le pour libérer le code.", client.Name, client.SemaphoreEnvironmentName ?? client.Code)
+            </p>
+
+            @if (recovery.Operation is { } operation && recovery.RetryUnavailable is null)
+            {
+                <ClientParameterForm Parameters="operation.Parameters" Values="_Values" Disabled="@(_Busy || _Access.IsViewingAs)" IdPrefix="@($"rec-{client.Code}")"
+                                     ShowEmpty="false"/>
+                <FormError Message="@_FormError"/>
+            }
+
+            <div class="client-recovery-actions">
+                <button class="btn btn-cmd btn-primary" @onclick="RetryAsync" disabled="@(recovery.RetryUnavailable is not null || _Busy || _Access.IsViewingAs)"
+                        title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : recovery.RetryUnavailable ?? T("Relancer l'opération de déploiement avec l'environnement Semaphore déjà créé"))">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Relancer le déploiement")
+                </button>
+                <button class="btn btn-cmd btn-outline-danger" @onclick="AbandonAsync" disabled="@(recovery.AbandonUnavailable is not null || _Busy || _Access.IsViewingAs)"
+                        title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : recovery.AbandonUnavailable ?? T("Supprimer l'environnement Semaphore créé par l'assistant et retirer la fiche"))">
+                    <i class="bi bi-x-circle" aria-hidden="true"></i> @T("Abandonner")
+                </button>
+                @if (_Busy)
+                {
+                    <LoadingSpinner Inline/>
+                }
+            </div>
+            @if (recovery.RetryUnavailable is { } retryBlocker)
+            {
+                <div class="small text-muted"><strong>@T("Relancer :")</strong> @retryBlocker</div>
+            }
+            @if (recovery.AbandonUnavailable is { } abandonBlocker)
+            {
+                <div class="small @(recovery.PoolExists ? "text-danger" : "text-muted")">
+                    <strong>@T("Abandonner :")</strong> @abandonBlocker
+                    @if (recovery.PoolExists)
+                    {
+                        <a class="ms-1" href="@AppLinks.Client(client.Code, "operations")">@T("Détruire depuis la fiche (onglet Opérations, menu ⋯)")</a>
+                    }
+                </div>
+            }
+        }
+        else if (recovery.State == ClientDeployState.Running && last is not null)
+        {
+            <h2 class="section-title"><i class="bi bi-hourglass-split"></i> @T("Déploiement en cours")</h2>
+            <p class="small text-muted">@T("La fiche de {0} devient active si la tâche réussit ; le suivi continue même si vous quittez la page.", client.Name)</p>
+        }
+        else
+        {
+            <p class="small text-muted mb-0">@ClientDeployRecovery.NotFailed(client, recovery.State)</p>
+        }
+
+        @if ((_Run ?? (recovery.State == ClientDeployState.Running ? last?.Id : null)) is { } runId)
+        {
+            <ClientRunPanel @key="runId" Code="@client.Code" RunId="runId" Datacenter="recovery.Datacenter" OnFinished="OnFinishedAsync"/>
+        }
+    </section>
+}
+else
+{
+    <LoadingSpinner Inline/>
+}
+
+@code {
+    private ClientDeployRecoveryDto? _Recovery;
+    private ErrorDetail? _Error;
+    private Dictionary<string, string?> _Values = [];
+    private string? _FormError;
+    private bool _Busy;
+    private string? _Loaded;
+
+    /// <summary>Task relaunched from here: followed under the block.</summary>
+    private long? _Run;
+
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = "";
+
+    /// <summary>The deployment has changed (relaunched, finished): the page is reread.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Deployment abandoned: the page no longer exists.</summary>
+    [Parameter]
+    public EventCallback<ClientDeployAbandonResultDto> OnAbandoned { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_Loaded == Code)
+            return;
+        _Loaded = Code;
+        _Run = null;
+        _Recovery = null;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetClientDeployRecoveryAsync(Code);
+        _Error = response.Error;
+        _Recovery = response.Data ?? (_Error is null ? _Recovery : null);
+        // Parameters of the previous attempt, pre-filled (a secret, never kept, has to be typed again).
+        _Values = _Recovery is { } recovery ? new Dictionary<string, string?>(recovery.Values) : [];
+        _FormError = null;
+        StateHasChanged();
+    }
+
+    /// <summary>Relaunch: same rules as the API (which revalidates), then the confirmation of the deployment operation (code typed again depending on its level).</summary>
+    private async Task RetryAsync()
+    {
+        if (_Recovery is not { Operation: { } operation } recovery || _Access.IsViewingAs)
+            return;
+        _FormError = ClientOperationValidator.Values(operation.Parameters, _Values);
+        if (_FormError is not null)
+            return;
+
+        var client = recovery.Client;
+        var retype = ClientOperationRules.RequiresRetype(operation.Confirmation);
+        var values = ClientOperationRules.Display(operation.Parameters, _Values);
+        var confirm = new ConfirmDialogRequest(T("Relancer le déploiement {0}", DisplayFormat.Of(client.Name)),
+            (values.Count == 0
+                    ? T("Relancer « {0} » avec l'environnement Semaphore « {1} » déjà créé (ses variables ne sont pas recalculées).", operation.TemplateName, client.SemaphoreEnvironmentName ?? client.Code)
+                    : T("Relancer « {0} » avec l'environnement Semaphore « {1} » déjà créé (ses variables ne sont pas recalculées) et ces paramètres : {2}.", operation.TemplateName,
+                        client.SemaphoreEnvironmentName ?? client.Code, ClientOperationRules.DisplayLine(values)))
+                + " " + T("La fiche devient active si la tâche réussit."),
+            T("Relancer"), Danger: true, HeavyTargetName: retype ? client.Code : null,
+            Target: new OperationTarget(recovery.Datacenter, $"{client.Name} ({client.Code})", Client: client.Code,
+                ArmingRequired: ClientOperationRules.RequiresArming(operation.Confirmation)),
+            Icon: CommandIcons.Relaunch);
+        _Busy = true;
+        var result = await _Runner.RunClientAsync(confirm, () => _Api.RetryClientDeployAsync(client.Code, new ClientDeployRetryRequest
+        {
+            Values = new Dictionary<string, string?>(_Values), ConfirmCode = retype ? client.Code : null
+        }), T("Relance du déploiement {0}", DisplayFormat.Of(client.Name)));
+        _Busy = false;
+        if (result is null)
+            return;
+        await LoadAsync();
+        _Run = result.Run.Id;
+        await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>Abandon: code to type again; the wizard's Semaphore environment is deleted, the page removed (the audit keeps the trace).</summary>
+    private async Task AbandonAsync()
+    {
+        if (_Recovery is not { } recovery || _Access.IsViewingAs)
+            return;
+        var client = recovery.Client;
+        var confirm = new ConfirmDialogRequest(T("Abandonner le déploiement {0}", DisplayFormat.Of(client.Name)),
+            T("L'environnement Semaphore « {0} » créé par l'assistant est supprimé, la fiche et ses tâches lancées sont retirées (le journal d'audit en garde la trace), et le code « {1} » redevient libre pour l'assistant. Rien n'est touché dans Proxmox : le pool {2} n'existe pas.",
+                    client.SemaphoreEnvironmentName ?? client.Code, client.Code, client.Pool),
+            T("Abandonner"), Danger: true, HeavyTargetName: client.Code,
+            Target: new OperationTarget(recovery.Datacenter, $"{client.Name} ({client.Code})", Client: client.Code, ArmingRequired: false),
+            Icon: CommandIcons.Abandon);
+        _Busy = true;
+        var result = await _Runner.RunClientAsync(confirm,
+            () => _Api.AbandonClientDeployAsync(client.Code, new ClientDeployAbandonRequest { ConfirmCode = client.Code }), T("Abandon du déploiement {0}", DisplayFormat.Of(client.Name)));
+        _Busy = false;
+        if (result is null)
+            return;
+        _Toasts.ShowSuccess(result.EnvironmentDeleted is { } environment
+            ? T("Déploiement de {0} abandonné : environnement Semaphore {1} supprimé, code « {2} » libre.", result.Name, environment, result.Code)
+            : T("Déploiement de {0} abandonné : code « {1} » libre (aucun environnement Semaphore à supprimer).", result.Name, result.Code));
+        await OnAbandoned.InvokeAsync(result);
+    }
+
+    private async Task OnFinishedAsync(ClientRunDto run)
+    {
+        await LoadAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

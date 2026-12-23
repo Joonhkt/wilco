@@ -1,0 +1,111 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject AiStatusState _Ai
+@inject IToastService _Toasts
+
+@*
+    Template of the backup mail: written in HTML or suggested by AI from a wish, always reviewed in the preview (a
+    sample run) before being saved. Empty: the default template.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Modèle du mail de sauvegarde")" CssClass="mt-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        <div class="mt-grid">
+            <div class="mt-edit">
+                @if (_AiAvailable)
+                {
+                    <span class="mt-modes" role="tablist" aria-label="@T("Façon d'écrire le modèle")">
+                        <button type="button" role="tab" class="mt-mode @(!_AiMode ? "on" : "")" aria-selected="@(!_AiMode ? "true" : "false")" @onclick="() => _AiMode = false">HTML</button>
+                        <button type="button" role="tab" class="mt-mode @(_AiMode ? "on" : "")" aria-selected="@(_AiMode ? "true" : "false")" @onclick="() => _AiMode = true">@T("Avec l'IA")</button>
+                    </span>
+                }
+                @if (_AiMode)
+                {
+                    <textarea class="form-control mt-wish" rows="5" @bind="_Wish" @bind:event="oninput" maxlength="@AiMailTemplateRules.MaxWish"
+                              aria-label="@T("Ce que le mail doit montrer")" placeholder="@T("Plus sobre, le bilan en gros, les échecs en rouge, sans la liste des réussies")"></textarea>
+                    <button type="button" class="btn btn-secondary btn-sm mt-propose" disabled="@(_Busy || string.IsNullOrWhiteSpace(_Wish))" @onclick="ProposeAsync">
+                        <i class="bi bi-stars" aria-hidden="true"></i> @(_Busy ? T("L'IA écrit le modèle") : T("Proposer"))
+                    </button>
+                    <span class="mt-note">@T("L'IA reçoit votre souhait et le modèle actuel, jamais une donnée de sauvegarde. Sa proposition remplace le HTML : relisez l'aperçu.")</span>
+                }
+                else
+                {
+                    <textarea class="form-control font-mono mt-html" rows="18" @bind="_Html" @bind:event="oninput" spellcheck="false" aria-label="@T("HTML du modèle")"
+                              placeholder="@T("Vide : le modèle par défaut")"></textarea>
+                    <span class="mt-note">@T("Champs : {0}", string.Join(" ", BackupReportRules.Fields.Select(f => "{{" + f + "}}")))</span>
+                }
+            </div>
+            <div class="mt-preview">
+                <span class="vmx-label">@T("Aperçu")</span>
+                <iframe class="mt-frame" sandbox="" title="@T("Aperçu du mail")" srcdoc="@Preview"></iframe>
+            </div>
+        </div>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-secondary" disabled="@(_Busy || _Html.Length == 0)" @onclick="() => _Html = string.Empty"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Modèle par défaut")</button>
+        <button type="button" class="btn btn-primary" disabled="@(_Busy || _Html == _Saved)" @onclick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private string _Html = "";
+    private string _Saved = "";
+    private string _Wish = "";
+    private bool _AiMode;
+    private bool _AiAvailable;
+    private bool _Busy;
+
+    /// <summary>Template saved: the Settings page replaces its row.</summary>
+    [Parameter]
+    public EventCallback<SettingDto> OnSaved { get; set; }
+
+    private string Preview => BackupReportRules.Html(_Html, BackupMailRules.Sample(DateTimeOffset.Now), TimeZoneInfo.Local);
+
+    public async Task ShowAsync(string current)
+    {
+        _Busy = false;
+        (_Html, _Saved, _Wish, _AiMode, _Busy) = (current, current, "", false, false);
+        _AiAvailable = await _Ai.IsAvailableAsync();
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private async Task ProposeAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.ProposeMailTemplateAsync(new AiMailTemplateRequest { Wish = _Wish.Trim(), Current = _Html.Length == 0 ? null : _Html });
+        _Busy = false;
+        if (response is { Success: true, Data: { Refused: false } proposed })
+        {
+            (_Html, _AiMode) = (proposed.Html, false);
+            _Toasts.ShowSuccess(T("Modèle proposé : relisez l'aperçu avant d'enregistrer."));
+        }
+        else if (response.Success)
+            _Toasts.ShowWarning(T("L'IA n'a pas proposé de modèle utilisable. Reformulez le souhait."));
+        else
+            _Toasts.ShowError(response.Error, T("Proposition impossible."));
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SaveSettingAsync(MailSauvegardeSettings.Template.Key, _Html);
+        _Busy = false;
+        if (response is { Success: true, Data: { } saved })
+        {
+            _Toasts.ShowSuccess(T("Modèle du mail enregistré."));
+            await OnSaved.InvokeAsync(saved);
+            if (_Dialog is not null)
+                await _Dialog.CloseAsync();
+        }
+        else
+            _Toasts.ShowError(response.Error, T("Enregistrement impossible."));
+    }
+}

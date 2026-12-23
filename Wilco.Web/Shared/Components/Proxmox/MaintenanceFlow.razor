@@ -1,0 +1,339 @@
+@*
+    "Where the VMs go" flow of the maintenance wizard: the evacuated node (navy panel: its running VMs as circles, stopped ones as squares,
+    the non-migratable ones as labels), one arrow per target node with the number of VMs going there, and each target (VMs already there, VMs
+    arriving, RAM before → after on its track, Health threshold kept). Without evacuation, with "Bring back": the reverse flow, from the nodes holding the
+    evacuated VMs to this node.
+*@
+@{
+    var p = Preview;
+    var evacuating = p.Operations.HasFlag(MaintenanceOperations.Evacuate);
+    var stuck = p.Guests.Where(g => g is { Migratable: false, HaMoved: false, Status: "running" }).ToList();
+    // Left by the plan, but HA maintenance moves them (excluded hosts included): shown separately, never "stays".
+    var haMoved = p.Guests.Where(g => g.HaMoved).ToList();
+    var coming = p.PendingReturn.Where(r => !r.Stays).ToList();
+    var sources = coming.GroupBy(r => r.Node, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal).ToList();
+    var threshold = p.RamThresholdPercent;
+}
+
+@if (!evacuating && sources.Count == 0)
+{
+    @* All evacuated VMs left where they are: nothing comes back. *@
+    <p class="text-muted small mb-0">@T("Aucune VM à ramener : toutes restent où elles sont.")</p>
+}
+else if (evacuating && p.Targets.Count == 0)
+{
+    <p class="text-muted small mb-0">
+        @(p.Guests.Count == 0 ? T("Aucune VM sur {0} : rien à déplacer.", p.Node) : p.Guests.All(g => !g.Migratable) ? T("Aucune VM ne peut partir (détail plus bas).") : T("Aucune cible proposée."))
+    </p>
+}
+else
+{
+    var rows = evacuating ? p.Targets.Count : sources.Count;
+    <div class="mf @(evacuating ? "" : "mf-in") @(_Pending is not null && !CanExclude ? "mf-busy" : "")" role="img" aria-label="@Label(sources)">
+        @if (evacuating)
+        {
+            @NodeCard(p.Node, p.Guests.Count(g => GuestStatuses.IsRunning(g.Status)), p.Guests.Count(g => !GuestStatuses.IsRunning(g.Status)), 0, true, stuck, haMoved, p.HiddenGuests)
+        }
+        else
+        {
+            <div class="mf-side" style="@RowsStyle(rows)">
+                @foreach (var group in sources)
+                {
+                    <div class="mf-target">
+                        <div class="mf-target-head"><b>@group.Key</b><span><b class="mf-arrive-count">@group.Count()</b> @T("à ramener")</span></div>
+                        <div class="mf-dots" aria-hidden="true">
+                            @foreach (var _ in group.Take(DotLimit))
+                            {
+                                <span class="mf-dot mf-dot-in"></span>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+
+        <div class="mf-links" aria-hidden="true">
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+                @for (var i = 0; i < rows; i++)
+                {
+                    @* An excluded host receives nothing: no arrow to it. *@
+                    @if (!evacuating || p.Targets[i] is { Excluded: false, Idle: false })
+                    {
+                        <path d="@MaintenancePlanner.FlowCurve(i, rows, !evacuating).Path"></path>
+                    }
+                }
+            </svg>
+            @for (var i = 0; i < rows; i++)
+            {
+                if (evacuating && p.Targets[i] is { Excluded: true } or { Idle: true })
+                    continue;
+                var count = evacuating ? p.Targets[i].Arriving : sources[i].Count();
+                <span class="mf-count" style="@($"top:{NodePlanRules.Svg(MaintenancePlanner.FlowCurve(i, rows, !evacuating).MidY)}%")">@count</span>
+            }
+        </div>
+
+        @if (evacuating)
+        {
+            <div class="mf-side" style="@RowsStyle(rows)">
+                @foreach (var target in p.Targets)
+                {
+                    var before = DisplayFormat.Ratio(target.MemUsed, target.MemTotal);
+                    var after = DisplayFormat.Ratio(target.MemUsed + target.MemAdded, target.MemTotal);
+                    var over = threshold > 0 && after * 100 > threshold;
+                    // Above the Health threshold for the duration of the work (allowed up to the cap): stated in orange on the target.
+                    var aboveHealth = p.RamWarningPercent > 0 && after * 100 > p.RamWarningPercent && after > before;
+                    var node = target.Node;
+                    @if (target.Excluded)
+                    {
+                        @* Excluded: receives nothing; a click puts it back. *@
+                        <div class="mf-target mf-excluded @(Clickable ? "mf-clickable" : "") @PendingClass(node)" role="@(Clickable ? "button" : null)" tabindex="@(Clickable ? "0" : null)"
+                             title="@(T("{0} exclu du plan : un clic le remet", node))" @onclick="() => ToggleAsync(node)" data-own-enter @onkeydown="e => KeyAsync(e, node)">
+                            <div class="mf-target-head">
+                                <b>@node</b><span class="mf-excluded-chip">@T("exclu")</span><span class="mf-spacer"></span>
+                                @if (IsPending(node))
+                                {
+                                    <span class="mf-recalc"><LoadingSpinner Inline="true" /> @T("recalcul")</span>
+                                }
+                                else
+                                {
+                                    <span>@T("un clic le remet")</span>
+                                }
+                            </div>
+                            <span class="mf-ram">@T("{0}ne reçoit rien", (target.MemTotal > 0 ? T("RAM {0} · ", DisplayFormat.CompactPercent(before)) : ""))</span>
+                        </div>
+                        continue;
+                    }
+
+                    @if (target.Idle)
+                    {
+                        @* Host that receives nothing (full, in maintenance, refused by Proxmox, more loaded): greyed out, its RAM and the reason. *@
+                        <div class="mf-target mf-excluded" title="@(T("{0} ne reçoit rien : {1}", node, target.IdleReason ?? T("place insuffisante")))">
+                            <div class="mf-target-head"><b>@node</b></div>
+                            <span class="mf-ram">@T("ne reçoit rien{0}", (target.MemTotal > 0 ? T(" · RAM {0}", DisplayFormat.CompactPercent(before)) : ""))</span>
+                            @if (target.IdleReason is { } reason)
+                            {
+                                <span class="mf-ram">@reason</span>
+                            }
+                        </div>
+                        continue;
+                    }
+
+                    <div class="mf-target @(Clickable ? "mf-clickable" : "") @PendingClass(node)" role="@(Clickable ? "button" : null)" tabindex="@(Clickable ? "0" : null)"
+                         @onclick="() => ToggleAsync(node)" data-own-enter @onkeydown="e => KeyAsync(e, node)"
+                         title="@(T("{0} sur {1} ({2} déjà là) ; RAM {3} → {4} sur {5}{6}", Words.N(target.Arriving, T("VM part"), T("VM partent")), target.Node, target.Running + target.Stopped, DisplayFormat.Bytes(target.MemUsed), DisplayFormat.Bytes(target.MemUsed + target.MemAdded), DisplayFormat.Bytes(target.MemTotal), (Clickable ? T(" · un clic l'exclut du plan") : "")))">
+                        <div class="mf-target-head">
+                            <b>@target.Node</b>
+                            @if (IsPending(node))
+                            {
+                                <span class="mf-recalc"><LoadingSpinner Inline="true" /> @T("exclu · recalcul")</span>
+                            }
+                            else
+                            {
+                                <span>@(target.Running + target.Stopped) + <b class="mf-arrive-count">@target.Arriving</b> @MaintenanceWizardLabelRules.VmWord(target.Running + target.Stopped + target.Arriving)</span>
+                            }
+                        </div>
+                        <div class="mf-dots" aria-hidden="true">
+                            @foreach (var _ in Enumerable.Range(0, Math.Min(target.Running, DotLimit)))
+                            {
+                                <span class="mf-dot mf-dot-on"></span>
+                            }
+                            @foreach (var _ in Enumerable.Range(0, Math.Min(target.Stopped, Math.Max(0, DotLimit - target.Running))))
+                            {
+                                <span class="mf-dot mf-dot-off"></span>
+                            }
+                            @foreach (var _ in Enumerable.Range(0, Math.Min(target.Arriving, DotLimit)))
+                            {
+                                <span class="mf-dot mf-dot-in"></span>
+                            }
+                        </div>
+                        @if (target.MemTotal > 0)
+                        {
+                            <span class="mf-ram @(over || aboveHealth ? "mf-ram-over" : "")">
+                                @if (target.Arriving > 0 && target.MemAdded == 0)
+                                {
+                                    @* Only stopped VMs: "82 % → 82 %" is confusing, we say so. *@
+                                    @T("RAM {0} · VM arrêtées, sans RAM", DisplayFormat.CompactPercent(before))
+                                }
+                                else
+                                {
+                                    @T("RAM {0} →", DisplayFormat.CompactPercent(before)) <b>@DisplayFormat.CompactPercent(after)</b>
+                                }@(threshold > 0 ? T(" · plafond {0} %", threshold) : "")
+                            </span>
+                            @if (aboveHealth)
+                            {
+                                <span class="mf-ram-warn">@T("au-dessus de {0} % (Santé) pendant les travaux", p.RamWarningPercent)</span>
+                            }
+                            <span class="mf-bar" aria-hidden="true">
+                                <span class="mf-bar-before" style="@Width(before)"></span>
+                                <span class="mf-bar-added" style="@($"left:{CssLength.Percent(before)};width:{CssLength.Percent(after - before)}")"></span>
+                                @if (threshold > 0)
+                                {
+                                    <span class="mf-bar-mark" style="@($"left:{CssLength.Percent(threshold / 100.0)}")"></span>
+                                }
+                            </span>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            @NodeCard(p.Node, p.Guests.Count(g => GuestStatuses.IsRunning(g.Status)), p.Guests.Count(g => !GuestStatuses.IsRunning(g.Status)), coming.Count, false, [], [], p.HiddenGuests)
+        }
+    </div>
+
+    <div class="mf-legend">
+        <span><span class="mf-dot mf-dot-on" aria-hidden="true"></span>@T("VM en marche")</span>
+        <span><span class="mf-dot mf-dot-off" aria-hidden="true"></span>@T("VM arrêtée")</span>
+        <span><span class="mf-dot mf-dot-in" aria-hidden="true"></span>@(evacuating ? T("VM qui arrive") : T("VM qui revient"))</span>
+        @if (evacuating)
+        {
+            <span><span class="mf-legend-bar" aria-hidden="true"></span>@T("RAM ajoutée")</span>
+            @if (threshold > 0)
+            {
+                <span title="@T("RAM au plus pendant la maintenance (Paramètres), au-dessus du seuil de la Santé le temps des travaux")"><span class="mf-legend-mark" aria-hidden="true"></span>@T("plafond de la maintenance {0} %", threshold)</span>
+            }
+        }
+    </div>
+}
+
+@code {
+    /// <summary>Maximum circles drawn per kind (beyond that, the number is enough).</summary>
+    private const int DotLimit = 40;
+
+    [Parameter, EditorRequired]
+    public MaintenancePreviewDto Preview { get; set; } = null!;
+
+    /// <summary>Choice for the non-migratable VMs: "off", "tried", "to choose" or "stays" on their label.</summary>
+    [Parameter]
+    public MaintenanceNonMigratable NonMigratable { get; set; }
+
+    /// <summary>VMs for which "Leave: blocks the maintenance" is chosen: "stays", plus "to choose".</summary>
+    [Parameter]
+    public IReadOnlySet<int> BlockChosen { get; set; } = new HashSet<int>();
+
+    /// <summary>Click on a destination host: excludes it from the plan, or puts it back; without a delegate, the targets cannot be clicked.</summary>
+    [Parameter]
+    public EventCallback<string> OnToggleTarget { get; set; }
+
+    /// <summary>False during a re-reading of the preview: a second click waits.</summary>
+    [Parameter]
+    public bool CanExclude { get; set; } = true;
+
+    private bool Clickable => OnToggleTarget.HasDelegate && Preview.Operations.HasFlag(MaintenanceOperations.Evacuate);
+
+    /// <summary>Clicked host waiting for the new preview: greyed out and "recomputing" right away, so the click is visible.</summary>
+    private string? _Pending;
+
+    private bool IsPending(string node) => !CanExclude && string.Equals(_Pending, node, StringComparison.Ordinal);
+
+    private string PendingClass(string node) => IsPending(node) ? "mf-pending" : "";
+
+    protected override void OnParametersSet()
+    {
+        if (CanExclude)
+            _Pending = null;
+    }
+
+    private async Task ToggleAsync(string node)
+    {
+        if (!Clickable || !CanExclude)
+            return;
+        _Pending = node;
+        StateHasChanged();
+        await OnToggleTarget.InvokeAsync(node);
+    }
+
+    private async Task KeyAsync(KeyboardEventArgs e, string node)
+    {
+        if (e.Key is "Enter" or " ")
+            await ToggleAsync(node);
+    }
+
+    /// <summary>The node under maintenance (navy panel): its VMs, and those coming back to it.</summary>
+    private RenderFragment NodeCard(string node, int running, int stopped, int arriving, bool source, IReadOnlyList<MaintenanceGuestDto> stuck,
+        IReadOnlyList<MaintenanceGuestDto> haMoved, int hidden = 0) => __builder =>
+    {
+        @* The VMs the person does not see are counted, never named. *@
+        <div class="mf-node">
+            <b class="mf-node-name">@node</b>
+            <span class="mf-node-count">@T("{0} VM et CT{1}", (running + stopped + hidden), (arriving > 0 ? T(" + {0} qui reviennent", arriving) : ""))</span>
+            <div class="mf-dots" aria-hidden="true">
+                @foreach (var _ in Enumerable.Range(0, Math.Min(running, DotLimit)))
+                {
+                    <span class="mf-dot mf-dot-on"></span>
+                }
+                @foreach (var _ in Enumerable.Range(0, Math.Min(stopped, Math.Max(0, DotLimit - running))))
+                {
+                    <span class="mf-dot mf-dot-off"></span>
+                }
+                @foreach (var _ in Enumerable.Range(0, Math.Min(arriving, DotLimit)))
+                {
+                    <span class="mf-dot mf-dot-in"></span>
+                }
+            </div>
+            @if (!source && Preview.ReturnTarget is { MemTotal: > 0 } back)
+            {
+                @* Bring back: the node's RAM before → after the running VMs return, with the maintenance cap, as for the evacuation. *@
+                var before = DisplayFormat.Ratio(back.MemUsed, back.MemTotal);
+                var after = DisplayFormat.Ratio(back.MemUsed + back.MemAdded, back.MemTotal);
+                var ceiling = Preview.RamThresholdPercent;
+                var over = ceiling > 0 && after * 100 > ceiling;
+                <span class="mf-ram @(over ? "mf-ram-over" : "")" title="@(T("RAM {0} → {1} sur {2}", DisplayFormat.Bytes(back.MemUsed), DisplayFormat.Bytes(back.MemUsed + back.MemAdded), DisplayFormat.Bytes(back.MemTotal)))">
+                    @if (back.MemAdded == 0)
+                    {
+                        @T("RAM {0} · VM arrêtées, sans RAM", DisplayFormat.CompactPercent(before))
+                    }
+                    else
+                    {
+                        @T("RAM {0} →", DisplayFormat.CompactPercent(before)) <b>@DisplayFormat.CompactPercent(after)</b>
+                    }@(ceiling > 0 ? T(" · plafond {0} %", ceiling) : "")
+                </span>
+                @if (over)
+                {
+                    <span class="mf-ram-warn">@T("au-dessus du plafond de {0} %", ceiling)</span>
+                }
+                <span class="mf-bar" aria-hidden="true">
+                    <span class="mf-bar-before" style="@Width(before)"></span>
+                    <span class="mf-bar-added" style="@($"left:{CssLength.Percent(before)};width:{CssLength.Percent(after - before)}")"></span>
+                    @if (ceiling > 0)
+                    {
+                        <span class="mf-bar-mark" style="@($"left:{CssLength.Percent(ceiling / 100.0)}")"></span>
+                    }
+                </span>
+            }
+            @if (source)
+            {
+                @foreach (var guest in stuck.Take(3))
+                {
+                    <span class="mf-stuck" title="@T("{0} : {1}", $"{guest.Name} ({guest.VmId})", guest.Reason)">
+                        <span class="mf-dot mf-dot-warn" aria-hidden="true"></span>@guest.Name @(guest.ShutdownChosen ? T("éteinte") : guest.RetriedAtTurn || guest.Tried ? T("tentée") : NonMigratable == MaintenanceNonMigratable.Shutdown ? T("éteinte") : MaintenanceBlockerRules.Outcome(guest, false, BlockChosen.Contains(guest.VmId)) == MaintenanceBlockerOutcome.Asked ? T("à choisir") : T("reste"))
+                    </span>
+                }
+                @if (stuck.Count > 3)
+                {
+                    <span class="mf-stuck" title="@MaintenancePlanner.StuckByReason(stuck.Select(g => (g.Name, g.Reason)))">@T("+ {0} non migrables", (stuck.Count - 3))</span>
+                }
+                @foreach (var guest in haMoved.Take(3))
+                {
+                    <span class="mf-stuck" title="@(T("{0} ({1}) : la maintenance HA la déplace, nœuds exclus compris", guest.Name, guest.VmId))">
+                        <span class="mf-dot mf-dot-in" aria-hidden="true"></span>@T("{0} déplacée par la HA", guest.Name)
+                    </span>
+                }
+                @if (haMoved.Count > 3)
+                {
+                    <span class="mf-stuck">@T("+ {0} déplacées par la HA", (haMoved.Count - 3))</span>
+                }
+            }
+        </div>
+    };
+
+    private static string RowsStyle(int rows) => $"grid-template-rows:repeat({rows.ToString(CultureInfo.InvariantCulture)}, minmax(0, 1fr))";
+
+    private static string Width(double fraction) => $"width:{CssLength.Percent(fraction)}";
+
+    private string Label(IReadOnlyList<IGrouping<string, MaintenanceReturnDto>> sources) =>
+        Preview.Operations.HasFlag(MaintenanceOperations.Evacuate)
+            ? $"{Preview.Node} : " + ObjectList.Values(Preview.Targets.Where(t => t is { Excluded: false, Idle: false }).Select(t => T("{0} sur {1} ({2} déjà là)", Words.N(t.Arriving, T("VM part"), T("VM partent")), t.Node, t.Running + t.Stopped)))
+            : T("Vers {0} : ", Preview.Node) + ObjectList.Values(sources.Select(g => T("{0} VM depuis {1}", g.Count(), g.Key)));
+}

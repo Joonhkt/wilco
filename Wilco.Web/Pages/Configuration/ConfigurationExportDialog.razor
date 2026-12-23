@@ -1,0 +1,192 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+
+@* Export the configuration: checked parts or full database (encrypted, arming), secrets excluded or encrypted, then the ready file. *@
+<DetailDialog @ref="_Dialog" Title="@(_Done is null ? T("Exporter la configuration") : T("Export terminé"))" CssClass="op-detail-dialog cfg-dialog" CloseLabel="@T("Fermer")">
+    <ChildContent>
+        @if (_Done is { } done)
+        {
+            <p class="cfg-lead"><i class="bi bi-check-circle-fill cfg-ok" aria-hidden="true"></i> @T("Fichier prêt. Le téléchargement a démarré.")</p>
+            <p class="cfg-file"><b>@done.FileName</b> <small>@(done.Secrets == ConfigurationSecrets.Encrypted ? T("secrets chiffrés par votre mot de passe") : T("secrets exclus"))</small></p>
+            <ul class="cfg-list">
+                @foreach (var part in done.Parts)
+                {
+                    <li><span>@part.File</span><b>@Words.N(part.Count, T("ligne"), T("lignes"))</b></li>
+                }
+            </ul>
+            <p class="cfg-note">@T("Noté dans le journal d'audit. Le mot de passe d'export n'est pas enregistré.")</p>
+        }
+        else
+        {
+            <p class="cfg-lead">@T("Un fichier .zip : manifeste, JSON par partie, et la base si elle est cochée.")</p>
+            <ul class="cfg-parts">
+                @foreach (var key in ConfigurationParts.All)
+                {
+                    <li>
+                        <label>
+                            <input type="checkbox" checked="@(_Database || _Parts.Contains(key))" disabled="@_Database" @onchange="e => Toggle(key, e.Value is true)"/>
+                            <span class="cfg-part-text"><b>@ConfigurationPage.PartName(key)</b><small>@(_Database ? T("Inclus dans la base") : ConfigurationPage.PartHint(key))</small></span>
+                            <span class="cfg-count">@Words.N(Count(key), T("ligne"), T("lignes"))</span>
+                        </label>
+                    </li>
+                }
+                <li>
+                    <label>
+                        <input type="checkbox" checked="@_Database" @onchange="e => ToggleDatabase(e.Value is true)"/>
+                        <span class="cfg-part-text"><b>@T("Base complète")</b><small>@T("Tout PostgreSQL : audit, tâches, rapports. Armement de chaque datacenter.")</small></span>
+                        <span class="cfg-count">@ConfigurationPage.Megabytes(_Summary?.DatabaseBytes ?? 0)</span>
+                    </label>
+                </li>
+            </ul>
+            <p class="cfg-title">@T("Jetons, mots de passe et clés SSH : jamais en clair")</p>
+            <div class="cfg-secrets" role="radiogroup">
+                <label class="@(_Secrets == ConfigurationSecrets.Excluded ? "on" : "")">
+                    <input type="radio" name="cfg-secrets" checked="@(_Secrets == ConfigurationSecrets.Excluded)" disabled="@_Database" @onchange="() => _Secrets = ConfigurationSecrets.Excluded"/>
+                    <span><b>@T("Exclus")</b><small>@(_Database ? T("Impossible avec la base complète.") : T("Le fichier n'en contient aucun, ni clé SSH ; datacenters et intégrations à reconnecter après l'import."))</small></span>
+                </label>
+                <label class="@(_Secrets == ConfigurationSecrets.Encrypted ? "on" : "")">
+                    <input type="radio" name="cfg-secrets" checked="@(_Secrets == ConfigurationSecrets.Encrypted)" @onchange="() => _Secrets = ConfigurationSecrets.Encrypted"/>
+                    <span><b>@T("Chiffrés par un mot de passe d'export")</b><small>@T("Saisi à l'export, jamais enregistré ; perdu, il ne se récupère pas.")</small></span>
+                </label>
+            </div>
+            @if (_Secrets == ConfigurationSecrets.Encrypted)
+            {
+                <div class="cfg-password">
+                    <label class="cfg-field"><span class="form-label">@T("Mot de passe d'export")</span>
+                        <input type="password" class="form-control" autocomplete="new-password" @bind="_Password" @bind:event="oninput"/>
+                        <small class="form-text @(ConfigurationImportRules.PasswordValid(_Password, _MinLength) ? "" : "text-danger")">@T("{0} caractères au moins", _MinLength)</small></label>
+                    <label class="cfg-field"><span class="form-label">@T("Confirmer")</span>
+                        <input type="password" class="form-control" autocomplete="new-password" @bind="_Confirm" @bind:event="oninput"/>
+                        @if (_Confirm.Length > 0 && _Confirm != _Password)
+                        {
+                            <small class="form-text text-danger">@T("Les deux mots de passe diffèrent")</small>
+                        }</label>
+                </div>
+            }
+            @if (Guarded)
+            {
+                @* Full database or secrets: arming of each datacenter, in the same window. *@
+                <div class="cfg-arming">
+                    @foreach (var target in _Summary?.Targets ?? [])
+                    {
+                        <OperationTargetCard @key="target.Datacenter.Id" Target="@(new OperationTarget(target.Datacenter, _Database ? T("base complète") : T("secrets chiffrés"), target.Kind, Passkey: PasskeyPlan.ForAudits([AuditActions.ConfigurationExport], count: 1)))"
+                                             ReadyChanged="ready => SetReady(target.Datacenter.Id, ready)"/>
+                    }
+                </div>
+            }
+            @if (_Error is { } error)
+            {
+                <p class="cfg-bad" role="alert"><i class="bi bi-x-octagon-fill" aria-hidden="true"></i> @error</p>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Done is not null)
+        {
+            <button type="button" class="btn btn-cmd act-neutral" @onclick="DownloadAsync">
+                <i class="bi bi-download" aria-hidden="true"></i> @T("Télécharger encore")
+            </button>
+        }
+        else
+        {
+            <button type="button" class="btn btn-cmd @ActionTones.Css(ActionTone.Blue)" disabled="@(!CanExport)" @onclick="ExportAsync">
+                <i class="bi bi-box-arrow-up" aria-hidden="true"></i> @T("Exporter")
+            </button>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private ConfigurationSummaryDto? _Summary;
+    private readonly HashSet<string> _Parts = [.. ConfigurationParts.All];
+    private ConfigurationSecrets _Secrets = ConfigurationSecrets.Excluded;
+    private bool _Database;
+    private string _Password = "";
+    private string _Confirm = "";
+    private bool _Busy;
+    private string? _Error;
+    private ConfigurationExportDto? _Done;
+
+    private readonly HashSet<string> _Armed = [];
+    private int _MinLength = 8;
+
+    // Secrets or database: the API requires arming each datacenter.
+    private bool Guarded => ConfigurationImportRules.ExportGuarded(_Secrets, _Database);
+
+    private bool AllArmed => !Guarded || (_Summary?.Targets ?? []).All(t => _Armed.Contains(t.Datacenter.Id));
+
+    private void SetReady(string id, bool ready)
+    {
+        if (ready ? _Armed.Add(id) : _Armed.Remove(id))
+            StateHasChanged();
+    }
+
+    private bool CanExport => !_Busy && AllArmed && (_Parts.Count > 0 || _Database)
+                              && (_Secrets == ConfigurationSecrets.Excluded || (ConfigurationImportRules.PasswordValid(_Password, _MinLength) && _Password == _Confirm));
+
+    public async Task ShowAsync()
+    {
+        (_Done, _Error, _Password, _Confirm, _Secrets, _Database) = (null, null, "", "", ConfigurationSecrets.Excluded, false);
+        _Armed.Clear();
+        await _Dialog!.ShowAsync();
+        _MinLength = (int)await _Settings.GetIntegerAsync(ConfigurationTransferSettings.PasswordMinLength);
+        var response = await _Api.GetConfigurationSummaryAsync();
+        _Summary = response.Data;
+        StateHasChanged();
+    }
+
+    private int Count(string key) => _Summary?.Parts.FirstOrDefault(p => p.Key == key)?.Count ?? 0;
+
+    // The database contains the secrets: encrypted with the export password, always.
+    private void ToggleDatabase(bool on)
+    {
+        _Database = on;
+        if (on)
+            _Secrets = ConfigurationSecrets.Encrypted;
+    }
+
+    private void Toggle(string key, bool on)
+    {
+        if (on)
+            _Parts.Add(key);
+        else
+            _Parts.Remove(key);
+    }
+
+    private async Task ExportAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _Error) = (true, null);
+        var response = await _Api.ExportConfigurationAsync(new ConfigurationExportRequest
+        {
+            Parts = [.. ConfigurationParts.All.Where(_Parts.Contains)], Secrets = _Secrets, Password = _Secrets == ConfigurationSecrets.Encrypted ? _Password : null,
+            Database = _Database
+        });
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            // Inside the window (a toast would go under the modal window); the typed password stays for a new try.
+            _Error = response.Error?.Message ?? T("Export impossible.");
+            return;
+        }
+
+        (_Password, _Confirm) = ("", "");
+
+        _Done = response.Data;
+        await DownloadAsync();
+        // The downloaded file is confirmed by its name and the number of parts (the toast stays on screen after the window closes).
+        _Toasts.ShowSuccess(T("Fichier téléchargé : {0} ({1})", response.Data.FileName, Words.N(response.Data.Parts.Count, T("partie"), T("parties"))));
+    }
+
+    private async Task DownloadAsync()
+    {
+        if (_Done is { } done)
+            await _Js.InvokeVoidAsync("downloadFileFromBytes", done.FileName, "application/zip", done.ContentBase64);
+    }
+}

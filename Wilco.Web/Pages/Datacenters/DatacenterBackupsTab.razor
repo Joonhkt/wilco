@@ -1,0 +1,464 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IDialogService _Dialogs
+@inject PublicSettingsState _Settings
+@inject IJSRuntime _Js
+@using Entities.Settings
+@using Wilco.Pages.Reports
+@using Wilco.Pages.Vms
+@using Wilco.Pages.Tools
+
+@*
+    Backups tab of a datacenter page: at the top, the scheduled backups (schedule, storage, VMs, retention; "New…";
+    "Active" switch on the left, ⋯ menu on the right: Edit (BackupJobDialog), History (planner), Delete
+    (name to type)); then one line per VM (excluding templates), its last backup, its
+    storage, its size and its state (failed tonight, none, old, successful), failures first. Back up… ▾ in the header:
+    preset inventory.
+*@
+@if (Datacenter is not null)
+{
+    <div class="dcb-jobs" aria-label="@T("Sauvegardes programmées")">
+        <div class="np-card-head dcb-jobs-head">
+            <h2 class="np-card-title"><i class="bi bi-calendar-check np-muted" aria-hidden="true"></i> @T("Sauvegardes programmées")</h2>
+            @if (_CanReadAudit)
+            {
+                <a class="btn btn-outline-secondary btn-cmd dcb-journal" href="@AppLinks.Audit(Datacenter.Id, AuditActions.BackupJob)" aria-label="@T("Journal des sauvegardes")" title="@T("Sauvegardes programmées créées, modifiées, supprimées")">
+                    <i class="bi bi-clock-history" aria-hidden="true"></i> @T("Journal des sauvegardes")
+                </a>
+            }
+            <a class="dcb-planner dcb-planner-next" href="@AppLinks.BackupPlanner(Datacenter.Id)">@T("Ouvrir le planificateur")</a>
+            @if (_Jobs is { Error: null, Jobs.Count: > 0 })
+            {
+                <CsvExportButton FileName="@($"sauvegardes-{Datacenter.Id}")" Build="BuildJobsCsv"/>
+            }
+            @if (CanManage && _Jobs is { Error: null } ready)
+            {
+                <button type="button" class="dcb-new" @onclick="() => OpenAsync(ready, null)">@T("Nouvelle")</button>
+            }
+        </div>
+        @if (_ReloadError is { } reloadError)
+        {
+            <p class="dcb-note">@T("Relecture impossible : {0} ; liste précédente affichée.", reloadError)</p>
+        }
+        @if (_Jobs is null)
+        {
+            <LoadingSpinner Inline/>
+        }
+        else if (_Jobs.Error is { } jobsError)
+        {
+            <p class="dcb-note">@T("Illisibles : {0}", jobsError)</p>
+        }
+        else if (_Jobs.Jobs.Count == 0)
+        {
+            <p class="dcb-note">@T("Aucune.")</p>
+        }
+        else
+        {
+            @foreach (var job in _Jobs.Jobs)
+            {
+                var name = BackupPlannerRules.Name(job);
+                @* Readable name as title (comment, otherwise what it backs up), the Proxmox identifier on the right, small. *@
+                <BackupJobRow Job="job" Guests="Guests" Summary="@JobSummary(job)" Focused="@(job.Id == FocusJob)" Leading="@(CanManage ? Switch(job, name) : null)">
+                    @if (CanManage)
+                    {
+                        <BackupJobMenu Name="@name" OnEdit="() => OpenAsync(_Jobs, job)" OnRun="() => RunAsync(job)" HistoryHref="@AppLinks.BackupPlannerHistory(Datacenter.Id, job.Id)"
+                                       OnDelete="() => DeleteAsync(job)"/>
+                    }
+                </BackupJobRow>
+            }
+        }
+    </div>
+    @* Without a backup for more than the threshold: same list as Reports › Backups, for this datacenter, based on
+       the tab's last backups; "Back up now" opens the VM's Back up window, in place. *@
+    @if (_Jobs is { Error: null } read && Backups is { Error: null } statuses && LateGuests(read, statuses) is { Count: > 0 } late)
+    {
+        <div class="dcb-late" aria-label="@T("VM sans sauvegarde récente")">
+            <div class="dcb-late-head">
+                <b>@T("Sans sauvegarde depuis plus de {0} h", _Hours)</b>
+                <span class="dcb-state dcb-failed">@Words.N(late.Count, "VM", T("VM@@pluriel"))</span>
+                <a class="dcb-planner" href="/reports/backups">@T("Voir le rapport")</a>
+            </div>
+            @foreach (var vm in late)
+            {
+                <div class="dcb-late-row">
+                    <a href="@AppLinks.Guest(vm.DatacenterId, vm.VmId)"><b>@vm.Name</b></a>
+                    <span class="dcb-state dcb-failed">@BackupsReport.AgeText(vm.LastBackup, DateTimeOffset.UtcNow)</span>
+                    @if (vm.Job is { } jobName)
+                    {
+                        <span class="dcb-next">@BackupsReport.JobText(jobName, vm.FailedAt, true)</span>
+                    }
+                    else
+                    {
+                        <span class="dcb-state dcb-none">@T("dans aucune sauvegarde")</span>
+                    }
+                    <span class="dcb-spacer"></span>
+                    @if (CanBackup)
+                    {
+                        <button type="button" class="dcb-new dcb-late-btn act-blue" disabled="@(_Launcher?.Opening is not null)" @onclick="() => BackupNowAsync(vm)">@T("Sauvegarder maintenant")</button>
+                    }
+                </div>
+            }
+        </div>
+    }
+    @* Lab VMs ("labo" tag): set apart, greyed, never counted or in alarm. *@
+    @if (_Jobs is { Error: null } && Backups is { Error: null } labels && LaboGuests(labels) is { Count: > 0 } labo)
+    {
+        <BackupLaboGroup Guests="labo" ShowDatacenter="false" CanBackup="CanBackup" OnBackup="BackupLaboAsync"/>
+    }
+    <GuestBackupLauncher @ref="_Launcher"/>
+    @* Uncovered VMs: no active scheduled backup takes them; checkable list (test VMs, excluded prefixes, unchecked), one-click
+       addition of the checked ones to the one that can take them. *@
+    @* Same rule as the VM page: not a template, nor PBS, nor a test, tagged or stopped VM. *@
+    @if (_Jobs is { Error: null } covered
+         && BackupCoverageRules.Uncovered(Guests, covered.Jobs, covered.PbsNames, covered.SkippedPrefixes) is { Count: > 0 } uncovered)
+    {
+        var picked = Picked(uncovered);
+        <div class="dcb-uncovered" role="status">
+            <span class="dcb-state dcb-none">@Words.N(uncovered.Count, T("VM non couverte"), T("VM non couvertes"))</span>
+            <details class="dcb-uncovered-pick">
+                <summary class="dcb-uncovered-names">@Words.N(picked.Count, T("cochée"), T("cochées")) : @ObjectList.Values(picked.Take(5).Select(g => g.Name))@(picked.Count > 5 ? T(" et {0} autres", picked.Count - 5) : "")</summary>
+                <div class="dcb-uncovered-list">
+                    @foreach (var g in uncovered)
+                    {
+                        <label class="vmx-check">
+                            <input type="checkbox" class="form-check-input" checked="@picked.Contains(g)" @onchange="e => TogglePick(uncovered, g, e.Value is true)"/> @g.Name
+                        </label>
+                    }
+                </div>
+            </details>
+            @if (CanManage && BackupCoverageRules.Target(covered.Jobs) is { } target)
+            {
+                <DisabledReason Reason="@(picked.Count == 0 ? T("Cochez au moins une VM") : null)">
+                    <button type="button" class="dcb-new" disabled="@(picked.Count == 0)" @onclick="() => AddUncoveredAsync(covered.Jobs, picked)">
+                        @T("Ajouter les cochées à « {0} »", BackupPlannerRules.Name(target))
+                    </button>
+                </DisabledReason>
+            }
+        </div>
+    }
+    <BackupJobAddDialog @ref="_AddDialog" Datacenter="Datacenter" OnSaved="OnAdded"/>
+    <PlannerChangeDialog @ref="_Change" OnDone="ReloadJobsAsync"/>
+    <BackupJobDialog @ref="_Dialog" Datacenter="Datacenter" Nodes="Nodes" Guests="Guests" OnSaved="jobs => (_Jobs, _ReloadError) = (jobs, null)"/>
+}
+@if (Backups is null)
+{
+    <LoadingSpinner/>
+}
+else if (Backups.Error is { } error)
+{
+    <p class="dcb-note">@T("Stockages de sauvegarde illisibles : {0}", error)</p>
+}
+else
+{
+    var rows = DatacenterSheetRules.BackupRows(Guests, Backups.Guests, DateTimeOffset.UtcNow, TimeSpan.FromHours(WindowHours));
+    @if (rows.Count == 0)
+    {
+        <div class="empty-state"><i class="bi bi-archive"></i><p>@T("Aucune VM.")</p></div>
+    }
+    else
+    {
+        <div class="dcb-rows">
+            <SortableTable TItem="BackupRow" ExportFileName="@T("sauvegardes")" Items="rows" DefaultSortColumn="État_5" ColumnCount="6" ContainerCssClass="px-table-auto">
+                <Toolbar>
+                    @* Section title on the left, CSV on the right on the same line (like the other tabs). *@
+                    <h2 class="np-card-title dcb-rows-title"><i class="bi bi-archive np-muted" aria-hidden="true"></i> @T("Dernière sauvegarde par VM")</h2>
+                </Toolbar>
+                <HeaderTemplate Context="sort">
+                    @sort.Header("VM", r => r.Guest.Name)
+                    @sort.Header("Nœud", r => r.Guest.Node)
+                    @sort.Header("Dernière sauvegarde", r => r.Status?.LastBackup, null, r => r.Status?.LastBackup is { } at ? DisplayFormat.DateTime(at) : T("aucune"))
+                    @sort.Header("Stockage", r => r.Status?.Storage)
+                    @sort.Header("Taille", r => r.Status?.SizeBytes, null, r => r.Status?.SizeBytes is { } size ? DisplayFormat.Bytes(size) : "")
+                    @sort.Header("État", r => (int)r.State, null, r => StateLabel(r.State))
+                </HeaderTemplate>
+                <RowTemplate Context="row">
+                    <td><a href="@AppLinks.Guest(row.Guest.DatacenterId, row.Guest.VmId)">@row.Guest.Name</a></td>
+                    <td>@row.Guest.Node</td>
+                    <td>@(row.Status?.LastBackup is { } at ? DisplayFormat.DateTime(at) : "—")</td>
+                    <td>@row.Status?.Storage</td>
+                    <td>@(row.Status?.SizeBytes is { } size ? DisplayFormat.Bytes(size) : "")</td>
+                    <td>
+                        <span class="dcb-state dcb-@row.State.ToString().ToLowerInvariant()" title="@(row.State == GuestBackupState.Failed ? row.Status?.FailureMessage : null)">
+                            @StateLabel(row.State)
+                        </span>
+                    </td>
+                </RowTemplate>
+            </SortableTable>
+        </div>
+    }
+}
+
+@code {
+    private BackupJobDialog? _Dialog;
+
+    /// <summary>Scheduled backups; null as long as they are not read.</summary>
+    private BackupJobsDto? _Jobs;
+
+    private string? _LoadedId;
+
+    /// <summary>Last re-reading failed while a list had already been read (kept displayed); null otherwise.</summary>
+    private string? _ReloadError;
+
+    /// <summary>Last backups of the page at the time of reading: when read again ("Read again"), the scheduled ones are read again too.</summary>
+    private DatacenterBackupsDto? _LoadedBackups;
+
+    /// <summary>Number of the last reading started: an older response is ignored.</summary>
+    private int _Reads;
+
+    /// <summary>Datacenter of the page (null: without the scheduled backups).</summary>
+    [Parameter]
+    public DatacenterRef? Datacenter { get; set; }
+
+    /// <summary>Cluster nodes (backup limited to one node).</summary>
+    [Parameter]
+    public IReadOnlyList<string> Nodes { get; set; } = [];
+
+    /// <summary>VMs of the datacenter, templates included.</summary>
+    [Parameter]
+    public IReadOnlyList<GuestSummary> Guests { get; set; } = [];
+
+    /// <summary>Last backups and failures of the VMs, null as long as they are not read.</summary>
+    [Parameter]
+    public DatacenterBackupsDto? Backups { get; set; }
+
+    /// <summary>Night window (the "Nightly backups" setting of a datacenter page), in hours.</summary>
+    [Parameter]
+    public int WindowHours { get; set; } = 24;
+
+    /// <summary>Scheduled backup to bring into view ("?job=…", "See in the datacenter" of a VM page); null otherwise.</summary>
+    [Parameter]
+    public string? FocusJob { get; set; }
+
+    // Backup already brought into view: we do not come back to it at each render.
+    private string? _Focused;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (FocusJob is not { } job || job == _Focused || _Jobs is not { Error: null } read || read.Jobs.All(j => j.Id != job))
+            return;
+        _Focused = job;
+        try
+        {
+            await _Js.TryVoidAsync("scrollHelper.scrollToElement", BackupJobRow.Anchor(job));
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit closed: nothing to scroll.
+        }
+
+        // Action link of the Health page: "enable" (re-enable the task) or "edit" (task window), opened only once.
+        if (CanManage && read.Jobs.First(j => j.Id == job) is { } target)
+        {
+            if (Action == "enable" && !target.Enabled)
+                await ToggleEnabledAsync(target, BackupPlannerRules.Name(target));
+            else if (Action == "edit")
+                await OpenAsync(read, target);
+        }
+    }
+
+    /// <summary>"?action=enable" or "?action=edit" with "?job=…": opens the existing window of this task on arrival.</summary>
+    [Parameter]
+    public string? Action { get; set; }
+
+    private bool CanManage => Datacenter is not null && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Datacenter.Id) && !_Access.IsViewingAs;
+
+    private GuestBackupLauncher? _Launcher;
+
+    /// <summary>"Without a backup for more than" threshold (setting shared with Reports › Backups and the report mail), in hours.</summary>
+    private int _Hours = 24;
+
+    private bool CanBackup => Datacenter is not null && _Access.CanInDatacenter(Capabilities.VmBackups, Datacenter.Id) && !_Access.IsViewingAs;
+
+    /// <summary>VMs (excluding templates and VMs of a PBS) without a backup for more than the threshold, with the scheduled backup that takes them
+    /// and its last failure.</summary>
+    private IReadOnlyList<BackupLateGuestDto> LateGuests(BackupJobsDto jobs, DatacenterBackupsDto statuses)
+    {
+        var byVm = statuses.Guests.ToDictionary(s => s.VmId);
+        var planned = jobs.Jobs.Select(j => new BackupPlannerJobDto { DatacenterId = Datacenter!.Id, Job = j }).ToList();
+        return BackupsReportRules.Late(Guests, g => byVm.GetValueOrDefault(g.VmId)?.LastBackup, planned,
+            (g, job) => job is not null && byVm.GetValueOrDefault(g.VmId) is { LastFailure: { } failed } s && failed > (s.LastBackup ?? DateTimeOffset.MinValue) ? failed : null,
+            statuses.PbsNames, DateTimeOffset.UtcNow, _Hours, statuses.SkippedPrefixes);
+    }
+
+    /// <summary>VMs tagged "labo" of the datacenter, with their last copy.</summary>
+    private IReadOnlyList<BackupLaboGuestDto> LaboGuests(DatacenterBackupsDto statuses)
+    {
+        var byVm = statuses.Guests.ToDictionary(s => s.VmId);
+        return BackupsReportRules.LaboGuests(Guests, g => byVm.GetValueOrDefault(g.VmId)?.LastBackup, statuses.PbsNames);
+    }
+
+    private Task BackupLaboAsync(BackupLaboGuestDto vm) => OpenBackupAsync(vm.DatacenterId, vm.VmId);
+
+    private Task BackupNowAsync(BackupLateGuestDto vm) => OpenBackupAsync(vm.DatacenterId, vm.VmId);
+
+    private Task OpenBackupAsync(string datacenterId, int vmId) => _Launcher?.OpenAsync(datacenterId, vmId) ?? Task.CompletedTask;
+
+    /// <summary>The "Log" button leads to /audit, reserved for <see cref="UserRoles.ReadAudit" />: without this right, no link.</summary>
+    private bool _CanReadAudit;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    private async Task ReadAuditRightAsync()
+    {
+        _CanReadAudit = await _Access.CanReadAuditAsync(_AuthenticationState);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive || Datacenter is null)
+            return;
+        await ReadAuditRightAsync();
+        _Hours = (int)await _Settings.GetIntegerAsync(RapportMailSettings.NoBackupHours);
+        if (Datacenter.Id == _LoadedId && (Backups is null || ReferenceEquals(Backups, _LoadedBackups) || _LoadedBackups is null))
+        {
+            // First arrival of the last backups (opening): the scheduled ones have just been read.
+            _LoadedBackups ??= Backups;
+            return;
+        }
+
+        // Other datacenter: nothing from the old one; same datacenter read again: the old list stays displayed meanwhile (a transient error fixes
+        // itself).
+        if (Datacenter.Id != _LoadedId)
+            (_Jobs, _ReloadError) = (null, null);
+        (_LoadedId, _LoadedBackups) = (Datacenter.Id, Backups);
+        var reading = ++_Reads;
+        var read = await _Api.GetBackupJobsAsync(_LoadedId);
+        if (reading != _Reads || _LoadedId != Datacenter.Id)
+            return;
+        var kept = read.Data is null && _Jobs is { Error: null };
+        _ReloadError = kept ? read.Error?.Message ?? T("erreur inconnue") : null;
+        _Jobs = read.Data ?? (kept ? _Jobs : new BackupJobsDto { Error = read.Error?.Message });
+    }
+
+    private async Task OpenAsync(BackupJobsDto jobs, BackupJobDto? job)
+    {
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync(jobs, job);
+    }
+
+    /// <summary>Delete a scheduled backup: one confirmation, name to type, target and arming.</summary>
+    private PlannerChangeDialog? _Change;
+
+    /// <summary>"Active" switch at the start of the line: enable or disable, in the planner window (target and arming).</summary>
+    private RenderFragment Switch(BackupJobDto job, string name) => __builder =>
+    {
+        <button type="button" role="switch" class="dcb-switch @(job.Enabled ? "on" : "")" aria-checked="@(job.Enabled ? "true" : "false")"
+                aria-label="@($"{name} active")" @onclick="() => ToggleEnabledAsync(job, name)"></button>
+    };
+
+    private async Task ToggleEnabledAsync(BackupJobDto job, string name)
+    {
+        if (Datacenter is null || _Change is null)
+            return;
+        var dc = new BackupPlannerDatacenterDto { Id = Datacenter.Id, Name = Datacenter.Name, Protection = Datacenter.Protection };
+        await _Change.ShowAsync(job.Enabled ? BackupJobsChange.Disable : BackupJobsChange.Enable,
+            [new PlannerChangeDialog.Item(dc, new BackupPlannerJobDto { DatacenterId = Datacenter.Id, Job = job }, name)]);
+    }
+
+    /// <summary>After a change: the list read again.</summary>
+    private async Task ReloadJobsAsync()
+    {
+        if (Datacenter is null)
+            return;
+        var read = await _Api.GetBackupJobsAsync(Datacenter.Id);
+        if (read.Data is { } jobs)
+            (_Jobs, _ReloadError) = (jobs, null);
+    }
+
+    /// <summary>"Run now": the whole backup starts right away, one confirmation with the target datacenter and the arming.</summary>
+    private async Task RunAsync(BackupJobDto job)
+    {
+        if (Datacenter is null)
+            return;
+        var done = await _Runner.RunClientAsync(
+            new ConfirmDialogRequest(T("Lancer {0} maintenant", BackupPlannerRules.Name(job)),
+                T("Les VM de cette sauvegarde sont sauvegardées tout de suite, sur leur nœud, avec ses réglages. Elle garde son horaire."), T("Lancer"),
+                Target: new OperationTarget(Datacenter, T("Sauvegardes"), Passkey: PasskeyPlan.ForAudits([AuditActions.BackupJobRun], count: 1)), Icon: "bi-play-circle"),
+            () => _Api.RunBackupJobAsync(Datacenter.Id, job.Id), T("Lancement de {0}", BackupPlannerRules.Name(job)), T("Sauvegarde {0} lancée", BackupPlannerRules.Name(job)));
+        if (done is not null)
+            (_Jobs, _ReloadError) = (done, null);
+    }
+
+    private async Task DeleteAsync(BackupJobDto job)
+    {
+        if (Datacenter is null)
+            return;
+        var deleted = await _Runner.RunClientAsync(
+            new ConfirmDialogRequest(T("Supprimer {0}", BackupPlannerRules.Name(job)), T("Ces VM ne seront plus sauvegardées par elle. Les sauvegardes faites restent."),
+                T("Supprimer"), Danger: true, HeavyTargetName: job.Id, Target: new OperationTarget(Datacenter, T("Sauvegardes"), Passkey: PasskeyPlan.ForAudits([AuditActions.BackupJob], count: 1)), Icon: CommandIcons.Delete),
+            () => _Api.DeleteBackupJobAsync(Datacenter.Id, job.Id, _Dialogs.Typed), T("Suppression de {0}", BackupPlannerRules.Name(job)), T("Sauvegarde {0} supprimée", BackupPlannerRules.Name(job)));
+        if (deleted is not null)
+            (_Jobs, _ReloadError) = (deleted, null);
+    }
+
+    // Checked uncovered VMs; null: the suggested selection (all except the test VMs, prefixes excluded from coverage).
+    private HashSet<int>? _Picked;
+
+    private List<GuestSummary> Picked(IReadOnlyList<GuestSummary> uncovered) =>
+        [.. uncovered.Where(g => _Picked?.Contains(g.VmId) ?? BackupCoverageRules.Preselected(g, _Jobs?.SkippedPrefixes))];
+
+    private void TogglePick(IReadOnlyList<GuestSummary> uncovered, GuestSummary guest, bool on)
+    {
+        _Picked ??= [.. Picked(uncovered).Select(g => g.VmId)];
+        if (on)
+            _Picked.Add(guest.VmId);
+        else
+            _Picked.Remove(guest.VmId);
+    }
+
+    private BackupJobAddDialog? _AddDialog;
+
+    /// <summary>
+    ///     Adds the checked uncovered VMs to a scheduled backup: one window (that of a VM page), the choice among those
+    ///     that can take them, the target and arming; the rest of the backup unchanged.
+    /// </summary>
+    private async Task AddUncoveredAsync(IReadOnlyList<BackupJobDto> jobs, IReadOnlyList<GuestSummary> guests)
+    {
+        if (_AddDialog is not null)
+            await _AddDialog.ShowAsync(BackupCoverageRules.Candidates(jobs), guests);
+    }
+
+    private void OnAdded(BackupJobsDto saved)
+    {
+        (_Jobs, _ReloadError) = (saved, null);
+        _Picked = null;
+    }
+
+    /// <summary>CSV of the displayed scheduled backups: name, state, schedule, storage, summary.</summary>
+    private string BuildJobsCsv() => CsvExport.Build(_Jobs?.Jobs ?? [],
+    [
+        new CsvColumn<BackupJobDto>(T("Nom"), BackupPlannerRules.Name),
+        new CsvColumn<BackupJobDto>(T("Active"), j => j.Enabled ? T("oui") : T("non")),
+        new CsvColumn<BackupJobDto>(T("Horaire"), j => BackupJobRules.Schedule(j.Schedule)),
+        new CsvColumn<BackupJobDto>(T("Stockage"), j => j.Storage),
+        new CsvColumn<BackupJobDto>(T("Résumé"), JobSummary)
+    ]);
+
+    /// <summary>"every evening at 9 pm · pbs · 8 VMs · last 3 · 7 days" (Proxmox schedule as a tooltip).</summary>
+    private static string JobSummary(BackupJobDto job)
+    {
+        var vms = job.Selection switch
+        {
+            BackupSelection.All => job.Excluded.Count > 0 ? T("toutes les VM sauf {0}", job.Excluded.Count) : T("toutes les VM"),
+            BackupSelection.Pool => $"pool {job.Pool}",
+            _ => Words.N(job.VmIds.Count, "VM", T("VM@@pluriel"))
+        };
+        var keep = new[]
+        {
+            job.KeepLast is { } last ? Words.N(last, T("dernière"), T("dernières")) : null,
+            job.KeepHourly is > 0 ? Words.N(job.KeepHourly.Value, T("heure"), T("heures")) : null, job.KeepDaily is { } daily ? Words.N(daily, T("jour"), T("jours")) : null,
+            job.KeepWeekly is { } weekly ? Words.N(weekly, T("semaine"), T("semaines")) : null, job.KeepMonthly is { } monthly ? T("{0} mois", monthly) : null
+        };
+        return string.Join(" · ", new[] { BackupJobRules.Schedule(job.Schedule), job.Storage, vms, job.Node is { } node ? T("sur {0}", node) : null }.Concat(keep).OfType<string>());
+    }
+
+    private static string StateLabel(GuestBackupState state) => state switch
+    {
+        GuestBackupState.Failed => T("en échec"),
+        GuestBackupState.None => T("aucune"),
+        GuestBackupState.Old => T("ancienne"),
+        _ => T("réussie")
+    };
+}

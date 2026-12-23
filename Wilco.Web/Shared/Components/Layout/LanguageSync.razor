@@ -1,0 +1,51 @@
+@using Entities.Localization
+@inject MyPreferencesState _Prefs
+@inject NavigationManager _Navigation
+@inject IJSRuntime _Js
+
+@*
+    Person's language: on opening, the one remembered by the API (their choice in My account, otherwise the default language from
+    Settings); if the interface is not in that language (other device, missing cookie), the page is reloaded once in the right one.
+*@
+
+@code {
+    /// <summary>Language already requested in this tab: a cookie refused by the browser does not reload the page in a loop.</summary>
+    private const string _Marker = "wilco.langue";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+
+        var wanted = (await _Prefs.GetAsync())?.Language.Effective;
+        if (wanted is null)
+            return;
+        if (wanted == Languages.Normalize(CultureInfo.CurrentUICulture.TwoLetterISOLanguageName))
+        {
+            // Language already right: the marker of a past reload must not prevent the next one (change made on another device).
+            try
+            {
+                await _Js.InvokeVoidAsync("sessionStorage.removeItem", _Marker);
+            }
+            catch (Exception ex) when (SafeJs.Ignorable(ex))
+            {
+                // Session storage refused: the marker does not exist either.
+            }
+
+            return;
+        }
+
+        try
+        {
+            if (await _Js.InvokeAsync<string?>("sessionStorage.getItem", _Marker) == wanted)
+                return;
+            await _Js.InvokeVoidAsync("sessionStorage.setItem", _Marker, wanted);
+        }
+        catch (Exception ex) when (SafeJs.Ignorable(ex))
+        {
+            return;
+        }
+
+        _Navigation.NavigateTo(LanguageCookie.Url(wanted, "/" + _Navigation.ToBaseRelativePath(_Navigation.Uri)), forceLoad: true);
+    }
+}

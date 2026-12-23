@@ -1,0 +1,338 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject IJSRuntime _Js
+@inject IDialogService _Dialogs
+@inject NavigationManager _Navigation
+
+@*
+    My account › Passkeys: my passkeys, which sign what I permit in production (arming of an action). Two
+    visible lines, "Show the others" for the rest; "Add" asks for a name then hands over to the browser; rename on the line;
+    remove through a short window, impossible for the last one. A new passkey signs nothing until an admin has countersigned it
+    (the first admin anchors themselves); an admin sees those to countersign. Demo: simulated passkey, no key requested.
+*@
+@if (_Data is null)
+{
+    <FormError Message="@_LoadError"/>
+}
+else
+{
+    @if (!_Data.Available)
+    {
+        @* The link to Settings › Security only for those who can open it. *@
+        <AuthorizeView Roles="@UserRoles.ManageSettings">
+            <Authorized>
+                <p class="mpk-note"><i class="bi bi-info-circle" aria-hidden="true"></i>@T("Les passkeys attendent le réglage « Adresse de {app} pour les passkeys » dans Paramètres › Sécurité.")</p>
+            </Authorized>
+            <NotAuthorized>
+                <p class="mpk-note"><i class="bi bi-info-circle" aria-hidden="true"></i>@T("Les passkeys ne sont pas encore activées : un administrateur doit les mettre en place.")</p>
+            </NotAuthorized>
+        </AuthorizeView>
+    }
+    else if (_Data.Simulated)
+    {
+        <p class="mpk-note"><i class="bi bi-info-circle" aria-hidden="true"></i>@T("Passkey simulée (démo) : aucune clé n'est demandée.")</p>
+    }
+
+    @if (_Data.Items.Count == 0)
+    {
+        <div class="acct-empty">
+            <i class="bi bi-fingerprint" aria-hidden="true"></i>
+            <strong>@T("Aucune passkey")</strong>
+            <span>@T("Une passkey signe ce que vous autorisez en production, quand l'armement par passkey est activé.")</span>
+        </div>
+    }
+    else
+    {
+        <div class="acct-list">
+            @foreach (var passkey in Shown)
+            {
+                <div class="acct-row @(passkey.Pending ? "mpk-pending" : "")">
+                    <i class="bi bi-fingerprint" aria-hidden="true"></i>
+                    @if (_Renaming == passkey.Id)
+                    {
+                        <input @ref="_RenameRef" class="form-control mpk-name" type="text" maxlength="60" aria-label="@T("Nom de la passkey")" @bind="_NewName" @bind:event="oninput"
+                               data-own-enter @onkeyup="e => OnRenameKeyAsync(e, passkey)"/>
+                        <button type="button" class="btn btn-primary btn-sm" disabled="@(_Busy || string.IsNullOrWhiteSpace(_NewName))" @onclick="() => RenameAsync(passkey)"><i class="bi bi-check2" aria-hidden="true"></i> @T("Enregistrer")</button>
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _Renaming = null"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                    }
+                    else
+                    {
+                        <span class="acct-row-text">
+                            <strong>@passkey.Name</strong>
+                            <small>
+                                @if (passkey.Pending)
+                                {
+                                    @T("En attente de la contresignature d'un admin")
+                                }
+                                else
+                                {
+                                    @T("ajoutée le {0}", passkey.AddedAt.ToLocalTime().ToString("d", CultureInfo.CurrentCulture))
+                                    @(passkey.LastUsedAt is { } used ? " · " + T("utilisée le {0}", DisplayFormat.DateTimeMinutes(used)) : "")
+                                }
+                            </small>
+                        </span>
+                        @if (!ViewAs)
+                        {
+                            <button type="button" class="btn btn-icon" title="@T("Renommer {0}", passkey.Name)" aria-label="@T("Renommer {0}", passkey.Name)" disabled="@_Busy"
+                                    @onclick="() => StartRename(passkey)">
+                                <i class="bi bi-pencil" aria-hidden="true"></i>
+                            </button>
+                            @* Connector rule (RefusRetrait): the last active passkey cannot be removed; a pending passkey, always. *@
+                            var lastActive = !passkey.Pending && _Data.Items.Count(p => !p.Pending) < 2;
+                            <button type="button" class="btn btn-icon" disabled="@(_Busy || lastActive)" @onclick="() => RemoveAsync(passkey)"
+                                    title="@(lastActive ? T("Ta seule passkey active : on ne la retire pas") : T("Retirer {0}", passkey.Name))"
+                                    aria-label="@T("Retirer {0}", passkey.Name)">
+                                <i class="bi bi-trash" aria-hidden="true"></i>
+                            </button>
+                        }
+                    }
+                </div>
+            }
+        </div>
+        @if (_Data.Items.Count > 2)
+        {
+            <button type="button" class="btn btn-link btn-sm mpk-more" @onclick="() => _All = !_All">
+                <i class="bi @(_All ? "bi-chevron-up" : "bi-chevron-down")" aria-hidden="true"></i> @(_All ? T("Voir moins") : T("Voir les {0}", Words.N(_Data.Items.Count - 2, T("autre"), T("autres"))))
+            </button>
+        }
+    }
+
+    @if (!ViewAs && _Data.Available)
+    {
+        @if (_Adding)
+        {
+            <div class="mpk-add">
+                <label class="mpk-add-label" for="mpk-new-name">@T("Nom")</label>
+                <input id="mpk-new-name" class="form-control mpk-name" type="text" maxlength="60" placeholder="@T("Portable de secours")" @bind="_AddName" @bind:event="oninput"
+                       data-own-enter @onkeyup="OnAddKeyAsync"/>
+                <button type="button" class="btn btn-primary" disabled="@(_Busy || string.IsNullOrWhiteSpace(_AddName))" @onclick="AddAsync">
+                    <i class="bi bi-fingerprint" aria-hidden="true"></i> @(_Busy ? T("Validez sur votre passkey") : T("Créer la passkey"))
+                </button>
+                <button type="button" class="btn btn-secondary" disabled="@_Busy" @onclick="CancelAdd"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                <p class="mpk-steps">@T("Votre navigateur propose où l'enregistrer (ce poste, votre téléphone ou une clé), puis vous validez avec votre empreinte, votre visage ou votre clé.")</p>
+            </div>
+        }
+        else
+        {
+            <div class="mpk-actions">
+                <button type="button" class="btn btn-secondary" @onclick="StartAdd"><i class="bi bi-fingerprint" aria-hidden="true"></i> @T("Ajouter")</button>
+            </div>
+        }
+    }
+
+    @if (_Data.CanCountersign && _Data.ToCountersign.Count > 0)
+    {
+        <h3 class="mpk-sub">@T("À contresigner")</h3>
+        <div class="acct-list">
+            @foreach (var passkey in _Data.ToCountersign)
+            {
+                <div class="acct-row">
+                    <i class="bi bi-person-check" aria-hidden="true"></i>
+                    <span class="acct-row-text">
+                        <strong>@passkey.Person</strong>
+                        <small>@passkey.Name · @T("ajoutée le {0}", passkey.AddedAt.ToLocalTime().ToString("d", CultureInfo.CurrentCulture))</small>
+                    </span>
+                    @if (!ViewAs)
+                    {
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@_Busy" @onclick="() => CountersignAsync(passkey)">
+                            <i class="bi bi-check2" aria-hidden="true"></i> @T("Contresigner")
+                        </button>
+                    }
+                </div>
+            }
+        </div>
+    }
+    <p class="mpk-err" role="alert">@_Error</p>
+}
+
+@code {
+    private PasskeysDto? _Data;
+    private string? _LoadError;
+    private string? _Error;
+    private bool _Busy;
+    private bool _All;
+    private bool _Adding;
+    private string _AddName = "";
+    private string? _Renaming;
+    private string _NewName = "";
+    private ElementReference _RenameRef;
+    private bool _FocusRename;
+
+    /// <summary>"View as": read-only.</summary>
+    [Parameter]
+    public bool ViewAs { get; set; }
+
+    /// <summary>Number of passkeys, for the card header.</summary>
+    [Parameter]
+    public EventCallback<int> CountChanged { get; set; }
+
+    private IEnumerable<PasskeyDto> Shown => _All || _Data is null ? _Data?.Items ?? [] : _Data.Items.Take(2);
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetMyPasskeysAsync();
+        if (response is { Success: true, Data: { } data })
+        {
+            _Data = data;
+            await CountChanged.InvokeAsync(data.Items.Count);
+        }
+        else
+            _LoadError = response.Error?.Message ?? T("Passkeys illisibles.");
+    }
+
+    // "Cancel" also clears the message left from the previous attempt.
+    private void CancelAdd() => (_Adding, _Error) = (false, null);
+
+    private void StartAdd()
+    {
+        (_Adding, _AddName, _Error) = (true, "", null);
+    }
+
+    private async Task OnAddKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(_AddName) && !_Busy)
+            await AddAsync();
+    }
+
+    private async Task AddAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _Error) = (true, null);
+        try
+        {
+            var challenge = await _Api.PasskeyRegisterChallengeAsync(_AddName.Trim());
+            if (challenge.Data is not { } defi)
+            {
+                _Error = challenge.Error?.Message ?? T("Passkey non créée.");
+                return;
+            }
+
+            var outcome = PasskeyOutcome.Parse(await _Js.InvokeAsync<string>("passkeyHelper.create", defi.Options));
+            if (!outcome.Ok)
+            {
+                // Origin error (SecurityError) or page opened through another address than the configured one: we say which one to open.
+                var wrongAddress = _Data?.Origin is { Length: > 0 } origin && (outcome.ReportsOrigin || PasskeyOutcome.OriginDiffers(_Navigation.BaseUri, origin));
+                _Error = outcome.Cancelled ? T("Passkey annulée. Rien n'a été fait.")
+                    : outcome.Error == "Unsupported" ? T("Ce navigateur ne gère pas les passkeys.")
+                    : wrongAddress ? T("Ouvrez {app} par son adresse {0} pour créer une passkey.", _Data!.Origin!)
+                    : T("La passkey n'a pas été créée.");
+                return;
+            }
+
+            var created = await _Api.PasskeyRegisterAsync(new PasskeyResponseRequest { ChallengeId = defi.ChallengeId, Response = outcome.Response });
+            if (created.Data is { } passkey)
+            {
+                _Adding = false;
+                _Toasts.ShowSuccess(passkey.Pending ? T("Passkey {0} ajoutée : un admin doit la contresigner", passkey.Name) : T("Passkey {0} ajoutée", passkey.Name));
+                await LoadAsync();
+            }
+            else
+                _Error = created.Error?.Message ?? T("Passkey non créée.");
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+
+    private void StartRename(PasskeyDto passkey) => (_Renaming, _NewName, _Error, _FocusRename) = (passkey.Id, passkey.Name, null, true);
+
+    // The rename field takes focus when it appears: with the keyboard, one types the new name right away.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_FocusRename)
+            return;
+        _FocusRename = false;
+        try
+        {
+            await _RenameRef.FocusAsync();
+        }
+        catch (JSException)
+        {
+            // No focus possible (circuit cut): the input remains usable with the mouse.
+        }
+    }
+
+    private async Task OnRenameKeyAsync(KeyboardEventArgs e, PasskeyDto passkey)
+    {
+        if (e.Key == "Enter" && string.IsNullOrWhiteSpace(_NewName))
+            _Error = T("Le nom est requis.");
+        else if (e.Key == "Enter" && !_Busy)
+            await RenameAsync(passkey);
+        else if (e.Key == "Escape")
+            _Renaming = null;
+    }
+
+    private async Task RenameAsync(PasskeyDto passkey)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.RenameMyPasskeyAsync(passkey.Id, _NewName.Trim());
+        _Busy = false;
+        if (response.Data is not null)
+        {
+            _Renaming = null;
+            await LoadAsync();
+        }
+        else
+            _Error = response.Error?.Message ?? T("Passkey non renommée.");
+    }
+
+    private async Task RemoveAsync(PasskeyDto passkey)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Retirer la passkey"), T("Tu ne pourras plus signer avec {0}. Les autres passkeys ne changent pas.", passkey.Name),
+                T("Retirer {0}", passkey.Name), danger: true, icon: CommandIcons.Delete))
+            return;
+        _Busy = true;
+        var response = await _Api.DeleteMyPasskeyAsync(passkey.Id);
+        _Busy = false;
+        if (response.Success)
+        {
+            await LoadAsync();
+        }
+        else
+            _Error = response.Error?.Message ?? T("Passkey non retirée.");
+    }
+
+    private async Task CountersignAsync(PasskeyDto passkey)
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _Error) = (true, null);
+        try
+        {
+            var challenge = await _Api.PasskeyCountersignChallengeAsync(passkey.Id);
+            if (challenge.Data is not { } defi)
+            {
+                _Error = challenge.Error?.Message ?? T("Contresignature refusée.");
+                return;
+            }
+
+            var outcome = PasskeyOutcome.Parse(await _Js.InvokeAsync<string>("passkeyHelper.get", defi.Options));
+            if (!outcome.Ok)
+            {
+                _Error = outcome.Cancelled ? T("Passkey annulée. Rien n'a été fait.") : T("La passkey n'a pas répondu.");
+                return;
+            }
+
+            var response = await _Api.PasskeyCountersignAsync(new PasskeyResponseRequest { ChallengeId = defi.ChallengeId, Response = outcome.Response });
+            if (response.Data is not null)
+            {
+                await LoadAsync();
+            }
+            else
+                _Error = response.Error?.Message ?? T("Contresignature refusée.");
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+}

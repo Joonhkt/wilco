@@ -1,0 +1,15 @@
+@inherits LayoutComponentBase
+@inject HubService _Hub
+
+@* Wall screen layout (/wall): the page alone, dark full screen, without menu or header. *@
+<div class="wall-layout">
+    @Body
+</div>
+
+@code {
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await _Hub.InitializeAsync();
+    }
+}

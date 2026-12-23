@@ -1,0 +1,34 @@
+@*
+    "Show older tasks" under a task list (Tasks page, Tasks tab of a VM, page of a deleted VM): loads the next
+    slice, kept by wilco beyond what Proxmox keeps. Nothing when there is nothing older.
+*@
+@if (Visible)
+{
+    <div class="tasks-older">
+        <button type="button" class="btn btn-secondary btn-sm" disabled="@_Loading" aria-busy="@(_Loading ? "true" : "false")" @onclick="LoadAsync"><i class="bi bi-chevron-down" aria-hidden="true"></i> @T("Voir les plus anciennes")</button>
+    </div>
+}
+
+@code {
+    private bool _Loading;
+
+    /// <summary>An older slice exists.</summary>
+    [Parameter]
+    public bool Visible { get; set; }
+
+    [Parameter, EditorRequired]
+    public Func<Task> OnLoad { get; set; } = null!;
+
+    private async Task LoadAsync()
+    {
+        _Loading = true;
+        try
+        {
+            await OnLoad();
+        }
+        finally
+        {
+            _Loading = false;
+        }
+    }
+}

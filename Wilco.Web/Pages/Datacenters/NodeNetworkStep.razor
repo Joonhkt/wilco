@@ -1,0 +1,307 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Add a node", Network step: the network of the model host copied to the new host: bond (LACP or
+    active / passive, same cards), VLAN (each with its address, same ending as the host's), jumbo frames; iperf3 measures the throughput
+    to the model. "Apply" shows what changes; once applied, automatic rollback after the delay (setting
+    "hotes.nouveau.reseau.retour", 2 min) with its countdown, unless "Keep"; "Revert now" does it right away. The
+    timer is set on the host: if it no longer answers the SSH key, it reverts by itself.
+*@
+@if (_Loading && _Plan is null)
+{
+    <div class="nw-hint"><LoadingSpinner Inline/> @T("Lecture du réseau")</div>
+}
+else if (_Plan is { } plan)
+{
+    @if (plan.Bond is { } bond)
+    {
+        <div class="vmx-section">
+            <span class="vmx-label">@T("Bond")</span>
+            <div class="nw-chips">
+                <button type="button" class="nw-chip @(plan.Mode == NodeBondMode.Lacp ? "on" : "")" aria-pressed="@(plan.Mode == NodeBondMode.Lacp)"
+                        @onclick="() => ChooseAsync(mode: NodeBondMode.Lacp)" disabled="@Locked">@T("LACP (802.3ad)")</button>
+                <button type="button" class="nw-chip @(plan.Mode == NodeBondMode.ActiveBackup ? "on" : "")" aria-pressed="@(plan.Mode == NodeBondMode.ActiveBackup)"
+                        @onclick="() => ChooseAsync(mode: NodeBondMode.ActiveBackup)" disabled="@Locked">@T("Actif / passif")</button>
+                <span class="nw-muted">@T("{0} : {1}", bond, string.Join(" + ", plan.Slaves))</span>
+            </div>
+        </div>
+    }
+    @if (plan.Vlans.Count > 0)
+    {
+        <div class="vmx-section">
+            <span class="vmx-label">@T("VLAN")</span>
+            <div class="nw-chips">
+                @foreach (var vlan in plan.Vlans)
+                {
+                    <button type="button" class="nw-chip @(vlan.Selected ? "on" : "")" aria-pressed="@vlan.Selected" title="@(vlan.Cidr ?? vlan.Iface)"
+                            @onclick="() => ToggleVlanAsync(vlan)" disabled="@Locked">@vlan.Id · @vlan.Label</button>
+                }
+                <span class="nw-muted">@T("comme {0}", plan.Member ?? "")</span>
+            </div>
+        </div>
+    }
+    @* Jumbo frames: an option, as a pill like the bond and VLANs; iperf3: a test, as a button. *@
+    @if (plan.JumboMtu > 0)
+    {
+        <div class="vmx-section">
+            <span class="vmx-label">@T("MTU")</span>
+            <div class="nw-chips">
+                <button type="button" class="nw-chip @(plan.Jumbo ? "on" : "")" aria-pressed="@plan.Jumbo" @onclick="() => ChooseAsync(jumbo: !plan.Jumbo)"
+                        disabled="@Locked">@T("Jumbo {0}", plan.JumboMtu)</button>
+            </div>
+        </div>
+    }
+    @if (plan.IperfTarget is not null)
+    {
+        @* Throughput measured on the model host's network: once the network is applied (or already the right one). *@
+        <div class="nw-chips">
+            <button type="button" class="btn btn-outline-secondary btn-sm btn-cmd" title="@T("iperf3, installé s'il manque sur {0} et sur le nouveau nœud", plan.Member ?? "")" @onclick="IperfAsync" disabled="@(_Busy || !Ready || (plan.Changes.Count > 0 && _Applied is null && !_Kept))">
+                <i class="bi bi-speedometer2" aria-hidden="true"></i> @T("Mesurer le débit vers {0}", plan.Member ?? "")
+            </button>
+            @if (_Iperf is { } iperf)
+            {
+                <span class="nw-ok">@T("{0} Gbit/s", iperf.Gbits.ToString("0.0", CultureInfo.CurrentCulture))</span>
+            }
+        </div>
+    }
+
+    @if (_Applied is { } applied)
+    {
+        @* The countdown in bold in the middle of the translated sentence: the sentence stays whole ({0}). *@
+        var sentence = (applied.Reachable ? T("Retour arrière automatique dans {0} sans « Garder ».") : T("Nœud injoignable : retour arrière automatique dans {0}."))
+            .Split("{0}");
+        <div class="alert alert-warning nw-alert nw-revert">
+            <span>
+                <b>@T("Réseau appliqué.")</b>
+                @sentence[0]<span class="nw-cd">@_Left.ToString(@"mm\:ss", CultureInfo.InvariantCulture)</span>@(sentence.Length > 1 ? sentence[1] : "")
+            </span>
+            <span class="nw-chips">
+                <button type="button" class="btn btn-primary btn-sm" @onclick="KeepAsync" disabled="@(_Busy || !applied.Reachable || !Ready)"><i class="bi bi-bookmark-check" aria-hidden="true"></i> @T("Garder")</button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="RevertAsync" disabled="@(_Busy || !applied.Reachable || !Ready)">
+                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Revenir maintenant")
+                </button>
+            </span>
+        </div>
+    }
+    else if (_Kept)
+    {
+        <div class="alert alert-success nw-alert">
+            <i class="bi bi-check-lg" aria-hidden="true"></i>
+            <span>@T("Réseau gardé.")</span>
+        </div>
+    }
+    else if (_Expired)
+    {
+        <div class="alert alert-warning nw-alert">
+            <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
+            <span>@T("Délai passé : le nœud est revenu seul à son ancienne configuration.")</span>
+        </div>
+    }
+    @if (_Applied is null && !_Kept && plan.Blocked is { } blocked)
+    {
+        <div class="alert alert-warning nw-alert">
+            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+            <div>@blocked</div>
+        </div>
+    }
+    else if (_Applied is null && !_Kept && plan.Changes.Count == 0)
+    {
+        <div class="alert alert-success nw-alert">
+            <i class="bi bi-check-lg" aria-hidden="true"></i>
+            <span>@T("Réseau déjà comme celui de {0}.", plan.Member ?? "")</span>
+        </div>
+    }
+    else if (_Applied is null && !_Kept)
+    {
+        <div class="nw-card nw-changes">
+            @foreach (var change in plan.Changes)
+            {
+                <div class="nw-row"><span class="nw-dot warn" aria-hidden="true"></span><span class="nw-msg">@change</span></div>
+            }
+        </div>
+        <div class="nw-chips">
+            <button type="button" class="btn act-blue btn-sm" @onclick="ApplyAsync" disabled="@(_Busy || !Ready)"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Appliquer")</button>
+            <span class="nw-muted">@T("retour automatique au bout de {0} s sans « Garder »", plan.RevertSeconds)</span>
+        </div>
+    }
+    <ApiErrorAlert Error="_Error"/>
+    <p class="nw-hint">@T("{app} joint le nœud par sa nouvelle configuration ; sinon le nœud revient seul à l'ancienne.")</p>
+}
+else
+{
+    @* First reading failed: its error, with "Retry", rather than an empty step. *@
+    <ApiErrorAlert Error="_Error" OnRetry="PlanAsync"/>
+}
+
+@code {
+    private static readonly TimeSpan _Tick = TimeSpan.FromSeconds(1);
+    private readonly CtsSlot _Stop = new();
+    private NodeNetworkPlanDto? _Plan;
+    private NodeNetworkApplyDto? _Applied;
+    private NodeIperfDto? _Iperf;
+    private ErrorDetail? _Error;
+    private TimeSpan _Left;
+    private bool _Loading;
+    private bool _Busy;
+    private bool _Kept;
+
+    /// <summary>Delay elapsed without "Keep": the host reverted by itself, the plan is read again.</summary>
+    private bool _Expired;
+    private NodeBondMode? _Mode;
+    private bool? _Jumbo;
+    private List<string>? _Vlans;
+
+    [Parameter, EditorRequired]
+    public NodeWizard Wizard { get; set; } = null!;
+
+    [Parameter]
+    public bool Ready { get; set; }
+
+    [Parameter]
+    public EventCallback Changed { get; set; }
+
+    /// <summary>
+    ///     Nothing applied or kept while the network differs from the model (blocked, or "Apply" not done), or unreadable plan: "Skip
+    ///     the network" and "skipped" pill.
+    /// </summary>
+    public bool Skips => !_Kept && _Applied is null && (_Plan is not { } plan || plan.Blocked is not null || plan.Changes.Count > 0);
+
+    /// <summary>"Continue": nothing waiting for "Keep".</summary>
+    public bool CanLeave => !_Busy && !_Loading && (_Applied is null || _Left <= TimeSpan.Zero);
+
+    /// <summary>Network applied or kept: the choices no longer change.</summary>
+    private bool Locked => _Busy || _Applied is not null || _Kept;
+
+    private NodeNetworkRequest Request => new()
+    {
+        Name = Wizard.Request.Name, Address = Wizard.Request.Address, Link1 = Wizard.Request.Link1, Mode = _Mode, Jumbo = _Jumbo, Vlans = _Vlans
+    };
+
+    protected override Task OnInitializedAsync() => PlanAsync();
+
+    private async Task PlanAsync()
+    {
+        (_Loading, _Error) = (true, null);
+        await Changed.InvokeAsync();
+        var response = await _Api.GetNodeNetworkPlanAsync(Wizard.Datacenter.Id, Request);
+        (_Loading, _Plan, _Error) = (false, response.Data ?? _Plan, response.Error);
+        await Changed.InvokeAsync();
+    }
+
+    private async Task ChooseAsync(NodeBondMode? mode = null, bool? jumbo = null)
+    {
+        _Mode = mode ?? _Plan?.Mode;
+        _Jumbo = jumbo ?? _Plan?.Jumbo;
+        await PlanAsync();
+    }
+
+    private async Task ToggleVlanAsync(NodeVlanDto vlan)
+    {
+        _Vlans = (_Plan?.Vlans ?? []).Where(v => v.Iface == vlan.Iface ? !v.Selected : v.Selected).Select(v => v.Iface).ToList();
+        await ChooseAsync();
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        await Changed.InvokeAsync();
+        var applied = await _Runner.RunClientInFormAsync(() => _Api.ApplyNodeNetworkAsync(Wizard.Datacenter.Id, Request), T("Appliquer le réseau de {0}", Wizard.Name.Trim()),
+            T("Réseau de {0} appliqué", Wizard.Name.Trim()), error => _Error = error);
+        _Busy = false;
+        if (applied is not null)
+        {
+            (_Applied, _Expired) = (applied, false);
+            _ = CountdownAsync(applied.RevertAt);
+        }
+
+        await Changed.InvokeAsync();
+    }
+
+    /// <summary>Countdown to the automatic rollback; at zero, the plan is read again (the host is back to the old configuration).</summary>
+    private async Task CountdownAsync(DateTimeOffset revertAt)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(_Tick);
+            do
+            {
+                _Left = revertAt - DateTimeOffset.UtcNow;
+                await InvokeAsync(StateHasChanged);
+                if (_Applied is null)
+                    return;
+                if (_Left <= TimeSpan.Zero)
+                {
+                    (_Applied, _Expired) = (null, true);
+                    await InvokeAsync(PlanAsync);
+                    return;
+                }
+            }
+            while (await timer.WaitForNextTickAsync(_Stop.Token));
+        }
+        catch (OperationCanceledException)
+        {
+            // Window closed: the host reverts by itself if it was not kept.
+        }
+    }
+
+    private async Task KeepAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        await Changed.InvokeAsync();
+        var kept = await _Runner.RunClientInFormAsync(async () => Boxed(await _Api.KeepNodeNetworkAsync(Wizard.Datacenter.Id, Wizard.Request)),
+            T("Garder le réseau de {0}", Wizard.Name.Trim()), T("Réseau de {0} gardé", Wizard.Name.Trim()), error => _Error = error);
+        _Busy = false;
+        if (kept is not null)
+            (_Applied, _Kept) = (null, true);
+        await Changed.InvokeAsync();
+    }
+
+    private async Task RevertAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        await Changed.InvokeAsync();
+        var reverted = await _Runner.RunClientInFormAsync(async () => Boxed(await _Api.RevertNodeNetworkAsync(Wizard.Datacenter.Id, Wizard.Request)),
+            T("Revenir à l'ancien réseau de {0}", Wizard.Name.Trim()), T("Réseau de {0} revenu à l'ancien", Wizard.Name.Trim()), error => _Error = error);
+        _Busy = false;
+        if (reverted is not null)
+        {
+            _Applied = null;
+            await PlanAsync();
+        }
+
+        await Changed.InvokeAsync();
+    }
+
+    private async Task IperfAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        await Changed.InvokeAsync();
+        _Iperf = await _Runner.RunClientInFormAsync(() => _Api.RunNodeIperfAsync(Wizard.Datacenter.Id, Request), T("Mesurer le débit de {0}", Wizard.Name.Trim()),
+            T("Débit de {0} mesuré", Wizard.Name.Trim()), error => _Error = error) ?? _Iperf;
+        _Busy = false;
+        await Changed.InvokeAsync();
+    }
+
+    /// <summary>Response without content (true) made into an object for the runner, which expects a class.</summary>
+    internal static ApiResponse<string> Boxed(ApiResponse<bool> response) =>
+        response.Success ? ApiResponse<string>.Ok("ok") : ApiResponse<string>.Fail(response.Error!);
+
+    public void Dispose()
+    {
+        _Stop.Dispose();
+    }
+}

@@ -1,0 +1,30 @@
+/* Standalone error page: round shapes of the navy login panel, fixed behind the card (no horizontal scrolling),
+   logo at the top left, light card in both themes (tokens of the login panel, through .login-card). */
+.error-backdrop {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.error-logo {
+    position: absolute;
+    left: 2rem;
+    top: 2rem;
+    width: 48px;
+    height: 48px;
+}
+
+.error-card {
+    position: relative;
+    width: min(560px, 100%);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-20);
+    background: transparent;
+}
+
+@media (max-width: 767px) {
+    .login-body { flex-direction: column; }
+    .error-logo { position: static; margin-bottom: 1rem; }
+}

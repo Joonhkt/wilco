@@ -1,0 +1,208 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Install an app" (VM page › ⋯): a template open to the person and its values, checked by their type like the API;
+    target and arming in the window (a single window per action), the job followed in the tasks banner. Under "Production
+    arming by passkey": "Prepare" renders each exact command (plan), the passkey signs them, then the job plays this plan as is.
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Installer une application · {0}", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="vmx-section">
+            @if (_Choices is null)
+            {
+                <span class="text-muted small">@T("Lecture des modèles")</span>
+            }
+            else if (_Choices.PasskeyBlocked)
+            {
+                <span class="text-danger small">@T("Sur un datacenter de test, l'armement par passkey de la production bloque les commandes libres dans les VM : installation impossible ici tant que ce réglage est actif.")</span>
+            }
+            else if (_Choices.Templates.Count == 0 && _Choices.ElsewhereOnly > 0)
+            {
+                <span class="text-muted small">@ElsewhereText</span>
+            }
+            else if (_Choices.Templates.Count == 0)
+            {
+                <span class="text-muted small">@T("Aucun modèle d'application ne vous est ouvert sur cette VM.")</span>
+            }
+            else
+            {
+                <label class="vmx-label" for="app-template">@T("Modèle")</label>
+                <SingleSelect TValue="string" Id="app-template" Icon="bi-box-seam" Options="_Options" Value="_Key" ValueChanged="SelectAsync" AriaLabel="@T("Modèle")"/>
+                @if (Selected is { } template)
+                {
+                    @if (!string.IsNullOrEmpty(template.Description))
+                    {
+                        <span class="text-muted small">@template.Description</span>
+                    }
+                    @if (!template.Verified)
+                    {
+                        <span class="text-muted small"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Source non vérifiée par un SHA-256")</span>
+                    }
+                    @foreach (var parameter in template.Parameters)
+                    {
+                        <label class="vmx-label" for="@($"app-p-{parameter.Name}")">@parameter.Name</label>
+                        @if (parameter.Type == AppParameterType.Choice)
+                        {
+                            <SingleSelect TValue="string" Id="@($"app-p-{parameter.Name}")" Icon="bi-list-ul" Options="@(parameter.Choices.Select(c => new SelectOption<string>(c, c)).ToList())"
+                                          Value="@Value(parameter)" ValueChanged="v => SetValue(parameter.Name, v)" AriaLabel="@parameter.Name"/>
+                        }
+                        else
+                        {
+                            <input id="@($"app-p-{parameter.Name}")" class="form-control" value="@Value(parameter)" @oninput="e => SetValue(parameter.Name, e.Value)"/>
+                        }
+                        @if (AppTemplateRules.ValueProblem(parameter, Value(parameter)) is { } problem)
+                        {
+                            <span class="text-danger small">@problem</span>
+                        }
+                    }
+                    @if (template.Secrets.Count > 0)
+                    {
+                        <span class="text-muted small">@T("Fournis par {0} : {1}", Entities.Localization.AppIdentity.Name, ObjectList.Values(template.Secrets))</span>
+                    }
+                    @if (_Choices.Last.FirstOrDefault(l => l.Template == template.Key) is { } last)
+                    {
+                        <span class="text-muted small">@T("Dernière installation ici : {0} · {1}", last.Version, DisplayFormat.DateTimeMinutes(last.At))</span>
+                    }
+                    @if (_Choices.SignedPlan && _Plan is null)
+                    {
+                        <span class="text-muted small"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Armement par passkey : préparez l'installation, votre passkey signera chaque commande exacte.")</span>
+                        <button type="button" class="btn btn-secondary btn-sm btn-cmd" disabled="@(!CanInstall || _Busy)" @onclick="PlanAsync"><i class="bi bi-list-check" aria-hidden="true"></i>@T("Préparer")</button>
+                    }
+                    else if (_Plan is not null)
+                    {
+                        <span class="vmx-label">@T("Commandes signées")</span>
+                        <ol class="small mb-0">
+                            @foreach (var step in _Plan.Steps)
+                            {
+                                <li><strong>@step.Name</strong> <FoldedCommand Command="@step.Command"/></li>
+                            }
+                        </ol>
+                        <span class="text-muted small">@T("Plan valable jusqu'à {0}", DisplayFormat.Time(_Plan.ExpiresAt))</span>
+                    }
+                }
+            }
+        </div>
+        <ApiErrorAlert Error="_Error"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: _Plan?.ToPasskeyPlan())" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!CanLaunch)" CssClass="vm-dialog-primary" OnClick="InstallAsync"><i class="bi bi-box-arrow-down" aria-hidden="true"></i> @T("Installer")</ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+    private AppInstallChoicesDto? _Choices;
+    private IReadOnlyList<SelectOption<string>> _Options = [];
+    private string _Key = "";
+    private readonly Dictionary<string, string> _Values = new(StringComparer.Ordinal);
+    private AppInstallPlanDto? _Plan;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    private AppTemplateLaunchDto? Selected => _Choices?.Templates.FirstOrDefault(t => t.Key == _Key);
+
+    private bool CanInstall => Selected is { } t && t.Parameters.All(p => AppTemplateRules.ValueProblem(p, Value(p)) is null);
+
+    // Under passkey, the prepared plan first: without it, nothing to sign.
+    /// <summary>Why the open templates are not offered here: the real limit of their "Where", never a place where the VM already is.</summary>
+    private string ElsewhereText
+    {
+        get
+        {
+            var count = _Choices?.ElsewhereOnly ?? 0;
+            return AppTemplateRules.ElsewhereKind(count, _Choices?.ElsewhereLaboOnly ?? 0) switch
+            {
+                AppElsewhere.Labo => Words.Format(count, T("{0} modèle vous est ouvert, mais son « Où » le réserve aux VM des environnements du labo."),
+                    T("{0} modèles vous sont ouverts, mais leur « Où » les réserve aux VM des environnements du labo.")),
+                AppElsewhere.Test => Words.Format(count, T("{0} modèle vous est ouvert, mais son « Où » le réserve aux VM du labo et des datacenters de test."),
+                    T("{0} modèles vous sont ouverts, mais leur « Où » les réserve aux VM du labo et des datacenters de test.")),
+                _ => Words.Format(count, T("{0} modèle vous est ouvert, mais son « Où » le réserve à d'autres VM (environnements du labo, datacenters de test)."),
+                    T("{0} modèles vous sont ouverts, mais leur « Où » les réserve à d'autres VM (environnements du labo, datacenters de test)."))
+            };
+        }
+    }
+
+    private bool CanLaunch => CanInstall && _Choices?.PasskeyBlocked != true && (_Choices?.SignedPlan != true || _Plan is not null);
+
+    private string Value(AppTemplateParameter parameter) => _Values.TryGetValue(parameter.Name, out var v) ? v : parameter.Default ?? "";
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_Error, _Choices, _Key, _Plan) = (null, null, "", null);
+        _Values.Clear();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        var response = await _Api.GetAppInstallChoicesAsync(Datacenter.Id, Guest.Summary.VmId);
+        _Error = response.Success ? null : response.Error;
+        _Choices = response.Data ?? new AppInstallChoicesDto();
+        _Options = [.. _Choices.Templates.Select(t => new SelectOption<string>(t.Key, t.Name))];
+        _Key = _Choices.Templates.FirstOrDefault()?.Key ?? "";
+        StateHasChanged();
+    }
+
+    // A value or a template changed: the prepared plan no longer applies.
+    private void SetValue(string name, object? value)
+    {
+        _Values[name] = value?.ToString() ?? "";
+        _Plan = null;
+    }
+
+    private Task SelectAsync(string key)
+    {
+        _Key = key;
+        _Values.Clear();
+        _Plan = null;
+        return Task.CompletedTask;
+    }
+
+    private AppInstallRequest Request(AppTemplateLaunchDto template) => new()
+    {
+        DatacenterId = Datacenter.Id, VmId = Guest.Summary.VmId, Template = template.Key,
+        Parameters = template.Parameters.ToDictionary(p => p.Name, Value, StringComparer.Ordinal), PlanId = _Plan?.PlanId
+    };
+
+    private async Task PlanAsync()
+    {
+        if (_Busy)
+            return;
+        if (Selected is not { } template)
+            return;
+        _Busy = true;
+        _Error = null;
+        var response = await _Api.PlanAppInstallAsync(Request(template));
+        _Plan = response.Success ? response.Data : null;
+        _Error = response.Success ? null : response.Error;
+        _Busy = false;
+    }
+
+    private async Task InstallAsync()
+    {
+        if (_Busy)
+            return;
+        if (Selected is not { } template)
+            return;
+        _Busy = true;
+        _Error = null;
+        var request = Request(template);
+        var job = await _Runner.RunClientInFormAsync(() => _Api.InstallAppAsync(request), T("Installer {0}", template.Name), null, error => _Error = error);
+        // A plan is only used once: refused, it has to be prepared again.
+        if (job is null)
+            _Plan = null;
+        _Busy = false;
+        if (job is not null && _Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+}

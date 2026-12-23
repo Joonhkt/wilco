@@ -1,0 +1,131 @@
+@*
+    Encryption of a PBS storage when added: three pills, "None" by default; "Generate a key"
+    warns before starting; "Send a key" reads the pasted (or dropped) key and says its fingerprint as you type. The master key is
+    collapsed under "Advanced settings". Nothing is kept here after the window. Rules: PbsEncryptionRules.
+*@
+<div class="pep">
+    <span class="form-label" id="pep-label">@T("Chiffrement des sauvegardes")</span>
+    <div class="pep-pills" role="tablist" aria-labelledby="pep-label">
+        @foreach (var (mode, label) in _Modes)
+        {
+            <button type="button" role="tab" class="pep-pill @(Mode == mode ? "active" : "")" aria-selected="@(Mode == mode ? "true" : "false")"
+                    @onclick="() => ChooseAsync(mode)">@T(label)</button>
+        }
+    </div>
+    @switch (Mode)
+    {
+        case PbsEncryptionMode.None:
+            <div class="form-text">@T("Les sauvegardes ne sont pas chiffrées côté Proxmox (comme aujourd'hui).")</div>
+            break;
+        case PbsEncryptionMode.Generate:
+            <div class="form-text">@T("Proxmox crée une clé et chiffre chaque sauvegarde avant l'envoi. La clé est montrée une seule fois, à la fin.")</div>
+            <div class="pep-warn" role="note">
+                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                <span><strong>@T("Vous devrez enregistrer la clé :")</strong> @T("sans elle, personne ne pourra relire ces sauvegardes (ni vous, ni Proxmox, ni {app}).")</span>
+            </div>
+            break;
+        default:
+            <div class="form-text">@T("Reprendre une clé déjà utilisée (fichier ou texte), par exemple celle d'un autre cluster.")</div>
+            <label class="pep-drop">
+                <i class="bi bi-upload" aria-hidden="true"></i> @T("Déposer le fichier de clé, ou coller son texte ci-dessous")
+                <InputFile class="pep-file" accept=".json,.key,application/json,text/plain" OnChange="ReadFileAsync"/>
+            </label>
+            @if (_FileError is not null)
+            {
+                <div class="pep-bad" role="alert"><i class="bi bi-x-circle" aria-hidden="true"></i> @_FileError</div>
+            }
+            <textarea class="form-control font-mono pep-text" rows="3" spellcheck="false" autocomplete="off" aria-label="@T("Clé")"
+                      value="@Key" @oninput="e => SetKeyAsync(e.Value?.ToString())"></textarea>
+            @if (!string.IsNullOrWhiteSpace(Key))
+            {
+                var (error, fingerprint) = PbsEncryptionRules.ReadKey(Key);
+                @if (error is not null)
+                {
+                    <div class="pep-bad" role="alert"><i class="bi bi-x-circle" aria-hidden="true"></i> @error</div>
+                }
+                else
+                {
+                    <div class="pep-ok">
+                        <i class="bi bi-check-circle" aria-hidden="true"></i> @(fingerprint is null ? T("Clé lisible") : T("Clé lisible, empreinte {0}", PbsEncryptionRules.Short(fingerprint)))
+                    </div>
+                }
+            }
+            break;
+    }
+    @if (Mode != PbsEncryptionMode.None)
+    {
+        <button type="button" class="btn btn-link btn-sm pep-more" aria-expanded="@(_Advanced ? "true" : "false")" @onclick="() => _Advanced = !_Advanced">
+            <i class="bi @(_Advanced ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Réglages avancés")
+        </button>
+        @if (_Advanced)
+        {
+            <div class="pep-advanced">
+                <label class="form-label" for="pep-master">@T("Clé de secours, dite « maître » (facultatif)")</label>
+                <textarea id="pep-master" class="form-control font-mono pep-text" rows="3" spellcheck="false" autocomplete="off" placeholder="-----BEGIN PUBLIC KEY-----"
+                          value="@Master" @oninput="e => SetMasterAsync(e.Value?.ToString())"></textarea>
+                @if (PbsEncryptionRules.MasterKey(Master) is { } masterError)
+                {
+                    <div class="pep-bad" role="alert"><i class="bi bi-x-circle" aria-hidden="true"></i> @masterError</div>
+                }
+                <div class="form-text">@T("Clé publique seulement : la clé privée reste chez vous. Elle permet de relire les sauvegardes si la clé principale est perdue.")</div>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private static readonly (PbsEncryptionMode Mode, string Label)[] _Modes =
+        [(PbsEncryptionMode.None, "Aucun"), (PbsEncryptionMode.Generate, "Générer une clé"), (PbsEncryptionMode.Paste, "Envoyer une clé")];
+
+    // Size read from a dropped key file (a key is less than 1 KB).
+    private const long MaxFile = 16 * 1024;
+
+    private bool _Advanced;
+
+    // File refused (too big): said under the field, until the next key read or typed.
+    private string? _FileError;
+
+    [Parameter]
+    public PbsEncryptionMode Mode { get; set; }
+
+    [Parameter]
+    public EventCallback<PbsEncryptionMode> ModeChanged { get; set; }
+
+    [Parameter]
+    public string Key { get; set; } = "";
+
+    [Parameter]
+    public EventCallback<string> KeyChanged { get; set; }
+
+    [Parameter]
+    public string Master { get; set; } = "";
+
+    [Parameter]
+    public EventCallback<string> MasterChanged { get; set; }
+
+    private Task ChooseAsync(PbsEncryptionMode mode)
+    {
+        _FileError = null;
+        return ModeChanged.InvokeAsync(mode);
+    }
+
+    private Task SetKeyAsync(string? value)
+    {
+        _FileError = null;
+        return KeyChanged.InvokeAsync(value ?? "");
+    }
+
+    private Task SetMasterAsync(string? value) => MasterChanged.InvokeAsync(value ?? "");
+
+    private async Task ReadFileAsync(InputFileChangeEventArgs e)
+    {
+        if (e.File.Size > MaxFile)
+        {
+            _FileError = T("Fichier trop gros : une clé PBS fait moins de 16 Ko.");
+            return;
+        }
+
+        using var reader = new StreamReader(e.File.OpenReadStream(MaxFile));
+        await SetKeyAsync(await reader.ReadToEndAsync());
+    }
+}

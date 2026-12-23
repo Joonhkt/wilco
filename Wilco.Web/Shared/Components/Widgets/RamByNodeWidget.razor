@@ -1,0 +1,57 @@
+@*
+    RAM per node: used, reserved for N+1 (its share of the RAM of the biggest other node if it went down) and free, one bar per node, grouped
+    by datacenter (DashboardCharts.RamShares computation on N+1 capacity).
+*@
+@{
+    var dc = Board.DatacenterOf(Widget);
+    var targets = dc is null ? Board.Data.Datacenters.Select(d => d.Datacenter.Id).ToList() : [dc];
+}
+<div class="dw-legend">
+    <span><i class="dw-swatch dw-used" aria-hidden="true"></i>@T("utilisée")</span>
+    <span><i class="dw-swatch dw-reserved" aria-hidden="true"></i>@T("réservée N+1")</span>
+    <span><i class="dw-swatch dw-free" aria-hidden="true"></i>@T("libre")</span>
+</div>
+@if (targets.Count == 0)
+{
+    <div class="chart-empty">@T("Aucun datacenter.")</div>
+}
+@foreach (var id in targets)
+{
+    var response = Board.Data.Capacity.GetValueOrDefault(id);
+    @if (targets.Count > 1)
+    {
+        <span class="dw-group">@Board.Data.NameOf(id)</span>
+    }
+    @if (response is null)
+    {
+        <LoadingSpinner Inline/>
+    }
+    else if (!response.Success || response.Data is null)
+    {
+        <span class="badge badge-danger" title="@response.Error?.Message">@T("illisible")</span>
+    }
+    else
+    {
+        @foreach (var share in DashboardCharts.RamShares(response.Data.Nodes))
+        {
+            var used = (double)share.Used / share.Total;
+            <a class="dw-node" href="@AppLinks.Node(id, share.Node)"
+               title="@T("{0} : {1} utilisés, {2} réservés N+1, {3} libres", share.Node, DisplayFormat.Bytes(share.Used), DisplayFormat.Bytes(share.Reserved), DisplayFormat.Bytes(share.Free))">
+                <span class="dw-node-name">@share.Node</span>
+                <span class="dw-bar dw-stack">
+                    <span class="dw-used" style="width:@CssLength.Percent(used)"></span>
+                    <span class="dw-reserved" style="width:@CssLength.Percent((double)share.Reserved / share.Total)"></span>
+                </span>
+                <span class="dw-node-value">@DisplayFormat.WholePercent(used)</span>
+            </a>
+        }
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

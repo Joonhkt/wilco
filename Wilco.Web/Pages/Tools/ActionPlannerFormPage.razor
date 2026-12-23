@@ -1,0 +1,300 @@
+@page "/tools/action-planner/new"
+@page "/tools/action-planner/{Id:int}"
+@attribute [Authorize(Roles = UserRoles.ScheduleGuestActions)]
+@using Wilco.Pages.Pbs
+@using Wilco.Pages.Vms
+@using Wilco.Shared.Components.Guests
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+@inject ActionPlannerDraft _Draft
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+@inject PublicSettingsState _PublicSettings
+
+<PageTitle>@(Id is null ? T("Nouvelle programmation - {app}") : T("Modifier la programmation - {app}"))</PageTitle>
+
+@*
+    Tools › Action planner › New schedule (dedicated page): name, then three numbered
+    sections: 1 Target (datacenter as badges, then VMs checked in a table like the Inventory: search, filters, checkboxes),
+    2 Action sequence (add, move up, move down, remove, parameters of each), 3 When (once, or repeat every day, week,
+    month). Fixed bottom bar: target and arming (OperationTargetCard: asked at creation, checked again at the scheduled time), Cancel, Schedule.
+    Opened from the Inventory ("Schedule an action"): ?dc=<id>&vms=101,102 pre-fills. The input is kept in the circuit's memory
+    (ActionPlannerDraft) if one leaves the page and comes back. The validation is the API's (ActionScheduleRules).
+*@
+<div class="apf">
+    <div class="page-header apf-head" data-row-fit="actions">
+        <h1>@(Id is null ? T("Nouvelle programmation") : T("Modifier la programmation"))<span class="apf-dot" aria-hidden="true">.</span></h1>
+    </div>
+
+    @if (_Error is { Code: ApiErrorCodes.NotFound } && _Form is null)
+    {
+        <NotFoundScreen/>
+    }
+    else
+    {
+        <div id="apf-error"><ApiErrorAlert Error="_Error"/></div>
+    }
+
+    @* A schedule that cannot be found leaves its message alone, without a lingering "Loading". *@
+    @if (_Form is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else
+    {
+        <section class="apf-card">
+            <label class="apf-label" for="apf-name">@T("Nom")</label>
+            <input id="apf-name" type="text" class="form-control apf-name" maxlength="@ActionScheduleRules.MaxNameLength" placeholder="@T("MAJ mensuelle des web")" @bind="_Form.Name" @bind:event="oninput"/>
+        </section>
+
+        <section class="apf-card" aria-labelledby="apf-t1">
+            <h2 id="apf-t1" class="apf-title"><span class="apf-num">1</span> @T("Cible") <small>@T("sur quoi agir")</small></h2>
+            @if (_FromInventory > 0)
+            {
+                <p class="apf-banner"><i class="bi bi-hdd-stack" aria-hidden="true"></i> @T("Depuis l'Inventaire : {0}, datacenter {1} déjà choisi", Words.N(_FromInventory, "VM", T("VM@@pluriel")), DatacenterName)</p>
+            }
+            <div class="apf-field">
+                <span class="apf-label" id="apf-dc">@T("Datacenter")</span>
+                <PickSquares LabelledBy="apf-dc" CssClass="vmx-squares apf-squares">
+                    @foreach (var dc in _Datacenters)
+                    {
+                        var d = dc;
+                        <PickSquare Icon="bi-buildings-fill" Name="@d.Name" Selected="@(_Form.DatacenterId == d.Id)" Disabled="@(Id is not null && _Form.DatacenterId != d.Id)"
+                                    OnClick="() => SelectDatacenterAsync(d.Id)"/>
+                    }
+                </PickSquares>
+                <span class="apf-hint">@T("Un seul datacenter par programmation")</span>
+            </div>
+
+            @if (!string.IsNullOrEmpty(_Form.DatacenterId))
+            {
+                <div class="apf-field">
+                    <span class="apf-label" id="apf-type">@T("Type")</span>
+                    <PickSquares LabelledBy="apf-type" CssClass="vmx-squares-small apf-squares apf-types">
+                        @foreach (var kind in Kinds)
+                        {
+                            var k = kind;
+                            <PickSquare Icon="@PlannableActions.TargetIcon(k)" Name="@T(PlannableActions.TargetName(k))" Selected="@(_Form.TargetKind == k)"
+                                        OnClick="() => _Form.SetTarget(k)"/>
+                        }
+                    </PickSquares>
+                </div>
+                @if (_Form.TargetKind == PlanTargetKind.Vm)
+                {
+                    <div class="apf-field">
+                        <span class="apf-label">@T("VM")</span>
+                        <GuestPicker @key="_Form.DatacenterId" Guests="_Guests" Nodes="_Nodes" Selected="_Form.VmIds" SelectedChanged="StateHasChanged" Loading="_LoadingGuests"
+                                     AgentGaps="_AgentGaps" Vnets="_Vnets"/>
+                    </div>
+                }
+                else if (_Form.TargetKind == PlanTargetKind.Node)
+                {
+                    <div class="apf-field">
+                        <span class="apf-label" id="apf-nodes">@T("Nœuds")</span>
+                        <PickSquares LabelledBy="apf-nodes" Multi CssClass="vmx-squares apf-squares">
+                            @foreach (var node in _Nodes)
+                            {
+                                var n = node;
+                                <PickSquare Icon="bi-hdd-rack-fill" Name="@n" Multi Selected="@_Form.NodeNames.Contains(n)" Hint="@Words.N(_Guests.Count(g => g.Node == n), "VM", T("VM@@pluriel"))"
+                                            OnClick="() => ToggleNode(n, !_Form.NodeNames.Contains(n))"/>
+                            }
+                        </PickSquares>
+                        <span class="apf-hint">@T("Un nœud après l'autre, arrêt à la première erreur")</span>
+                    </div>
+                }
+                else if (_Form.TargetKind is PlanTargetKind.Pbs or PlanTargetKind.Docker)
+                {
+                    var pbs = _Form.TargetKind == PlanTargetKind.Pbs;
+                    var objects = pbs ? _PbsServers : _DockerHosts;
+                    <div class="apf-field">
+                        <span class="apf-label" id="apf-object">@(pbs ? T("Serveur PBS") : T("Hôte Docker"))</span>
+                        <PickSquares LabelledBy="apf-object" CssClass="vmx-squares apf-squares">
+                            @foreach (var item in objects)
+                            {
+                                var o = item;
+                                <PickSquare Icon="@(pbs ? "bi-archive-fill" : "bi-box-seam-fill")" Name="@o.Name" Selected="@(_Form.TargetId == o.Id)" OnClick="() => _Form.TargetId = o.Id"/>
+                            }
+                        </PickSquares>
+                        <span class="apf-hint">@(objects.Count == 0 ? (pbs ? T("Aucun serveur PBS") : T("Aucun hôte Docker dans ce datacenter"))
+                                                   : pbs ? T("Tous ses datastores, relus à l'heure dite") : T("Toutes ses piles, relues à l'heure dite"))</span>
+                    </div>
+                }
+                else if (_Form.TargetKind == PlanTargetKind.Cluster)
+                {
+                    @* A single cluster per datacenter: it is shown anyway, already checked, as a light tile. *@
+                    <div class="apf-field">
+                        <span class="apf-label" id="apf-cluster">@T("Cluster")</span>
+                        <PickSquares LabelledBy="apf-cluster" CssClass="vmx-squares apf-squares">
+                            <PickSquare Icon="bi-diagram-3-fill" Name="@(_ClusterName ?? DatacenterName)" Hint="@Words.N(_Nodes.Count, T("nœud"), T("nœuds"))" Selected OnClick="() => { }"/>
+                        </PickSquares>
+                        <span class="apf-hint">@T("Le cluster du datacenter, ses nœuds relus à l'heure dite")</span>
+                    </div>
+                }
+                else
+                {
+                    <div class="apf-field">
+                        <span class="apf-label" id="apf-whole">@T("Datacenter")</span>
+                        <PickSquares LabelledBy="apf-whole" CssClass="vmx-squares apf-squares">
+                            <PickSquare Icon="bi-buildings-fill" Name="@DatacenterName" Selected OnClick="() => { }"/>
+                        </PickSquares>
+                        <span class="apf-hint">@T("Tout le datacenter, relu à l'heure dite")</span>
+                    </div>
+                }
+            }
+        </section>
+
+        <section class="apf-card" aria-labelledby="apf-t2">
+            <h2 id="apf-t2" class="apf-title"><span class="apf-num">2</span> @T("Suite d'actions") <small>@StepsHint()</small></h2>
+            @for (var i = 0; i < _Form.Steps.Count; i++)
+            {
+                var index = i;
+                var step = _Form.Steps[i];
+                <div class="apf-step" style="--ap-tone:@ActionPlannerForm.ToneVar(step.Kind)">
+                    <span class="apf-step-num">@(i + 1)</span>
+                    <div class="apf-step-body">
+                        <strong>@ActionScheduleRules.Label(step.Kind)</strong>
+                        <span class="apf-hint">@Hint(step.Kind)</span>
+                        @switch (step.Kind)
+                        {
+                            case ActionStepKind.Snapshot:
+                                <span class="apf-params">
+                                    <input type="text" class="form-control form-control-sm" aria-label="@T("Nom du snapshot")" placeholder="@T("planif_AAAAMMJJ_HHMM")" @bind="step.SnapshotName" @bind:event="oninput"/>
+                                    <label class="apf-check-label"><input type="checkbox" @bind="step.IncludeRam"/> @T("Avec la RAM")</label>
+                                </span>
+                                break;
+                            case ActionStepKind.PackagesUpdate:
+                                <span class="apf-params"><label class="apf-check-label"><input type="checkbox" @bind="step.Reboot"/> @T("Redémarrer à la fin si besoin")</label></span>
+                                break;
+                            case ActionStepKind.Backup or ActionStepKind.BackupUncovered:
+                                <span class="apf-params">
+                                    <SingleSelect TValue="string" AriaLabel="@T("Stockage")" Icon="bi-device-hdd" Options="StorageOptions(_Storages)" Value="@(step.Storage ?? "")" ValueChanged="v => step.Storage = v" CssClass="w-auto"/>
+                                    <SingleSelect TValue="string" AriaLabel="@T("Mode")" Icon="bi-sliders" Options="ModeOptions" Value="@(step.BackupMode?.ToString() ?? "")" ValueChanged="v => SetMode(step, v)" CssClass="w-auto"/>
+                                </span>
+                                break;
+                            case ActionStepKind.BackupJobSwitch or ActionStepKind.NodeGovernor or ActionStepKind.PbsVerifyGroups:
+                                @* Settings chosen in the action's window ("Confirm the action"): here, just their summary. *@
+                                <span class="apf-params apf-summary">@Summary(step)</span>
+                                break;
+                            case ActionStepKind.MoveDisks:
+                                <span class="apf-params">
+                                    <SingleSelect TValue="string" AriaLabel="@T("Stockage cible")" Icon="bi-device-hdd" Options="StorageOptions(_DiskStorages)" Value="@(step.Storage ?? "")" ValueChanged="v => step.Storage = v" CssClass="w-auto"/>
+                                </span>
+                                break;
+                            case ActionStepKind.Migrate:
+                                <span class="apf-params">
+                                    <SingleSelect TValue="string" AriaLabel="@T("Nœud cible")" Icon="bi-hdd-rack" Options="TargetNodeOptions" Value="@(step.TargetNode ?? "")" ValueChanged="v => { if (v != step.TargetNode) step.Storage = null; step.TargetNode = v; }" CssClass="w-auto"/>
+                                    <label class="apf-check-label"><input type="checkbox" @bind="step.Online"/> @T("À chaud (VM allumée)")</label>
+                                    @if (!string.IsNullOrEmpty(step.Storage))
+                                    {
+                                        @* Destination storage chosen in the migration window: kept, forgotten if the node changes. *@
+                                        <span class="apf-check-label">@T("disques sur {0}", step.Storage)</span>
+                                    }
+                                </span>
+                                break;
+                        }
+                    </div>
+                    <span class="apf-step-tools">
+                        <button type="button" class="btn btn-icon" title="@T("Monter")" aria-label="@T("Monter l'action {0}", i + 1)" disabled="@(i == 0)" @onclick="() => _Form.Move(index, -1)"><i class="bi bi-chevron-up" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-icon" title="@T("Descendre")" aria-label="@T("Descendre l'action {0}", i + 1)" disabled="@(i == _Form.Steps.Count - 1)" @onclick="() => _Form.Move(index, 1)"><i class="bi bi-chevron-down" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-icon" title="@T("Retirer")" aria-label="@T("Retirer l'action {0}", i + 1)" @onclick="() => _Form.Steps.RemoveAt(index)"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                    </span>
+                </div>
+            }
+            <div class="apf-add">
+                <span class="apf-label">@T("Ajouter :")</span>
+                @foreach (var action in Offered)
+                {
+                    var k = action.Step!.Value;
+                    <button type="button" class="apf-chip @action.Css" disabled="@(!_Form.CanAdd(k))" title="@(_Form.CanAdd(k) ? T(action.Hint) : T("Il faut d'abord une action « Snapshot »"))" @onclick="() => AddStepAsync(k)">
+                        <i class="bi @action.Icon" aria-hidden="true"></i> @T(action.Label)
+                    </button>
+                }
+            </div>
+        </section>
+
+        <section class="apf-card" aria-labelledby="apf-t3">
+            <h2 id="apf-t3" class="apf-title"><span class="apf-num">3</span> @T("Quand")</h2>
+            <div class="apf-when">
+                <label class="apf-radio"><input type="radio" name="apf-repeat" checked="@(_Form.Repeat == ActionRepeat.Once)" @onchange="() => _Form.Repeat = ActionRepeat.Once"/> @T("Une fois")</label>
+                <input type="date" class="form-control form-control-sm apf-date" aria-label="@T("Jour")" disabled="@(_Form.Repeat != ActionRepeat.Once)" @bind="_Form.Day"/>
+                <input type="time" class="form-control form-control-sm apf-time" aria-label="@T("Heure")" disabled="@(_Form.Repeat != ActionRepeat.Once)" @bind="_Form.RunTime"/>
+            </div>
+            <div class="apf-when">
+                <label class="apf-radio"><input type="radio" name="apf-repeat" checked="@(_Form.Repeat != ActionRepeat.Once)" @onchange="() => _Form.Repeat = _Form.Repeat == ActionRepeat.Once ? ActionRepeat.Weekly : _Form.Repeat"/> @T("Répéter")</label>
+                <SingleSelect TValue="string" AriaLabel="@T("Répétition")" Icon="bi-arrow-repeat" Options="RepeatOptions" Value="@_Form.Repeat.ToString()" ValueChanged="SetRepeat" Placeholder="Chaque jour" Disabled="@(_Form.Repeat == ActionRepeat.Once)" CssClass="w-auto"/>
+                <span class="apf-at">@T("à@@moment")</span>
+                <input type="time" class="form-control form-control-sm apf-time" aria-label="@T("Heure")" disabled="@(_Form.Repeat == ActionRepeat.Once)" @bind="_Form.Time"/>
+                @if (_Form.Repeat == ActionRepeat.Weekly)
+                {
+                    <span class="apf-days" role="group" aria-label="@T("Jours")">
+                        @foreach (var day in WeekDays)
+                        {
+                            var d = day;
+                            <button type="button" class="@(_Form.Days.Contains(d) ? "on" : "")" aria-pressed="@(_Form.Days.Contains(d) ? "true" : "false")" title="@DayName(d)" aria-label="@DayName(d)" @onclick="() => ToggleDay(d)">@DayInitial(d)</button>
+                        }
+                    </span>
+                }
+                else if (_Form.Repeat == ActionRepeat.Monthly)
+                {
+                    <label class="apf-check-label">@T("le") <input type="number" min="1" max="31" class="form-control form-control-sm apf-dom" aria-label="@T("Jour du mois")" @bind="_Form.DayOfMonth"/> @T("du mois")</label>
+                }
+            </div>
+            <p class="apf-hint">
+                @if (_Next is { } next)
+                {
+                    <span>@T("Prochaine exécution :") <strong>@DisplayFormat.DayAt(next)</strong>. </span>
+                }
+                @T("Répéter : chaque jour, chaque semaine (jours au choix) ou chaque mois (jour du mois). Heure du serveur.")
+            </p>
+        </section>
+
+        @* Existing windows of each action, in scheduling mode: same fields, "Confirm the action" adds the action to the sequence. *@
+        <BulkSnapshotDialog @ref="_SnapshotDialog" ScheduleMode OnScheduled="AddEdit"/>
+        @if (_SampleDc is not null)
+        {
+            <BulkMigrationDialog @ref="_MigrationDialog" ScheduleMode OnScheduled="AddEdit" Datacenter="_SampleDc" Guests="_Sample"/>
+        }
+        <GuestPackagesDialog @ref="_PackagesDialog" ScheduleMode OnScheduled="AddEdit"/>
+        <NodeGovernorDialog @ref="_GovernorDialog" OnScheduled="AddEdit"/>
+        <PlannerChangeDialog @ref="_JobDialog" ScheduleJobs="_BackupJobs" OnScheduled="AddEdit"/>
+        @if (_PbsOverviews.FirstOrDefault(p => p.Server.Id == _Form.TargetId) is { } pbsOverview)
+        {
+            <PbsGroupsDialog @ref="_GroupsDialog" ScheduleMode Server="pbsOverview.Server" Store="" Stores="[.. PbsStores]" OnScheduled="AddEdit"/>
+        }
+        @if (_SampleDetail is not null && _SampleDc is not null)
+        {
+            <GuestDisksMoveDialog @ref="_MoveDialog" ScheduleMode OnScheduled="AddEdit" Guest="_SampleDetail" Datacenter="_SampleDc"/>
+            @if (_SampleBackups is not null)
+            {
+                <GuestBackupDialog @ref="_BackupDialog" ScheduleMode ScheduledKind="_BackupKind" OnScheduled="AddEdit" Guest="_SampleDetail" Datacenter="_SampleDc" Data="_SampleBackups"/>
+            }
+        }
+
+        <div class="apf-bar">
+            <div class="apf-bar-target">
+                <OperationTargetCard @ref="_TargetCard" Target="Target" Also="PbsTarget" ReadyChanged="@(ready => _Ready = ready)"/>
+                @if (_Problem is { } problem)
+                {
+                    <span class="apf-problem" role="status"><i class="bi bi-info-circle" aria-hidden="true"></i> @problem</span>
+                }
+            </div>
+            <div class="apf-bar-end">
+                @if (Id is not null && _Access.CanPlan(_Form!.DatacenterId))
+                {
+                    <button type="button" class="btn btn-secondary btn-cmd @ActionTones.Css(ActionTone.Red)" disabled="@(_Busy || _Access.IsViewingAs)" title="@(_Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly : null)" @onclick="DeleteAsync">
+                        <i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")
+                    </button>
+                }
+                <button type="button" class="btn btn-secondary btn-cmd" @onclick="CancelAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                <ArmedSubmit Ready="_Ready || Target is null" Busy="_Busy" Blocked="@(_Problem is not null)" CssClass="btn-cmd" OnClick="SaveAsync">
+                    <i class="bi bi-calendar-plus" aria-hidden="true"></i> @(Id is null ? T("Armer et programmer") : T("Enregistrer"))
+                </ArmedSubmit>
+            </div>
+        </div>
+    }
+</div>

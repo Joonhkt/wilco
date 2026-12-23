@@ -1,0 +1,137 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject ContextMenuService _Menu
+@inject AccessState _Access
+
+@* VMs and containers of a node: state, load, HA; start, stop, restart (confirmation, arming, task tracking). *@
+<div class="section-header">
+    <h6><i class="bi bi-pc-display"></i> @T("VM et conteneurs du nœud")</h6>
+    <a class="btn btn-outline-secondary btn-sm" href="@AppLinks.NodeInventory(Detail.Datacenter.Id, Detail.Node.Summary.Name)"
+       title="@T("Inventaire limité à ce nœud : sélection multiple, migration et sauvegarde groupées")">
+        @T("Actions groupées") <i class="bi bi-arrow-right" aria-hidden="true"></i>
+    </a>
+</div>
+
+<SortableTable TItem="GuestSummary" ExportFileName="@($"vm-{Detail.Node.Summary.Name}")" Items="Detail.Guests" DefaultSortColumn="VMID_2" ColumnCount="10" FitColumns="TableColumns.Guests" FitId="vm-noeud"
+               ContainerCssClass="px-table-auto" OnRowContextMenu="@(r => _Menu.ShowGuest(r.Mouse, DatacenterRef, r.Item))">
+    <HeaderTemplate Context="sort">
+        @sort.Header("État", g => g.Status, ColumnFit.Style(TableColumns.Guests, "État"))
+        @sort.Header("Nom", g => g.Name, ColumnFit.Style(TableColumns.Guests, "Nom"))
+        @sort.Header("VMID", g => g.VmId, ColumnFit.Style(TableColumns.Guests, "VMID"))
+        @sort.Header("Type", g => g.Type, ColumnFit.Style(TableColumns.Guests, "Type"), g => g.Type == GuestType.Lxc ? "CT" : "VM")
+        @sort.Header("CPU", g => g.CpuUsage, ColumnFit.Style(TableColumns.Guests, "CPU"), g => DisplayFormat.Percent(g.CpuUsage))
+        @sort.Header("RAM", g => DisplayFormat.Ratio(g.MemUsed, g.MemTotal), ColumnFit.Style(TableColumns.Guests, "RAM"), g => $"{DisplayFormat.Bytes(g.MemUsed)} / {DisplayFormat.Bytes(g.MemTotal)}")
+        @sort.Header("Uptime", g => g.UptimeSeconds, ColumnFit.Style(TableColumns.Guests, "Uptime"), g => g.IsRunning ? DisplayFormat.Uptime(g.UptimeSeconds) : "")
+        @sort.Header("HA", g => g.HaState, ColumnFit.Style(TableColumns.Guests, "HA"))
+        @sort.Header("Tags", null, ColumnFit.Style(TableColumns.Guests, "Tags"), g => string.Join(";", g.Tags))
+        @sort.Header("", ColumnFit.Style(TableColumns.Guests, ""))
+    </HeaderTemplate>
+    <RowTemplate Context="guest">
+        <td><GuestStatus Status="@guest.Status" Lock="@guest.Lock"/></td>
+        <td class="fw-semibold">
+            <i class="bi @(guest.Type == GuestType.Lxc ? "bi-box" : "bi-pc-display") text-muted" title="@(guest.Type == GuestType.Lxc ? T("Conteneur LXC") : T("VM QEMU"))"></i>
+            <OsIcon OsType="@guest.OsType" OsName="@guest.OsName" Label="@guest.OsLabel"/>
+            <a href="@AppLinks.Guest(Detail.Datacenter.Id, guest.VmId)">@guest.Name</a>
+            @if (WebLinks.HasUi(Detail.Datacenter))
+            {
+                <a class="px-weblink" href="@WebLinks.Guest(Detail.Datacenter, guest.Type, guest.VmId)" target="_blank" rel="noopener" title="@T("Ouvrir dans l'interface Proxmox")">
+                    <i class="bi bi-box-arrow-up-right"></i>
+                </a>
+            }
+            @if (guest.IsTemplate)
+            {
+                <span class="badge badge-secondary">@T("template")</span>
+            }
+        </td>
+        <td class="text-muted">@guest.VmId</td>
+        <td>@(guest.Type == GuestType.Lxc ? "CT" : "VM")</td>
+        @if (guest.IsRunning)
+        {
+            <td><UsageBar Fraction="guest.CpuUsage" Peak="guest.CpuPeak" Label="@(T("{0} ({1} vCPU)", DisplayFormat.Percent(guest.CpuUsage), guest.CpuCores))"/></td>
+            <td><UsageBar Fraction="DisplayFormat.Ratio(guest.MemUsed, guest.MemTotal)" Peak="guest.MemPeak" Label="@($"{DisplayFormat.Bytes(guest.MemUsed)} / {DisplayFormat.Bytes(guest.MemTotal)}")"/></td>
+            <td class="text-nowrap">@DisplayFormat.Uptime(guest.UptimeSeconds)</td>
+        }
+        else
+        {
+            <td class="text-muted">@T("{0} vCPU", guest.CpuCores)</td>
+            <td class="text-muted">@DisplayFormat.Bytes(guest.MemTotal)</td>
+            <td class="text-muted">—</td>
+        }
+        <td>
+            @if (guest.HaState is { } ha)
+            {
+                <span class="text-nowrap"><i class="bi bi-shield-fill-check ha-dot @(ha is "error" or "fence" or "recovery" ? "ha-error" : "ha-ok")"></i> @ha</span>
+            }
+        </td>
+        <td>
+            @foreach (var tag in guest.Tags)
+            {
+                <span class="tag-chip">@tag</span>
+            }
+        </td>
+        <td class="text-nowrap">
+            @* The role of the "VM lifecycle" function, then the function on this VM (its datacenter, its pool or its VMID). *@
+            <AuthorizeView Roles="@UserRoles.PowerVm">
+                @foreach (var action in RowActions(guest))
+                {
+                    <button class="btn btn-sm node-guest-action btn-icon @ActionTones.Css(ActionTones.Of(action.Action))" disabled="@(_Busy || _Access.IsViewingAs || !action.Allowed)"
+                            @onclick="() => PowerAsync(guest, action.Action)"
+                            title="@(_Access.IsViewingAs ? T("« Voir comme » : lecture seule") : action.Allowed ? $"{action.Label} {guest.Name}" : T("{0} : impossible dans l'état actuel", action.Label))"
+                            aria-label="@($"{action.Label} {guest.Name}")">
+                        <i class="bi @action.Icon"></i>
+                    </button>
+                }
+            </AuthorizeView>
+        </td>
+    </RowTemplate>
+    <EmptyTemplate>@T("Aucune VM ni aucun conteneur sur ce nœud.")</EmptyTemplate>
+</SortableTable>
+
+@code {
+    /// <summary>
+    ///     Actions offered on the line (icons of the command catalog, the same as on the VM page): the others (forced
+    ///     stop, reset, suspend) are on the VM page.
+    /// </summary>
+    private static (PowerAction Action, string Label, string Icon)[] _Actions =>
+    [
+        (PowerAction.Start, T("Démarrer"), CommandIcons.Start),
+        (PowerAction.Resume, T("Reprendre"), CommandIcons.Resume),
+        (PowerAction.Shutdown, T("Éteindre"), CommandIcons.Shutdown),
+        (PowerAction.Reboot, T("Redémarrer"), CommandIcons.Reboot)
+    ];
+
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    private DatacenterRef DatacenterRef => new(Detail.Datacenter.Id, Detail.Datacenter.Name, Detail.Datacenter.Protection);
+
+    protected override Task OnInitializedAsync() => _Access.EnsureLoadedAsync();
+
+    /// <summary>The "VM lifecycle" function on this VM; unreadable rights: offered (the API decides).</summary>
+    private bool CanPower(GuestSummary guest) =>
+        // Rights not read yet: no button (they were shown to everyone until the rights arrived).
+        _Access.Current is { } access && AccessRules.AllowsGuest(access.Grants, Capabilities.VmPower, Detail.Datacenter.Id, guest.VmId, guest.Pool);
+
+    /// <summary>
+    ///     Start, Stop, Restart always in their place, greyed out depending on the state (no. 4, the same everywhere); Resume only for a paused
+    ///     VM.
+    /// </summary>
+    private IEnumerable<(PowerAction Action, string Label, string Icon, bool Allowed)> RowActions(GuestSummary guest)
+    {
+        if (!CanPower(guest))
+            return [];
+        var allowed = GuestPowerRules.Allowed(guest.Type, guest.Status, isTemplate: guest.IsTemplate);
+        return _Actions.Where(a => a.Action != PowerAction.Resume || allowed.Contains(a.Action))
+            .Select(a => (a.Action, a.Label, a.Icon, allowed.Contains(a.Action)));
+    }
+
+    private async Task PowerAsync(GuestSummary guest, PowerAction action)
+    {
+        // Same window as the page (a single model; one click to Start on a test datacenter).
+        _Busy = true;
+        await Wilco.Pages.Vms.VmDetail.RunPowerAsync(_Runner, _Api, DatacenterRef, guest, action);
+        _Busy = false;
+    }
+}

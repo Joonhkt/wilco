@@ -1,0 +1,79 @@
+@* Distribution ring (SVG) with legend; each segment can lead to a page. *@
+<div class="@(Bare ? "donut-bare" : "chart-card")">
+    @if (!Bare)
+    {
+        <h3 class="chart-title"><i class="bi @Icon"></i> @Title</h3>
+    }
+    @if (Total == 0)
+    {
+        <div class="chart-empty">@T("Aucune donnée.")</div>
+    }
+    else
+    {
+        <div class="donut-layout">
+            <svg viewBox="0 0 120 120" class="donut-svg" role="img" aria-label="@Title">
+                <circle cx="60" cy="60" r="@Radius" class="donut-track"/>
+                @foreach (var (segment, offset) in Arcs())
+                {
+                    <circle cx="60" cy="60" r="@Radius" class="donut-segment" style="stroke:@segment.Color" transform="rotate(-90 60 60)"
+                            stroke-dasharray="@InvariantNumber.Hundredths(segment.Value / (double)Total * _Circumference) @InvariantNumber.Hundredths(_Circumference)"
+                            stroke-dashoffset="@InvariantNumber.Hundredths(-offset)">
+                        <title>@T("{0} : {1}", segment.Label, segment.Value)</title>
+                    </circle>
+                }
+                <text x="60" y="60" class="donut-total">@Total</text>
+                <text x="60" y="76" class="donut-unit">@Unit</text>
+            </svg>
+            <ul class="chart-legend">
+                @foreach (var segment in Segments.Where(s => s.Value > 0))
+                {
+                    <li>
+                        <span class="legend-swatch" style="background:@segment.Color"></span>
+                        @if (segment.Href is not null)
+                        {
+                            <a class="text-reset" href="@segment.Href">@segment.Label</a>
+                        }
+                        else
+                        {
+                            <span>@segment.Label</span>
+                        }
+                        <strong class="ms-auto">@segment.Value</strong>
+                    </li>
+                }
+            </ul>
+        </div>
+    }
+</div>
+
+@code {
+    private const double Radius = 46;
+    private static readonly double _Circumference = 2 * Math.PI * Radius;
+
+    [Parameter]
+    public string Title { get; set; } = "";
+
+    [Parameter]
+    public string Icon { get; set; } = "bi-pie-chart";
+
+    [Parameter]
+    public string Unit { get; set; } = "";
+
+    [Parameter]
+    public IReadOnlyList<DonutSegment> Segments { get; set; } = [];
+
+    /// <summary>Without frame or title: in a dashboard widget, which has its own.</summary>
+    [Parameter]
+    public bool Bare { get; set; }
+
+    private int Total => Segments.Sum(s => s.Value);
+
+    private IEnumerable<(DonutSegment Segment, double Offset)> Arcs()
+    {
+        var offset = 0.0;
+        foreach (var segment in Segments.Where(s => s.Value > 0))
+        {
+            yield return (segment, offset);
+            offset += segment.Value / (double)Total * _Circumference;
+        }
+    }
+}

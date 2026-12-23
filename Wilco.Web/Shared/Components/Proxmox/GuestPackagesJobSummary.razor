@@ -1,0 +1,335 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+@implements IDisposable
+
+@*
+    End of a package update (operation page): "Reboot needed" and the Restart
+    button (one VM: the Restart window with its target and arming; several: one bulk job), then the kept snapshot, to
+    delete by hand. Nothing while the job is running; nothing if the API has restarted since (the summary is in memory), except the automatic deletion of snapshots (in the database).
+    Windows VM whose QEMU agent did not come back after a restart: the "Resume tracking" card, with the
+    Console to see how far Windows has got.
+    "Retry the failed VMs" (the packages window on them alone, a new job) and "Delete the N snapshots" kept
+    (a window listing them, arming, one job).
+    "Delete automatically after": a card says, per VM, when the snapshot will be deleted (or was, or why it is kept);
+    "Cancel the automatic deletion" as long as it is planned.
+*@
+@if (Job.IsFinished && _Summary is not null && PackagesJobActions.FailedTargets(Job, _Summary.Guests) is { Count: > 0 } failed)
+{
+    <div class="pk-alert pk-danger" role="status">
+        <i class="bi bi-x-octagon" aria-hidden="true"></i>
+        <span class="pk-alert-text">
+            <b>@(failed.Count == 1 ? T("1 VM en échec") : T("{0} VM en échec", failed.Count))</b>
+            @if (failed.Count < _Summary.Guests.Count)
+            {
+                <span>@T("Les autres sont faites ; la relance ouvre la fenêtre des mises à jour sur elles seules, pour une nouvelle opération.")</span>
+            }
+            else
+            {
+                <span>@T("La relance ouvre la fenêtre des mises à jour, pour une nouvelle opération.")</span>
+            }
+        </span>
+        @if (CanResume)
+        {
+            <button type="button" class="btn btn-secondary btn-sm btn-cmd" @onclick="() => RetryAsync(failed)">
+                <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Relancer les VM en échec")
+            </button>
+        }
+    </div>
+}
+@if (_Summary is { } summary && (summary.Guests.Count > 0 || summary.AutoDeletes.Count > 0))
+{
+    var toReboot = summary.Guests.Where(g => g is { Succeeded: true, RebootRequired: true, Rebooted: false }).ToList();
+    var snapshots = summary.Guests.Where(g => g.Snapshot is not null).ToList();
+    @foreach (var lost in summary.Guests.Where(g => g.AgentLost is not null))
+    {
+        <div class="pk-alert pk-danger" role="alert">
+            <i class="bi bi-plug" aria-hidden="true"></i>
+            <span class="pk-alert-text">
+                <b>@((summary.Guests.Count > 1 ? lost.Name + " : " : "") + T("L'agent QEMU ne répond plus depuis le redémarrage n° {0}", lost.AgentLost))</b>
+                <span>@LostText(lost)</span>
+            </span>
+            <a class="btn btn-secondary btn-sm btn-cmd" href="@AppLinks.Guest(lost.DatacenterId, lost.VmId, "console")"><i class="bi bi-terminal" aria-hidden="true"></i> @T("Console")</a>
+            @if (CanResume)
+            {
+                <button type="button" class="btn btn-sm btn-cmd act-blue" @onclick="() => ResumeAsync(lost)">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Reprendre le suivi")
+                </button>
+            }
+        </div>
+    }
+    @if (toReboot.Count > 0)
+    {
+        <div class="pk-alert" role="status">
+            <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
+            <span class="pk-alert-text">
+                <b>@(toReboot.Count == 1 ? T("Redémarrage nécessaire") : T("Redémarrage nécessaire sur {0} VM", toReboot.Count))</b>
+                <span>
+                    @(toReboot.Count == 1
+                        ? T("Mis à jour : {0}. {1} tourne encore sur les anciens ; rien n'a été redémarré.", toReboot[0].RebootReason ?? T("le système"), toReboot[0].Name)
+                        : T("{0}. Rien n'a été redémarré.", string.Join(T(" et "), toReboot.Select(g => g.RebootReason is { } why ? $"{g.Name} ({why})" : g.Name))))
+                </span>
+            </span>
+            @if (CanReboot)
+            {
+                <button type="button" class="btn btn-cmd act-yellow" disabled="@_Busy" @onclick="() => RebootAsync(toReboot)">
+                    <i class="bi @CommandIcons.Reboot" aria-hidden="true"></i>
+                    @(toReboot.Count == 1 ? T("Redémarrer {0}", toReboot[0].Name) : T("Redémarrer les {0} VM", toReboot.Count))
+                </button>
+            }
+        </div>
+    }
+    @foreach (var warned in summary.Guests.Where(g => g.Warning is not null))
+    {
+        @* Failed KBs (Windows): their code and known cause; the others are installed. *@
+        <div class="pk-alert" role="status">
+            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+            <span class="pk-alert-text">
+                <b>@(summary.Guests.Count > 1 ? $"{warned.Name} : {warned.Warning}" : warned.Warning)</b>
+                <span>@T("Les autres mises à jour sont installées ; la suivante se fera après la correction, par la même fenêtre.")</span>
+            </span>
+        </div>
+    }
+    @* Snapshot kept or deletion cancelled: the "Snapshot kept" card below already says the outcome, a single card (no "Automatic deletion" that would speak of a deletion that did not happen). *@
+    var autoShown = summary.AutoDeletes.Where(a => !(a.State is SnapshotAutoState.Kept or SnapshotAutoState.Cancelled
+        && snapshots.Any(g => g.DatacenterId == a.DatacenterId && g.VmId == a.VmId))).ToList();
+    @if (autoShown.Count > 0)
+    {
+        var multi = autoShown.Count > 1;
+        <div class="pk-alert pk-info" role="status">
+            <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+            <span class="pk-alert-text">
+                <b>@AutoTitle(autoShown)</b>
+                @foreach (var auto in autoShown)
+                {
+                    <span @key="auto.Id">@(multi ? T("{0} : ", auto.Name) : "")@AutoLine(auto)</span>
+                }
+            </span>
+            @if (CanDeleteSnapshots)
+            {
+                @foreach (var planned in autoShown.Where(a => a.State == SnapshotAutoState.Planned))
+                {
+                    <button type="button" class="btn btn-secondary btn-sm btn-cmd" disabled="@_Busy" @onclick="() => CancelAutoAsync(planned)">
+                        <i class="bi bi-x-circle" aria-hidden="true"></i>
+                        @(multi ? T("Annuler pour {0}", planned.Name) : T("Annuler la suppression automatique"))
+                    </button>
+                }
+            }
+        </div>
+    }
+    @if (snapshots.Count > 0)
+    {
+        <div class="pk-alert pk-info">
+            <i class="bi bi-camera" aria-hidden="true"></i>
+            <span class="pk-alert-text">
+                <b>@(snapshots.Count == 1 ? T("Snapshot « {0} » gardé", snapshots[0].Snapshot) : T("{0} snapshots « {1} » gardés", snapshots.Count, snapshots[0].Snapshot))</b>
+                @foreach (var kept in summary.AutoDeletes.Where(a => a.State == SnapshotAutoState.Kept && a.Detail is not null))
+                {
+                    <span @key="kept.Id">@(summary.AutoDeletes.Count > 1 ? T("{0} : ", kept.Name) : "")@kept.Detail</span>
+                }
+                <span>
+                    @(snapshots.All(g => summary.AutoDeletes.Any(a => a.State == SnapshotAutoState.Planned && a.DatacenterId == g.DatacenterId && a.VmId == g.VmId))
+                        ? T("Pour revenir en arrière si besoin ; sa suppression automatique est prévue ci-dessus, vous pouvez aussi le supprimer maintenant.")
+                        : snapshots is [{ Type: GuestType.Lxc }]
+                        ? T("Pour revenir en arrière si besoin ; à supprimer à la main une fois le conteneur vérifié (un snapshot qui dure grossit et ralentit les sauvegardes).")
+                        : snapshots.Count == 1
+                        ? T("Pour revenir en arrière si besoin ; à supprimer à la main une fois la VM vérifiée (un snapshot qui dure grossit et ralentit les sauvegardes).")
+                        : T("Un par VM, à supprimer à la main dans chaque fiche une fois la VM vérifiée."))
+                </span>
+            </span>
+            @if (snapshots.Count == 1)
+            {
+                <a class="btn btn-secondary btn-sm" href="@AppLinks.Guest(snapshots[0].DatacenterId, snapshots[0].VmId, "snapshots")"><i class="bi bi-eye" aria-hidden="true"></i> @T("Voir les snapshots")</a>
+            }
+            @if (CanRemoveSnapshots && !_SnapshotsDeleting)
+            {
+                <button type="button" class="btn btn-sm btn-cmd act-red" disabled="@_Busy" @onclick="() => DeleteSnapshotsAsync(snapshots)">
+                    <i class="bi @CommandIcons.Delete" aria-hidden="true"></i>
+                    @(snapshots.Count == 1 ? T("Supprimer le snapshot") : T("Supprimer les {0} snapshots", snapshots.Count))
+                </button>
+            }
+        </div>
+    }
+}
+
+@if (CanResume)
+{
+    <GuestPackagesDialog @ref="_Dialog"/>
+}
+
+@code {
+    private GuestPackagesJobDto? _Summary;
+    private GuestPackagesDialog? _Dialog;
+
+    /// <summary>"Resume tracking": the right to update packages, outside "view as" (the API checks the VM again).</summary>
+    private bool CanResume => _Access.Has(Capabilities.VmConfig) && !_Access.IsViewingAs;
+
+    /// <summary>"Delete the N snapshots": the snapshot right, outside "view as" (the API checks each VM again).</summary>
+    private bool CanDeleteSnapshots => _Access.Has(Capabilities.VmSnapshots) && !_Access.IsViewingAs;
+    private bool CanRemoveSnapshots => _Access.Has(Capabilities.VmSnapshotsDelete) && !_Access.IsViewingAs;
+
+    // Deletion started: the button disappears (the deletion job has its page; the re-read summary no longer shows what is deleted).
+    private bool _SnapshotsDeleting;
+
+    /// <summary>The updates window on the failed VMs alone: a new job, the done VMs are not redone.</summary>
+    private async Task RetryAsync(IReadOnlyList<GuestTarget> failed)
+    {
+        if (_Dialog is not null)
+            await _Dialog.OpenAsync(failed);
+    }
+
+    /// <summary>A window: the "VM: snapshot" list, the datacenter and its arming; then one job, one step per VM.</summary>
+    private async Task DeleteSnapshotsAsync(IReadOnlyList<GuestPackagesOutcomeDto> snapshots)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var datacenter = new DatacenterRef(Job.DatacenterId, Job.DatacenterName, await ProtectionAsync());
+        var label = snapshots.Count == 1 ? T("Supprimer le snapshot") : T("Supprimer les {0} snapshots", snapshots.Count);
+        var message = T("Pris avant la mise à jour ; un snapshot supprimé ne permet plus de revenir en arrière.") + "\n\n" + PackagesJobActions.SnapshotList(snapshots);
+        var confirm = new ConfirmDialogRequest(label, message, label, Danger: true,
+            Target: new OperationTarget(datacenter, snapshots.Count == 1 ? snapshots[0].Name : T("{0} VM", snapshots.Count), Passkey: PasskeyPlan.ForTool(ToolIds.PackagesSnapshotDelete)), Icon: CommandIcons.Delete, Tone: ActionTone.Red);
+        if (await _Runner.RunJobAsync(confirm, () => _Api.DeleteGuestPackagesSnapshotsAsync(Job.Id), label) is { } deleting)
+        {
+            _SnapshotsDeleting = true;
+            _ = WatchDeletionAsync(deleting.Id);
+        }
+
+        _Busy = false;
+    }
+
+    /// <summary>
+    ///     Waits for the end of the deletion job (its page is elsewhere), then reads the summary again: the "Snapshot kept" banner disappears, or the
+    ///     button comes back if the deletion failed.
+    /// </summary>
+    private async Task WatchDeletionAsync(string deletionId)
+    {
+        var token = _Stop.Token;
+        try
+        {
+            // Until the actual end of the deletion (and not a button given back after 3 min while it is still running),
+            // or until the API no longer knows it; at the pace of the logs (setting), leaving the page stops it.
+            var period = TimeSpan.FromSeconds(Math.Max(1, await _Settings.GetIntegerAsync(Entities.Settings.TasksSettings.LogRefreshSeconds)));
+            while (true)
+            {
+                await Task.Delay(period, token);
+                var read = await _Api.GetJobAsync(deletionId, token);
+                if (read.Data is { IsFinished: true } || read.Error?.Code == ApiErrorCodes.NotFound)
+                    break;
+            }
+
+            var summary = (await _Api.GetGuestPackagesJobAsync(Job.Id)).Data;
+            await InvokeAsync(() =>
+            {
+                _Summary = summary ?? _Summary;
+                _SnapshotsDeleting = false;
+                StateHasChanged();
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            // Page left.
+        }
+    }
+
+    private readonly CtsSlot _Stop = new();
+
+    public void Dispose()
+    {
+        _Stop.Dispose();
+    }
+
+    /// <summary>Card title: what is planned, otherwise what happened.</summary>
+    private static string AutoTitle(IReadOnlyList<SnapshotAutoDto> autos) =>
+        autos.Any(a => a.State == SnapshotAutoState.Planned) ? T("Suppression automatique du snapshot prévue")
+        : autos.Any(a => a.State == SnapshotAutoState.Running) ? T("Suppression automatique du snapshot en cours")
+        : autos.All(a => a.State == SnapshotAutoState.Done) ? T("Snapshot supprimé automatiquement")
+        : T("Suppression automatique du snapshot");
+
+    /// <summary>One line per VM: "automatically deleted on …", the planned time, the reason the snapshot is kept, or the failure.</summary>
+    private static string AutoLine(SnapshotAutoDto auto) => auto.State switch
+    {
+        SnapshotAutoState.Planned when auto.DueAt is { } due =>
+            T("« {0} » sera supprimé automatiquement le {1} ({2}).", auto.Snapshot, Moment(due), SnapshotExpiryRules.Label(auto.Mode, auto.Hours)),
+        SnapshotAutoState.Planned => T("« {0} » : suppression décidée à la fin de la mise à jour, si l'agent QEMU répond.", auto.Snapshot),
+        SnapshotAutoState.Running => T("« {0} » : suppression en cours.", auto.Snapshot),
+        SnapshotAutoState.Done when auto.Detail is { } gone => T("« {0} » : {1}", auto.Snapshot, gone),
+        SnapshotAutoState.Done => T("« {0} » supprimé automatiquement le {1} ({2}).", auto.Snapshot, Moment(auto.FinishedAt ?? auto.DueAt), SnapshotExpiryRules.Label(auto.Mode, auto.Hours)),
+        SnapshotAutoState.Cancelled when auto.Detail is { } why => T("« {0} » : suppression automatique annulée ({1})", auto.Snapshot, why),
+        SnapshotAutoState.Cancelled => T("« {0} » : suppression automatique annulée, il reste à supprimer à la main.", auto.Snapshot),
+        SnapshotAutoState.Kept => T("« {0} » gardé : {1}", auto.Snapshot, auto.Detail ?? ""),
+        _ => T("« {0} » : suppression automatique en échec ({1}), à supprimer à la main.", auto.Snapshot, auto.Detail ?? "")
+    };
+
+    private static string Moment(DateTimeOffset? value) => value is { } at ? DisplayFormat.DayAt(at) : "";
+
+    /// <summary>Cancels the planned deletion (simple confirmation: nothing is written to Proxmox); the summary is read again, the snapshot stays.</summary>
+    private async Task CancelAutoAsync(SnapshotAutoDto auto)
+    {
+        _Busy = true;
+        var label = T("Annuler la suppression automatique");
+        var confirm = new ConfirmDialogRequest(label, T("Le snapshot « {0} » de {1} ne sera pas supprimé tout seul : il reste à supprimer à la main.", auto.Snapshot, auto.Name), label,
+            Icon: "bi-x-circle");
+        if (await _Runner.RunClientAsync(confirm, () => _Api.CancelSnapshotAutoDeleteAsync(auto.Id), label, T("Suppression automatique annulée")) is not null)
+        {
+            _ReadFor = null;
+            _Summary = (await _Api.GetGuestPackagesJobAsync(Job.Id)).Data;
+        }
+
+        _Busy = false;
+    }
+
+    /// <summary>Wait exceeded, nothing cancelled, what is already installed (the kept snapshot has its card, just below).</summary>
+    private static string LostText(GuestPackagesOutcomeDto lost) =>
+        T("Attente bornée à {0} min, dépassée : suivi arrêté, rien n'est annulé. Windows installe peut-être encore, ou le service QEMU Guest Agent ne démarre plus.", lost.AgentWaitMinutes)
+        + (lost.Updated > 0 ? " " + (lost.Updated == 1 ? T("1 KB déjà installée.") : T("{0} KB déjà installées.", lost.Updated)) : "");
+
+    /// <summary>The updates window on this VM, snapshot unticked: the search is run again, the rest resumes.</summary>
+    private async Task ResumeAsync(GuestPackagesOutcomeDto lost)
+    {
+        if (_Dialog is not null)
+            await _Dialog.OpenToResumeAsync([new GuestTarget { DatacenterId = lost.DatacenterId, VmId = lost.VmId }]);
+    }
+    private string? _ReadFor;
+    private bool _Busy;
+
+    /// <summary>Displayed job (updated by the page on each progress).</summary>
+    [Parameter, EditorRequired]
+    public JobDto Job { get; set; } = null!;
+
+    /// <summary>The person can restart these VMs (the button; the API checks each VM again).</summary>
+    [Parameter]
+    public bool CanReboot { get; set; } = true;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Read once the job is finished (and read again if it changes state): the summary only exists at the end of each VM.
+        var key = $"{Job.Id}:{Job.State}:{Job.Done}";
+        if (!Job.IsFinished || key == _ReadFor)
+            return;
+        _ReadFor = key;
+        _Summary = (await _Api.GetGuestPackagesJobAsync(Job.Id)).Data;
+    }
+
+    private async Task RebootAsync(IReadOnlyList<GuestPackagesOutcomeDto> guests)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var datacenter = new DatacenterRef(Job.DatacenterId, Job.DatacenterName, await ProtectionAsync());
+        var label = guests.Count == 1 ? T("Redémarrer {0}", guests[0].Name) : T("Redémarrer les {0} VM", guests.Count);
+        var confirm = new ConfirmDialogRequest(label, T("Arrêt propre puis démarrage, pour charger le nouveau noyau et les bibliothèques mises à jour."), label,
+            Target: new OperationTarget(datacenter, guests.Count == 1 ? guests[0].Name : T("{0} VM", guests.Count), Passkey: PasskeyPlan.ForTool(ToolIds.BulkPower)), Icon: CommandIcons.Reboot, Tone: ActionTone.Yellow);
+        var targets = guests.Select(g => new GuestTarget { DatacenterId = g.DatacenterId, VmId = g.VmId, Name = g.Name }).ToList();
+        var job = await _Runner.RunJobAsync(confirm, () => _Api.BulkPowerJobAsync(new BulkPowerRequest { Targets = targets, Action = PowerAction.Reboot }), label);
+        if (job is not null && _Summary is { } summary)
+            _Summary = summary with { Guests = [.. summary.Guests.Select(g => targets.Any(t => t.DatacenterId == g.DatacenterId && t.VmId == g.VmId) ? g with { Rebooted = true } : g)] };
+        _Busy = false;
+    }
+
+    private async Task<DatacenterProtection> ProtectionAsync() =>
+        (await _Api.GetDatacenterAsync(Job.DatacenterId)).Data?.Protection ?? DatacenterProtection.Production;
+}

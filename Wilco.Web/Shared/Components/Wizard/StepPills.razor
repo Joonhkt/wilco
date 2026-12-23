@@ -1,0 +1,74 @@
+@*
+    Timeline of the steps of a wizard as pills (the same everywhere): done (green tick), current
+    (blue), upcoming (grey), skipped without applying anything (neutral, dash and "skipped", never the tick). Add a node, Move
+    and the wizards (SetupWizard) share it; global "step-pills" style of proxmox.css.
+*@
+<ol class="step-pills" aria-label="@T("Étapes")">
+    @for (var i = 0; i < Steps.Count; i++)
+    {
+        var index = i;
+        var skipped = i < Current && Skipped.Contains(i);
+        var clickable = OnSelect.HasDelegate && i < Current;
+        <li class="step-pill @(i == Current ? "on" : skipped ? "skipped" : i < Current ? "done" : "") @(clickable ? "step-pill-click" : "")" aria-current="@(i == Current ? "step" : null)">
+            @if (clickable)
+            {
+                <button type="button" class="step-pill-btn" title="@T("Revenir à cette étape")" @onclick="() => OnSelect.InvokeAsync(index)">
+                    @PillContent(i, skipped)
+                </button>
+            }
+            else
+            {
+                @PillContent(i, skipped)
+            }
+        </li>
+    }
+</ol>
+
+@code {
+    private RenderFragment PillContent(int i, bool skipped) => __builder =>
+    {
+        <span class="step-pill-n">
+            @if (skipped)
+            {
+                <i class="bi bi-dash-lg" aria-hidden="true"></i>
+            }
+            else if (i < Current)
+            {
+                <i class="bi bi-check-lg" aria-hidden="true"></i>
+            }
+            else
+            {
+                @(i + 1)
+            }
+        </span>
+        @Steps[i]
+        @if (skipped)
+        {
+            <span class="step-pill-skip">@T("passée")</span>
+        }
+        else if (i == Current && !string.IsNullOrEmpty(CurrentNote))
+        {
+            <span class="step-pill-skip">@CurrentNote</span>
+        }
+    };
+
+    /// <summary>If set, the steps already passed are buttons (step index, 0: the first); otherwise the timeline is a mere indication.</summary>
+    [Parameter]
+    public EventCallback<int> OnSelect { get; set; }
+
+    /// <summary>Short name of each step, already translated ("Access", "Network"…).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<string> Steps { get; set; } = [];
+
+    /// <summary>Current step (0: the first); the previous ones are done.</summary>
+    [Parameter]
+    public int Current { get; set; }
+
+    /// <summary>Small word next to the current step ("to fix", "ready"): the state can be read without guessing.</summary>
+    [Parameter]
+    public string? CurrentNote { get; set; }
+
+    /// <summary>Steps left without applying anything (indexes, 0: the first): neutral "skipped" pill instead of the tick.</summary>
+    [Parameter]
+    public IReadOnlyCollection<int> Skipped { get; set; } = [];
+}

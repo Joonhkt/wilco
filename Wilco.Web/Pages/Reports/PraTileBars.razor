@@ -1,0 +1,42 @@
+@*
+    Capacity on failure tile of the home page: one block on a background per datacenter, one vertical bar per host (RAM used, without
+    simulation), a click on a bar opens the host page; the datacenter name and its overall RAM used below, then the highest RAM.
+*@
+@{
+    var max = Tile.Clusters.SelectMany(c => c.Hosts).Select(h => h.Ram).DefaultIfEmpty(0).Max();
+}
+<span class="pt">
+    <span class="pt-dcs">
+        @foreach (var cluster in Tile.Clusters)
+        {
+            <span class="pt-dc" style="flex-grow:@Math.Max(1, cluster.Hosts.Count)" title="@(T("{0} : {1} de RAM utilisée", cluster.Name, DisplayFormat.WholePercent(cluster.Ram)))">
+                <span class="pt-bars">
+                    @foreach (var host in cluster.Hosts)
+                    {
+                        @if (cluster.DatacenterId is { } dc)
+                        {
+                            <a class="pt-track pt-track-link" href="@AppLinks.Node(dc, host.Node)" title="@(T("{0} : {1} — ouvrir sa fiche", host.Node, DisplayFormat.WholePercent(host.Ram)))"
+                               aria-label="@(T("{0}, {1} de RAM utilisée : ouvrir sa fiche", host.Node, DisplayFormat.WholePercent(host.Ram)))">
+                                <span class="pt-fill" style="height:@InvariantNumber.Hundredths(Math.Clamp(host.Ram, 0, 1) * 100)%"></span>
+                            </a>
+                        }
+                        else
+                        {
+                            <span class="pt-track" title="@T("{0} : {1}", host.Node, DisplayFormat.WholePercent(host.Ram))">
+                                <span class="pt-fill" style="height:@InvariantNumber.Hundredths(Math.Clamp(host.Ram, 0, 1) * 100)%"></span>
+                            </span>
+                        }
+                    }
+                </span>
+                <span class="pt-name" title="@cluster.Name">@cluster.Name</span>
+                <span class="pt-pct">@DisplayFormat.WholePercent(cluster.Ram)</span>
+            </span>
+        }
+    </span>
+    <span class="pt-text">@T("RAM utilisée, nœud par nœud ·") <strong>@DisplayFormat.WholePercent(max)</strong> @T("au plus haut")</span>
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public CapacityTileDto Tile { get; set; } = null!;
+}

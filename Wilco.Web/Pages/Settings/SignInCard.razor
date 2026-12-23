@@ -1,0 +1,128 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject IDialogService _Dialogs
+
+@*
+    Settings › Security › Connection: local accounts (always possible) and break-glass
+    accounts. The OpenID Connect, Entra ID and Active Directory providers are in Integrations › Identities: a link leads there.
+*@
+<section class="sk-card si-card" id="@Anchor" aria-labelledby="si-title">
+    <div class="sk-head">
+        <h3 class="sk-title" id="si-title">@T("Connexion@@identification")<span class="sk-dot">.</span></h3>
+        <span class="sk-sub">@T("Comment on entre dans {app}. Les secrets sont chiffrés et jamais réaffichés.")</span>
+    </div>
+    @if (_Methods is null)
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Error is null)
+        {
+            <LoadingSpinner Inline/>
+        }
+    }
+    else
+    {
+        <div class="si-sec">@T("Comptes locaux")</div>
+        <div class="si-row">
+            <div class="si-rt"><strong>@T("Toujours possibles, créés dans Droits")</strong></div>
+            <span class="si-st ok"><i class="bi bi-circle-fill" aria-hidden="true"></i>@T("Toujours actifs")</span>
+            <span class="si-act"><span class="si-muted">@Words.N(_Methods.LocalAccountCount, T("compte"), T("comptes"))</span></span>
+        </div>
+
+        @* Break-glass account: always possible, even if OpenID or the directory go down; at least one. *@
+        <div class="si-sec">@T("Compte de secours")</div>
+        @if (_Methods.BreakGlassAccounts.Count == 0)
+        {
+            <div class="si-row">
+                <div class="si-rt"><strong>@T("Aucun compte de secours")</strong><span>@T("Admin infra, pour entrer si OpenID ou l'annuaire tombent")</span></div>
+                <span class="si-st warn"><i class="bi bi-circle-fill" aria-hidden="true"></i>@T("À créer")</span>
+                <span class="si-act"><button type="button" class="btn btn-secondary btn-sm" @onclick="() => _BreakGlassDialog!.CreateNewAsync()"><i class="bi bi-person-plus" aria-hidden="true"></i> @T("Créer")</button></span>
+            </div>
+        }
+        @foreach (var account in _Methods.BreakGlassAccounts)
+        {
+            var last = _Methods.BreakGlassAccounts.Count == 1;
+            <div class="si-row">
+                <div class="si-rt">
+                    <strong><i class="bi bi-life-preserver" aria-hidden="true"></i>@account.DisplayName <code>@account.Login</code></strong>
+                    <span>@(account.LastLoginAt is { } at ? T("Dernière connexion : {0}", DisplayFormat.DateTime(at)) : T("Jamais utilisé"))</span>
+                </div>
+                <span class="si-st ok"><i class="bi bi-circle-fill" aria-hidden="true"></i>@T("Prêt")</span>
+                <span class="si-act">
+                    <button type="button" class="btn btn-link btn-sm" @onclick="() => RenewAsync(account)">@T("Nouveau mot de passe")</button>
+                    @* Never greyed out (on the last one, the click would do nothing, the reason would stay in the tooltip): the refusal is shown. *@
+                    <button type="button" class="btn btn-link btn-sm btn-icon act-red"
+                            title="@(last ? T("Il faut au moins un compte de secours") : T("Supprimer"))" aria-label="@T("Supprimer {0}", account.Login)"
+                            @onclick="() => DeleteBreakGlassAsync(account)"><i class="bi bi-trash3" aria-hidden="true"></i></button>
+                </span>
+            </div>
+        }
+        @if (_Methods.BreakGlassAccounts.Count > 0)
+        {
+            <div class="si-row si-add">
+                <button type="button" class="btn btn-secondary" @onclick="() => _BreakGlassDialog!.CreateNewAsync()"><i class="bi bi-person-plus" aria-hidden="true"></i> @T("Ajouter un compte de secours")</button>
+            </div>
+        }
+
+        @* Providers (Entra ID, OpenID Connect) and Active Directory: in Integrations › Identities. *@
+        <a class="si-link" href="/integrations#@SignInProvidersCard.Anchor">
+            <i class="bi bi-microsoft" aria-hidden="true"></i>@T("Entra ID et fournisseurs de connexion : Intégrations")<i class="bi bi-chevron-right" aria-hidden="true"></i>
+        </a>
+    }
+</section>
+
+<BreakGlassDialog @ref="_BreakGlassDialog" OnSaved="LoadAsync"/>
+
+@code {
+    /// <summary>Anchor of the card: the "Connection" entry of the Settings › Security menu leads there.</summary>
+    public const string Anchor = "sp-sec-connexion";
+
+    private SignInMethodsDto? _Methods;
+    private ErrorDetail? _Error;
+    private BreakGlassDialog? _BreakGlassDialog;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetSignInMethodsAsync();
+        (_Methods, _Error) = (response.Data, response.Error);
+    }
+
+    private async Task RenewAsync(BreakGlassAccountDto account)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Nouveau mot de passe pour {0} ?", account.Login),
+                T("Un mot de passe fort remplace l'actuel et vous est affiché une seule fois. L'ancien ne vaut plus, sessions ouvertes comprises."),
+                T("Tirer un nouveau mot de passe"), true))
+            return;
+        var response = await _Api.RenewBreakGlassAsync(account.Id);
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Mot de passe de {0} non changé.", account.Login));
+            return;
+        }
+
+        await LoadAsync();
+        await _BreakGlassDialog!.ShowPasswordAsync(response.Data);
+    }
+
+    private async Task DeleteBreakGlassAsync(BreakGlassAccountDto account)
+    {
+        // The last one stays (at least one is required): the reason stated from the start, without confirmation or call.
+        if (BreakGlassRules.DeleteRefusal(_Methods?.BreakGlassAccounts.Count ?? 0) is { } refusal)
+        {
+            _Toasts.ShowWarning(refusal);
+            return;
+        }
+
+        if (!await _Dialogs.ConfirmAsync(T("Supprimer {0} ?", account.Login),
+                T("Ce compte de secours ne pourra plus se connecter."), T("Supprimer"), true))
+            return;
+        var response = await _Api.DeleteBreakGlassAsync(account.Id);
+        if (response.Success)
+        {
+            await LoadAsync();
+        }
+        else
+            _Toasts.ShowError(response.Error, T("{0} non supprimé.", account.Login));
+    }
+}

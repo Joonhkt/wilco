@@ -1,0 +1,148 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Add a device": PCI or USB, a datacenter mapping present on the VM's node, PCI Express
+    card as an advanced setting; target and arming at the bottom. VM under HA: refused, with the reason and the link to its HA (the API checks
+    everything again: NodeDeviceRules.AddRefusal).
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Ajouter un périphérique à {0}", Guest.Summary.Name)" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        <div class="vmx-section">
+            <span class="form-label">@T("Type")</span>
+            <div class="gdev-kinds" role="radiogroup" aria-label="@T("Type")">
+                <button type="button" class="btn btn-sm @(_Type == "pci" ? "btn-primary" : "btn-secondary")" aria-pressed="@(_Type == "pci" ? "true" : "false")" @onclick="@(() => SetType("pci"))">
+                    <i class="bi bi-gpu-card" aria-hidden="true"></i> PCI <span class="text-muted small">@T("carte graphique, réseau")</span>
+                </button>
+                <button type="button" class="btn btn-sm @(_Type == "usb" ? "btn-primary" : "btn-secondary")" aria-pressed="@(_Type == "usb" ? "true" : "false")" @onclick="@(() => SetType("usb"))">
+                    <i class="bi bi-usb-plug" aria-hidden="true"></i> USB <span class="text-muted small">@T("clé, onduleur")</span>
+                </button>
+            </div>
+        </div>
+        <div class="vmx-section">
+            <label class="form-label" for="gdev-mapping">@T("Mapping")</label>
+            @if (Options().Count == 0)
+            {
+                <p class="text-muted small mb-0">@T("Aucun mapping de ce type sur {0} : à créer dans Datacenter › Mappings.", Guest.Summary.Node)</p>
+            }
+            else
+            {
+                <SingleSelect TValue="string" Icon="bi-gpu-card" Id="gdev-mapping" Options="Options()" Value="_Mapping" ValueChanged="v => _Mapping = v" AriaLabel="@T("Mapping")"
+                              Placeholder="@T("Choisir un mapping")"/>
+            }
+        </div>
+        @if (_Type == "pci")
+        {
+            <details class="vmx-section">
+                <summary>@T("Réglages avancés")</summary>
+                <label class="add-net-box">
+                    <input type="checkbox" checked="@_Pcie" @onchange="e => _Pcie = e.Value is true"/>
+                    <span class="add-net-text">@T("Carte PCI Express")<span class="add-net-hint">@T("machine q35 seulement")</span></span>
+                </label>
+            </details>
+        }
+        @if (HaRefusal is { } refusal)
+        {
+            <div class="gdev-refused" role="alert">
+                <p class="mb-1 fw-semibold">@refusal</p>
+                <p class="mb-1 small">@T("Un périphérique passé à une VM la lie à un nœud ; la HA ne pourrait plus la migrer ni la redémarrer ailleurs.")</p>
+                <a href="@AppLinks.Guest(Datacenter.Id, Guest.Summary.VmId, "ha")">@T("Ouvrir la HA de la VM")</a>
+            </div>
+        }
+        else
+        {
+            <p class="text-muted small">@(Guest.Summary.IsRunning ? T("VM en marche : l'ajout s'applique au prochain démarrage ; la VM ne pourra plus migrer à chaud.") : T("VM éteinte : l'ajout s'applique au prochain démarrage ; la VM ne pourra plus migrer à chaud."))</p>
+        }
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.GuestDeviceAdd))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        @if (AddReason is { } reason)
+        {
+            <span class="vm-dialog-hint">@reason</span>
+        }
+        <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(!CanAdd)" title="@AddReason" @onclick="AddAsync">
+            <i class="bi bi-usb-plug" aria-hidden="true"></i> @T("Ajouter")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private HardwareMappingsDto? _Mappings;
+    private ErrorDetail? _Error;
+    private ErrorDetail? _ActionError;
+    private string _Type = "pci";
+    private string? _Mapping;
+    private bool _Pcie;
+    private bool _Busy;
+    private bool _Ready;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private string? HaRefusal => Guest.Summary.HaState is { Length: > 0 } ? T("Ajout refusé : {0} est sous HA.", Guest.Summary.Name) : null;
+
+    /// <summary>Why "Add" is greyed out (never without a reason, even when no mapping exists); null: nothing is missing.</summary>
+    private string? AddReason =>
+        _Busy || _Access.IsViewingAs ? null
+        : _Mapping is null ? (Options().Count == 0 ? T("Aucun mapping : à créer dans Datacenter › Mappings") : T("Choisissez un mapping"))
+        : HaRefusal is not null ? T("Refusé : voyez le message ci-dessus")
+        : !_Ready ? T("Complétez d'abord la confirmation de la cible")
+        : null;
+
+    private bool CanAdd => _Mapping is not null && HaRefusal is null && !_Busy && _Ready && !_Access.IsViewingAs;
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_Type, _Mapping, _Pcie, _Busy, _ActionError) = ("pci", null, false, false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetHardwareMappingsAsync(Datacenter.Id);
+        (_Mappings, _Error) = response.Success ? (response.Data, null) : (_Mappings, response.Error);
+        StateHasChanged();
+    }
+
+    private void SetType(string type) => (_Type, _Mapping) = (type, null);
+
+    private List<SelectOption<string>> Options() =>
+        [.. (_Mappings?.Mappings ?? []).Where(m => m.Type == _Type && m.Entries.Any(e => e.Node == Guest.Summary.Node))
+            .Select(m => new SelectOption<string>(m.Name, m.Name) { Icon = _Type == "pci" ? "bi-gpu-card" : "bi-usb-plug", Hint = ObjectList.Values(m.Entries.Select(e => e.Node)) })];
+
+    private async Task AddAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Mapping is not { } mapping || !CanAdd)
+            return;
+        _Busy = true;
+        var request = new GuestDeviceAddRequest { Type = _Type, Mapping = mapping, Pcie = _Type == "pci" && _Pcie };
+        var result = await _Runner.RunInFormAsync(() => _Api.AddGuestDeviceAsync(Datacenter.Id, Guest.Summary.VmId, request),
+            T("Périphérique — {0}", Guest.Summary.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

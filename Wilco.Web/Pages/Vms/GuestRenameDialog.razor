@@ -1,0 +1,111 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Rename" (pencil next to the name on the page): one field, the target and arming at the bottom, one button. Name of a VM
+    (name) or of a container (hostname), same rules as at creation; the API validates again (ProxmoxValidator.GuestName).
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Renommer {0} (VM {1})", Guest.Summary.Name, Guest.Summary.VmId))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="vmx-section">
+            <label class="vmx-label" for="rename-name">@T("Nom")</label>
+            <input id="rename-name" type="text" class="form-control" maxlength="63" autocomplete="off" spellcheck="false" onfocus="this.select()" @ref="_Field" @bind="_Name" @bind:event="oninput" data-own-enter @onkeydown="OnKeyDownAsync"/>
+            @if (Problem is { } problem)
+            {
+                <span class="text-muted small">@problem</span>
+            }
+        </div>
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.UpdateConfig))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Problem is not null)" CssClass="vm-dialog-primary" OnClick="RenameAsync"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Renommer")</ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private ElementReference _Field;
+    private string _Name = "";
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Renamed: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Name given, applied to the page without waiting for Proxmox to list it.</summary>
+    [Parameter]
+    public EventCallback<string> OnRenamed { get; set; }
+
+    /// <summary>What prevents renaming, said under the field (button greyed out); null: ready.</summary>
+    private string? Problem => _Name.Trim() == Guest.Summary.Name ? T("Même nom qu'aujourd'hui.") : ProxmoxValidator.GuestName(_Name.Trim());
+
+    /// <summary>
+    ///     Opens the window, the name selected. <paramref name="proposeFree" /> (Health link, "Same name"): a free name is proposed
+    ///     ("web1" → "web1-2"); the taken names are read with the clone options, unreadable: the current name stays.
+    ///     <paramref name="taken" />: the names the chain of renames has just given, which Proxmox's list does not have yet.
+    /// </summary>
+    public async Task ShowAsync(bool proposeFree = false, IReadOnlyList<string>? taken = null)
+    {
+        _ActionError = null;
+        _Busy = false;
+        (_Name, _Busy) = (Guest.Summary.Name, false);
+        if (proposeFree && (await _Api.GetCloneOptionsAsync(Datacenter.Id, Guest.Summary.VmId)).Data is { } options)
+            _Name = GuestNameRules.FreeVariant(Guest.Summary.Name, options.UsedNames.Concat(taken ?? []));
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        try
+        {
+            await _Field.FocusAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException or TaskCanceledException)
+        {
+            // Field not rendered yet or circuit closed: the window opens anyway.
+        }
+    }
+
+    /// <summary>Enter confirms, like the button: only when it would be enabled (arming ready, valid name, not already in progress).</summary>
+    private async Task OnKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && _Ready && !_Busy && Problem is null && !_Access.IsViewingAs)
+            await RenameAsync();
+    }
+
+    private async Task RenameAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (Problem is not null)
+            return;
+        var g = Guest.Summary;
+        var name = _Name.Trim();
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.UpdateConfigAsync(Datacenter.Id, g.VmId, new GuestConfigUpdateRequest { Name = name }),
+            T("Renommer — {0} → {1}", g.Name, name), T("{0} renommée {1}", g.Name, name), error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+        // Proxmox's list (cluster/resources) gives the old name for a few seconds: the page takes the new one right away.
+        await OnRenamed.InvokeAsync(name);
+    }
+}

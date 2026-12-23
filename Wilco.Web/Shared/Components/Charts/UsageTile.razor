@@ -1,0 +1,442 @@
+@*
+    CPU or RAM tile of the VM page: a ring whose solid arc is the 5 min AVERAGE (color of its state), the dotted
+    arc the 24 h MAX (color of its state), the large number the CURRENT value; in the disc, the history of the last 5 readings (area in bands
+    colored according to the height, last point on tile hover) or, in style 4, five bars. Under the circle, only "of 2 GB" (RAM) or "of 2 vCPU" (CPU), centered, small, stuck to the bottom of the tile, the circle
+    taking the freed space (124 px instead of 104, the tile keeps its row height), then "Details" if the option is checked; the rest is
+    in the hover tooltip (.mouse-tip). On hovering the RING (invisible zone, pure CSS): the max arc is thickened and a label in the center
+    gives "Max 24 h", the value and the time ("at 14:20", "yesterday at 23:05"); on hovering the disc, the reading bands do the talking. RAM always in GB. Four styles: 1 disc alone, 2 without the max mark, 3 area under the figure, 4 bars.
+*@
+@inject PublicSettingsState _Settings
+@inject IJSRuntime _Js
+@{
+    var tone = UsageTileMath.Tone(Current ?? 0, Warning, Critical);
+    var arcValue = Average?.Value ?? Current ?? 0;
+    var hasArc = Peak is { } pk && UsageTileMath.PeakHasArc(arcValue, pk);
+    var bands = UsageTileMath.Bands(Warning, Critical);
+    var gb = TotalBytes is > 0 ? TotalBytes : null;
+    var (number, unit) = Current is { } now ? UsageTileMath.Display(now, gb) : ("—", "");
+    var bars = Style == UsageTileStyle.Bars;
+    var low = Style == UsageTileStyle.DiscLow;
+    var size = bars ? 136 : 104;
+    var cx = size / 2.0;
+    var ringR = bars ? 61.0 : 47.0;
+    var ringW = bars ? 9.0 : 8.0;
+    const double discR = 38;
+    var numberSize = (int)Math.Round((bars ? 32 : low ? 34 : 40) * (gb is null ? 1 : 0.8));
+    var numberY = bars ? cx - 38 : low ? cx - 17 : cx;
+    var samples = bars ? (Samples ?? []).TakeLast(UsageTileMath.RecentCount).ToList() : UsageTileMath.SinceOpened(_Seen, _OpenedAt, _DiscCount).ToList();
+    var values = samples.Select(s => s.Value).ToList();
+    var discTop = low ? cx + 16 : cx - discR;
+    var discBase = cx + discR;
+    var open = OnOpen.HasDelegate;
+    var detailed = ShowDetails && Current is not null;
+}
+<div class="ut ut-s@((int)Style) @CssClass @(Frozen ? "is-off" : null) @(open ? "is-open" : null) @(detailed ? "is-detailed" : null) @(Corner is not null ? "has-corner" : null) c-@tone"
+     data-tip="@Label" data-tip-sub="@Bubble()" aria-label="@AriaLabel()"
+     role="@(open ? "button" : "group")" tabindex="@(open ? 0 : null)" @onclick="OpenAsync" data-own-enter @onkeydown="KeyAsync">
+    @if (!(bars && detailed))
+    {
+        <span class="ut-title"><b>@Label</b></span>
+    }
+    @if (Corner is not null)
+    {
+        @* Corner action link ("≈ 61 GB · Free up" on the RAM of a node): the tile keeps its size, its click stays its own. *@
+        <span class="ut-corner" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">@Corner</span>
+    }
+    <div class="ut-body">
+        <svg class="ut-ring" viewBox="0 0 @size @size" width="@size" height="@size" aria-hidden="true" focusable="false">
+            <circle class="ut-rail" cx="@N(cx)" cy="@N(cx)" r="@N(ringR)" stroke-width="@N(ringW)"/>
+            @if (hasArc)
+            {
+                <path class="ut-max c-@MaxTone()" d="@UsageTileMath.ArcPath(cx, ringR, arcValue, Peak!.Value)" stroke-width="@N(ringW * .55)"/>
+            }
+            @if (ShowArcFloor || arcValue >= .005)
+            {
+                <path class="ut-avg c-@AvgTone()" d="@UsageTileMath.ArcPath(cx, ringR, 0, Math.Max(arcValue, .005))" stroke-width="@N(ringW)"/>
+            }
+            @if (Peak is { } peak && (Style != UsageTileStyle.DiscNoMark || !hasArc))
+            {
+                var tick = UsageTileMath.Tick(cx, ringR, ringW, peak);
+                <line class="ut-tick" x1="@N(tick.X1)" y1="@N(tick.Y1)" x2="@N(tick.X2)" y2="@N(tick.Y2)"/>
+            }
+            @if (!bars)
+            {
+                var top = discTop;
+                var baseY = discBase;
+                var pts = UsageTileMath.Spread(values, cx - discR * .8, discR * 1.6, top, baseY);
+                var area = _ScriptOwned || pts.Count == 0 ? null : UsageTileMath.AreaPath(pts, cx - discR, cx + discR, baseY);
+                <defs>
+                    <clipPath id="@_Id-clip"><circle cx="@N(cx)" cy="@N(cx)" r="@N(discR)"/></clipPath>
+                    <linearGradient id="@_Id-band" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="@N(baseY)" y2="@N(top)">
+                        <stop offset="0" style="stop-color:var(--tile-band-ok)"/>
+                        <stop offset="@InvariantNumber.Thousandths(bands.Warning)" style="stop-color:var(--tile-band-ok)"/>
+                        <stop offset="@InvariantNumber.Thousandths(bands.Warning)" style="stop-color:var(--tile-band-warn)"/>
+                        <stop offset="@InvariantNumber.Thousandths(bands.Critical)" style="stop-color:var(--tile-band-warn)"/>
+                        <stop offset="@InvariantNumber.Thousandths(bands.Critical)" style="stop-color:var(--tile-band-crit)"/>
+                        <stop offset="1" style="stop-color:var(--tile-band-crit)"/>
+                    </linearGradient>
+                </defs>
+                <circle class="ut-disc" cx="@N(cx)" cy="@N(cx)" r="@N(discR)"/>
+                <g clip-path="url(#@(_Id)-clip)">
+                    @* The area and the hover zones of the disc belong to js/usage-disc.js as soon as it answers (new readings only). *@
+                    <path @ref="_Area" class="ut-area" d="@area" style="fill:url(#@(_Id)-band)"/>
+                    @if (low)
+                    {
+                        var half = Math.Sqrt(discR * discR - (top - cx) * (top - cx));
+                        <line class="ut-d100" x1="@N(cx - half + 2)" x2="@N(cx + half - 2)" y1="@N(top)" y2="@N(top)"/>
+                    }
+                </g>
+            }
+            else
+            {
+                const double barW = 16, gap = 3;
+                var total = 5 * barW + 4 * gap;
+                var x0 = cx - total / 2;
+                var yTop = cx - 3;
+                var yBase = cx + 28;
+                for (var i = 0; i < values.Count; i++)
+                {
+                    var h = Math.Max(3, (yBase - yTop) * values[i]);
+                    <rect class="ut-bar b-@UsageTileMath.Tone(values[i], Warning, Critical)" x="@N(x0 + (5 - values.Count + i) * (barW + gap))" y="@N(yBase - h)" width="@N(barW)" height="@N(h)" rx="2"/>
+                }
+
+                <line class="ut-d100" x1="@N(x0 - 3)" x2="@N(x0 + total + 3)" y1="@N(yTop)" y2="@N(yTop)"/>
+            }
+            <text class="ut-num" x="@N(cx)" y="@N(numberY)" style="font-size:@(numberSize)px" text-anchor="middle" dominant-baseline="central">@number</text>
+            @if (unit.Length > 0)
+            {
+                <g><text class="ut-unit" x="@N(cx)" y="@N(numberY + numberSize * .36 + 13)" text-anchor="middle" dominant-baseline="central">@unit</text></g>
+            }
+            @if (!bars)
+            {
+                <g class="ut-live" @ref="_Hits"></g>
+            }
+            @if (ShowNowDot && !bars && values.Count > 0 && !_ScriptOwned)
+            {
+                var last = UsageTileMath.Spread(values, cx - discR * .8, discR * 1.6, discTop, discBase)[^1];
+                last = UsageTileMath.ClampInDisc(last.X, last.Y, cx, discR - 6.5);
+                <circle class="ut-pt@(NowDotOnHover ? " ut-pt-hover" : null)" cx="@N(last.X)" cy="@N(last.Y)" r="5"/>
+            }
+            @if (samples.Count > 0 && (bars || !_ScriptOwned))
+            {
+                @* Hover: one invisible band per reading; in pure CSS, the hovered band shows the point of THAT reading and its label (value, age). *@
+                var latest = samples[^1].At;
+                var xs = new List<double>();
+                var ys = new List<double>();
+                if (bars)
+                {
+                    const double hbarW = 16, hgap = 3;
+                    var hx0 = cx - (5 * hbarW + 4 * hgap) / 2;
+                    for (var i = 0; i < samples.Count; i++)
+                    {
+                        xs.Add(hx0 + (5 - samples.Count + i) * (hbarW + hgap) + hbarW / 2);
+                        ys.Add((cx + 28) - Math.Max(3, 31 * samples[i].Value));
+                    }
+                }
+                else
+                {
+                    var spread = UsageTileMath.Spread(values, cx - discR * .8, discR * 1.6, discTop, discBase);
+                    xs.AddRange(spread.Select(p => p.X));
+                    ys.AddRange(spread.Select(p => p.Y));
+                }
+
+                var edges = bars ? UsageTileMath.HitBands(xs, xs[0] - 9.5, xs[^1] + 9.5) : UsageTileMath.HitBands(xs, cx - discR, cx + discR);
+                var bandTop = bars ? cx - 9 : cx - discR;
+                var bandHeight = bars ? 40 : discR * 2;
+                @* One band per reading, but only ONE label, rendered for the hovered band (_Hovered). *@
+                <g @onpointerleave="OnBandsLeave">
+                    @for (var i = 0; i < samples.Count; i++)
+                    {
+                        var at = i;
+                        <rect class="ut-band" data-no-tip x="@N(edges[i].Left)" y="@N(bandTop)" width="@N(edges[i].Right - edges[i].Left)" height="@N(bandHeight)" clip-path="@(bars ? null : $"url(#{_Id}-clip)")" @onpointerenter="() => _Hovered = at"/>
+                    }
+                </g>
+                @if (_Hovered is { } hv && hv < samples.Count)
+                {
+                    var (px, py) = bars ? (xs[hv], ys[hv]) : UsageTileMath.ClampInDisc(xs[hv], ys[hv], cx, discR - 6.5);
+                    var valueText = UsageTileMath.Text(samples[hv].Value, gb);
+                    var age = UsageTileMath.AgeSeconds(samples[hv].At, latest);
+                    var ageText = age == 0 ? T("maintenant") : T("il y a {0} s", age);
+                    var (lw, lh) = UsageTileMath.LabelSize(valueText, ageText);
+                    var (lx, ly) = bars ? UsageTileMath.LabelOrigin(px, cx + 28, lw, lh, false, size, 6) : UsageTileMath.LabelOrigin(px, py, lw, lh, py > cx, size);
+                    var above = !bars && py > cx;
+                    <g class="ut-hit ut-tip on c-@UsageTileMath.Tone(samples[hv].Value, Warning, Critical)">
+                        <circle class="ut-pt ut-hpt" cx="@N(px)" cy="@N(py)" r="5"/>
+                        <g class="ut-lab" style="transform-origin: @N(lx + lw / 2)px @N(above ? ly + lh : ly)px">
+                            <rect x="@N(lx)" y="@N(ly)" width="@N(lw)" height="@N(lh)" rx="5"/>
+                            <text class="ut-lab-v" x="@N(lx + lw / 2)" y="@N(ly + 12)" text-anchor="middle" dominant-baseline="central">@valueText</text>
+                            <text class="ut-lab-a" x="@N(lx + lw / 2)" y="@N(ly + 23)" text-anchor="middle" dominant-baseline="central">@ageText</text>
+                        </g>
+                    </g>
+                }
+            }
+            @if (Peak is { } pkv)
+            {
+                @* Max 24 h: an invisible zone on the ring; in pure CSS, hovering it highlights the max arc and shows the max in the center (last element: above the arc, below nothing that matters). *@
+                var pkTitle = T("Max {0} h", PeakHours);
+                var pkValue = UsageTileMath.Text(pkv, gb);
+                var pkWhen = PeakAt is { } pka ? UsageTileMath.PeakWhen(pka, DateTimeOffset.Now) : "";
+                var (pw, ph) = UsageTileMath.PeakLabelSize(pkTitle, pkValue, pkWhen);
+                var (pkx, pky) = UsageTileMath.LabelOrigin(cx, cx - ph / 2, pw, ph, false, size, 0);
+                <g class="ut-pk c-@MaxTone()">
+                    <circle class="ut-ringhit" data-no-tip cx="@N(cx)" cy="@N(cx)" r="@N(ringR)" stroke-width="@N(ringW + 6)"/>
+                    <g class="ut-lab ut-pklab" style="transform-origin: @N(pkx + pw / 2)px @N(pky + ph / 2)px">
+                        <rect x="@N(pkx)" y="@N(pky)" width="@N(pw)" height="@N(ph)" rx="5"/>
+                        <text class="ut-lab-a" x="@N(pkx + pw / 2)" y="@N(pky + 11)" text-anchor="middle" dominant-baseline="central">@pkTitle</text>
+                        <text class="ut-lab-v" x="@N(pkx + pw / 2)" y="@N(pky + 24)" text-anchor="middle" dominant-baseline="central">@pkValue</text>
+                        @if (pkWhen.Length > 0)
+                        {
+                            <g><text class="ut-lab-a" x="@N(pkx + pw / 2)" y="@N(pky + 36)" text-anchor="middle" dominant-baseline="central">@pkWhen</text></g>
+                        }
+                    </g>
+                </g>
+            }
+        </svg>
+        @if (!bars && OfText() is { } ofText)
+        {
+            <span class="ut-of">@ofText</span>
+        }
+        @if (detailed)
+        {
+            <div class="ut-legend">
+                @if (bars)
+                {
+                    <span class="ut-title ut-title-in"><b>@Label</b>@if (OfText() is { } ofIn){<span>@ofIn</span>}</span>
+                }
+                @if (Average is { } avg)
+                {
+                    <span class="ut-line"><i class="ut-sw c-@AvgTone()"></i><span class="ut-txt">@T("moy. {0} min", avg.Minutes) <b>@UsageTileMath.Text(avg.Value, gb)</b></span></span>
+                }
+                @if (Peak is { } mx)
+                {
+                    <span class="ut-line"><i class="ut-swd c-@MaxTone()"></i><span class="ut-txt">@T("max {0} h", PeakHours) <b>@UsageTileMath.Text(mx, gb)</b>@if (PeakAt is { } at){@(" ")<span class="ut-at">@T("à {0}", DisplayFormat.Time(at))</span>}</span></span>
+                }
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    /// <summary>Hovered reading (bar style, or disc without script): only its label is rendered.</summary>
+    private int? _Hovered;
+
+    // Finger: the touched label stays until the next touch.
+    private void OnBandsLeave(PointerEventArgs e)
+    {
+        if (e.PointerType != "touch")
+            _Hovered = null;
+    }
+
+    private static int _Counter;
+    private readonly string _Id = "ut" + Interlocked.Increment(ref _Counter);
+
+    /// <summary>Opening of the component: the disc only has the measures received since (filled as they come).</summary>
+    private readonly DateTimeOffset _OpenedAt = DateTimeOffset.UtcNow;
+
+    private IReadOnlyList<RecentSample> _Seen = [];
+    private int _DiscCount = UsageTileMath.DiscRecentCount;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _DiscCount = RecentCount;
+        // The pages pass the default value of the disc (10): the configured number (Settings › Live) replaces it.
+        if (RecentCount == UsageTileMath.DiscRecentCount)
+            _DiscCount = UsageTileMath.DiscCount(await _Settings.GetIntegerAsync(Entities.Settings.DirectSettings.DiscMeasures));
+    }
+
+    protected override void OnParametersSet() =>
+        _Seen = UsageTileMath.Accumulate(_Seen, Samples, _OpenedAt, Math.Max(_DiscCount, RecentCount));
+
+    private ElementReference _Area;
+    private ElementReference _Hits;
+
+    // The script holds the disc (reset accepted); what it already has: drawing settings, time of the last reading sent.
+    private bool _ScriptOwned;
+    private bool _ScriptMissing;
+    private string? _SentKey;
+    private DateTimeOffset _SentLast;
+
+    /// <summary>
+    ///     Without a script, the disc is sent again in full every second (area, then band, point and label of each of the 60 readings).
+    ///     The script receives the readings of the disc once, then only the new ones; script missing: the disc stays rendered here, as before.
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Style == UsageTileStyle.Bars || _ScriptMissing)
+            return;
+        var samples = UsageTileMath.SinceOpened(_Seen, _OpenedAt, _DiscCount);
+        var key = DiscKey();
+        var fresh = _ScriptOwned && key == _SentKey ? samples.Where(s => s.At > _SentLast).ToList() : null;
+        if (fresh is { Count: 0 })
+            return;
+        var gb = TotalBytes is > 0 ? TotalBytes : null;
+        object Payload(IEnumerable<RecentSample> points) => new
+        {
+            g = DiscGeometry(),
+            p = points.Select(s => new object[] { s.At.ToUnixTimeMilliseconds(), Math.Round(s.Value, 4), UsageTileMath.Text(s.Value, gb), UsageTileMath.Tone(s.Value, Warning, Critical) })
+        };
+        var sent = fresh is not null && await _Js.TryAsync(false, "usageDisc.push", _Area, _Hits, Payload(fresh));
+        if (!sent && !await _Js.TryAsync(false, "usageDisc.reset", _Area, _Hits, Payload(samples)))
+        {
+            // Script missing: the disc stays rendered here.
+            (_ScriptMissing, _ScriptOwned) = (true, false);
+            StateHasChanged();
+            return;
+        }
+
+        _SentLast = samples.Count > 0 ? samples[^1].At : _SentLast;
+        _SentKey = key;
+        if (!_ScriptOwned)
+        {
+            // This render removes the area and hover zones rendered here: the next render gives them back to the script in full.
+            (_ScriptOwned, _SentKey) = (true, null);
+            StateHasChanged();
+        }
+    }
+
+    // Anything that changes the drawing of a reading: everything must then be sent again.
+    private string DiscKey() => string.Join('|', Style, _DiscCount, TotalBytes, Warning, Critical, ShowNowDot, NowDotOnHover, T("maintenant"), T("il y a {0} s", 0));
+
+    private object DiscGeometry()
+    {
+        var low = Style == UsageTileStyle.DiscLow;
+        const int discBox = 104;
+        const double centre = discBox / 2.0, radius = 38;
+        return new
+        {
+            cx = centre, r = radius, size = discBox, top = low ? centre + 16 : centre - radius, @base = centre + radius, dot = ShowNowDot, dotHover = NowDotOnHover, clip = _Id + "-clip",
+            cap = _DiscCount, now = T("maintenant"), ago = T("il y a {0} s")
+        };
+    }
+
+    /// <summary>Small "now" point: the last reading of the disc (the last 5, live); true by default.</summary>
+    [Parameter]
+    public bool ShowNowDot { get; set; } = true;
+
+    /// <summary>The "now" point only appears on tile hover (or keyboard focus); false: always visible. True on a VM page.</summary>
+    [Parameter]
+    public bool NowDotOnHover { get; set; }
+
+    /// <summary>Minimal mark of the solid arc when the value is 0%; true by default, false on a VM page.</summary>
+    [Parameter]
+    public bool ShowArcFloor { get; set; } = true;
+
+    /// <summary>Title in the corner: "CPU" or "RAM".</summary>
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = "";
+
+    /// <summary>Current value (fraction 0..1): the large number; null: "—".</summary>
+    [Parameter]
+    public double? Current { get; set; }
+
+    /// <summary>Average of the readings (fraction and minutes covered): the solid arc; null: the current value.</summary>
+    [Parameter]
+    public UsageAverage? Average { get; set; }
+
+    /// <summary>Max of the period (fraction 0..1): the dotted arc and the radial line.</summary>
+    [Parameter]
+    public double? Peak { get; set; }
+
+    /// <summary>Time of the max, when known.</summary>
+    [Parameter]
+    public DateTimeOffset? PeakAt { get; set; }
+
+    /// <summary>Duration of the max period, in hours (24).</summary>
+    [Parameter]
+    public int PeakHours { get; set; } = 24;
+
+    /// <summary>Last readings with their time (fractions 0..1, at most 5, oldest to most recent): the disc, and on hover the value and age of each.</summary>
+    [Parameter]
+    public IReadOnlyList<RecentSample>? Samples { get; set; }
+
+    /// <summary>Number of readings drawn in the disc (as many hover zones); the five bars of style 4 stay five. Its default value for the disc (10) lets the "Measures in the disc" setting decide.</summary>
+    [Parameter]
+    public int RecentCount { get; set; } = UsageTileMath.RecentCount;
+
+    /// <summary>Seuil d'alerte (%).</summary>
+    [Parameter]
+    public double Warning { get; set; } = 70;
+
+    /// <summary>Seuil critique (%).</summary>
+    [Parameter]
+    public double Critical { get; set; } = 90;
+
+    /// <summary>Memory total in bytes (RAM: the number is in GB); null or 0: a percentage (CPU).</summary>
+    [Parameter]
+    public long? TotalBytes { get; set; }
+
+    /// <summary>Number of vCPUs of the VM (CPU: "of 2 vCPU" under the circle); null or 0: nothing.</summary>
+    [Parameter]
+    public int? Vcpus { get; set; }
+
+    /// <summary>Threads of a node ("of 16 threads", node page); used when <see cref="Vcpus" /> is not given.</summary>
+    [Parameter]
+    public int? Threads { get; set; }
+
+    /// <summary>Design chosen in My account (1 by default).</summary>
+    [Parameter]
+    public UsageTileStyle Style { get; set; } = UsageTileStyle.Disc;
+
+    /// <summary>Details under the circle ("5 min avg …", "max 24 h … at HH:MM"); no by default.</summary>
+    [Parameter]
+    public bool ShowDetails { get; set; }
+
+    /// <summary>Greyed tile: stopped VM (last known value) or unreachable datacenter.</summary>
+    [Parameter]
+    public bool Frozen { get; set; }
+
+    /// <summary>Line added to the tooltip ("last value, 01/11 12:00").</summary>
+    [Parameter]
+    public string? Caption { get; set; }
+
+    /// <summary>Action in the top right corner, inside the tile (same size); null: nothing.</summary>
+    [Parameter]
+    public RenderFragment? Corner { get; set; }
+
+    /// <summary>Click or Enter: the live detail.</summary>
+    [Parameter]
+    public EventCallback OnOpen { get; set; }
+
+    /// <summary>Class added to the tile (layout specific to the page that carries it, for example the enlarged ring of a datacenter Summary).</summary>
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    /// <summary>Text under the circle instead of "of 2 GB" or "of 2 vCPU" ("1,2 sur 1,7 To" of a datacenter); null: that of the total.</summary>
+    [Parameter]
+    public string? OfLabel { get; set; }
+
+    /// <summary>"of 2 GB" (RAM) or "of 2 vCPU" (CPU); null when the total is not known.</summary>
+    private string? OfText() => OfLabel ?? (TotalBytes is > 0 ? T("sur {0}@@quantité", DisplayFormat.Amount(TotalBytes.Value)) : Vcpus is > 0 ? T("sur {0} vCPU", Vcpus.Value) : Threads is > 0 ? T("sur {0} threads", Threads.Value) : null);
+
+    private double ArcValue => Average?.Value ?? Current ?? 0;
+
+    private string AvgTone() => UsageTileMath.Tone(ArcValue, Warning, Critical);
+
+    private string MaxTone() => UsageTileMath.Tone(Peak ?? 0, Warning, Critical);
+
+    private static string N(double value) => UsageTileMath.N(value);
+
+    /// <summary>Lines of the tooltip: current, average (actual duration), max with its time, and the caption of the last known value.</summary>
+    private string Bubble()
+    {
+        var gb = TotalBytes is > 0 ? TotalBytes : null;
+        var lines = new List<string>();
+        if (Caption is not null)
+            lines.Add(Caption);
+        if (Current is { } now)
+            lines.Add(T("Actuel {0}", UsageTileMath.Text(now, gb)));
+        if (Average is { } avg)
+            lines.Add(T("Moy. {0} min {1}", avg.Minutes, UsageTileMath.Text(avg.Value, gb)));
+        if (Peak is { } peak)
+            lines.Add(PeakAt is { } at
+                ? T("Max {0} h {1} à {2}", PeakHours, UsageTileMath.Text(peak, gb), DisplayFormat.Time(at))
+                : T("Max {0} h {1}", PeakHours, UsageTileMath.Text(peak, gb)));
+        return string.Join("\n", lines);
+    }
+
+    private string AriaLabel() => Label + " : " + Bubble().Replace("\n", ", ");
+
+    private Task OpenAsync() => OnOpen.HasDelegate ? OnOpen.InvokeAsync() : Task.CompletedTask;
+
+    private Task KeyAsync(KeyboardEventArgs e) => e.Key is "Enter" or " " ? OpenAsync() : Task.CompletedTask;
+}

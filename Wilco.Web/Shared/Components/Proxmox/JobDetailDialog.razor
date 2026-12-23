@@ -1,0 +1,139 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+
+@*
+    Detail of a job (running, recent or read back from the database history): subtasks and steps (JobTree), durations, messages, and the log
+    of the Proxmox task of each step (UPID). Live tracking while the job runs; link to the operation page.
+*@
+<DetailDialog @ref="_Dialog" Form="true" CssClass="job-detail-dialog" TitleIcon="bi-gear-wide-connected" Title="@(_Job?.Title ?? T("Opération"))">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Job is { } job)
+        {
+            <div class="task-log-meta">
+                <OperationNo Number="@job.OperationNumber"/>
+                <JobStateBadge State="job.State" Failed="job.Failed"/>
+                <span title="@T("Outil")"><i class="bi bi-tools"></i> @ToolName(job.Tool)</span>
+                <span title="Datacenter"><i class="bi bi-buildings"></i> @job.DatacenterName</span>
+                <span title="@T("Demandeur")"><i class="bi bi-person"></i> @Requester(job.RequestedBy)</span>
+                <span title="@T("Lancé le")"><i class="bi bi-clock"></i> @DisplayFormat.DateTime(job.StartedAt)</span>
+                <span title="@T("Durée")"><i class="bi bi-hourglass-split"></i> @JobRules.Elapsed(job.StartedAt, job.EndedAt, DateTimeOffset.UtcNow)</span>
+                <span title="@T("Étapes menées en parallèle")"><i class="bi bi-diagram-3"></i> @T("{0} à la fois", job.Parallelism)</span>
+            </div>
+            <div class="job-detail-summary">
+                <span>@job.Done / @Words.N(job.StepTotal, T("étape terminée"), T("étapes terminées"))@(job.Failed > 0 ? T(", dont {0} en échec", job.Failed) : "")</span>
+                <a href="@JobRules.PagePath(job.Id)" @onclick="CloseAsync" title="@T("Page de l'opération, à adresse stable (à partager, à rouvrir)")">@T("Page de l'opération") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+                @if (job.Origin is { } origin)
+                {
+                    <a href="@origin" @onclick="CloseAsync" title="@T("Page qui a lancé cette opération")"><i class="bi bi-arrow-return-left"></i> @T("Retour à l'origine")</a>
+                }
+                @if (job.CorrelationId is { } correlation)
+                {
+                    <span class="job-detail-correlation">
+                        @T("Corrélation") <code>@correlation</code>
+                        <AuthorizeView Roles="@UserRoles.ReadAudit">
+                            <a href="/audit?correlation=@Uri.EscapeDataString(correlation)" title="@T("Lancement, opérations et fin de l'opération dans le journal d'audit")">
+                                <i class="bi bi-journal-text"></i> @T("toute la chaîne dans l'audit")
+                            </a>
+                        </AuthorizeView>
+                    </span>
+                }
+                @if (_AiAvailable == true && _Explain is null && AiExplainRules.ForJob(job, ToolName(job.Tool)) is { } ask)
+                {
+                    <AuthorizeView Roles="@UserRoles.ExplainAlerts" Context="auth">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => _Explain = ask"
+                                title="@T("Ce que dit l'erreur, sa cause probable, que faire (IA)")"><i class="bi bi-stars" aria-hidden="true"></i> @T("Expliquer l'échec")</button>
+                    </AuthorizeView>
+                }
+            </div>
+            @if (_Explain is not null)
+            {
+                <AiExplainCard Request="_Explain" OnClose="() => _Explain = null"/>
+            }
+            @if (job.State == JobState.Interrupted)
+            {
+                <div class="job-detail-note">
+                    <i class="bi bi-power"></i>
+                    <span>
+                        @T("L'API a redémarré pendant cette opération : l'étape en cours est notée en échec (son journal Proxmox dit si elle a abouti), les suivantes n'ont pas été lancées.")
+                    </span>
+                </div>
+            }
+            <JobTree Job="job"/>
+        }
+        else if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    </ChildContent>
+    <FooterStart>
+        @if (_Job?.OperationNumber is { Length: > 0 } number)
+        {
+            <CopyButton @key="@($"no-{number}")" Text="@number" Label="@T("Copier le n°")" Title="@T("N° de l'opération, à donner au support")"/>
+        }
+        @if (_Job is not null)
+        {
+            <CopyButton @key="_Job.Id" GetText="CopyText" Label="@T("Copier le détail")"
+                        Title="@T("Copier l'opération et ses étapes (état, message, UPID de la tâche), pour un ticket ; le journal d'une tâche se copie depuis sa fenêtre")"/>
+        }
+    </FooterStart>
+</DetailDialog>
+
+@code {
+    /// <summary>Tool of the Lab jobs (LaboService.ToolId on the API side).</summary>
+    internal const string LaboTool = ToolCatalog.LaboTool;
+
+    private DetailDialog _Dialog = null!;
+    private JobDto? _Job;
+    private ErrorDetail? _Error;
+    private string? _Requested;
+
+    // "Explain the failure" (AI): AI state read on first opening; explanation of this job.
+    private bool? _AiAvailable;
+    private AiExplainRequest? _Explain;
+
+    /// <summary>Readable name of a job's tool (tool catalogue, the Lab, the bulk migration or the inventory's new VM).</summary>
+    internal static string ToolName(string tool) => ToolCatalog.JobToolName(tool);
+
+    /// <summary>Requester shown: "System" for a job started in the background by the application.</summary>
+    internal static string Requester(string requestedBy) => JobRules.IsSystem(requestedBy) ? T("Système") : requestedBy;
+
+    protected override void OnInitialized() => _Hub.JobUpdated += OnJobUpdated;
+
+    /// <summary>Opens the detail of a job, read by the API (memory, otherwise database history).</summary>
+    public async Task ShowAsync(string id)
+    {
+        _Requested = id;
+        _Job = null;
+        _Error = null;
+        _Explain = null;
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+
+        _AiAvailable ??= (await _Api.GetAiStatusAsync()).Data?.Available == true;
+        var response = await _Api.GetJobAsync(id);
+        // Window reopened on another job during the reading: the old one's response does not replace the new one.
+        if (_Requested != id)
+            return;
+        _Job = response.Success ? response.Data : null;
+        _Error = response.Success ? null : response.Error;
+        StateHasChanged();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    // Computed on click: a running job advances through SignalR.
+    private string CopyText() => _Job is null ? "" : ClipboardText.Job(_Job, ToolName(_Job.Tool), JobStateBadge.Text, DateTimeOffset.UtcNow);
+
+    // Displayed job still running: each step arrives through SignalR.
+    private void OnJobUpdated(JobDto job) => _ = InvokeAsync(() =>
+    {
+        if (_Job?.Id != job.Id)
+            return;
+        _Job = job;
+        StateHasChanged();
+    });
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+}

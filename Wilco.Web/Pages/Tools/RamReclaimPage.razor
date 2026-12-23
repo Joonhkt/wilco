@@ -1,0 +1,110 @@
+@page "/tools/ram-reclaim"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject RouteResolver _Routes
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+<PageTitle>@T("Libérer la RAM des hôtes - {app}")</PageTitle>
+
+@*
+    "Free host RAM" as a dedicated page:
+    the content of the window (RamReclaimPanel, without a copy), at full width. Target, arming and button are in the page itself, under the content
+    (a single window per action: the launch goes through RunClientInFormAsync, no confirmation on top). Address: "?dc=", "?node="
+    (one or several, separated by commas) and "?seuil=" (GB), those of the window that opened the page. Back: the node (a single one), otherwise Tools.
+*@
+<div class="ramr-page">
+    <header class="ramr-page-head">
+        <a class="btn btn-outline-secondary btn-sm" href="@BackHref" title="@BackTitle">
+            <i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")
+        </a>
+        <h1 class="ramr-page-title">@T("Libérer la RAM des hôtes")<span class="title-accent" aria-hidden="true">.</span></h1>
+    </header>
+
+    @if (_LoadError is not null)
+    {
+        @* Unreadable datacenters: the error, never "No datacenter". *@
+        <ApiErrorAlert Error="_LoadError" OnRetry="LoadAsync"/>
+    }
+    else if (!_Loaded)
+    {
+        <LoadingSpinner/>
+    }
+    else if (_Datacenters.Count == 0)
+    {
+        <p class="text-muted">@(_PartialOnly ? T("Vous ne voyez qu'un pool, des VM ou des nœuds de vos datacenters (page Droits) : cette page porte sur un datacenter entier.") : T("Aucun datacenter."))</p>
+    }
+    else
+    {
+        <RamReclaimPanel @ref="_Panel" Datacenters="_Datacenters" MissingRight="@(dc => _Access.MissingFunctionText(Capabilities.Tools, dc))" ShowCrumb="false">
+            <section class="ramr-page-body">@context.Body</section>
+            <footer class="ramr-page-foot">@context.Footer</footer>
+        </RamReclaimPanel>
+    }
+</div>
+
+@code {
+    private RamReclaimPanel? _Panel;
+    private IReadOnlyList<DatacenterDto> _Datacenters = [];
+    private bool _Loaded;
+    private ErrorDetail? _LoadError;
+    private bool _PartialOnly;
+    private string? _StartedFor;
+
+    [SupplyParameterFromQuery(Name = "dc")]
+    public string? Dc { get; set; }
+
+    [SupplyParameterFromQuery(Name = "node")]
+    public string? Node { get; set; }
+
+    [SupplyParameterFromQuery(Name = "seuil")]
+    public string? Threshold { get; set; }
+
+    /// <summary>"?dc=" by name ("?dc=labo") or identifier, like the other Tools pages.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        Dc = await _Routes.DatacenterQueryAsync(Dc);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    private IReadOnlySet<string> Nodes => RamReclaimRules.ParseNodes(Node);
+
+    private string BackHref => Nodes is { Count: 1 } one && !string.IsNullOrEmpty(Dc) ? AppLinks.Node(Dc, one.First()) : "/tools";
+
+    private string BackTitle => Nodes is { Count: 1 } && !string.IsNullOrEmpty(Dc) ? T("Retour au nœud") : T("Retour aux outils");
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        // Prerendering (F5, typed address): the page and the spinner right away, the readings once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+    }
+
+    /// <summary>Like the Tools page: only the datacenters read in full; failed reading: its error and "Retry".</summary>
+    private async Task LoadAsync()
+    {
+        _LoadError = null;
+        var datacenters = await _Api.GetDatacentersAsync();
+        if (datacenters.Data is not { } all)
+        {
+            _LoadError = datacenters.Error ?? new ErrorDetail { Code = ApiErrorCodes.InternalError, Message = Messages.Error_Internal };
+            return;
+        }
+
+        _Datacenters = all.Where(d => _Access.ReadsWholeDatacenter(d.Id)).ToList();
+        _PartialOnly = _Datacenters.Count == 0 && all.Count > 0;
+        _Loaded = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Reading started once the panel is rendered with the datacenters, and restarted if the address changes (another target in the same tab).
+        var key = $"{Dc}|{Node}|{Threshold}";
+        if (_Panel is null || !_Loaded || _StartedFor == key)
+            return;
+        _StartedFor = key;
+        await _Panel.StartAsync(Dc, Nodes, RamReclaimRules.ParseThreshold(Threshold));
+    }
+}

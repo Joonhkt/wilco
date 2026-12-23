@@ -1,0 +1,7 @@
+/* TV of a display link: the wall alone, full screen; invalid link: a centred message, with nothing to click. */
+.tv-body { margin: 0; background: var(--sidebar-bg); }
+.tv-invalid { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1rem; min-height: 100vh; padding: 2rem;
+    box-sizing: border-box; background: var(--sidebar-bg); color: var(--text-inverse); text-align: center; }
+.tv-invalid[hidden] { display: none; }
+.tv-invalid strong { font-size: 2rem; font-weight: 600; }
+.tv-invalid span { color: var(--sidebar-text); font-size: 1.25rem; }

@@ -1,0 +1,199 @@
+@using System.Globalization
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    "Add a probe": type, name, address, two simple conditions (response code, response time), the others
+    as free lines, check every N seconds, warn after N failures. wilco writes wilco.yaml itself when the location is set
+    (otherwise the YAML has to be copied from the page). A single window: no confirmation on top. Lists: SingleSelect.
+*@
+<DetailDialog @ref="_Dialog" Form="true" TitleIcon="bi-activity" Title="@(_Id is null ? T("Ajouter une sonde") : T("Modifier la sonde"))" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="form-grid">
+            <div>
+                <label class="form-label">@T("Type")</label>
+                <SingleSelect TValue="ProbeType" AriaLabel="@T("Type de sonde")" Icon="bi-activity" @bind-Value="_Type"
+                              Options="@([.. Enum.GetValues<ProbeType>().Select(t => new SelectOption<ProbeType>(t, TypeLabel(t)) { Title = TypeHint(t) })])"/>
+            </div>
+            <div>
+                <label class="form-label" for="pr-name">@T("Nom")</label>
+                <input id="pr-name" class="form-control" @bind="_Name" autocomplete="off" placeholder="@T("Site web")"/>
+            </div>
+            <div class="form-wide">
+                <label class="form-label" for="pr-target">@T("Adresse")</label>
+                <input id="pr-target" class="form-control font-mono" @bind="_Target" autocomplete="off" placeholder="@TargetHint"/>
+            </div>
+            @if (_Type == ProbeType.Dns)
+            {
+                <div>
+                    <label class="form-label" for="pr-dns">@T("Nom interrogé")</label>
+                    <input id="pr-dns" class="form-control font-mono" @bind="_DnsName" autocomplete="off"/>
+                </div>
+            }
+            @if (_Type == ProbeType.Ssh)
+            {
+                <div>
+                    <label class="form-label" for="pr-ssh">@T("Compte SSH")</label>
+                    <input id="pr-ssh" class="form-control font-mono" @bind="_SshUser" autocomplete="off"/>
+                    <div class="form-text">@T("Le mot de passe reste côté Gatus, jamais dans le fichier.")</div>
+                </div>
+            }
+            @if (_Type == ProbeType.Grpc)
+            {
+                <div class="form-wide">
+                    <label class="form-check">
+                        <input type="checkbox" class="form-check-input" @bind="_GrpcTls"/>
+                        <span class="form-check-label">@T("Serveur chiffré (grpcs)")</span>
+                    </label>
+                    @if (_GrpcTls)
+                    {
+                        <label class="form-check">
+                            <input type="checkbox" class="form-check-input" @bind="_Insecure"/>
+                            <span class="form-check-label">@T("Ne pas vérifier le certificat")</span>
+                        </label>
+                    }
+                    <div class="form-text">@T("Contrôle de santé standard gRPC (grpc.health.v1) : le service doit répondre SERVING.")</div>
+                </div>
+            }
+            @if (_Type is ProbeType.Http or ProbeType.WebSocket)
+            {
+                <div>
+                    <label class="form-label" for="pr-code">@T("Code de réponse attendu")</label>
+                    <input id="pr-code" class="form-control" type="number" @bind="_StatusCode"/>
+                </div>
+            }
+            <div>
+                <label class="form-label" for="pr-ms">@T("Temps de réponse, moins de (ms)")</label>
+                <input id="pr-ms" class="form-control" type="number" @bind="_MaxMs" placeholder="@T("Aucun")"/>
+            </div>
+            <div class="form-wide">
+                <label class="form-label" for="pr-more">@T("Autres conditions")</label>
+                <textarea id="pr-more" class="form-control font-mono" rows="2" @bind="_More" placeholder="@("[CERTIFICATE_EXPIRATION] > 240h")"></textarea>
+            </div>
+            <div>
+                <label class="form-label" for="pr-interval">@T("Contrôle toutes les (s)")</label>
+                <input id="pr-interval" class="form-control" type="number" @bind="_Interval"/>
+            </div>
+            <div>
+                <label class="form-label" for="pr-alert">@T("Prévenir après (échecs)")</label>
+                <input id="pr-alert" class="form-control" type="number" @bind="_Alert"/>
+                <div class="form-text">@T("0 : pas d'alerte. Teams et mail du client, réglés dans sa fiche.")</div>
+            </div>
+        </div>
+        <FormError Message="@_Error"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@_Busy">
+            <i class="bi bi-check-lg" aria-hidden="true"></i> @(_Id is null ? T("Ajouter la sonde") : T("Enregistrer"))
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    [Parameter, EditorRequired]
+    public string ClientCode { get; set; } = "";
+
+    /// <summary>Probe saved: the list is read again.</summary>
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    private DetailDialog _Dialog = null!;
+    private int? _Id;
+    private string? _DatacenterId;
+    private int? _VmId;
+    private ProbeType _Type = ProbeType.Http;
+    private string _Name = "", _Target = "", _More = "", _DnsName = "", _SshUser = "";
+    private int? _StatusCode = 200, _MaxMs;
+    private bool _GrpcTls, _Insecure;
+    private int _Interval = 60, _Alert = 3;
+    private string? _Error;
+    private bool _Busy;
+    private ProbeOptions _Options = new();
+
+    private string TargetHint => _Type switch
+    {
+        ProbeType.Http or ProbeType.WebSocket => T("https://example.com"),
+        ProbeType.Grpc => "10.0.0.5:50051",
+        ProbeType.Tcp or ProbeType.Udp or ProbeType.Sctp or ProbeType.Ssh or ProbeType.StartTls or ProbeType.Tls => "10.0.0.5:5432",
+        _ => T("example.com")
+    };
+
+    /// <summary>One sentence for the types few people know (tooltip of the list); null for the others.</summary>
+    public static string? TypeHint(ProbeType type) => type switch
+    {
+        ProbeType.Sctp => T("Teste qu'un port SCTP (télécoms, signalisation) accepte une connexion."),
+        ProbeType.Grpc => T("Interroge le contrôle de santé standard d'un service gRPC : il doit répondre SERVING."),
+        ProbeType.StartTls => T("Ouvre une connexion en clair (mail, LDAP) puis la passe en chiffré, et vérifie le certificat."),
+        _ => null
+    };
+
+    public static string TypeLabel(ProbeType type) => type switch
+    {
+        ProbeType.Http => T("Site web"), ProbeType.Tcp => T("Port"), ProbeType.Udp => "UDP", ProbeType.Sctp => "SCTP", ProbeType.Icmp => T("Ping"), ProbeType.Dns => "DNS",
+        ProbeType.Ssh => "SSH", ProbeType.StartTls => "STARTTLS", ProbeType.Tls => "TLS", ProbeType.Grpc => "gRPC", ProbeType.WebSocket => "WebSocket",
+        ProbeType.DomainExpiration => T("Nom de domaine"), ProbeType.CertificateExpiration => T("Certificat"), _ => T("Externe")
+    };
+
+    /// <summary>Opens the window; <paramref name="existing" />: editing; the rest: suggested probe (VM, type, address).</summary>
+    public async Task OpenAsync(ProbeDto? existing = null, string? datacenterId = null, int? vmId = null, ProbeType? type = null, string? target = null)
+    {
+        _Busy = false;
+        _Id = existing?.Id;
+        (_DatacenterId, _VmId) = existing is null ? (datacenterId, vmId) : (existing.DatacenterId, existing.VmId);
+        _Type = existing?.Type ?? type ?? ProbeType.Http;
+        _Name = existing?.Name ?? "";
+        _Target = existing?.Target ?? target ?? "";
+        _Interval = existing?.IntervalSeconds ?? 60;
+        _Alert = existing?.AlertAfterFailures ?? 3;
+        _Options = existing?.Options ?? new ProbeOptions();
+        _DnsName = _Options.DnsQueryName ?? "";
+        _SshUser = _Options.SshUsername ?? "";
+        (_GrpcTls, _Insecure) = (_Options.GrpcTls, _Options.Insecure);
+        var form = ProbeFormRules.Split(_Type, existing?.Conditions ?? []);
+        (_StatusCode, _MaxMs) = (form.StatusCode, form.MaxMs);
+        _More = string.Join("\n", form.More);
+        _Error = null;
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+    }
+
+    private ProbeRequest Request()
+    {
+        List<string> conditions = [];
+        if (_Type is ProbeType.Http or ProbeType.WebSocket && _StatusCode is { } status)
+            conditions.Add($"[STATUS] == {status.ToString(CultureInfo.InvariantCulture)}");
+        if (_MaxMs is > 0 and var ms)
+            conditions.Add($"[RESPONSE_TIME] < {ms.ToString(CultureInfo.InvariantCulture)}");
+        conditions.AddRange(_More.Split(['\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return new ProbeRequest
+        {
+            ClientCode = ClientCode, DatacenterId = _DatacenterId, VmId = _VmId, Name = _Name.Trim(), Type = _Type, Target = _Target.Trim(),
+            Conditions = conditions, IntervalSeconds = _Interval, AlertAfterFailures = _Alert,
+            Options = _Options with { DnsQueryName = TextRules.NullIfBlank(_DnsName), SshUsername = TextRules.NullIfBlank(_SshUser), GrpcTls = _Type == ProbeType.Grpc && _GrpcTls, Insecure = _Type == ProbeType.Grpc ? _GrpcTls && _Insecure : _Options.Insecure }
+        };
+    }
+
+    private async Task SaveAsync()
+    {
+        // Second click sent before the render of the greyed button: a single submission.
+        if (_Busy)
+            return;
+
+        var request = Request();
+        _Error = ProbeValidator.Probe(request);
+        if (_Error is not null)
+            return;
+        _Busy = true;
+        var response = _Id is { } id ? await _Api.UpdateProbeAsync(id, request) : await _Api.AddProbeAsync(request);
+        _Busy = false;
+        if (response.Data is null)
+        {
+            _Error = response.Error?.Message;
+            return;
+        }
+
+        _Toasts.ShowSuccess(T("Sonde « {0} » enregistrée", response.Data.Name));
+        await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+}

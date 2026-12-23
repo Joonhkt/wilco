@@ -1,0 +1,19 @@
+@inject AccessState _Access
+
+@*
+    Single "Not found" screen: unknown address, and page of a VM, a node, a datacenter or a client that the API says is not found
+    (404). Invariant: an object outside the person's rights answers like an object that does not exist (the API returns the same 404, same
+    code, same text); so this screen never says which of the two, nor the name, number or datacenter targeted. The button leads to the
+    person's space (home, Lab or Clients).
+*@
+<PageTitle>@T("Page introuvable - {app}")</PageTitle>
+<ErrorScreen Icon="bi-signpost-split-fill" Tone="ErrorScreen.Tones.Infrastructure" Title="@T("Page introuvable")"
+             Message="@T("Cette page n'existe pas, ou vos droits ne la montrent pas.")" LowShape>
+    <Actions>
+        <a class="btn btn-primary btn-lg" href="@AppLinks.SpaceHome(_Access.HomeSpace)">@T("Aller à mon espace") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+    </Actions>
+</ErrorScreen>
+
+@code {
+    protected override Task OnInitializedAsync() => _Access.EnsureLoadedAsync();
+}

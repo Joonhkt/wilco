@@ -1,0 +1,228 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+
+@*
+    "Alert on this pattern" (Logs): a single window, prefilled from the search or from a line
+    (variable values replaced by *). Pattern as text or regular expression, nodes read, levels, threshold (N lines in M minutes), severity and
+    channels; the preview says how many times the alert would have warned. Rule stored in the application: no target and no arming.
+    The API validates again.
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Number is null ? T("Alerter sur ce motif") : T("Alerte n° {0}", _Number.Value))" CssClass="vm-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        <div class="la-field">
+            <label class="la-label" for="la-pattern">@T("Motif")</label>
+            <input id="la-pattern" class="form-control la-mono" maxlength="500" @bind="_Pattern" @bind:event="oninput" @bind:after="PreviewAsync"/>
+            <div class="la-seg" role="radiogroup" aria-label="@T("Sorte de motif")">
+                <button type="button" role="radio" aria-checked="@(!_Regex ? "true" : "false")" class="@(!_Regex ? "on" : "")" @onclick="() => SetRegexAsync(false)">@T("Texte")</button>
+                <button type="button" role="radio" aria-checked="@(_Regex ? "true" : "false")" class="@(_Regex ? "on" : "")" @onclick="() => SetRegexAsync(true)">@T("Expression régulière")</button>
+            </div>
+            @if (_Hint is { } hint)
+            {
+                <p class="la-hint">@hint</p>
+            }
+        </div>
+        <div class="la-grid">
+            <div class="la-field">
+                <span class="la-label">@T("Nœuds")</span>
+                <MultiSelect TValue="string" Label="Nœuds" AllLabel="Tous les nœuds" Icon="bi-hdd-network" Options="NodeOptions" Selected="_Sources"
+                             SelectedChanged="SourcesChangedAsync"/>
+            </div>
+            <div class="la-field">
+                <span class="la-label">@T("Niveau")</span>
+                <MultiSelect TValue="LogLineLevel" Label="Niveau" AllLabel="Tous les niveaux" Icon="bi-flag" Options="LogLabels.LevelOptions" Selected="_Levels"
+                             SelectedChanged="LevelsChangedAsync"/>
+            </div>
+        </div>
+        <div class="la-field">
+            <span class="la-label">@T("Seuil")</span>
+            <div class="la-threshold">
+                @T("Prévenir à partir de")
+                <input type="number" class="form-control la-num" min="1" max="1000" aria-label="@T("Lignes")" @bind="_Threshold" @bind:after="PreviewAsync"/>
+                @T("lignes en")
+                <input type="number" class="form-control la-num" min="1" max="1440" aria-label="@T("Minutes")" @bind="_Minutes" @bind:after="PreviewAsync"/>
+                @T("minutes")
+            </div>
+        </div>
+        <div class="la-field">
+            <span class="la-label">@T("Gravité")</span>
+            <div class="la-seg" role="radiogroup" aria-label="@T("Gravité")">
+                @foreach (var severity in Severities)
+                {
+                    <button type="button" role="radio" aria-checked="@(_Severity == severity ? "true" : "false")" class="@(_Severity == severity ? "on" : "")"
+                            @onclick="() => _Severity = severity">@LogLabels.Severity(severity)</button>
+                }
+            </div>
+        </div>
+        <div class="la-field">
+            <span class="la-label">@T("Vers")</span>
+            <div class="la-chips">
+                @foreach (var (system, icon, label) in Channels)
+                {
+                    var on = _Systems.Contains(system);
+                    <button type="button" class="la-chip @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="() => Toggle(system)">
+                        <i class="bi @icon" aria-hidden="true"></i> @label
+                    </button>
+                }
+            </div>
+            <p class="la-hint">@T("La cloche et la Santé, toujours ; les canaux cochés s'ils sont configurés dans Intégrations.")</p>
+        </div>
+        @if (_Preview is { } preview)
+        {
+            <div class="la-preview"><i class="bi bi-clock-history" aria-hidden="true"></i>
+                @if (preview.Problem is { } problem)
+                {
+                    <span>@problem</span>
+                }
+                else
+                {
+                    <span>@T("Sur la période par défaut, cette alerte aurait sonné : {0}. Le motif correspond à {1}.",
+                              Words.N(preview.Times.Count, T("déclenchement"), T("déclenchements")), Words.N(preview.Matches, T("ligne"), T("lignes")))</span>
+                }
+            </div>
+            @if (preview.Problem is null && preview.Matches == 0)
+            {
+                <p class="la-hint">@T("Aucune ligne de nœud ne correspond : l'alerte ne sonnerait pas.")</p>
+            }
+        }
+        <ApiErrorAlert Error="_Error"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || string.IsNullOrWhiteSpace(_Pattern))" @onclick="SubmitAsync">
+            <i class="bi bi-bell" aria-hidden="true"></i> @(_Number is null ? T("Créer l'alerte") : T("Enregistrer"))
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private static readonly LogAlertSeverity[] Severities = [LogAlertSeverity.Info, LogAlertSeverity.Warning, LogAlertSeverity.Critical];
+
+    private static readonly (IntegrationType System, string Icon, string Label)[] Channels =
+        [(IntegrationType.Smtp, "bi-envelope", "Mail"), (IntegrationType.Teams, "bi-microsoft-teams", "Teams")];
+
+    private DetailDialog? _Dialog;
+    private int? _Number;
+    private string _Pattern = "";
+    private bool _Regex;
+    private string? _Hint;
+    private IReadOnlySet<string> _Sources = new HashSet<string>();
+    private IReadOnlySet<LogLineLevel> _Levels = new HashSet<LogLineLevel>();
+    private int _Threshold = 5;
+    private int _Minutes = 10;
+    private LogAlertSeverity _Severity = LogAlertSeverity.Warning;
+    private HashSet<IntegrationType> _Systems = [];
+    private bool _Enabled = true;
+    private LogAlertPreviewDto? _Preview;
+    private ErrorDetail? _Error;
+    private bool _Busy;
+    private IReadOnlyList<LogSourceDto> _Nodes = [];
+
+    /// <summary>Alert created or edited: the page reads the list again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private IReadOnlyList<SelectOption<string>> NodeOptions => [.. _Nodes.Select(n => new SelectOption<string>(n.Id, n.Name))];
+
+    /// <summary>New alert: pattern from the search or from a line (<paramref name="hint" /> says where it comes from), nodes of the page.</summary>
+    public async Task ShowNewAsync(string pattern, string? hint, IReadOnlyList<LogSourceDto> sources, IEnumerable<string> selected, IEnumerable<LogLineLevel> levels)
+    {
+        _Nodes = [.. sources.Where(s => s.Kind == LogSourceKind.Node)];
+        (_Number, _Pattern, _Regex, _Hint, _Severity, _Enabled, _Error, _Busy) = (null, pattern, false, hint, LogAlertSeverity.Warning, true, null, false);
+        _Sources = selected.Where(id => _Nodes.Any(n => n.Id == id)).ToHashSet();
+        _Levels = levels.ToHashSet();
+        _Threshold = (int)await _Settings.GetIntegerAsync(JournauxSettings.AlertThreshold);
+        _Minutes = (int)await _Settings.GetIntegerAsync(JournauxSettings.AlertMinutes);
+        _Systems = [IntegrationType.Smtp, IntegrationType.Teams];
+        await OpenAsync();
+    }
+
+    /// <summary>Edit an existing alert.</summary>
+    public async Task ShowEditAsync(LogAlertDto alert, IReadOnlyList<LogSourceDto> sources)
+    {
+        _Nodes = [.. sources.Where(s => s.Kind == LogSourceKind.Node)];
+        (_Number, _Pattern, _Regex, _Hint, _Severity, _Enabled, _Error, _Busy) = (alert.Number, alert.Pattern, alert.IsRegex, null, alert.Severity, alert.Enabled, null, false);
+        (_Sources, _Levels, _Threshold, _Minutes, _Systems) = (alert.Sources.ToHashSet(), alert.Levels.ToHashSet(), alert.Threshold, alert.Minutes, [.. alert.Systems]);
+        await OpenAsync();
+    }
+
+    private async Task OpenAsync()
+    {
+        _Preview = null;
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        await PreviewAsync();
+    }
+
+    private LogAlertRequest Request => new()
+    {
+        Pattern = _Pattern, IsRegex = _Regex, Sources = [.. _Sources], Levels = [.. _Levels], Threshold = _Threshold, Minutes = _Minutes, Severity = _Severity,
+        Systems = [.. _Systems], Enabled = _Enabled
+    };
+
+    private async Task SetRegexAsync(bool regex)
+    {
+        _Regex = regex;
+        await PreviewAsync();
+    }
+
+    private async Task SourcesChangedAsync(IReadOnlySet<string> sources)
+    {
+        _Sources = sources;
+        await PreviewAsync();
+    }
+
+    private async Task LevelsChangedAsync(IReadOnlySet<LogLineLevel> levels)
+    {
+        _Levels = levels;
+        await PreviewAsync();
+    }
+
+    private void Toggle(IntegrationType system)
+    {
+        if (!_Systems.Remove(system))
+            _Systems.Add(system);
+    }
+
+    private int _PreviewNumber;
+
+    private async Task PreviewAsync()
+    {
+        // Only the last requested preview applies: a pattern typed quickly is sent several times, the oldest response may arrive last.
+        var number = ++_PreviewNumber;
+        if (string.IsNullOrWhiteSpace(_Pattern))
+        {
+            _Preview = null;
+            return;
+        }
+
+        var response = await _Api.PreviewLogAlertAsync(Request);
+        if (number != _PreviewNumber)
+            return;
+        _Preview = response.Success ? response.Data : null;
+        StateHasChanged();
+    }
+
+    private async Task SubmitAsync()
+    {
+        // Double click: only the first request is sent (a single alert created).
+        if (_Busy)
+            return;
+        _Busy = true;
+        _Error = null;
+        var response = _Number is { } number ? await _Api.UpdateLogAlertAsync(number, Request) : await _Api.CreateLogAlertAsync(Request);
+        _Busy = false;
+        if (!response.Success || response.Data is not { } alert)
+        {
+            _Error = response.Error;
+            StateHasChanged();
+            return;
+        }
+
+        _Toasts.ShowSuccess(T("Alerte n° {0} enregistrée.", alert.Number), T("Journaux"));
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

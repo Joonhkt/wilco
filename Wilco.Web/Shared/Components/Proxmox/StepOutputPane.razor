@@ -1,0 +1,44 @@
+@inject PublicSettingsState _Settings
+@using Entities.Settings
+
+@*
+    Live output of a step (apt of a node, packages of a VM, Windows Update): the last lines only (setting
+    "Running update output: lines shown"), the most recent at the bottom and followed automatically (FollowOutput); "Show all"
+    shows the full log in the same view, "Collapse" goes back to the last lines. The choice is kept by the parent for the page.
+*@
+@{
+    var lines = Text is null ? Lines : Text.ReplaceLineEndings("\n").TrimEnd('\n').Split('\n');
+    var all = Expanded || Text is not null;
+    var visible = StepOutputRules.Visible(lines, _Tail, all);
+    var hidden = Text is null ? StepOutputRules.Hidden(lines, _Tail) : 0;
+}
+<div class="copy-block job-output-block step-output @(Class)">
+    <pre class="job-output follow-output step-output-text @(all ? "" : "step-output-tail")">@(visible.Count == 0 ? T("(sortie vide)") : ClipboardText.Lines(visible))</pre>
+    <CopyButton GetText="() => ClipboardText.Lines(StepOutputRules.Fold(lines))" Compact Title="@T("Copier la sortie")"/>
+</div>
+@if (Text is null && (Expanded || hidden > 0))
+{
+    <button type="button" class="btn btn-link btn-sm p-0 step-output-more" @onclick="() => ExpandedChanged.InvokeAsync(!Expanded)">
+        @(Expanded ? T("Réduire") : T("Tout afficher"))
+    </button>
+}
+
+@code {
+    private int _Tail = 8;
+
+    /// <summary>Raw lines of the output (folding of rewritten lines is done here).</summary>
+    [Parameter] public IReadOnlyList<string> Lines { get; set; } = [];
+
+    /// <summary>Full output of an already finished command (free command in a VM): everything is shown, without "Show all".</summary>
+    [Parameter] public string? Text { get; set; }
+
+    /// <summary>Full log shown (otherwise the last lines).</summary>
+    [Parameter] public bool Expanded { get; set; }
+
+    [Parameter] public EventCallback<bool> ExpandedChanged { get; set; }
+
+    [Parameter] public string? Class { get; set; }
+
+    protected override async Task OnInitializedAsync() =>
+        _Tail = StepOutputRules.TailCount(await _Settings.GetIntegerAsync(TasksSettings.LiveOutputLines));
+}

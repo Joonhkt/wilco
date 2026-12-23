@@ -1,0 +1,70 @@
+@using Wilco.Pages.Vms
+
+@*
+    Rules of a firewall as a table: node, security group, VNet. A line opens with one click (OnOpen); a locked rule
+    (it keeps {app}'s access) carries a "protected" padlock.
+*@
+@if (Rules.Count == 0)
+{
+    <p class="text-muted small mb-0">@T("Aucune règle.")</p>
+}
+else
+{
+    <div class="frl-tools"><CsvExportButton FileName="pare-feu-regles" Build="BuildCsv"/></div>
+    <div class="table-responsive">
+        <table class="table table-sm tool-table">
+            <thead><tr><th>@T("Active")</th><th>@T("Sens")</th><th>@T("Action")</th><th>@T("Quoi")</th><th>@T("Source → Destination")</th><th>@T("Note")</th></tr></thead>
+            <tbody>
+                @foreach (var rule in Rules)
+                {
+                    var current = rule;
+                    var locked = Protected.Contains(rule.Pos);
+                    <tr class="@(rule.Enabled ? "" : "text-muted") @(Enabled ? "frl-open" : "")" @onclick="() => OpenAsync(current)">
+                        <td><i class="bi @(rule.Enabled ? "bi-check-circle" : "bi-dash-circle")" aria-label="@(rule.Enabled ? T("Active") : T("Règle désactivée"))"></i></td>
+                        <td>@GuestFirewallTab.TypeText(rule)</td>
+                        <td>@GuestFirewallTab.ActionText(rule)</td>
+                        <td>@GuestFirewallTab.WhatText(rule)</td>
+                        <td>@GuestFirewallRules.Flow(rule, T("tous"))</td>
+                        <td>
+                            @rule.Comment
+                            @if (locked)
+                            {
+                                <span class="badge badge-secondary" title="@T("Garde l'accès de {app} : ne se supprime pas")"><i class="bi bi-lock" aria-hidden="true"></i> @T("protégée")</span>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<FirewallRuleDto> Rules { get; set; } = [];
+
+    /// <summary>Positions of the locked rules (node: they keep wilco's access).</summary>
+    [Parameter]
+    public IReadOnlyList<int> Protected { get; set; } = [];
+
+    [Parameter]
+    public EventCallback<FirewallRuleDto> OnOpen { get; set; }
+
+    /// <summary>False: read-only (missing right, "View as", window busy).</summary>
+    [Parameter]
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>CSV of the rules, as on screen.</summary>
+    private string BuildCsv() => CsvExport.Build(Rules,
+    [
+        new CsvColumn<FirewallRuleDto>("#", r => r.Pos),
+        new CsvColumn<FirewallRuleDto>(T("Active"), r => r.Enabled),
+        new CsvColumn<FirewallRuleDto>(T("Sens"), r => GuestFirewallTab.TypeText(r)),
+        new CsvColumn<FirewallRuleDto>(T("Action"), r => GuestFirewallTab.ActionText(r)),
+        new CsvColumn<FirewallRuleDto>(T("Quoi"), r => GuestFirewallTab.WhatText(r)),
+        new CsvColumn<FirewallRuleDto>(T("Source → Destination"), r => GuestFirewallRules.Flow(r, T("tous"))),
+        new CsvColumn<FirewallRuleDto>(T("Note"), r => r.Comment)
+    ]);
+
+    private Task OpenAsync(FirewallRuleDto rule) => Enabled ? OnOpen.InvokeAsync(rule) : Task.CompletedTask;
+}

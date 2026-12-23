@@ -1,0 +1,4 @@
+.hidden-ops-list { display: flex; flex-direction: column; gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
+.hidden-ops-list li { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.hidden-ops-name { min-width: 0; font-weight: 500; }
+.account-hint { font-size: 0.75rem; color: var(--text-muted); }

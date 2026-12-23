@@ -1,0 +1,57 @@
+/* "Boot order" window: the node's order, three fields, the target. Tokens only, no edge nor underline. */
+
+.vsd-alert {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    margin: 0 0 1rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--radius-10);
+    background: var(--warning-bg);
+    color: var(--warning-text);
+    font-size: 0.8125rem;
+    line-height: 1.4;
+}
+
+.vsd-alert > .bi { flex: none; font-size: 1rem; margin-top: 0.05rem; }
+.vsd-alert strong { font-weight: 600; }
+
+.vsd-seq-title { display: flex; align-items: center; gap: 0.4rem; margin: 0 0 0.4rem; font-size: 0.8125rem; font-weight: 600; }
+.vsd-seq-title small { font-weight: 400; color: var(--text-muted); }
+
+.vsd-seq { list-style: none; margin: 0 0 1rem; padding: 0.35rem 0; border-radius: var(--radius-12); background: var(--bg-secondary); }
+.vsd-seq li { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0.85rem; font-size: 0.8125rem; }
+.vsd-seq li small { margin-left: auto; color: var(--text-muted); font-size: 0.75rem; white-space: nowrap; }
+.vsd-seq li.vsd-me { background: var(--bg-card); font-weight: 600; }
+.vsd-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vsd-this { color: var(--text-muted); font-size: 0.75rem; font-weight: 400; }
+
+.vsd-n {
+    flex: none;
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.vsd-me .vsd-n { background: var(--primary-fill, var(--primary)); color: var(--text-inverse); }
+.vsd-free .vsd-n { background: transparent; color: var(--text-muted); }
+
+.vsd-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.9rem; margin: 0.25rem 0 1rem; }
+.vsd-field { display: flex; flex-direction: column; gap: 0.35rem; min-width: 0; }
+.vsd-field > .form-label { display: flex; align-items: center; gap: 0.35rem; margin: 0; font-size: 0.8125rem; font-weight: 600; }
+.vsd-field .form-text { margin: 0; font-size: 0.75rem; color: var(--text-muted); }
+.vsd-field .invalid-feedback { display: block; margin: 0; font-size: 0.75rem; }
+.vsd-field ::deep .num-stepper { align-self: flex-start; }
+.vsd-field ::deep .num-stepper-input.is-invalid { color: var(--danger-text); }
+
+@media (max-width: 640px) {
+    .vsd-fields { grid-template-columns: minmax(0, 1fr); gap: 0.6rem; }
+    .vsd-seq-title small { display: none; }
+}

@@ -1,0 +1,118 @@
+@*
+    Choice square (inside a PickSquares): what one chooses before acting, instead of a drop-down list line, like the
+    Datacenter / Host squares of the maintenance wizard. Icon (what is being chosen), name, one or two useful facts (state, RAM, free space),
+    optional occupancy bar, optional warning. Chosen: light border and background, name in semi-bold (never underlined). Disabled: greyed out,
+    the reason in a tooltip; it stays reachable by keyboard (aria-disabled) so the reason can be read, but clicking does nothing.
+*@
+<button type="button" class="pick-square @(Selected ? "pick-square-on" : "") @(Disabled ? "pick-square-off" : "") @CssClass" role="@(Multi ? "checkbox" : "radio")"
+        aria-checked="@(Selected ? "true" : "false")" aria-disabled="@(Disabled ? "true" : null)"
+        title="@(Disabled ? DisabledReason ?? Title : Title)" @onclick="ClickAsync">
+    @if (!string.IsNullOrEmpty(Icon))
+    {
+        <span class="pick-square-icon" aria-hidden="true"><i class="bi @Icon"></i></span>
+    }
+    <span class="pick-square-text">
+        <strong class="pick-square-name">@Name@NameExtra</strong>
+        @if (!string.IsNullOrEmpty(Hint))
+        {
+            <span class="pick-square-hint">@Hint</span>
+        }
+        @if (!string.IsNullOrEmpty(Detail))
+        {
+            <span class="pick-square-hint">@Detail</span>
+        }
+        @if (Fraction is { } fraction)
+        {
+            <span class="usage-bar-mini pick-square-bar" aria-hidden="true">
+                <span class="usage-bar-fill @(BarLevel ?? DisplayFormat.UsageLevel(fraction))" style="width:@CssLength.Percent(fraction)"></span>
+                @if (Added is > 0 and var added)
+                {
+                    <span class="pick-square-added" style="width:@CssLength.Percent(Math.Min(added, 1 - fraction))"></span>
+                }
+            </span>
+        }
+        @if (!string.IsNullOrEmpty(Warning))
+        {
+            <span class="pick-square-warn">@Warning</span>
+        }
+        @if (Disabled && !string.IsNullOrEmpty(DisabledReason) && ShowReason)
+        {
+            <span class="pick-square-reason">@DisabledReason</span>
+        }
+        @ChildContent
+    </span>
+</button>
+
+@code {
+    /// <summary>Bootstrap icon of what is being chosen (bi-buildings-fill, bi-hdd-rack-fill, bi-database-fill…), none otherwise.</summary>
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = "";
+
+    /// <summary>Pills after the name (disks placed on this storage: "D1", "D2", new VM), none otherwise.</summary>
+    [Parameter]
+    public RenderFragment? NameExtra { get; set; }
+
+    /// <summary>First useful fact, in small print under the name.</summary>
+    [Parameter]
+    public string? Hint { get; set; }
+
+    /// <summary>Second useful fact, in small print under the first.</summary>
+    [Parameter]
+    public string? Detail { get; set; }
+
+    /// <summary>Occupancy (0..1) as a bar under the facts, no bar otherwise.</summary>
+    [Parameter]
+    public double? Fraction { get; set; }
+
+    /// <summary>Share added by the operation (0..1), in green after the occupancy (disk move, migration); none otherwise.</summary>
+    [Parameter]
+    public double? Added { get; set; }
+
+    /// <summary>Imposed bar tint (usage-* class), otherwise that of the occupancy (orange at 70%, red at 90%).</summary>
+    [Parameter]
+    public string? BarLevel { get; set; }
+
+    /// <summary>Orange warning under the facts (choice allowed, but worth knowing).</summary>
+    [Parameter]
+    public string? Warning { get; set; }
+
+    [Parameter]
+    public bool Selected { get; set; }
+
+    /// <summary>Tickable square (one option among others, several at once) rather than a single choice: "checkbox" role instead of "radio".</summary>
+    [Parameter]
+    public bool Multi { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    /// <summary>Why the square is greyed out: tooltip (and line under the facts with <see cref="ShowReason" />).</summary>
+    [Parameter]
+    public string? DisabledReason { get; set; }
+
+    /// <summary>Also writes the reason of a greyed-out square under its facts, not only on hover.</summary>
+    [Parameter]
+    public bool ShowReason { get; set; }
+
+    /// <summary>Tooltip of an active square (detailed figures).</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    [Parameter]
+    public EventCallback OnClick { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private async Task ClickAsync()
+    {
+        if (!Disabled)
+            await OnClick.InvokeAsync();
+    }
+}

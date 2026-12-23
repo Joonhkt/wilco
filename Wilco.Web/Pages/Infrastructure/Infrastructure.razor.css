@@ -1,0 +1,221 @@
+/* Infrastructure page (Administration › Datacenters and PBS): title with an orange dot and view choice (Cards, Diagram) as pills,
+   tabs as pills with counters, square tools, card grid, note about the secret.
+   Colors: theme tokens only. */
+
+.infra-page {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    min-width: 0;
+}
+
+/* Cards and diagram: no border in light mode (white on the gray background), theme border in dark mode. */
+[data-theme="dark"] .infra-page {
+    --infra-card-border: var(--border-color);
+    --amap-border: var(--border-color);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .infra-page {
+        --infra-card-border: var(--border-color);
+        --amap-border: var(--border-color);
+    }
+}
+
+.infra-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px;
+}
+
+.infra-title {
+    flex: 1 1 auto;
+    margin: 0;
+    color: var(--text-primary);
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    line-height: 1.15;
+}
+
+.infra-title-dot {
+    color: var(--primary);
+}
+
+/* View choice: rounded white bar, active pill in light blue (never underlined). */
+.infra-views {
+    display: flex;
+    gap: 2px;
+    padding: 4px;
+    border-radius: var(--radius-22);
+    background: var(--tab-bar-bg);
+    box-shadow: var(--shadow-card);
+}
+
+.infra-view {
+    height: 34px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: var(--radius-17);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.infra-view:hover {
+    background: var(--tab-hover-bg);
+    color: var(--text-primary);
+}
+
+.infra-view.active {
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+/* ------------------------------------------------------------------ Tabs and tools */
+
+.infra-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.infra-bar-end {
+    justify-content: flex-end;
+}
+
+.infra-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.infra-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: var(--radius-18);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.infra-tab:hover {
+    background: var(--tab-hover-bg);
+    color: var(--text-primary);
+}
+
+.infra-tab.active {
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.infra-tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: var(--radius-10);
+    /* Outlined card background: the pill shows against the page background, in light as in dark mode. */
+    background: var(--bg-card);
+    box-shadow: inset 0 0 0 1px var(--border-color);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0;
+}
+
+.infra-tab.active .infra-tab-count {
+    background: var(--primary-fill);
+    box-shadow: none;
+    color: var(--on-primary);
+}
+
+.infra-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.infra-new {
+    height: var(--btn-h);
+    padding: 0 22px;
+    font-weight: 600;
+}
+
+.infra-bar ::deep .infra-more-menu {
+    min-width: 230px;
+    padding: 6px;
+    border-radius: var(--radius-14);
+}
+
+.infra-more-menu .vm-more-item {
+    min-height: 40px;
+    padding: 0 12px;
+    gap: 10px;
+    border-radius: var(--radius-8);
+    text-decoration: none;
+}
+
+.infra-more-menu .vm-more-item i {
+    color: var(--primary-text);
+}
+
+/* ------------------------------------------------------------------ Cartes, guide, note */
+
+.infra-tokens {
+    padding: 22px;
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.infra-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.infra-note i {
+    color: var(--primary-text);
+}
+
+@media (max-width: 600px) {
+    .infra-actions {
+        width: 100%;
+    }
+
+    /* Tabs on one line: "⋯" then icons only (data-tab-fit, tab-fit.js), never any scrolling. */
+    .infra-tabs {
+        max-width: 100%;
+    }
+
+    .infra-tab {
+        flex: 0 0 auto;
+        white-space: nowrap;
+    }
+
+    .infra-new {
+        flex: 1;
+    }
+}
+
+/* Collapsed privilege tables. */
+::deep .token-privileges { margin: 0.5rem 0 1rem; }
+::deep .token-privileges > summary { color: var(--pill-active-text, var(--primary)); font-size: 0.875rem; font-weight: 600; cursor: pointer; }

@@ -1,0 +1,160 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Delete the latest", "Roll back to the latest", "Roll back to the latest, then delete" (▾ menu of the Snapshot button), a
+    single window for a VM page and for the VMs ticked in the Inventory: each VM with its latest snapshot (name, date and
+    time), those that have none left aside, what will be lost, then the target: the armed datacenter and the VM name (or
+    "revenir sur N VM") to retype, the action being irreversible. One job, one subtask per VM; the API reads the plan and the input again.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="gdd" HeaderClass="dialog-header-danger" TitleIcon="@Icon" Title="@Title" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Open && _Plan is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Plan is { } plan && _Datacenter is { } datacenter)
+        {
+            @if (plan.Items.Count > 0)
+            {
+                <ul class="gdd-list">
+                    @foreach (var item in plan.Items)
+                    {
+                        <li>
+                            <strong>@item.Name</strong> <span class="text-muted">@item.VmId</span>
+                            <div class="text-muted small">
+                                <i class="bi @CommandIcons.Snapshot" aria-hidden="true"></i> @T("« {0} »", item.Snapshot)@(item.Created is { } at ? " · " + DisplayFormat.ShortDateTime(at) : "")@(item.IncludesRam ? " · " + T("avec la RAM") : "")
+                            </div>
+                        </li>
+                    }
+                </ul>
+                <p class="gdd-warning">@Warning(plan)</p>
+                <p class="text-muted small">@SnapshotLastRules.Rule</p>
+            }
+            @if (plan.Skipped.Count > 0)
+            {
+                <p class="text-muted small mb-1">@T("Laissées de côté ({0}) :", plan.Skipped.Count)</p>
+                <ul class="gdd-list text-muted small">
+                    @foreach (var skipped in plan.Skipped)
+                    {
+                        <li><strong>@skipped.Name</strong> <span>@skipped.VmId</span> · @skipped.Reason</li>
+                    }
+                </ul>
+            }
+
+            @if (plan.Items.Count > 0)
+            {
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(datacenter, Scope(plan), Passkey: PasskeyPlan.ForTool(_Action switch
+                    {
+                        SnapshotLastAction.Delete => ToolIds.BulkSnapshotDelete,
+                        SnapshotLastAction.RollbackDelete => ToolIds.SnapshotRollbackDelete,
+                        _ => ToolIds.BulkSnapshotRollback
+                    })))" HeavyTargetName="@Expected(plan)" ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn @ActionTones.ConfirmButton(ActionTone.Red)" disabled="@(_Busy || !_Ready || _Plan is not { Items.Count: > 0 } || _Access.IsViewingAs)" @onclick="RunAsync">
+            <i class="bi @Icon" aria-hidden="true"></i> @ButtonLabel
+        </button>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private DatacenterRef? _Datacenter;
+    private IReadOnlyList<GuestTarget> _Targets = [];
+    private SnapshotLastAction _Action;
+    private BulkSnapshotLastPlanDto? _Plan;
+    private ErrorDetail? _Error;
+    private bool _Ready;
+    private bool _Open;
+    private bool _Busy;
+
+    /// <summary>Job launched: the page reads again (the VM page, or the inventory whose selection is cleared).</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private string Icon => _Action switch
+    {
+        SnapshotLastAction.Delete => CommandIcons.Delete,
+        _ => CommandIcons.Rollback
+    };
+
+    private int Count => _Plan?.Items.Count ?? _Targets.Count;
+
+    private string Title => (_Action, Count > 1) switch
+    {
+        (SnapshotLastAction.Rollback, false) => T("Revenir au dernier"),
+        (SnapshotLastAction.Rollback, true) => T("Revenir au dernier de {0} VM", Count),
+        (SnapshotLastAction.RollbackDelete, false) => T("Revenir au dernier, puis supprimer"),
+        (SnapshotLastAction.RollbackDelete, true) => T("Revenir au dernier de {0} VM, puis supprimer", Count),
+        (_, false) => T("Supprimer le dernier"),
+        _ => T("Supprimer le dernier de {0} VM", Count)
+    };
+
+    private string ButtonLabel => _Action switch
+    {
+        SnapshotLastAction.Rollback => T("Revenir au dernier"),
+        SnapshotLastAction.RollbackDelete => T("Revenir au dernier, puis supprimer"),
+        _ => T("Supprimer le dernier")
+    };
+
+    private string Warning(BulkSnapshotLastPlanDto plan)
+    {
+        var many = plan.Items.Count > 1;
+        var restart = plan.Items.Any(i => i.Running && !i.IncludesRam) ? " " + T("Une VM en marche est arrêtée par le retour, puis redémarrée.") : "";
+        return _Action switch
+        {
+            SnapshotLastAction.Rollback => (many ? T("L'état actuel des VM est perdu : tout ce qui a changé depuis leur snapshot disparaît.")
+                : T("L'état actuel de la VM est perdu : tout ce qui a changé depuis le snapshot disparaît.")) + restart,
+            SnapshotLastAction.RollbackDelete => (many ? T("L'état actuel des VM est perdu, puis leur snapshot est supprimé : rien ne se récupère.")
+                : T("L'état actuel de la VM est perdu, puis le snapshot est supprimé : rien ne se récupère.")) + restart,
+            _ => many ? T("Les snapshots sont supprimés : on ne pourra plus y revenir.") : T("Le snapshot est supprimé : on ne pourra plus y revenir.")
+        };
+    }
+
+    private static string Scope(BulkSnapshotLastPlanDto plan) => plan.Items.Count == 1 ? plan.Items[0].Name : Words.N(plan.Items.Count, T("VM"), T("VM@@pluriel"));
+
+    /// <summary>To retype: the VM name, or "revenir sur N VM" (the same rule as the API).</summary>
+    private string Expected(BulkSnapshotLastPlanDto plan) => SnapshotLastRules.ConfirmText([.. plan.Items.Select(i => i.Name)], _Action);
+
+    /// <summary>Opens the window on the VMs of a datacenter; the plan (latest snapshot of each) is read again on opening.</summary>
+    public async Task ShowAsync(DatacenterRef datacenter, IReadOnlyList<GuestTarget> targets, SnapshotLastAction action)
+    {
+        _Busy = false;
+        (_Datacenter, _Targets, _Action, _Plan, _Error, _Ready, _Busy, _Open) = (datacenter, targets, action, null, null, false, false, true);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var response = await _Api.GetSnapshotLastPlanAsync(new BulkSnapshotLastRequest { Targets = targets, Action = action });
+        if (!_Open || !ReferenceEquals(targets, _Targets))
+            return;
+        (_Plan, _Error) = (response.Data, response.Error);
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Plan is not { Items.Count: > 0 } plan)
+            return;
+        _Busy = true;
+        var request = new BulkSnapshotLastRequest { Targets = [.. plan.Items.Select(i => new GuestTarget { DatacenterId = i.DatacenterId, VmId = i.VmId, Name = i.Name })], Action = _Action, Confirm = _TargetCard?.Typed ?? "", Seen = plan.Items };
+        var label = plan.Items.Count == 1 ? $"{ButtonLabel} — {plan.Items[0].Name}" : Title;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.BulkSnapshotLastJobAsync(request), label, null, error => _Error = error);
+        _Busy = false;
+        if (job is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private void OnClosed() => (_Open, _Plan) = (false, null);
+}

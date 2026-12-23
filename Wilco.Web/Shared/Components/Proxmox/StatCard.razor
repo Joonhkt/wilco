@@ -1,0 +1,214 @@
+@*
+    Tile (node page, datacenter page, Ceph card…): icon, value, label, optional bar. The bar always has its track visible;
+    its fill follows the occupancy (orange at 70%, red at 90%) or the imposed level (own thresholds, or a measure where full = good, see
+    TileLevels); an optional line marks a marker on it, or the maximum of the period (PeakBar: dotted up to the line, label below). Hovering the tile gives its title (detailed figures).
+    With OnClick, the tile is a button (key figure that filters the page, like those of the inventory): Pressed says it is pushed in. With Href,
+    a link to the filtered list it counts, or to its detail.
+*@
+@{
+    // Content in inline elements, which a button can contain; StatCard.razor.css turns back into blocks those that must be.
+    RenderFragment content = @<text>
+        @if (IconContent is null)
+        {
+            <span class="px-stat-icon"><i class="bi @Icon" aria-hidden="true"></i></span>
+        }
+        else
+        {
+            @IconContent
+        }
+        <span class="px-stat-content">
+            @if (ValueAddon is null)
+            {
+                <span class="px-stat-value" title="@ValueTitle">@Value</span>
+            }
+            else
+            {
+                <span class="px-stat-value-row"><span class="px-stat-value" title="@ValueTitle">@Value</span>@ValueAddon</span>
+            }
+            <span class="px-stat-label" title="@(Title ?? Label)">@if (LabelContent is null) { @Label } else { @LabelContent }</span>
+            @if (Fraction is { } ringFraction && Ring)
+            {
+                @* Ring of the live tiles (average and max 24 h): the same RingGauge as the node cards, in place of the bar. *@
+                <span class="px-stat-ring">
+                    <RingGauge Fraction="ringFraction" Peak="Peak" Label="@RingLabel" Size="64" Tone="@RingTone" PeakLevel="@PeakLevel"
+                               Title="@(Title ?? Label)"/>
+                </span>
+            }
+            else if (Fraction is { } fraction)
+            {
+                @if (Peak is not null && Marker is null)
+                {
+                    <PeakBar Fraction="fraction" Peak="Peak" Level="@Level" PeakLevel="@PeakLevel" ShowLabel="ShowPeakLabel"/>
+                }
+                else if (Marker is { } marker)
+                {
+                    <span class="px-stat-bar">
+                        <span class="usage-bar-mini"><span class="usage-bar-fill @(Level ?? DisplayFormat.UsageLevel(fraction))" style="width:@CssLength.Percent(fraction)"></span></span>
+                        <span class="px-stat-marker" style="left:@CssLength.Percent(marker)" title="@MarkerTitle"></span>
+                    </span>
+                }
+                else
+                {
+                    <span class="usage-bar-mini"><span class="usage-bar-fill @(Level ?? DisplayFormat.UsageLevel(fraction))" style="width:@CssLength.Percent(fraction)"></span></span>
+                }
+            }
+            @if (Caption is not null)
+            {
+                <span class="px-stat-caption">@Caption</span>
+            }
+            @if (Chart is not null)
+            {
+                <span class="px-stat-chart">@Chart</span>
+                @if (ChartNote is not null)
+                {
+                    <span class="px-stat-chart-note">
+                        @if (ChartNoteKey)
+                        {
+                            <i class="live-key" aria-hidden="true"></i>
+                        }
+                        @ChartNote
+                    </span>
+                }
+            }
+            @if (Note is not null)
+            {
+                <span class="px-stat-note">@Note</span>
+            }
+        </span>
+    </text>;
+}
+@if (Href is not null)
+{
+    <a class="px-stat-card px-stat-button px-stat-link @LiveClass @CssClass" href="@Href" title="@Title">@content</a>
+}
+else if (OnClick.HasDelegate)
+{
+    <button type="button" class="px-stat-card px-stat-button @LiveClass @CssClass" title="@Title" aria-pressed="@AriaPressed" @onclick="OnClick">@content</button>
+}
+else
+{
+    <div class="px-stat-card @LiveClass @CssClass" title="@Title">@content</div>
+}
+
+@code {
+    [Parameter]
+    public string Icon { get; set; } = "bi-server";
+
+    [Parameter]
+    public string Value { get; set; } = "—";
+
+    [Parameter]
+    public string Label { get; set; } = "";
+
+    /// <summary>Fill of the bar (0 to 1); without a value, no bar.</summary>
+    [Parameter]
+    public double? Fraction { get; set; }
+
+    /// <summary>Imposed fill class (<c>usage-ok</c>, <c>usage-warning</c>, <c>usage-critical</c>); otherwise based on the occupancy.</summary>
+    [Parameter]
+    public string? Level { get; set; }
+
+    /// <summary>Marker drawn as a line on the bar (0 to 1), for example the Ceph capacity marker.</summary>
+    [Parameter]
+    public double? Marker { get; set; }
+
+    /// <summary>
+    ///     Maximum of the maxima period (0 to 1), marked after the fill (<see cref="PeakBar" />): dotted up to a line, and
+    ///     "max 24 h · 61%" hung below (right-aligned near the edge). Null: the bar alone.
+    /// </summary>
+    [Parameter]
+    public double? Peak { get; set; }
+
+    /// <summary>Maximum label hung under the line (by default); otherwise on hover only.</summary>
+    [Parameter]
+    public bool ShowPeakLabel { get; set; } = true;
+
+    /// <summary>Fill class of the maximum (<c>usage-ok</c>, <c>usage-warning</c>, <c>usage-critical</c>); otherwise that of the bar.</summary>
+    [Parameter]
+    public string? PeakLevel { get; set; }
+
+    /// <summary>Title of the marker line (hover).</summary>
+    [Parameter]
+    public string? MarkerTitle { get; set; }
+
+    /// <summary>Short label under the bar ("5 min avg · max 24 h 87%" of the live CPU and RAM tiles), before the curve.</summary>
+    [Parameter]
+    public string? Caption { get; set; }
+
+    /// <summary>Tooltip of the big figure ("Average of the last 5 minutes"), null: none.</summary>
+    [Parameter]
+    public string? ValueTitle { get; set; }
+
+    /// <summary>The ring (RingGauge) replaces the bar: fill = Fraction, marker = Peak; the other tiles keep the bar.</summary>
+    [Parameter]
+    public bool Ring { get; set; }
+
+    /// <summary>Short label in the centre of the ring ("CPU", "RAM").</summary>
+    [Parameter]
+    public string RingLabel { get; set; } = "";
+
+    /// <summary>Ring class based on the imposed level (<c>usage-*</c> to <c>ring-*</c>); null: the ring's default thresholds.</summary>
+    private string? RingTone => Level switch
+    {
+        "usage-critical" => "ring-critical",
+        "usage-warning" => "ring-warning",
+        "usage-ok" or "usage-progress" => "ring-ok",
+        _ => null
+    };
+
+    /// <summary>Small line under the bar ("local disks: 3 of 33 GB").</summary>
+    [Parameter]
+    public string? Note { get; set; }
+
+    /// <summary>Title of the tile on hover (detailed figures); otherwise the label alone, on hover over the label.</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    /// <summary>Link of the tile (filtered list it counts, or its detail): the tile becomes a link.</summary>
+    [Parameter]
+    public string? Href { get; set; }
+
+    /// <summary>Click on the tile (a filter, most often): the tile becomes a button.</summary>
+    [Parameter]
+    public EventCallback OnClick { get; set; }
+
+    /// <summary>Button tile that toggles a filter: pushed in (filter set) or not; null for a plain button.</summary>
+    [Parameter]
+    public bool? Pressed { get; set; }
+
+    /// <summary>Small complement placed next to the value (alert counter…).</summary>
+    [Parameter]
+    public RenderFragment? ValueAddon { get; set; }
+
+    /// <summary>Small live curve under the label (LiveSpark), in place of the bar or in addition.</summary>
+    [Parameter]
+    public RenderFragment? Chart { get; set; }
+
+    /// <summary>Label as elements (numbers with icon) in place of the text of <see cref="Label" />.</summary>
+    [Parameter]
+    public RenderFragment? LabelContent { get; set; }
+
+    /// <summary>Line under the curve ("I/O wait 1.3%", "I/O 210 MB/s"); ChartNoteKey precedes it with the orange line of the second series.</summary>
+    [Parameter]
+    public string? ChartNote { get; set; }
+
+    [Parameter]
+    public bool ChartNoteKey { get; set; }
+
+    /// <summary>Visual in place of the icon (ring of powered-on VMs on a datacenter page…).</summary>
+    [Parameter]
+    public RenderFragment? IconContent { get; set; }
+
+    /// <summary>Live tile (ring or curve): tighter layout (StatCard.razor.css).</summary>
+    private string? LiveClass => Ring || Chart is not null ? "px-stat-live" : null;
+
+    private string? AriaPressed => Pressed switch
+    {
+        true => "true",
+        false => "false",
+        null => null
+    };
+}

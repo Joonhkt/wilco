@@ -1,0 +1,190 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject IToastService _Toasts
+@inject IJSRuntime _Js
+@inject AccessState _Access
+
+@*
+    Arming of a client's datacenter for the person (client page), same look and same action as the arming of the VM page
+    (ArmingControl): nothing if it is a test one (armed by default); in production, "Read-only" is armed on click (code to type in a
+    small window, ArmingCodePrompt, through the client's route); armed, "Armed until HH:MM" in red, and a click disarms it (audited).
+    The confirmation of an operation also offers to arm it. Greyed out in "View as".
+*@
+@if (_Status is null && _Error is not null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+
+@if (_Status is not null)
+{
+    <span class="arming-control">
+        <ProtectionBadge Protection="DatacenterProtection.Production" Neutral="true"/>
+        @if (_Access.IsViewingAs)
+        {
+            <button class="arm-toggle locked" disabled title="@T("« Voir comme » : lecture seule, rien ne s'arme")">
+                <i class="bi bi-lock-fill"></i><span>@T("Lecture seule")</span>
+            </button>
+        }
+        else if (_Status is { IsArmed: true, ArmedUntil: { } until })
+        {
+            <button class="arm-toggle armed" @onclick="DisarmAsync" disabled="@_Busy"
+                    title="@(T("Datacenter du client ({0}) armé pour vous. Cliquer pour le désarmer.", Datacenter?.Name))">
+                <i class="bi bi-unlock-fill"></i>
+                <span>@T("Armé jusqu'à {0}", DisplayFormat.Time(until))</span>
+            </button>
+        }
+        else
+        {
+            <button class="arm-toggle locked" @onclick="ArmAsync" disabled="@_Busy"
+                    title="@(T("{0} est en production : lecture seule. Cliquer pour l'armer (durée limitée, tracé dans l'audit ; un code à recopier peut être demandé).", Datacenter?.Name))">
+                <i class="bi bi-lock-fill"></i><span>@T("Lecture seule")</span>
+            </button>
+        }
+        <dialog @ref="_DialogRef" class="form-dialog arming-dialog" aria-labelledby="@_TitleId" @onclose="OnDialogClosed">
+            <header class="dialog-header">
+                <h3 id="@_TitleId"><i class="bi bi-unlock"></i> @T("Armer {0}", Datacenter?.Name)</h3>
+                <button type="button" class="dialog-close-btn" @onclick="CloseDialogAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
+            </header>
+            <div class="dialog-content">
+                @if (_Challenge is not null)
+                {
+                    <ArmingCodePrompt @key="_Challenge" Client="@Code" Name="@Datacenter?.Name" Challenge="_Challenge" OnArmed="OnArmedAsync" OnCancel="CloseDialogAsync"/>
+                }
+            </div>
+        </dialog>
+    </span>
+}
+
+@code {
+    private readonly string _TitleId = "client-arming-title-" + Guid.NewGuid().ToString("N")[..8];
+    private ArmingStatusDto? _Status;
+    private ErrorDetail? _Error;
+    private bool _Busy;
+    private ElementReference _DialogRef;
+    private ArmingChallengeDto? _Challenge;
+    private Timer? _ExpiryTimer;
+    private object? _LoadedFor;
+
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = "";
+
+    /// <summary>Client's datacenter: a test datacenter, armed by default, displays nothing.</summary>
+    [Parameter, EditorRequired]
+    public DatacenterRef? Datacenter { get; set; }
+
+    /// <summary>Changes on every reread of the page: the state is reread with it, as an operation may have armed.</summary>
+    [Parameter]
+    public object? RefreshKey { get; set; }
+
+    protected override void OnInitialized() => _Hub.ArmingChanged += OnArmingChanged;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Arming expires on the API side without warning: reread every minute, for a production datacenter only (nothing to read elsewhere).
+        if (Datacenter is { Protection: DatacenterProtection.Production } && !_Disposed)
+            _ExpiryTimer ??= new Timer(_ => _ = _Disposed ? Task.CompletedTask : InvokeAsync(LoadAsync), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+        if (ReferenceEquals(_LoadedFor, RefreshKey) && _Status is not null)
+            return;
+        _LoadedFor = RefreshKey;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (Datacenter is not { Protection: DatacenterProtection.Production })
+        {
+            (_Status, _Error) = (null, null);
+            return;
+        }
+
+        var response = await _Api.GetClientArmingAsync(Code);
+        // Failed read: the last known state stays displayed; without a known state, the error is shown with "Retry".
+        (_Status, _Error) = response.Success ? (response.Data, null) : (_Status, response.Error);
+        StateHasChanged();
+    }
+
+    private async Task ArmAsync()
+    {
+        if (_Busy)
+            return;
+        _Busy = true;
+        // Production locked: a code to type, unless the setting is disabled (a click then suffices).
+        var challenge = await _Api.GetClientArmingChallengeAsync(Code);
+        if (!challenge.Success || challenge.Data is null)
+            _Toasts.ShowError(challenge.Error, Messages.Ui_ArmFailed);
+        else if (!challenge.Data.Required)
+            Armed(await _Api.ArmClientAsync(Code, null));
+        else
+        {
+            _Challenge = challenge.Data;
+            StateHasChanged();
+            await Task.Yield();
+            await _Js.InvokeVoidAsync("dialogHelper.showModal", _DialogRef);
+        }
+
+        _Busy = false;
+    }
+
+    private async Task OnArmedAsync(ArmingStatusDto status)
+    {
+        await CloseDialogAsync();
+        Armed(ApiResponse<ArmingStatusDto>.Ok(status));
+    }
+
+    private void Armed(ApiResponse<ArmingStatusDto> response)
+    {
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, Messages.Ui_ArmFailed);
+            return;
+        }
+
+        _Status = response.Data;
+        if (_Status.ArmedUntil is { } until)
+            _Toasts.ShowInfo(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Armed, Datacenter?.Name, DisplayFormat.Time(until)));
+    }
+
+    private async Task CloseDialogAsync()
+    {
+        _Challenge = null;
+        await _Js.InvokeVoidAsync("dialogHelper.close", _DialogRef);
+    }
+
+    // Escape or closing: the displayed code is abandoned (it will expire by itself on the API side).
+    private void OnDialogClosed() => _Challenge = null;
+
+    private async Task DisarmAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.DisarmClientAsync(Code);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, Messages.Ui_DisarmFailed);
+            return;
+        }
+
+        _Status = response.Data;
+        _Toasts.ShowInfo(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Disarmed, Datacenter?.Name));
+    }
+
+    // Armed or disarmed elsewhere (another tab): reread right away, without waiting for the minute.
+    private void OnArmingChanged(string datacenterId)
+    {
+        if (datacenterId == Datacenter?.Id)
+            _ = InvokeAsync(LoadAsync);
+    }
+
+    private bool _Disposed;
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Hub.ArmingChanged -= OnArmingChanged;
+        _ExpiryTimer?.Dispose();
+    }
+}

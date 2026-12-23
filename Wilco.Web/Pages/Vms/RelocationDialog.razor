@@ -1,0 +1,1030 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject HubService _Hub
+
+@*
+    "Relocate" window, from a VM page or from the VMs ticked in the inventory: a single window from the choice
+    to the end. 1. Destination: the other datacenter (direct link live, or shared PBS, VM stopped; greyed out with its reason), node (one VM),
+    storage, network of each VM, plan and downtime of a pass through the PBS, VMs handled at once. A VM whose VLAN exists on arrival:
+    its network and its no. on arrival are chosen here. 2. Network (several VMs, or missing VLAN): a replacement
+    network per VLAN, then the network, the new IP and the no. of each VM, checked on arrival.
+    The proposed no.: derived from the IP on a VNet (like New VM), otherwise the same, otherwise the first free one. 3. Follow-up in the window:
+    each VM, an error with its reason (Resume, Leave), then the end: where the VM runs, the original kept (delete, go back).
+    Arming: a single "origin → destination" line, a single code arms both.
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="vm-dialog rl-dialog" CloseLabel="@T("Fermer")" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Phase != RelocationPhase.Progress && NeedsNetwork)
+        {
+            <StepPills Steps="@([T("Destination"), T("Réseau")])" Current="@(_Phase == RelocationPhase.Destination ? 0 : 1)"/>
+        }
+        @if (_Phase == RelocationPhase.Progress)
+        {
+            @Progress()
+        }
+        else if (_Plan is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else
+        {
+            <ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync(_DestinationId, _Node)"/>
+            @if (_Plan is { } plan)
+            {
+                @if (_Phase == RelocationPhase.Destination)
+                {
+                    @Destination(plan)
+                }
+                else
+                {
+                    @Network(plan)
+                }
+            }
+        }
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Source, Scope, Passkey: PasskeyPlan.ForTool(ToolIds.Relocation))"
+                             Also="@(DestinationRef is { } destination ? new OperationTarget(destination, T("arrivée du déménagement"), Passkey: PasskeyPlan.ForTool(ToolIds.Relocation)) : null)"
+                             ReadyChanged="@(ready => _ArmingReady = ready)"/>
+    </ChildContent>
+    <Footer>
+        @if (_Phase == RelocationPhase.Network)
+        {
+            <button type="button" class="btn btn-secondary vm-dialog-secondary" @onclick="() => _Phase = RelocationPhase.Destination"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+        }
+        @if (_Phase == RelocationPhase.Progress)
+        {
+            <button type="button" class="btn btn-primary vm-dialog-primary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+        }
+        else if (_Phase == RelocationPhase.Destination && NeedsNetwork)
+        {
+            <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(!CanGo)" @onclick="NextAsync"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Suivant")</button>
+        }
+        else
+        {
+            <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(!CanGo || !ChoicesReady || !_ArmingReady)"
+                    title="@NoneReason" @onclick="RelocateAsync">
+                <i class="bi @CommandIcons.Relocate" aria-hidden="true"></i> @GoLabel
+            </button>
+        }
+    </Footer>
+</DetailDialog>
+<BackupJobAddDialog @ref="_BackupAdd" Datacenter="@(_BackupChoice?.Datacenter ?? Source)"/>
+
+@code {
+    private enum RelocationPhase
+    {
+        Destination,
+        Network,
+        Progress
+    }
+
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private bool _ArmingReady;
+    private RelocationPhase _Phase;
+    private RelocationPlanDto? _Plan;
+    private ErrorDetail? _Error;
+    private ErrorDetail? _ActionError;
+    private string? _DestinationId;
+    private string? _Node;
+    private string? _Storage;
+    private int _Parallelism = 1;
+    private bool _Busy;
+    private int _Generation;
+
+    // Network: one replacement per missing VLAN; the network of each card (changeable); the new IP of each changed card and its verdict.
+    private readonly Dictionary<string, string> _GroupNetwork = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _NicNetwork = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _Ips = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _IpTyped = new(StringComparer.Ordinal);
+    private Dictionary<string, string?> _Verdicts = new(StringComparer.Ordinal);
+
+    // No. of each VM on arrival: proposed (IP rule, same no., first free one) or typed, and its verdict.
+    private readonly Dictionary<int, string> _VmIds = [];
+    private readonly HashSet<int> _VmIdTyped = [];
+    private Dictionary<int, RelocationVmIdVerdictDto> _VmIdVerdicts = [];
+    private bool _Checking;
+    private int _CheckGeneration;
+
+    // End: "Add to" a scheduled backup of the destination, opened once this window is closed.
+    private BackupJobOfferChoice? _BackupChoice;
+    private BackupJobAddDialog? _BackupAdd;
+
+    // Follow-up: the launched job and the relocation of each VM.
+    private JobDto? _Job;
+    private IReadOnlyList<RelocationDto> _Rows = [];
+
+    /// <summary>Datacenter of the VMs to relocate.</summary>
+    [Parameter, EditorRequired]
+    public DatacenterRef Source { get; set; } = null!;
+
+    /// <summary>VMs to relocate (all from the <see cref="Source" /> datacenter).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<GuestSummary> Guests { get; set; } = [];
+
+    /// <summary>Relocation launched, then each VM finished: the page reads the inventory again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private string Title => Guests.Count == 1 ? T("Déménager {0}", Guests[0].Name) : T("Déménager {0} VM", Guests.Count);
+
+    private string Scope => Guests.Count == 1 ? Guests[0].Name : T("{0} VM", Guests.Count);
+
+    private RelocationDestinationDto? Chosen => _Plan?.Destinations.FirstOrDefault(d => d.Id == _Plan.DestinationId);
+
+    private DatacenterRef? DestinationRef => _Phase == RelocationPhase.Progress && _Rows.Count > 0
+        ? new DatacenterRef(_Rows[0].DestinationId, _Rows[0].DestinationName, Chosen?.Protection ?? DatacenterProtection.Production)
+        : Chosen is { } d ? new DatacenterRef(d.Id, d.Name, d.Protection) : null;
+
+    private IReadOnlyList<RelocationGuestDto> Moving => _Plan?.Guests.Where(g => g.Refusal is null).ToList() ?? [];
+
+    /// <summary>Cards of the VMs that leave ("vmid/net0" key).</summary>
+    private IReadOnlyList<(RelocationGuestDto Guest, RelocationNicDto Nic)> AllNics => [.. Moving.SelectMany(g => g.Nics.Select(n => (g, n)))];
+
+    /// <summary>Cards whose VLAN is missing on arrival.</summary>
+    private IReadOnlyList<(RelocationGuestDto Guest, RelocationNicDto Nic)> Absent => [.. AllNics.Where(x => !x.Nic.Present)];
+
+    /// <summary>Cards that change network on arrival (missing VLAN, or another network chosen): a new IP for each.</summary>
+    private IReadOnlyList<(RelocationGuestDto Guest, RelocationNicDto Nic)> Changed => [.. AllNics.Where(x => IsChanged(x.Guest, x.Nic))];
+
+    /// <summary>Two steps: several VMs (network and no. of each at the Network step), or a missing VLAN.</summary>
+    private bool NeedsNetwork => _Plan?.Mode is not null && Moving.Count > 0 && (Guests.Count > 1 || Absent.Count > 0);
+
+    private bool CanGo => _Plan is { Mode: not null } plan && Moving.Count > 0 && (_Storage ?? plan.Storage) is not null && !_Busy && !_Access.IsViewingAs;
+
+    /// <summary>Network of each card chosen, new IPs free, no. of each VM free: nothing being checked.</summary>
+    private bool ChoicesReady => Changed.All(x => NetworkOf(x.Guest, x.Nic) is not null
+                                                  && (x.Nic.Ip is null || (_Verdicts.TryGetValue(Key(x.Guest, x.Nic), out var refusal) && refusal is null)))
+                                 && Moving.All(g => _VmIdVerdicts.TryGetValue(g.VmId, out var verdict) && verdict.Refusal is null && verdict.TargetVmId is not null)
+                                 && !_Checking;
+
+    /// <summary>No. of the VM on arrival, as checked (the same as long as nothing has come back).</summary>
+    private int TargetOf(RelocationGuestDto guest) => _VmIdVerdicts.TryGetValue(guest.VmId, out var verdict) && verdict.TargetVmId is { } id ? id : guest.VmId;
+
+    private string GoLabel => Chosen is null ? T("Déménager")
+        : Moving.Count == 0 || (Moving.Count == 1 && Guests.Count == 1) ? T("Déménager vers {0}", Chosen.Name)
+        : _Phase == RelocationPhase.Network ? (Moving.Count == 1 ? T("Déménager la VM") : T("Déménager les {0} VM", Moving.Count))
+        : Moving.Count == 1 ? T("Déménager 1 VM vers {0}", Chosen.Name) : T("Déménager {0} VM vers {1}", Moving.Count, Chosen.Name);
+
+    /// <summary>No VM can leave for the chosen destination: the reason, as a bubble of the greyed out button; null otherwise.</summary>
+    private string? NoneReason => _Plan is { Guests.Count: > 0 } plan && Chosen is { } chosen && Moving.Count == 0
+        ? plan.Guests.Count == 1 ? plan.Guests[0].Refusal : T("Aucune de ces VM ne peut partir vers {0}.", chosen.Name)
+        : null;
+
+    private static string Key(RelocationGuestDto guest, RelocationNicDto nic) => $"{guest.VmId}/{nic.Key}";
+
+    private static string GroupOf(RelocationNicDto nic) => nic.Vlan is { } vlan ? $"v{vlan}" : $"b{nic.Bridge}";
+
+    private static string GroupLabel(RelocationNicDto nic) => nic.Vlan is { } vlan ? T("VLAN {0}", vlan) : nic.Bridge ?? "";
+
+    protected override void OnInitialized() => _Hub.JobUpdated += OnJobUpdated;
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+
+    /// <summary>Opens the window and reads the plan (first possible destination).</summary>
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        _Sending = false;
+        (_Phase, _Plan, _Error, _ActionError, _Job, _Rows) = (RelocationPhase.Destination, null, null, null, null, []);
+        (_DestinationId, _Node, _Storage, _Parallelism) = (null, null, null, 1);
+        ClearChoices();
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        await LoadAsync(null, null);
+    }
+
+    private List<GuestTarget> Targets() => [.. Guests.Select(g => new GuestTarget { DatacenterId = g.DatacenterId, VmId = g.VmId, Name = g.Name })];
+
+    private async Task LoadAsync(string? destinationId, string? node)
+    {
+        var generation = ++_Generation;
+        var response = await _Api.GetRelocationPlanAsync(new RelocationPlanRequest { Targets = Targets(), DestinationId = destinationId, Node = node });
+        if (generation != _Generation)
+            return;
+        if (response.Success && response.Data is { } plan)
+        {
+            var changed = plan.DestinationId != _Plan?.DestinationId;
+            (_Plan, _Error) = (plan, null);
+            (_DestinationId, _Node) = (plan.DestinationId, plan.Node);
+            if (_Storage is null || !plan.Storages.Contains(_Storage))
+                _Storage = plan.Storage;
+            _Parallelism = Math.Clamp(_Parallelism, 1, Math.Max(1, Math.Min(plan.ParallelMax, Moving.Count)));
+            if (changed)
+                ClearChoices();
+            Propose();
+        }
+        else
+            _Error = response.Error;
+        StateHasChanged();
+        // A VM without a Network step: its no. on arrival (proposed) is read right away.
+        if (_Plan is { Mode: not null } && !NeedsNetwork && Moving.Count > 0)
+            await CheckAsync();
+    }
+
+    /// <summary>Network, address and no. choices forgotten (window reopened, other destination).</summary>
+    private void ClearChoices()
+    {
+        _GroupNetwork.Clear();
+        _NicNetwork.Clear();
+        _Ips.Clear();
+        _IpTyped.Clear();
+        _Verdicts = new Dictionary<string, string?>(StringComparer.Ordinal);
+        _VmIds.Clear();
+        _VmIdTyped.Clear();
+        _VmIdVerdicts = [];
+        _CheckGeneration++;
+        _Checking = false;
+    }
+
+    private async Task PickDestinationAsync(RelocationDestinationDto destination)
+    {
+        if (destination.Mode is null || destination.Id == _DestinationId)
+            return;
+        _DestinationId = destination.Id;
+        _Node = null;
+        await LoadAsync(destination.Id, null);
+    }
+
+    private async Task PickNodeAsync(string node)
+    {
+        if (node == _Node)
+            return;
+        _Node = node;
+        await LoadAsync(_DestinationId, node);
+    }
+
+    private async Task NextAsync()
+    {
+        _Phase = RelocationPhase.Network;
+        Propose();
+        await CheckAsync();
+    }
+
+    // ------------------------------------------------------------------ network
+
+    /// <summary>Network of the card on arrival: the one chosen for it, otherwise the same (VLAN present) or the one chosen for its missing VLAN.</summary>
+    private string? NetworkOf(RelocationGuestDto guest, RelocationNicDto nic) =>
+        _NicNetwork.TryGetValue(Key(guest, nic), out var own) ? own : nic.Present ? nic.TargetNetwork : _GroupNetwork.GetValueOrDefault(GroupOf(nic));
+
+    /// <summary>New IP to set: missing VLAN, another network chosen, or kept address outside the destination subnet (<c>OutOfSubnet</c>).</summary>
+    private bool IsChanged(RelocationGuestDto guest, RelocationNicDto nic) =>
+        !nic.Present || nic.OutOfSubnet is not null || NetworkOf(guest, nic) != nic.TargetNetwork;
+
+    private RelocationNetworkDto? NetworkDto(string? name) => name is null ? null : _Plan?.Networks.FirstOrDefault(n => n.Name == name);
+
+    private IReadOnlyList<SelectOption<int>> ParallelOptions(RelocationPlanDto plan) =>
+        [.. Enumerable.Range(1, Math.Max(1, Math.Min(plan.ParallelMax, Moving.Count))).Select(i => new SelectOption<int>(i, i == 1 ? T("une à la fois") : T("{0} à la fois", i)))];
+
+    /// <summary>Proposed networks; for a card (nic not null): first its own on arrival if it is there (same VLAN or same network), otherwise "Choose a network".</summary>
+    private IReadOnlyList<SelectOption<string>> NetworkOptions(RelocationPlanDto plan, RelocationNicDto? nic)
+    {
+        List<SelectOption<string>> options = [];
+        if (nic is { Present: true })
+            options.Add(new(nic.TargetNetwork ?? "", nic.Vlan is { } vlan ? T("{0} · même VLAN {1}", nic.TargetNetwork ?? "", vlan) : T("{0} · même réseau", nic.TargetNetwork ?? "")));
+        else
+            options.Add(new("", T("Choisir un réseau")));
+        options.AddRange(plan.Networks.Where(n => nic is null || n.Name != nic.TargetNetwork).Select(n => new SelectOption<string>(n.Name, NetworkLabel(n))));
+        return options;
+    }
+
+    private static string NetworkLabel(RelocationNetworkDto network) =>
+        string.Join(" · ", new[] { network.Name, network.Tag is { } tag ? T("VLAN {0}", tag) : null, network.Network }.Where(p => !string.IsNullOrEmpty(p)));
+
+    /// <summary>Network chosen for a VLAN: each card that follows it receives the proposed address (same address ending), unless it was typed.</summary>
+    private async Task SetGroupNetworkAsync(string group, string? network)
+    {
+        if (string.IsNullOrEmpty(network))
+            _GroupNetwork.Remove(group);
+        else
+            _GroupNetwork[group] = network;
+        Propose();
+        await CheckAsync();
+    }
+
+    private async Task SetNicNetworkAsync(RelocationGuestDto guest, RelocationNicDto nic, string? network)
+    {
+        if (string.IsNullOrEmpty(network))
+            _NicNetwork.Remove(Key(guest, nic));
+        else
+            _NicNetwork[Key(guest, nic)] = network;
+        _IpTyped.Remove(Key(guest, nic));
+        Propose();
+        await CheckAsync();
+    }
+
+    private void Propose()
+    {
+        foreach (var (guest, nic) in AllNics)
+        {
+            var key = Key(guest, nic);
+            if (!IsChanged(guest, nic))
+            {
+                _Ips.Remove(key);
+                _IpTyped.Remove(key);
+                continue;
+            }
+
+            if (_IpTyped.Contains(key) || nic.Ip is null)
+                continue;
+            if (NetworkDto(NetworkOf(guest, nic)) is { } net && RelocationRules.ProposeIp(nic.Ip, net.Network, net.Gateway, new VmIpRange(_Plan!.IpFrom, _Plan.IpTo)) is { } proposed)
+                _Ips[key] = proposed;
+            else
+                _Ips.Remove(key);
+        }
+    }
+
+    private async Task SetIpAsync(RelocationGuestDto guest, RelocationNicDto nic, string? value)
+    {
+        var key = Key(guest, nic);
+        _IpTyped.Add(key);
+        _Ips[key] = (value ?? "").Trim();
+        await CheckAsync();
+    }
+
+    private async Task SetVmIdAsync(RelocationGuestDto guest, string? value)
+    {
+        var text = (value ?? "").Trim();
+        if (text.Length == 0)
+        {
+            // Erased: the proposed no. comes back.
+            _VmIdTyped.Remove(guest.VmId);
+            _VmIds.Remove(guest.VmId);
+        }
+        else
+        {
+            _VmIdTyped.Add(guest.VmId);
+            _VmIds[guest.VmId] = text;
+        }
+
+        await CheckAsync();
+    }
+
+    /// <summary>Verdict of the addresses (free, taken, outside the network) and of the no. on arrival, read again on each change.</summary>
+    private async Task CheckAsync()
+    {
+        if (_Plan?.DestinationId is not { } destinationId || Moving.Count == 0)
+            return;
+        var items = Changed.Where(x => x.Nic.Ip is not null && NetworkOf(x.Guest, x.Nic) is not null)
+            .Select(x => new RelocationNicChoice
+            {
+                VmId = x.Guest.VmId, Key = x.Nic.Key, Network = NetworkOf(x.Guest, x.Nic)!, Ip = _Ips.GetValueOrDefault(Key(x.Guest, x.Nic)),
+                Propose = !_IpTyped.Contains(Key(x.Guest, x.Nic))
+            })
+            .ToList();
+        var vmIds = Moving.Select(g =>
+        {
+            var first = g.Nics.FirstOrDefault();
+            var kept = first is not null && !IsChanged(g, first);
+            var typed = _VmIdTyped.Contains(g.VmId);
+            return new RelocationVmIdChoice
+            {
+                VmId = g.VmId, Propose = !typed,
+                TargetVmId = typed ? int.TryParse(_VmIds.GetValueOrDefault(g.VmId), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : 0 : null,
+                Ip = kept ? first!.Ip : null, Network = kept ? first!.TargetNetwork : null
+            };
+        }).ToList();
+
+        var generation = ++_CheckGeneration;
+        _Checking = true;
+        StateHasChanged();
+        var response = await _Api.CheckRelocationAsync(new RelocationIpCheckRequest
+        {
+            Targets = Targets(), DestinationId = destinationId, Items = items, VmIds = vmIds
+        });
+        if (generation != _CheckGeneration)
+            return;
+        _Checking = false;
+        if (response.Success && response.Data is { } check)
+        {
+            _Verdicts = check.Ips.ToDictionary(v => $"{v.VmId}/{v.Key}", v => v.Refusal, StringComparer.Ordinal);
+            // Proposed address already taken on arrival: the API chose the first free one of the network.
+            foreach (var verdict in check.Ips.Where(v => v.Ip is not null && !_IpTyped.Contains($"{v.VmId}/{v.Key}")))
+                _Ips[$"{verdict.VmId}/{verdict.Key}"] = verdict.Ip!;
+            _VmIdVerdicts = check.VmIds.ToDictionary(v => v.VmId);
+            foreach (var verdict in check.VmIds.Where(v => v.TargetVmId is not null && !_VmIdTyped.Contains(v.VmId)))
+                _VmIds[verdict.VmId] = verdict.TargetVmId!.Value.ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            // Check failed: the previous verdicts no longer apply to the values typed since, "Relocate" waits for a new reading.
+            (_ActionError, _Verdicts, _VmIdVerdicts) = (response.Error, new Dictionary<string, string?>(StringComparer.Ordinal), []);
+        }
+        StateHasChanged();
+    }
+
+    // ------------------------------------------------------------------ launch and follow-up
+
+    private async Task RelocateAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Plan?.DestinationId is not { } destinationId)
+            return;
+        var request = new RelocateRequest
+        {
+            Targets = Targets(), DestinationId = destinationId, Node = Guests.Count == 1 ? _Node : null, Storage = _Storage, Parallelism = _Parallelism,
+            Nics =
+            [
+                .. Changed.Where(x => NetworkOf(x.Guest, x.Nic) is not null).Select(x => new RelocationNicChoice
+                {
+                    VmId = x.Guest.VmId, Key = x.Nic.Key, Network = NetworkOf(x.Guest, x.Nic)!, Ip = x.Nic.Ip is null ? null : _Ips.GetValueOrDefault(Key(x.Guest, x.Nic))
+                })
+            ],
+            VmIds = [.. Moving.Select(g => new RelocationVmIdChoice { VmId = g.VmId, TargetVmId = TargetOf(g) })]
+        };
+        (_Busy, _ActionError) = (true, null);
+        var job = await _Runner.RunClientInFormAsync(() => _Api.RelocateAsync(request), Title, null, error => _ActionError = error);
+        _Busy = false;
+        if (job is null)
+            return;
+        _Job = job;
+        _Phase = RelocationPhase.Progress;
+        await LoadRowsAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task LoadRowsAsync()
+    {
+        if (_Job is null)
+            return;
+        var response = await _Api.GetRelocationsOfJobAsync(_Job.Id);
+        if (response.Success && response.Data is { } rows)
+            _Rows = rows;
+        StateHasChanged();
+    }
+
+    private void OnJobUpdated(JobDto job) => _ = InvokeAsync(async () =>
+    {
+        if (_Job?.Id != job.Id)
+            return;
+        var stepsDone = job.Steps.Count(s => s.State is JobState.Ok or JobState.Warning) != _Job.Steps.Count(s => s.State is JobState.Ok or JobState.Warning);
+        var finished = job.IsFinished && !_Job.IsFinished;
+        _Job = job;
+        await LoadRowsAsync();
+        if (stepsDone || finished)
+            await OnChanged.InvokeAsync();
+    });
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    /// <summary>"Resume" or "Leave" a VM stopped on an error.</summary>
+    private async Task AnswerAsync(JobStepDto step, bool resume)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (_Job is null)
+                return;
+            _ActionError = null;
+            var job = await _Runner.RunClientInFormAsync(() => _Api.AnswerRelocationAsync(_Job.Id, step.Index, resume),
+                resume ? T("Reprendre") : T("Laisser à {0}", Source.Name), resume ? T("Repris") : T("Laissée à {0}", Source.Name), error => _ActionError = error);
+            if (job is not null)
+                _Job = job;
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>Delete the originals kept stopped (a job), in one click: the window carries the target and arming of the origin.</summary>
+    private async Task DeleteKeptAsync(IReadOnlyList<RelocationDto> kept)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            _ActionError = null;
+            var job = await _Runner.RunClientInFormAsync(() => _Api.DeleteKeptRelocationsAsync(new RelocationIdsRequest { Ids = [.. kept.Select(k => k.Id)] }),
+                T("Supprimer les originales"), null, error => _ActionError = error);
+            if (job is not null)
+                await LoadRowsAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>Go back: the copy stops at the destination, the original restarts at the origin.</summary>
+    private async Task ReturnAsync(IReadOnlyList<RelocationDto> kept)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            _ActionError = null;
+            var job = await _Runner.RunClientInFormAsync(() => _Api.ReturnRelocationsAsync(new RelocationIdsRequest { Ids = [.. kept.Select(k => k.Id)] }),
+                T("Revenir à {0}", Source.Name), null, error => _ActionError = error);
+            if (job is not null)
+                await LoadRowsAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+
+    private Task OnClosed() => _Job is not null ? OnChanged.InvokeAsync() : Task.CompletedTask;
+
+    private static string Time(DateTimeOffset? at) => at is { } value ? DisplayFormat.Time(value) : "";
+
+    private static string Day(DateTimeOffset? at) => at is { } value ? DisplayFormat.ShortDate(value) : "";
+
+    // ------------------------------------------------------------------ rendu
+
+    private RenderFragment Destination(RelocationPlanDto plan) => __builder =>
+    {
+        var chosen = Chosen;
+        var single = Guests.Count == 1;
+        <div class="rl-body">
+            <div class="rl-block">
+                <span class="rl-label" id="rl-to">@T("Vers")</span>
+                @if (plan.Destinations.Count == 0)
+                {
+                    <p class="rl-muted">@T("Aucun autre datacenter.")</p>
+                }
+                else
+                {
+                    <PickSquares LabelledBy="rl-to" CssClass="rl-squares">
+                        @foreach (var d in plan.Destinations)
+                        {
+                            <PickSquare Icon="bi-buildings" Name="@d.Name" Selected="@(d.Id == plan.DestinationId)" Disabled="@(d.Mode is null)"
+                                        Hint="@(d.Mode switch { RelocationMode.Direct => T("lien direct, à chaud"), RelocationMode.Pbs => T("par le PBS commun, VM arrêtée"), _ => null })"
+                                        DisabledReason="@d.Reason" ShowReason Title="@d.Detail" OnClick="() => PickDestinationAsync(d)"/>
+                        }
+                    </PickSquares>
+                }
+            </div>
+            @if (chosen is not null && plan.Mode is { } mode)
+            {
+                @if (single)
+                {
+                    <div class="rl-block">
+                        <span class="rl-label">@T("Nœud")</span>
+                        <span class="rl-row">
+                            @foreach (var node in plan.Nodes)
+                            {
+                                <button type="button" class="rl-chip @(node == _Node ? "on" : "")" aria-pressed="@(node == _Node ? "true" : "false")"
+                                        @onclick="() => PickNodeAsync(node)">@node</button>
+                                @if (node == plan.Nodes[0])
+                                {
+                                    <span class="rl-muted">@T("le moins chargé")</span>
+                                }
+                            }
+                        </span>
+                    </div>
+                }
+                <div class="rl-block">
+                    <span class="rl-label">@T("Stockage")</span>
+                    <span class="rl-row">
+                        @foreach (var storage in plan.Storages)
+                        {
+                            <button type="button" class="rl-chip @(storage == _Storage ? "on" : "")" aria-pressed="@(storage == _Storage ? "true" : "false")"
+                                    @onclick="() => _Storage = storage">@storage</button>
+                        }
+                        @if (plan.Storages.Count == 0)
+                        {
+                            <span class="rl-bad">@T("Aucun stockage de disques sur ce nœud.")</span>
+                        }
+                        @if (!single)
+                        {
+                            <span class="rl-muted">@T("nœud : le moins chargé, pour chacune")</span>
+                        }
+                    </span>
+                </div>
+                @if (single && plan.Guests.FirstOrDefault() is { } only)
+                {
+                    @if (only.Refusal is { } refusal)
+                    {
+                        <div class="alert alert-danger"><i class="bi bi-x-octagon" aria-hidden="true"></i><div>@refusal</div></div>
+                    }
+                    else
+                    {
+                        <div class="rl-block">
+                            <span class="rl-label">@T("Réseau à {0}", chosen.Name)</span>
+                            @foreach (var nic in only.Nics)
+                            {
+                                <span class="rl-row rl-field-row">
+                                    <span class="rl-mono">@nic.Bridge</span>
+                                    <i class="bi bi-arrow-right rl-muted" aria-hidden="true"></i>
+                                    @if (nic.Present)
+                                    {
+                                        @NetworkSelect(plan, only, nic, T("Réseau de {0} à {1}", only.Name, chosen.Name))
+                                        @if (!IsChanged(only, nic))
+                                        {
+                                            <span class="rl-ok">@(nic.Vlan is { } vlan ? T("même VLAN {0}, garde son IP", vlan) : T("même réseau, garde son IP"))</span>
+                                        }
+                                        else if (nic.Ip is not null)
+                                        {
+                                            @IpField(only, nic)
+                                        }
+                                        @OutOfSubnetNote(nic)
+                                    }
+                                    else
+                                    {
+                                        <span class="rl-warn">@T("{0} absent : réseau à choisir ensuite", GroupLabel(nic))</span>
+                                    }
+                                </span>
+                            }
+                        </div>
+                        @if (!NeedsNetwork)
+                        {
+                            <div class="rl-block">
+                                <span class="rl-label">@T("N° à {0}", chosen.Name)</span>
+                                <span class="rl-row rl-field-row">@VmIdField(only, chosen.Name, plan.SourceName, true)</span>
+                            </div>
+                            @RestartNotice(chosen.Name)
+                        }
+                    }
+                }
+                else if (!single)
+                {
+                    <div class="rl-block">
+                        @if (Moving.Count > 0)
+                        {
+                            <span class="rl-label rl-row">
+                                @T("{0} VM,", Moving.Count)
+                                <SingleSelect TValue="int" AriaLabel="@T("VM menées en même temps")" Options="ParallelOptions(plan)" Value="_Parallelism" ValueChanged="v => _Parallelism = v" CssClass="w-auto"/>
+                            </span>
+                        }
+                        <div class="rl-box">
+                            <div class="rl-t rl-t-h"><span>@T("VM")</span><span>@T("Disques")</span><span>@T("Réseau à {0}", chosen.Name)</span></div>
+                            @foreach (var g in plan.Guests)
+                            {
+                                <div class="rl-t @(g.Refusal is null ? "" : "dim")">
+                                    <b>@g.Name</b>
+                                    <span>@DisplayFormat.Bytes(g.DiskBytes)</span>
+                                    @if (g.Refusal is { } refusal)
+                                    {
+                                        <span class="rl-bad">@refusal</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="rl-nets">
+                                            @foreach (var nic in g.Nics)
+                                            {
+                                                <span class="@(nic.Present && nic.OutOfSubnet is null ? "rl-ok" : "rl-warn")">@(nic.OutOfSubnet is { } subnet ? T("IP hors de {0}", subnet) : nic.Present ? nic.Vlan is { } vlan ? T("même VLAN {0}", vlan) : T("même réseau") : T("{0} absent", GroupLabel(nic)))</span>
+                                            }
+                                            @if (g.VmIdTaken)
+                                            {
+                                                <span class="rl-warn">@T("n° {0} pris", g.VmId)</span>
+                                            }
+                                        </span>
+                                    }
+                                </div>
+                            }
+                        </div>
+                        @if (Moving.Count == 0)
+                        {
+                            <p class="rl-bad">@NoneReason</p>
+                        }
+                        else
+                        {
+                            var away = Absent.Select(x => x.Guest.VmId).Distinct().Count();
+                            var outside = AllNics.Where(x => x.Nic.OutOfSubnet is not null).Select(x => x.Guest.VmId).Distinct().Count();
+                            @if (outside > 0)
+                            {
+                                <p class="rl-warn">@T("{0} VM avec une IP hors du sous-réseau à {1} : une nouvelle IP se choisit à l'étape suivante.", outside, chosen.Name)</p>
+                            }
+                            var taken = Moving.Count(g => g.VmIdTaken);
+                            @if (away > 0)
+                            {
+                                <p class="rl-muted">@T("{0} VM sur un VLAN absent à {1} : leur réseau se choisit à l'étape suivante.", away, chosen.Name)</p>
+                            }
+                            @if (taken > 0)
+                            {
+                                <p class="rl-muted">@T("{0} n° déjà pris à {1} : le n° de chaque VM se choisit à l'étape suivante.", taken, chosen.Name)</p>
+                            }
+                            else if (away == 0)
+                            {
+                                <p class="rl-muted">@T("Le réseau et le n° de chaque VM se choisissent à l'étape suivante.")</p>
+                            }
+                        }
+                    </div>
+                }
+                @if (mode == RelocationMode.Pbs && plan.Estimate is { } estimate)
+                {
+                    <div class="rl-block">
+                        <span class="rl-label">@T("Ce qui va se passer")</span>
+                        <div class="rl-box">
+                            <div class="rl-lst"><span class="rl-num">1</span><b>@T("Sauvegarde")</b><span class="rl-m">@T("sur {0}, VM arrêtée", plan.PbsStorage)</span><span class="rl-muted">@T("{0} min", estimate.Backup)</span></div>
+                            <div class="rl-lst"><span class="rl-num">2</span><b>@T("Restauration")</b><span class="rl-m">@(single && Moving.FirstOrDefault() is { } one ? T("à {0}, sous le n° {1}", chosen.Name, TargetOf(one)) : T("à {0}", chosen.Name))</span><span class="rl-muted">@T("{0} min", estimate.Restore)</span></div>
+                            <div class="rl-lst"><span class="rl-num">3</span><b>@T("Démarrage")</b><span class="rl-m">@T("à {0}", chosen.Name)</span><span class="rl-muted">@T("{0} min", estimate.Start)</span></div>
+                            <div class="rl-lst"><span class="rl-num">4</span><b>@(single ? T("L'originale") : T("Les originales"))</b><span class="rl-m">@T("arrêtée à {0}, rappel dans {1} jours", plan.SourceName, plan.ReminderDays)</span></div>
+                        </div>
+                    </div>
+                    <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                        <div><b>@T("Coupure d'environ {0} min.", estimate.Total)</b> @T("Pas de lien direct avec {0} : la VM passe par le PBS commun.", chosen.Name)</div>
+                    </div>
+                }
+                else if (mode == RelocationMode.Direct && Moving.Count > 0)
+                {
+                    <div class="alert alert-info"><i class="bi bi-info-circle" aria-hidden="true"></i>
+                        <div>
+                            @if (Moving.All(g => !g.Running))
+                            {
+                                @* Stopped VM: neither "live" nor "without downtime", it arrives stopped. *@
+                                @(single ? T("VM arrêtée : elle arrive arrêtée. L'originale reste à {0}.", plan.SourceName)
+                                    : T("VM arrêtées : elles arrivent arrêtées. Les originales restent à {0}.", plan.SourceName))
+                            }
+                            else if (single && Absent.Count == 0 && Changed.Count == 0 && Moving.FirstOrDefault() is { } one)
+                            {
+                                @(TargetOf(one) == one.VmId
+                                    ? T("Sans coupure. {0} garde son IP et son n° {1}. L'originale reste arrêtée à {2}.", one.Name, one.VmId, plan.SourceName)
+                                    : T("Sans coupure. {0} garde son IP et prend le n° {1}. L'originale reste arrêtée à {2}.", one.Name, TargetOf(one), plan.SourceName))
+                            }
+                            else
+                            {
+                                @T("À chaud. {0} à {1}.", single ? T("L'originale reste arrêtée") : T("Les originales restent arrêtées"), plan.SourceName)
+                            }
+                        </div>
+                    </div>
+                }
+            }
+        </div>
+    };
+
+    private RenderFragment Network(RelocationPlanDto plan) => __builder =>
+    {
+        var destination = Chosen?.Name ?? "";
+        var groups = Absent.GroupBy(x => GroupOf(x.Nic)).ToList();
+        <div class="rl-body">
+            @foreach (var group in groups)
+            {
+                var nic = group.First().Nic;
+                var names = group.Select(x => x.Guest.Name).Distinct().ToList();
+                <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <div><b>@T("{0} n'a pas le {1}.", destination, GroupLabel(nic))</b> <ObjectLines Text="@(names.Count == 1 ? T("{0} change de réseau et d'IP.", names[0]) : T("Changent de réseau et d'IP : {0}", ObjectList.Below(names)))"/></div>
+                </div>
+                <div class="rl-field">
+                    <span class="rl-label">@(names.Count == 1 ? T("Réseau à {0} à la place du {1}", destination, GroupLabel(nic)) : T("Réseau à {0} à la place du {1}, pour toutes", destination, GroupLabel(nic)))</span>
+                    <SingleSelect TValue="string" Options="NetworkOptions(plan, null)" Value="@(_GroupNetwork.GetValueOrDefault(group.Key) ?? "")" ValueChanged="v => SetGroupNetworkAsync(group.Key, v)"/>
+                </div>
+            }
+            <div class="rl-box">
+                <div class="rl-t rl-t-n rl-t-h"><span>@T("VM")</span><span>@T("Réseau à {0}", destination)</span><span>@T("Nouvelle IP")</span><span>@T("N° à {0}", destination)</span></div>
+                @foreach (var (guest, nic) in AllNics)
+                {
+                    var several = guest.Nics.Count > 1;
+                    var changed = IsChanged(guest, nic);
+                    <div class="rl-t rl-t-n">
+                        <b>@guest.Name@(several ? $" · {nic.Key}" : "")</b>
+                        <div class="rl-vstack">
+                            @NetworkSelect(plan, guest, nic, T("Réseau de {0}", guest.Name))
+                            <span class="rl-muted">@(nic.Vlan is { } vlan ? T("VLAN {0} à {1}", vlan, plan.SourceName) : T("{0} à {1}", nic.Bridge ?? "—", plan.SourceName))</span>
+                        </div>
+                        <div class="rl-vstack">
+                            @if (nic.Ip is null)
+                            {
+                                <span class="rl-muted">@T("Adresse inconnue (DHCP) : rien à poser.")</span>
+                            }
+                            else if (!changed)
+                            {
+                                <span class="rl-mono">@nic.Ip</span>
+                                <span class="rl-okline">@T("Garde son IP.")</span>
+                            }
+                            else
+                            {
+                                @IpField(guest, nic)
+                                @if (nic.OutOfSubnet is null)
+                                {
+                                    <span class="rl-muted">@T("{0} à {1}", nic.Ip, plan.SourceName)</span>
+                                }
+                                @OutOfSubnetNote(nic)
+                            }
+                        </div>
+                        <div class="rl-vstack">
+                            @if (nic == guest.Nics[0])
+                            {
+                                @VmIdField(guest, destination, plan.SourceName, false)
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+            @RestartNotice(destination)
+        </div>
+    };
+
+    /// <summary>Kept address outside the destination subnet: the reason for the new IP (the departure waits for it to be free).</summary>
+    private static RenderFragment OutOfSubnetNote(RelocationNicDto nic) => __builder =>
+    {
+        @if (nic.OutOfSubnet is { } subnet)
+        {
+            <span class="rl-warn">@T("Nouvelle IP : {0} n'est pas dans {1}.", nic.Ip ?? "", subnet)</span>
+        }
+    };
+
+    /// <summary>Network of a card on arrival: the same (VLAN present) or a VNet of the destination.</summary>
+    private RenderFragment NetworkSelect(RelocationPlanDto plan, RelocationGuestDto guest, RelocationNicDto nic, string label) => __builder =>
+    {
+        <SingleSelect TValue="string" AriaLabel="@label" Options="NetworkOptions(plan, nic)" Value="@(NetworkOf(guest, nic) ?? "")" ValueChanged="v => SetNicNetworkAsync(guest, nic, v)"/>
+    };
+
+    /// <summary>New IP of a card that changes network, and its verdict.</summary>
+    private RenderFragment IpField(RelocationGuestDto guest, RelocationNicDto nic) => __builder =>
+    {
+        var key = Key(guest, nic);
+        var known = _Verdicts.TryGetValue(key, out var refusal);
+        <input class="form-control form-control-sm rl-ip @(known && refusal is not null ? "is-invalid" : "")" value="@_Ips.GetValueOrDefault(key)"
+               placeholder="@T("nouvelle IP")" aria-label="@T("Nouvelle IP de {0}", guest.Name)" @onchange="e => SetIpAsync(guest, nic, e.Value?.ToString())"/>
+        @if (known && refusal is not null)
+        {
+            <span class="rl-bad">@refusal</span>
+        }
+        else if (known)
+        {
+            <span class="rl-okline">@(guest.Type == GuestType.Lxc ? T("Libre. Posée sur la carte du conteneur.") : guest.AutoIp ? T("Libre. Posée par cloud-init au démarrage.") : T("Libre. Sans cloud-init : à changer dans la VM."))</span>
+        }
+    };
+
+    /// <summary>No. of the VM on arrival: proposed (from the IP, the same, the first free one) or typed, and its verdict.</summary>
+    private RenderFragment VmIdField(RelocationGuestDto guest, string destination, string source, bool inline) => __builder =>
+    {
+        var verdict = _VmIdVerdicts.GetValueOrDefault(guest.VmId);
+        <input class="form-control form-control-sm rl-vmid @(verdict?.Refusal is not null ? "is-invalid" : "")" inputmode="numeric" value="@_VmIds.GetValueOrDefault(guest.VmId)"
+               aria-label="@T("N° de {0} à {1}", guest.Name, destination)" @onchange="e => SetVmIdAsync(guest, e.Value?.ToString())"/>
+        @if (verdict?.Refusal is { } refusal)
+        {
+            <span class="rl-bad">@refusal</span>
+        }
+        else if (verdict?.Origin == RelocationVmIdOrigin.FirstFree)
+        {
+            <span class="@(inline ? "rl-warn" : "rl-warnline")">@T("{0} déjà pris à {1} : premier n° libre proposé", guest.VmId, destination)</span>
+        }
+        else if (verdict is not null)
+        {
+            <span class="@(inline ? "rl-ok" : "rl-okline")">@(verdict.Origin switch
+            {
+                RelocationVmIdOrigin.Rule => verdict.Vlan is { } vlan ? T("Libre. D'après l'IP (VLAN {0}).", vlan) : T("Libre. D'après l'IP ({0}).", verdict.Network ?? ""),
+                RelocationVmIdOrigin.Same => T("Libre. Même n° qu'à {0}.", source),
+                _ => T("Libre.")
+            })</span>
+        }
+    };
+
+    /// <summary>VMs that reboot on arrival to take their new IP (cloud-init): the downtime announced, once everything is checked.</summary>
+    private RenderFragment RestartNotice(string destination) => __builder =>
+    {
+        var restarted = Changed.Where(x => x.Nic.Ip is not null && x.Guest.AutoIp && x.Guest.Type == GuestType.Qemu && x.Guest.Running).Select(x => x.Guest.Name).Distinct().ToList();
+        var kept = Moving.Where(g => g.Nics.All(n => !IsChanged(g, n))).ToList();
+        @if (ChoicesReady && restarted.Count > 0)
+        {
+            <div class="alert alert-info"><i class="bi bi-info-circle" aria-hidden="true"></i>
+                <div><ObjectLines Text="@((restarted.Count == 1 ? T("{0} redémarre à {1} pour prendre sa nouvelle IP : coupure d'environ 1 min.", restarted[0], destination) : T("Redémarrent à {1} pour prendre leur IP, coupure d'environ 1 min chacune : {0}", ObjectList.Below(restarted), destination)) + (kept.Count > 0 && _Plan?.Mode == RelocationMode.Direct ? "\n" + T("Sans coupure : {0}", ObjectList.Below(kept.Select(k => k.Name))) : ""))"/></div>
+            </div>
+        }
+    };
+
+    private RenderFragment Progress() => __builder =>
+    {
+        var job = _Job;
+        var steps = job?.Steps ?? [];
+        var done = steps.Count(s => s.State is JobState.Ok or JobState.Warning);
+        var waiting = steps.FirstOrDefault(s => s.State == JobState.Waiting);
+        var destination = _Rows.FirstOrDefault()?.DestinationName ?? Chosen?.Name ?? "";
+        var kept = _Rows.Where(r => r.State == RelocationState.Done && r.KeptOnSource).ToList();
+        <div class="rl-body">
+            <div class="rl-head">
+                @if (job is { IsFinished: true })
+                {
+                    @if (done == steps.Count && done > 0)
+                    {
+                        <b>@(done == 1 ? T("{0} tourne à {1} depuis {2}.", NameOf(steps[0]), destination, Time(_Rows.Max(r => r.FinishedAt))) : T("Les {0} VM tournent à {1} depuis {2}.", done, destination, Time(_Rows.Max(r => r.FinishedAt))))</b>
+                    }
+                    else
+                    {
+                        <b>@T("{0} sur {1} à {2}.", done, steps.Count, destination)</b>
+                    }
+                }
+                else if (waiting is not null)
+                {
+                    <span><b>@T("Arrêté sur {0}.", NameOf(waiting))</b> @T("La suite attend votre réponse.")</span>
+                }
+                else
+                {
+                    <b>@T("{0} sur {1} fait", done, steps.Count)</b>
+                }
+            </div>
+            <div class="rl-box">
+                @foreach (var step in steps)
+                {
+                    var row = RowOf(step);
+                    <div class="rl-lst rl-lst-top">
+                        <span class="rl-num @(step.State is JobState.Ok or JobState.Warning ? "ok" : step.State is JobState.Error or JobState.Waiting ? "bad" : "")">
+                            @if (step.State is JobState.Ok or JobState.Warning)
+                            {
+                                <i class="bi bi-check-lg" aria-hidden="true"></i>
+                            }
+                            else if (step.State == JobState.Running)
+                            {
+                                <LoadingSpinner Inline="true"/>
+                            }
+                            else
+                            {
+                                @(step.Index + 1)
+                            }
+                        </span>
+                        <b>@NameOf(step)</b>
+                        <div class="rl-m">
+                            @if (job is { IsFinished: true } && row is { State: RelocationState.Done })
+                            {
+                                <span>@row.DestinationNode@(row.TargetVmId != row.VmId ? ", " + T("n° {0}", row.TargetVmId) : "")@(row.NewIp is { } ip ? ", " + T("nouvelle IP") : "")</span>
+                                @if (row.NewIp is { } newIp)
+                                {
+                                    <span class="rl-mono">@(" " + newIp)</span>
+                                }
+                                @if (row.ManualIp)
+                                {
+                                    <span class="rl-warnline">@T("À changer dans la VM : {0}, passerelle {1}.", $"{row.NewIp}/{RelocationRules.PrefixOf(row.NewNetwork)}", row.NewGateway ?? "—")</span>
+                                }
+                            }
+                            else if (step.State == JobState.Waiting)
+                            {
+                                <span class="rl-bad">@(step.Manual?.Instruction ?? step.Message)</span>
+                                <span class="rl-actions">
+                                    <button type="button" class="btn btn-primary btn-sm" disabled="@(_Sending || !_ArmingReady || _Access.IsViewingAs)" @onclick="() => AnswerAsync(step, true)"><i class="bi bi-play-fill" aria-hidden="true"></i> @T("Reprendre")</button>
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_Sending || !_ArmingReady || _Access.IsViewingAs)" @onclick="() => AnswerAsync(step, false)"><i class="bi bi-skip-forward" aria-hidden="true"></i> @T("Laisser à {0}", Source.Name)</button>
+                                </span>
+                            }
+                            else if (step.State is JobState.Error or JobState.Skipped or JobState.Cancelled or JobState.Interrupted)
+                            {
+                                <span class="rl-bad">@(row?.Reason ?? step.Message ?? T("laissée à {0}", Source.Name))</span>
+                            }
+                            else if (step.State == JobState.Pending)
+                            {
+                                <span class="rl-muted">@(waiting is not null ? T("en attente de {0}", NameOf(waiting)) : T("en attente"))</span>
+                            }
+                            else
+                            {
+                                <span>@step.Message</span>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+            @if (job is { IsFinished: true } && kept.Count > 0)
+            {
+                <div class="rl-box rl-kept">
+                    <b>@(kept.Count == 1 ? T("L'originale") : T("Les originales"))</b>
+                    <span class="rl-muted">@(kept.Count == 1 ? T("Arrêtée à {0}. Rappel le {1} ; jamais supprimée toute seule.", Source.Name, Day(kept[0].ReminderAt)) : T("Arrêtées à {0}. Rappel le {1} ; jamais supprimées toutes seules.", Source.Name, Day(kept.Min(k => k.ReminderAt))))</span>
+                    <span class="rl-actions">
+                        <button type="button" class="btn btn-danger btn-sm" disabled="@(_Sending || !_ArmingReady || _Access.IsViewingAs)" @onclick="() => DeleteKeptAsync(kept)">
+                            <i class="bi bi-trash" aria-hidden="true"></i> @(kept.Count == 1 ? T("Supprimer l'originale") : T("Supprimer les {0} originales", kept.Count))
+                        </button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_Sending || !_ArmingReady || _Access.IsViewingAs)" @onclick="() => ReturnAsync(kept)">
+                            <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Revenir à {0}", Source.Name)
+                        </button>
+                    </span>
+                </div>
+            }
+            else if (job is { IsFinished: false })
+            {
+                <p class="rl-muted">@T("Vous pouvez fermer : le suivi continue dans Tâches.")</p>
+            }
+            @if (job is { IsFinished: true } && _Rows.Where(r => r.State == RelocationState.Done).ToList() is { Count: > 0 } arrived)
+            {
+                @* VMs that arrived in no scheduled backup of the destination: this window closes, "Add to" opens (one at a time). *@
+                <BackupJobOffer DatacenterId="@arrived[0].DestinationId" VmIds="@([.. arrived.Select(r => r.TargetVmId)])" OnOpen="OpenBackupAddAsync"/>
+            }
+        </div>
+    };
+
+    /// <summary>"Add to" a scheduled backup of the destination: the relocation window closes first.</summary>
+    private async Task OpenBackupAddAsync(BackupJobOfferChoice choice)
+    {
+        // Rendered with the destination datacenter while this window closes, then opened.
+        _BackupChoice = choice;
+        StateHasChanged();
+        await CloseAsync();
+        await Task.Yield();
+        if (_BackupAdd is not null)
+            await _BackupAdd.ShowAsync(choice.Candidates, choice.Guests);
+    }
+
+    private RelocationDto? RowOf(JobStepDto step) => step.Index < _Rows.Count ? _Rows[step.Index] : null;
+
+    private string NameOf(JobStepDto step) => RowOf(step)?.Name ?? step.Label.Split(" (")[0];
+}

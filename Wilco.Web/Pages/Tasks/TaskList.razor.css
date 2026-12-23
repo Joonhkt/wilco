@@ -1,0 +1,212 @@
+/* Tasks page: title and tabs on one line, List / Timeline toggle, clickable key figures (quick filters), list in a card. */
+
+.tasks-head {
+    align-items: center;
+    gap: 0.75rem 1rem;
+    margin-bottom: 1.25rem;
+}
+
+.tasks-head h1 {
+    font-size: var(--page-title-size);
+    font-weight: 600;
+}
+
+.title-dot { color: var(--primary); }
+
+/* Header commands grouped together at the end of the line, at the height of the tab bar. */
+.tasks-commands { display: flex; align-items: center; gap: 0.5rem; margin-left: auto; min-width: 0; flex: 0 1 auto; }
+.tasks-head > .tasks-commands { flex-shrink: 1; }
+.tasks-head .tasks-commands ::deep .page-more { flex: none; }
+
+/* Group of buttons on a white bar (view, period): same size as the tab bar. */
+.tasks-switch {
+    display: flex;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: var(--radius-10);
+    background: var(--tab-bar-bg);
+    box-shadow: var(--shadow-card);
+}
+
+.period-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: var(--pill-h);
+    padding: 0 0.75rem;
+    border: none;
+    border-radius: var(--radius-7);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.period-btn:hover {
+    background: var(--tab-hover-bg);
+    color: var(--text-primary);
+}
+
+/* Chosen period: light background and weight 600, never underlined. */
+.period-btn.active,
+.period-btn.active:hover {
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.tasks-filter-toggle.active {
+    border-color: var(--primary);
+    color: var(--primary-text);
+}
+
+/* Key figures: five tiles; one click filters the list on the state (a second click removes the filter). */
+.task-kpi, .tasks-jobs ::deep .task-kpi {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    min-width: 0;
+    padding: 1.1rem 1.25rem;
+    border: none;
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.task-kpi:hover, .tasks-jobs ::deep .task-kpi:hover,
+.task-kpi:focus-visible, .tasks-jobs ::deep .task-kpi:focus-visible {
+    color: var(--text-primary);
+    box-shadow: 0 0 0 2px var(--primary);
+}
+
+.task-kpi.active, .tasks-jobs ::deep .task-kpi.active { background: var(--selected-bg); box-shadow: 0 0 0 2px var(--primary); }
+
+/* A job is waiting for a person: wilco yellow edge. */
+.task-kpi-alert, .tasks-jobs ::deep .task-kpi-alert { background: var(--warning-bg); }
+.task-kpi-alert:hover, .tasks-jobs ::deep .task-kpi-alert:hover,
+.task-kpi-alert:focus-visible, .tasks-jobs ::deep .task-kpi-alert:focus-visible { box-shadow: 0 0 0 2px var(--primary); }
+
+.task-kpi-icon, .tasks-jobs ::deep .task-kpi-icon {
+    display: flex;
+    flex: 0 0 var(--tile-disc-size);
+    align-items: center;
+    justify-content: center;
+    width: var(--tile-disc-size);
+    height: var(--tile-disc-size);
+    border-radius: 50%;
+    font-size: var(--tile-icon-size);
+}
+
+.task-kpi-running .task-kpi-icon, .tasks-jobs ::deep .task-kpi-running .task-kpi-icon { background: var(--primary-light); color: var(--primary); }
+.task-kpi-waiting .task-kpi-icon, .tasks-jobs ::deep .task-kpi-waiting .task-kpi-icon { background: var(--warning-bg); color: var(--warning); }
+.task-kpi-error .task-kpi-icon, .tasks-jobs ::deep .task-kpi-error .task-kpi-icon { background: var(--danger-bg); color: var(--danger); }
+.task-kpi-warning .task-kpi-icon, .tasks-jobs ::deep .task-kpi-warning .task-kpi-icon { background: var(--warning-bg); color: var(--warning); }
+.task-kpi-ok .task-kpi-icon, .tasks-jobs ::deep .task-kpi-ok .task-kpi-icon { background: var(--success-bg); color: var(--success); }
+
+.task-kpi-text, .tasks-jobs ::deep .task-kpi-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+}
+
+.task-kpi-text > b, .tasks-jobs ::deep .task-kpi-text > b {
+    font-size: var(--tile-figure-size);
+    font-weight: 600;
+    line-height: 1;
+    color: var(--tile-number);
+    font-variant-numeric: tabular-nums;
+}
+
+.task-kpi-text > span, .tasks-jobs ::deep .task-kpi-text > span {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* "In progress" tile: how many tasks exceed their usual duration. */
+.task-kpi-text > .task-kpi-long, .tasks-jobs ::deep .task-kpi-text > .task-kpi-long {
+    color: var(--warning-text);
+    font-weight: 500;
+}
+
+/* White card of the list (and of the timeline filters). */
+.tasks-card, .tasks-jobs ::deep .tasks-card {
+    margin-top: 1.25rem;
+    padding: 1rem 1.25rem;
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.tasks-filters-card {
+    margin-top: 0;
+    margin-bottom: 1rem;
+}
+
+/* Zero basis: the bar folds onto itself and the CSV export stays on its line. */
+.task-filters, .tasks-jobs ::deep .task-filters {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: 0;
+}
+
+.tasks-filters-card .task-filters { margin: 0; }
+
+/* Search at the height of the bar's lists and buttons (2.125 rem), no more 36 px field next to 31 px buttons. */
+.task-filters .search-input, .tasks-jobs ::deep .task-filters .search-input { height: var(--filter-h); min-height: var(--filter-h); }
+.task-filters ::deep .select-btn, .task-filters ::deep .btn-sm, .task-filters ::deep .btn-icon { height: var(--filter-h); min-height: var(--filter-h); }
+
+
+@media (max-width: 575px) {
+    .task-kpis, .tasks-jobs ::deep .task-kpis { gap: 0.6rem; }
+    .task-kpi, .tasks-jobs ::deep .task-kpi { gap: 0.6rem; padding: 0.75rem; }
+    .task-kpi-icon, .tasks-jobs ::deep .task-kpi-icon { flex-basis: 36px; width: var(--tile-disc-size); height: var(--tile-disc-size); font-size: var(--tile-icon-size); }
+    .tasks-card, .tasks-jobs ::deep .tasks-card { padding: 0.75rem; }
+}
+
+/* Phone: the five key figures fit on the width, in one row, without cutting anything: badge above the
+   number, label read by screen readers and in a tooltip (title); otherwise row-fit.js made them scroll, the row ended up cut off. */
+@media (max-width: 479px) {
+    .task-kpi, .tasks-jobs ::deep .task-kpi { flex: 1 1 0; flex-direction: column; justify-content: center; gap: 0.35rem; padding: 0.6rem 0.25rem; text-align: center; }
+    .task-kpi-text, .tasks-jobs ::deep .task-kpi-text { align-items: center; }
+    .task-kpi-text > span, .tasks-jobs ::deep .task-kpi-text > span {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+}
+
+/* Filters collapsed on phone: the button alone, the filters on opening. */
+.task-filters-toggle { display: none; }
+@media (max-width: 639px) {
+    .task-filters-toggle { display: inline-flex; }
+    .task-filters:not(.task-filters-open) ::deep > :not(.task-filters-toggle) { display: none; }
+}
+
+/* Discreet line to the action planner, above the jobs. */
+.tasks-planned {
+    margin: 0 0 0.5rem;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+}
+
+/* Operation title in full: the Job column keeps 520 px (TaskColumns), the secondary columns collapse
+   first; a title that does not fit wraps (2 lines), never truncated. */
+.tasks-jobs ::deep .data-table.fit td.job-title-cell { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+
+/* Whole steps on one line: "1 failed · 3 not started", the column has room (TaskColumns). */
+.tasks-jobs ::deep .data-table.fit td.job-steps-cell { white-space: nowrap; text-overflow: clip; }
+.tasks-jobs ::deep .job-steps-part { display: inline; }
+.tasks-jobs ::deep .job-steps-part + .job-steps-part::before { content: " · "; }

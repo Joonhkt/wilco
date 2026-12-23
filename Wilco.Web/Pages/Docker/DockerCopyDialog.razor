@@ -1,0 +1,412 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject NavigationManager _Navigation
+
+@*
+    "Copy to another host": a window in three steps, Destination › Variables and volumes › Copy. Hosts
+    grouped by datacenter (the source greyed out), free name suggested, .env variables reviewed (secrets copied without being displayed),
+    free port
+    suggested, volumes created empty flagged; the target (destination datacenter, arming) and the job followed in the same window. The
+    source
+    stack is not touched.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Copier la pile {0}", _Stack)" CssClass="vm-dialog dkx-dialog" OnClose="OnClose">
+    <ChildContent>
+        @if (_Source is { } source)
+        {
+            <StepPills Steps="StepLabels" Current="@(_Job is null ? _Step : 3)"/>
+            @if (_Error is not null)
+            {
+                <ApiErrorAlert Error="_Error"/>
+            }
+            else if (_Files is null)
+            {
+                <LoadingSpinner/>
+            }
+            else if (_Job is { } job)
+            {
+                @if (_End is { State: JobState.Ok })
+                {
+                    <div class="dkx-done" role="status">
+                        <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+                        <span>
+                            <strong>@T("{0} tourne sur {1}", Name, _Target!.VmName)</strong>
+                            <small>@T("copiée de {0}, l'origine n'est pas touchée", source.VmName)</small>
+                        </span>
+                    </div>
+                }
+                else
+                {
+                    @Route(false)
+                }
+                <JobStepLines Job="job" OnFinished="OnFinished"/>
+                @if (_End is null)
+                {
+                    <p class="dkx-note"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Fermer ne l'arrête pas : la suite se lit dans le bandeau des tâches.")</p>
+                }
+            }
+            else if (_Step == 0)
+            {
+                <div class="vmx-recall dkx-recall">
+                    <i class="bi @DockerRules.StackIcon" aria-hidden="true"></i>
+                    <span><strong>@_Stack · @source.VmName</strong><small>@source.DatacenterName · @SourceSummary</small></span>
+                </div>
+                <span class="form-label">@T("Hôte de destination")</span>
+                <div class="dkx-hosts" role="radiogroup" aria-label="@T("Hôte de destination")">
+                    @foreach (var dc in Datacenters)
+                    {
+                        var hosts = Hosts.Where(h => h.DatacenterId == dc.Id).ToList();
+                        <div class="dkx-dc">@dc.Name <ProtectionBadge Protection="dc.Protection"/></div>
+                        @if (hosts.Count == 0)
+                        {
+                            <EmptyState Icon="bi-inbox" Title="@T("Aucun hôte Docker connecté")" AdditionalClass="empty-state-compact"/>
+                        }
+                        @foreach (var host in hosts)
+                        {
+                            var origin = Same(host, source);
+                            var denied = !origin && !CanConfigureOn(host);
+                            var read = ReadOf(host);
+                            <label class="radio-card dkx-host @(Same(host, _Target) ? "selected" : "") @(origin || denied ? "dkx-off" : "")">
+                                <input type="radio" class="form-check-input" name="dkx-host" checked="@Same(host, _Target)" disabled="@(origin || denied)"
+                                       @onchange="() => Pick(host)"/>
+                                <span class="dkx-host-txt">
+                                    <strong>@host.VmName</strong>
+                                    <small>@(origin ? T("Hôte d'origine") : denied ? T("Pas le droit de configurer cet hôte") : HostMeta(host, read))</small>
+                                </span>
+                                @if (!origin && read?.Containers.Count is > 0 and var count)
+                                {
+                                    <span class="dkx-host-n">@Words.N(count, T("conteneur"), T("conteneurs"))</span>
+                                }
+                            </label>
+                        }
+                    }
+                </div>
+                @if (_Target is { } target)
+                {
+                    <label class="form-label dkx-name-label" for="dkx-name">@T("Nom de la pile sur {0}", target.VmName)</label>
+                    <input id="dkx-name" class="form-control @(NameError is null ? "" : "is-invalid")" @bind="_Name" autocomplete="off" spellcheck="false"/>
+                    @if (NameError is { } nameError)
+                    {
+                        <div class="invalid-feedback">@nameError</div>
+                    }
+                    else if (_Name.Trim() != _Stack && TakenNames.Contains(_Stack))
+                    {
+                        <div class="form-text">@T("{0} existe déjà sur {1} : nom proposé", _Stack, target.VmName)</div>
+                    }
+                }
+            }
+            else if (_Step == 1)
+            {
+                @Route(true)
+                @if (_Variables.Count > 0)
+                {
+                    <div class="dkx-sec"><i class="bi bi-braces" aria-hidden="true"></i> @T("Variables") <small>.env</small></div>
+                    <div class="dkx-grid">
+                        @foreach (var variable in _Variables)
+                        {
+                            <code>@variable.Name</code>
+                            @if (variable.Secret)
+                            {
+                                @* Secret: copied as is, never displayed nor sent back to the browser modified. *@
+                                <input class="form-control" type="password" value="@Dots(variable.Value)" disabled aria-label="@variable.Name"/>
+                                <div class="form-text">@T("Secret : copié tel quel, jamais affiché")</div>
+                            }
+                            else
+                            {
+                                <input class="form-control" value="@_Values[variable.Name]" aria-label="@variable.Name" autocomplete="off" spellcheck="false"
+                                       @oninput="e => _Values[variable.Name] = e.Value?.ToString() ?? string.Empty"/>
+                            }
+                        }
+                    </div>
+                }
+                @if (_Ports.Count > 0)
+                {
+                    <div class="dkx-sec"><i class="bi bi-ethernet" aria-hidden="true"></i> @T("Ports")</div>
+                    <div class="dkx-grid">
+                        @foreach (var port in _Ports)
+                        {
+                            var chosen = _HostPorts[port.Line];
+                            var taken = TakenPorts.Contains(chosen);
+                            var twice = IsChosenTwice(port.Line);
+                            <code>@port.Service · @port.ContainerPort</code>
+                            <input class="form-control @(taken || twice ? "is-invalid" : "")" type="number" min="1" max="65535" value="@chosen" aria-label="@T("Port de {0}", port.Service)"
+                                   @oninput="e => SetPort(port.Line, e.Value)"/>
+                            @if (taken)
+                            {
+                                <div class="invalid-feedback">@T("{0} est déjà pris sur {1}.", chosen, _Target!.VmName)</div>
+                            }
+                            else if (twice)
+                            {
+                                <div class="invalid-feedback">@T("{0} est déjà choisi pour un autre port.", chosen)</div>
+                            }
+                            else if (chosen != port.HostPort)
+                            {
+                                <div class="form-text">@T("{0} pris sur {1} : {2} proposé", port.HostPort, _Target!.VmName, chosen)</div>
+                            }
+                        }
+                    </div>
+                }
+                @if (_Volumes.Count > 0)
+                {
+                    <div class="dkx-sec"><i class="bi bi-hdd" aria-hidden="true"></i> @T("Volumes")</div>
+                    <ul class="dkx-warn">
+                        @foreach (var volume in _Volumes)
+                        {
+                            <li><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><span><code>@volume</code>@T(" : ")@T("créé vide sur {0}, les données ne sont pas copiées", _Target!.VmName)</span></li>
+                        }
+                    </ul>
+                }
+                @if (_Variables.Count == 0 && _Ports.Count == 0 && _Volumes.Count == 0)
+                {
+                    <EmptyState Icon="bi-inbox" Title="@T("Ni variable, ni port publié, ni volume : rien à revoir.")" AdditionalClass="empty-state-compact"/>
+                }
+            }
+            else
+            {
+                @Route(true)
+                <ul class="dkx-plan">
+                    <li>@T("Dossier {0} sur {1}", Directory, _Target!.VmName)</li>
+                    <li>@(_Ports.Count > 0 ? T("compose.yaml et .env copiés, {0}", PortsText) : T("compose.yaml et .env copiés"))</li>
+                    @foreach (var volume in _Volumes)
+                    {
+                        <li>@T("Volume {0} créé vide", volume)</li>
+                    }
+                    <li>@(_Start ? T("Images tirées, pile démarrée et contrôlée") : T("Images tirées, pile laissée arrêtée"))</li>
+                </ul>
+                <label class="dkx-check"><input type="checkbox" class="form-check-input" @bind="_Start"/> @T("Démarrer la pile après la copie")</label>
+                <p class="dkx-note"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("La pile d'origine n'est pas touchée.")</p>
+                @if (_CopyError is not null)
+                {
+                    <ApiErrorAlert Error="_CopyError"/>
+                }
+                <OperationTargetCard Target="@(new OperationTarget(new DatacenterRef(_Target.DatacenterId, _Target.DatacenterName, _Target.Protection), $"{_Target.VmName} · {Name}", Passkey: PasskeyPlan.ForTool(ToolIds.StackCopy)))"
+                                     ReadyChanged="ready => _Ready = ready"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Job is { } running)
+        {
+            <a class="btn btn-secondary vm-dialog-secondary" href="@($"/jobs/{running.Id}")"><i class="bi bi-list-check" aria-hidden="true"></i> @T("Voir l'opération")</a>
+            @if (_End is { State: JobState.Ok })
+            {
+                <button type="button" class="btn btn-primary vm-dialog-primary" @onclick="OpenCopyAsync"><i class="bi @DockerRules.StackIcon" aria-hidden="true"></i> @T("Ouvrir {0}", Name)</button>
+            }
+        }
+        else if (_Files is not null)
+        {
+            @if (_Step > 0)
+            {
+                <button type="button" class="btn btn-secondary vm-dialog-secondary" disabled="@_Busy" @onclick="() => _Step--"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Précédent")</button>
+            }
+            @if (_Step < 2)
+            {
+                <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(!CanGoOn)" @onclick="() => _Step++">@T("Suivant") <i class="bi bi-arrow-right" aria-hidden="true"></i></button>
+            }
+            else
+            {
+                <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || !_Ready)" @onclick="CopyAsync">
+                    <i class="bi bi-copy" aria-hidden="true"></i> <span class="dkx-long">@T("Copier vers {0}", _Target?.VmName ?? "")</span><span class="dkx-short">@T("Copier")</span>
+                </button>
+            }
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private DetailDialog? _Dialog;
+    private DockerHostDto? _Source;
+    private DockerHostDto? _Target;
+    private string _Stack = "";
+    private string _Name = "";
+    private int _Step;
+    private bool _Start = true;
+    private bool _Ready;
+    private bool _Busy;
+    private DockerStackFilesDto? _Files;
+    private ErrorDetail? _Error;
+    private ErrorDetail? _CopyError;
+    private IReadOnlyList<EnvVariable> _Variables = [];
+    private Dictionary<string, string> _Values = new(StringComparer.Ordinal);
+    private IReadOnlyList<ComposePort> _Ports = [];
+    private Dictionary<int, int> _HostPorts = [];
+    private IReadOnlyList<string> _Volumes = [];
+    private JobDto? _Job;
+    private JobDto? _End;
+
+    /// <summary>Connected Docker hosts (Docker page).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DockerHostDto> Hosts { get; set; } = [];
+
+    /// <summary>Datacenters of the scope, in the order of the tabs.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DatacenterRef> Datacenters { get; set; } = [];
+
+    /// <summary>Last reading of a host (stacks and ports taken); null if it is not read.</summary>
+    [Parameter, EditorRequired]
+    public Func<DockerHostDto, DockerHostReadDto?> ReadOf { get; set; } = _ => null;
+
+    /// <summary>Copy started: the page reads the destination host again at the end of the job.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnCopied { get; set; }
+
+    /// <summary>The person can configure this host ("Configuration" function on its VM): only these hosts can be chosen as destination.</summary>
+    [Parameter]
+    public Func<DockerHostDto, bool> CanConfigureOn { get; set; } = _ => true;
+
+    private IReadOnlyList<string> StepLabels => [_Step > 0 && _Target is { } t ? t.VmName : T("Destination"), T("Variables et volumes"), T("Copier")];
+
+    private string Name => _Name.Trim();
+
+    private string Directory => $"{_Target?.StacksDir.TrimEnd('/')}/{Name}";
+
+    private IReadOnlyList<string> TakenNames => _Target is { } t ? [.. (ReadOf(t)?.Stacks ?? []).Select(s => s.Name)] : [];
+
+    private IReadOnlySet<int> TakenPorts => _Target is { } t ? DockerCopyRules.TakenPorts(ReadOf(t)?.Containers ?? []) : new HashSet<int>();
+
+    private string? NameError => _Target is not { } target ? null
+        : DockerValidator.Name(DockerTargetKind.Stack, Name) is { } invalid ? invalid
+        : TakenNames.Contains(Name) ? T("Une pile {0} existe déjà sur {1}.", Name, target.VmName)
+        : null;
+
+    private bool CanGoOn => _Target is not null
+                            && (_Step == 0 ? NameError is null : _HostPorts.Values.All(p => p is > 0 and <= 65535 && !TakenPorts.Contains(p)) && _HostPorts.Values.Distinct().Count() == _HostPorts.Count);
+
+    /// <summary>The host port of this line is also that of another published port: the stack would not start.</summary>
+    private bool IsChosenTwice(int line) => _HostPorts.TryGetValue(line, out var chosen) && _HostPorts.Any(p => p.Key != line && p.Value == chosen);
+
+    private string SourceSummary => ObjectList.Values(new[]
+    {
+        Words.N(Services, T("service"), T("services")), _Files?.Env.Length > 0 ? ".env" : null,
+        _Volumes.Count > 0 ? Words.N(_Volumes.Count, T("volume"), T("volumes")) : null
+    }.OfType<string>());
+
+    private int Services => (ReadOf(_Source!)?.Containers ?? []).Count(c => c.Stack == _Stack);
+
+    private string PortsText => ObjectList.Values(_Ports.Select(p => T("{0} sur {1}@@lieu", p.Service, _HostPorts[p.Line])));
+
+    private static bool Same(DockerHostDto? a, DockerHostDto? b) => a is not null && b is not null && a.DatacenterId == b.DatacenterId && a.VmId == b.VmId;
+
+    private static string Dots(string value) => new('•', Math.Clamp(value.Length, 6, 12));
+
+    private static string HostMeta(DockerHostDto host, DockerHostReadDto? read) => string.Join(" · ", new[]
+    {
+        read is { Error: null } ? Words.N(read.Stacks.Count, T("pile"), T("piles")) : null,
+        host.CpuUsage is { } cpu ? T("CPU {0}", DisplayFormat.CompactPercent(cpu)) : null,
+        host.MemTotal > 0 ? T("RAM {0}", DisplayFormat.CompactPercent(DisplayFormat.Ratio(host.MemUsed, host.MemTotal))) : null
+    }.OfType<string>());
+
+    private RenderFragment Route(bool change) => __builder =>
+    {
+        <div class="vmx-recall dkx-recall">
+            <i class="bi bi-arrow-right-circle" aria-hidden="true"></i>
+            <span>
+                <strong>@_Source!.VmName › @_Target!.VmName</strong>
+                <small>@T("Pile {0} · de {1} vers {2}", Name, _Source.DatacenterName, _Target.DatacenterName)</small>
+            </span>
+            @if (change)
+            {
+                <button type="button" class="btn btn-link btn-sm" @onclick="() => _Step = 0">@T("Changer")</button>
+            }
+        </div>
+    };
+
+    /// <summary>Opens the window for a stack; its files are read (variables, ports, volumes).</summary>
+    public async Task ShowAsync(DockerHostDto source, string stack)
+    {
+        var ct = _Reads.Renew();
+        (_Source, _Stack, _Target, _Name, _Step, _Start, _Ready, _Busy) = (source, stack, null, stack, 0, true, false, false);
+        (_Files, _Error, _CopyError, _Job, _End) = (null, null, null, null, null);
+        // First host of another datacenter if there is one, otherwise another host: the suggested destination (a host the person cannot configure is
+        // not suggested).
+        var other = Hosts.Where(h => !Same(h, source) && CanConfigureOn(h)).OrderBy(h => h.DatacenterId == source.DatacenterId).FirstOrDefault();
+        if (other is not null)
+            Pick(other);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        var response = await _Api.GetDockerFilesAsync(source.DatacenterId, source.VmId, stack);
+        if (ct.IsCancellationRequested)
+            return;
+        (_Error, _Files) = (response.Error, response.Data);
+        if (_Files is { } files)
+        {
+            _Variables = DockerCopyRules.Variables(files.Env);
+            _Values = _Variables.Where(v => !v.Secret).ToDictionary(v => v.Name, v => v.Value, StringComparer.Ordinal);
+            _Ports = DockerCopyRules.Ports(files.Compose);
+            _Volumes = DockerCopyRules.Volumes(files.Compose);
+            ProposePorts();
+        }
+
+        StateHasChanged();
+    }
+
+    private void Pick(DockerHostDto host)
+    {
+        _Target = host;
+        _Name = DockerCopyRules.FreeName(_Stack, TakenNames);
+        ProposePorts();
+    }
+
+    /// <summary>Free port suggested on the destination for each published port (8082 taken: 8083), without giving the same one twice.</summary>
+    private void ProposePorts()
+    {
+        var taken = new HashSet<int>(TakenPorts);
+        _HostPorts = [];
+        foreach (var port in _Ports)
+        {
+            var free = DockerCopyRules.FreePort(port.HostPort, taken);
+            taken.Add(free);
+            _HostPorts[port.Line] = free;
+        }
+    }
+
+    private void SetPort(int line, object? value) =>
+        _HostPorts[line] = int.TryParse(value?.ToString(), System.Globalization.NumberStyles.None, CultureInfo.InvariantCulture, out var port) ? port : 0;
+
+    /// <summary>"Copy to …": a single window (target and arming here); refusal shown in the window, otherwise the job followed in place.</summary>
+    private async Task CopyAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Source is not { } source || _Target is not { } target || _Files is not { } files)
+            return;
+        (_Busy, _CopyError) = (true, null);
+        var request = new DockerStackCopyRequest
+        {
+            FromDatacenterId = source.DatacenterId, FromVmId = source.VmId, Stack = _Stack, Name = Name, Start = _Start,
+            Compose = DockerCopyRules.WithPorts(files.Compose, _HostPorts), Env = DockerCopyRules.WithVariables(files.Env, _Values)
+        };
+        var job = await _Runner.RunClientInFormAsync(() => _Api.CopyDockerStackAsync(target.DatacenterId, target.VmId, request), T("Copier {0}", _Stack), null,
+            error => _CopyError = error ?? ErrorDetail.FromMessage("?"));
+        _Busy = false;
+        if (job is null)
+            return;
+        _Job = job;
+        await OnCopied.InvokeAsync(job);
+    }
+
+    private void OnFinished(JobDto job) => _End = job;
+
+    private async Task OpenCopyAsync()
+    {
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        if (_Target is { } target)
+            _Navigation.NavigateTo(DockerRules.StackUrl(target.DatacenterId, target.VmId, Name));
+    }
+
+    // Closed: the reading in progress abandoned, and the .env read (its secrets) and the typed values forgotten.
+    private void OnClose()
+    {
+        _Reads.Cancel();
+        (_Source, _Job, _End, _Files) = (null, null, null, null);
+        _Values = new Dictionary<string, string>(StringComparer.Ordinal);
+    }
+}

@@ -1,0 +1,136 @@
+@*
+    RAM trend: the RAM measured over a month or a year (Proxmox history of each node, added up), its line extended up to the
+    RAM threshold (DashboardCharts.Project computation: pace of the last 30 or N days, the steepest) and, next to it, the days left.
+*@
+@{
+    var dc = Board.DatacenterOf(Widget);
+    var timeframe = WidgetContext.Setting(Widget, DashboardCatalog.TimeframeKey);
+    var response = Board.Data.Trends.GetValueOrDefault(DashboardData.TrendKey(dc, timeframe));
+    var where = dc is null ? T("sur tous les datacenters") : T("à {0}", Board.Data.NameOf(dc));
+}
+<WidgetLoad Response="response" Context="points">
+    @if (points.Count < 3)
+    {
+        <div class="chart-empty">@T("Pas encore assez d'historique.")</div>
+    }
+    else
+    {
+        var now = DateTimeOffset.UtcNow;
+        var projection = DashboardCharts.Project(points, Board.RamThreshold, now, Board.TrendMinDays, Board.TrendRecentDays);
+        var days = (int)Math.Floor(DashboardCharts.HistoryDays(points));
+        var start = points[0].Time;
+        var span = now - start;
+        var end = projection?.ReachesAt is { } at && at > now && at - now <= span ? at.AddDays(Math.Max(1, (at - now).TotalDays * 0.05)) : now + span;
+        double X(DateTimeOffset t) => Math.Clamp((t - start) / (end - start), 0, 1) * Width;
+        double Y(double v) => Bottom - Math.Clamp(v, 0, 1) * (Bottom - Top);
+        var line = string.Join(' ', points.Select(p => $"{InvariantNumber.Tenths(X(p.Time))},{InvariantNumber.Tenths(Y(p.Value))}"));
+        var reachText = projection?.ReachesAt is { } reached ? T(", seuil vers le {0}", DisplayFormat.Date(reached)) : "";
+        <div class="rt">
+            <div class="rt-chart">
+                <div class="dw-legend">
+                    <span><i class="dw-line" aria-hidden="true"></i>@T("mesurée")</span>
+                    <span><i class="dw-line dw-dashed" aria-hidden="true"></i>@T("projection")</span>
+                    <span><i class="dw-line dw-dashed dw-threshold" aria-hidden="true"></i>@T("seuil {0}", DisplayFormat.WholePercent(Board.RamThreshold))</span>
+                </div>
+                @{ var plotTip = ChartTip.Attrs(T("RAM {0}", where), T("Maintenant : {0}", DisplayFormat.WholePercent(points[^1].Value)),
+                    T("Sur {0} j : de {1} à {2}", days, DisplayFormat.WholePercent(points.Min(p => p.Value)), DisplayFormat.WholePercent(points.Max(p => p.Value))),
+                    T("Seuil : {0}", DisplayFormat.WholePercent(Board.RamThreshold)),
+                    projection?.ReachesAt is { } hit ? T("Seuil atteint vers le {0}", DisplayFormat.Date(hit)) : T("Seuil pas atteint au rythme actuel")); }
+                <div class="rt-plot ctip" tabindex="0" @attributes="plotTip">
+                <svg viewBox="0 0 @Width @Height" preserveAspectRatio="none" class="rt-svg" role="img"
+                     aria-label="@(T("RAM de {0} à {1} {2}", DisplayFormat.WholePercent(points.Min(p => p.Value)), DisplayFormat.WholePercent(points.Max(p => p.Value)), where) + reachText)">
+                    <path d="@($"M0 {InvariantNumber.Tenths(Y(0.25))}H{Width}M0 {InvariantNumber.Tenths(Y(0.5))}H{Width}M0 {InvariantNumber.Tenths(Y(0.75))}H{Width}")" class="rt-grid"/>
+                    <path d="@($"M0 {InvariantNumber.Tenths(Y(Board.RamThreshold))}H{Width}")" class="rt-threshold"/>
+                    <polygon points="@($"{InvariantNumber.Tenths(X(start))},{Bottom} {line} {InvariantNumber.Tenths(X(points[^1].Time))},{Bottom}")" class="rt-area"/>
+                    <polyline points="@line" class="rt-line"/>
+                    @if (projection is not null)
+                    {
+                        var stop = projection.ReachesAt is { } reach && reach <= end ? reach : end;
+                        var from = points[^1].Time;
+                        var value = projection.Now + projection.PerDay * (stop - from).TotalDays;
+                        <polyline points="@($"{InvariantNumber.Tenths(X(from))},{InvariantNumber.Tenths(Y(projection.Now))} {InvariantNumber.Tenths(X(stop))},{InvariantNumber.Tenths(Y(value))}")" class="rt-line rt-projection"/>
+                        <path d="@($"M{InvariantNumber.Tenths(X(now))} {Top}V{Bottom}")" class="rt-now"/>
+                    }
+                </svg>
+                <div class="rt-hits" aria-hidden="true">
+                    @for (var k = 0; k < Bands; k++)
+                    {
+                        var bandAt = start + (end - start) * ((k + 0.5) / Bands);
+                        <span class="rt-hit ctip" style="@($"left:{CssLength.Percent(k / (double)Bands)};width:{CssLength.Percent(1.0 / Bands)}")"
+                              @attributes="BandTip(points, projection, now, bandAt, Board.RamThreshold)"></span>
+                    }
+                </div>
+                </div>
+                <div class="rt-axis"><span>@start.ToLocalTime().ToString("dd/MM/yy", CultureInfo.CurrentCulture)</span><span class="rt-axis-now" style="left:@CssLength.Percent(X(now) / Width)">@T("aujourd'hui")</span><span>@end.ToLocalTime().ToString("dd/MM/yy", CultureInfo.CurrentCulture)</span></div>
+                @if (Board.Data.TrendMissing.GetValueOrDefault(DashboardData.TrendKey(dc, timeframe)) is { Count: > 0 } missing)
+                {
+                    <small class="text-muted"><ObjectLines Text="@T("Lecture partielle : historique illisible pour {0}", ObjectList.Below(missing))"/></small>
+                }
+            </div>
+            <div class="rt-panel ctip" tabindex="0" @attributes="RhythmTip(projection)">
+                <span class="rt-panel-sub">@T("Au rythme actuel")</span>
+                @if (days < Board.TrendMinDays)
+                {
+                    <strong class="rt-big rt-calm">@T("trop tôt")</strong>
+                    <span>@T("{0} j d'historique sur {1}", days, Board.TrendMinDays)</span>
+                }
+                else if (projection?.DaysLeft is { } left)
+                {
+                    <strong class="rt-big">@left <small>@Words.Of((long)left, T("jour"), T("jours"))</small></strong>
+                    <span>@T("avant {0} de RAM {1}", DisplayFormat.WholePercent(Board.RamThreshold), where)</span>
+                }
+                else
+                {
+                    <strong class="rt-big rt-calm">@T("stable")</strong>
+                    <span>@T("pas de seuil en vue")</span>
+                }
+                @if (projection is not null)
+                {
+                    <span class="rt-panel-sub">@T("{0} {1} % par semaine", projection.PerDay >= 0 ? "+" : "−", Math.Abs(projection.PerDay * 7 * 100).ToString("0.0", CultureInfo.CurrentCulture))</span>
+                    <span class="rt-panel-sub">@T("au rythme des {0} derniers jours", projection.WindowDays)</span>
+                }
+            </div>
+        </div>
+    }
+</WidgetLoad>
+
+@code {
+    private const int Width = 700;
+    private const int Height = 220;
+    private const int Top = 10;
+    private const int Bottom = 210;
+    private const int Bands = 48;
+
+    // Details of a band of the chart: the measurement closest to the instant, or the projection beyond the last measurement.
+    private static Dictionary<string, object> BandTip(IReadOnlyList<TrendPoint> points, TrendProjection? projection, DateTimeOffset now, DateTimeOffset at, double threshold)
+    {
+        if (at <= points[^1].Time)
+        {
+            var near = points.MinBy(p => Math.Abs((p.Time - at).Ticks))!;
+            return ChartTip.Attrs(DisplayFormat.DateMinutes(near.Time), T("RAM mesurée : {0}", DisplayFormat.WholePercent(near.Value)), T("Seuil : {0}", DisplayFormat.WholePercent(threshold)));
+        }
+
+        var value = projection is null ? points[^1].Value : projection.Now + projection.PerDay * (at - now).TotalDays;
+        return ChartTip.Attrs(DisplayFormat.Date(at), T("RAM projetée : {0}", DisplayFormat.WholePercent(Math.Clamp(value, 0, 1))), T("Seuil : {0}", DisplayFormat.WholePercent(threshold)),
+            projection?.ReachesAt is { } reach ? T("Seuil atteint vers le {0}", DisplayFormat.Date(reach)) : null);
+    }
+
+    // Details of the chosen pace, in the common tooltip (a single tooltip, no native title).
+    private Dictionary<string, object> RhythmTip(TrendProjection? projection)
+    {
+        if (projection is null)
+            return [];
+        string Slope(double? perDay) => perDay is { } d
+            ? T("{0} points par jour, {1} par mois", Points(d), Points(d * 30))
+            : T("pas assez de mesures");
+        static string Points(double perDay) => (perDay * 100).ToString("+0.00;−0.00;0.00", CultureInfo.CurrentCulture);
+        return ChartTip.Attrs(T("Au rythme actuel"), T("30 derniers jours : {0}", Slope(projection.ShortPerDay)),
+            T("{0} derniers jours : {1}", projection.LongDays, Slope(projection.LongPerDay)), T("La plus raide est retenue (maxima de chaque jour)."));
+    }
+
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

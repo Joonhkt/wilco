@@ -1,0 +1,35 @@
+/* Curves of the stats page: plot stretched over the width, graduations on the right, time axis below. */
+.stats-chart { display: flex; flex-direction: column; gap: 0.25rem; }
+.stats-plot { height: 6.5rem; margin-right: 2.6rem; }
+.stats-chart-big .stats-plot { height: 22rem; }
+.stats-plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.stats-grid { stroke: var(--border-light); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.stats-area { fill: var(--primary-light); opacity: 0.6; stroke: none; }
+.stats-line { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.stats-tone-0 { stroke: var(--series-1); }
+.stats-tone-1 { stroke: var(--series-2); }
+.stats-tone-2 { stroke: var(--series-3); stroke-dasharray: 4 3; }
+.stats-tone-3 { stroke: var(--series-4); }
+.stats-tone-4 { stroke: var(--series-5); }
+.stats-tone-5 { stroke: var(--series-6); }
+.stats-tone-6 { stroke: var(--series-7); }
+.stats-tone-7 { stroke: var(--series-8); }
+.stats-scale {
+    position: absolute;
+    top: -0.4rem;
+    bottom: -0.4rem;
+    left: calc(100% + 0.35rem);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    pointer-events: none;
+}
+.stats-ticks { display: flex; justify-content: space-between; margin-right: 2.6rem; font-size: 0.75rem; color: var(--text-muted); }
+/* Bubble: never narrower than its text (the hover zone that carries it is narrow); to the right of the plot it opens to the left (left class). */
+.stats-plot .sparkline-tip { width: max-content; max-width: 24rem; white-space: pre-line; }
+/* Synchronized hover: line and bubble placed at the time hovered in another chart, always visible and not catching the mouse. */
+.stats-sync { pointer-events: none; }
+.stats-sync .sparkline-cursor, .stats-sync .sparkline-tip { display: block; }

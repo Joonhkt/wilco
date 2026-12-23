@@ -1,0 +1,30 @@
+/* Compact CPU / RAM indicator of the Inventory: thin bar, ring or half ring; blue, orange, red; grey if the VM is stopped. */
+.meter { --meter-c: var(--thm-data, var(--primary)); --meter-track: var(--border-color); }
+.meter-ok { --meter-c: var(--thm-data, var(--primary)); }
+.meter-warn { --meter-c: var(--warning); }
+.meter-bad { --meter-c: var(--danger); }
+.meter-off { --meter-c: transparent; }
+
+.meter-ring, .meter-half { position: relative; display: inline-block; vertical-align: middle; flex: 0 0 auto; }
+.meter-ring { width: 32px; height: 32px; }
+.meter-half { width: 46px; height: 27px; }
+.meter svg { display: block; width: 100%; height: 100%; }
+.meter-track { fill: none; stroke: var(--meter-track); stroke-width: 3.5px; }
+.meter-fill { fill: none; stroke: var(--meter-c); stroke-width: 3.5px; }
+.meter-off .meter-track { stroke-dasharray: 1.6px, 2.4px; }
+.meter-ring b, .meter-half b { position: absolute; display: flex; align-items: center; justify-content: center; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-primary); line-height: 1; font-size: 0.75rem; }
+.meter-ring b { inset: 0; }
+.meter-half b { left: 0; right: 0; bottom: 0; }
+.meter-off b { color: var(--text-muted); }
+
+.meter-barre { display: inline-flex; flex-direction: column; gap: 4px; width: max-content; min-width: 46px; vertical-align: middle; }
+.meter-barre b { font-size: 0.8125rem; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; white-space: nowrap; }
+.meter-barre b small:empty { display: none; }
+.meter-barre b small { font-size: 0.75rem; font-weight: 400; color: var(--text-muted); }
+.meter-rail { display: block; height: 4px; border-radius: 2px; background: var(--meter-track); overflow: hidden; }
+.meter-rail > i { display: block; height: 100%; background: var(--meter-c); border-radius: 2px; }
+
+/* Max 24 h in the bar ("max 24 h" sort of the inventory): dotted from the current value to the max, max line. */
+.meter-rail { position: relative; }
+.meter-peak-trail { position: absolute; top: 0; height: 100%; background: repeating-linear-gradient(90deg, var(--meter-c) 0 2px, transparent 2px 4px); opacity: 0.7; text-decoration: none; }
+.meter-peak-mark { position: absolute; top: 0; width: 2px; height: 100%; margin-left: -1px; background: var(--text-primary); text-decoration: none; }

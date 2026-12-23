@@ -1,0 +1,9 @@
+/* "Add a remote": fields and fingerprint read. Theme tokens only. */
+.pbj-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem 1rem; margin-bottom: 0.5rem; }
+.pbj-grid label { display: block; }
+.pbj-hint { display: block; margin-top: 0.25rem; color: var(--text-muted); font-size: 0.8125rem; }
+.pbj-inline { display: flex; align-items: center; gap: 0.5rem; }
+
+@media (max-width: 600px) {
+    .pbj-grid { grid-template-columns: 1fr; }
+}

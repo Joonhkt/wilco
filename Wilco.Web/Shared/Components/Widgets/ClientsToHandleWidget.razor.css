@@ -1,0 +1,24 @@
+/* Clients to handle (Support): one line per client, name and state as a badge, an "All" link below. */
+.cth-list { display: flex; flex-direction: column; gap: 0.6rem; margin: 0; padding: 0; list-style: none; }
+
+.cth-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    min-width: 0;
+    color: var(--text-primary);
+    font-size: 0.85rem;
+    text-decoration: none;
+}
+
+.cth-item:hover .cth-name { color: var(--primary-text); }
+.cth-item:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: var(--radius-4); }
+
+.cth-name { min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+
+.cth-all { display: inline-block; margin-top: 0.75rem; color: var(--primary-text); font-size: 0.8rem; font-weight: 600; text-decoration: none; }
+.cth-all:hover { color: var(--primary-text); text-decoration: none; }
+
+.cth-empty { margin: 0; color: var(--text-secondary); font-size: 0.85rem; }
+.cth-empty i { color: var(--success); }

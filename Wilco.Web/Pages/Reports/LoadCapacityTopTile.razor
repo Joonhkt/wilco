@@ -1,0 +1,89 @@
+@*
+    A cluster tile (CPU, RAM, storage or IOwait): gauge on the p95, a short verdict, the projection, average and peak. "Ask the
+    AI" (active if the AI is configured): the answer is displayed across the full width below the tiles, in a collapsible block with "Close"
+    (LoadCapacityTop holds the state: only one answer at a time per cluster).
+*@
+@{
+    var decimals = Fill.Axis == LoadAxis.Iowait ? 1 : 0;
+    var scaleMax = LoadCapacityTopDisplay.ScaleMax(Fill.Axis, Thresholds);
+    var label = LoadCapacityTopDisplay.AxisLabel(Fill.Axis);
+    var tone = LoadCapacityTopDisplay.FillTone(Fill, Thresholds);
+}
+<article class="lct-panel" title="@LoadCapacityTopDisplay.FillTip(Fill)">
+    <div class="lct-th">
+        <i class="bi @Icon" aria-hidden="true"></i>
+        <span>@label</span>
+        <button type="button" class="lct-ia" disabled="@(!Available || Busy)" @onclick="OnAsk" aria-busy="@(Busy ? "true" : null)"
+                title="@(Available ? T("Demander à l'IA : {0}", label) : T("IA désactivée ou sans clé d'API : à régler dans Paramètres."))" aria-label="@T("Demander à l'IA : {0}", label)">
+            @if (Busy)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else
+            {
+                <i class="bi bi-stars" aria-hidden="true"></i>
+            }
+            <span class="lct-ia-label">@T("Demander à l'IA")</span>
+            <span class="lct-ia-short">@T("IA")</span>
+        </button>
+    </div>
+    <LoadCapacityTopGauge Label="@label" Text="@LoadCapacityTopDisplay.Pct(Fill.P95, decimals)" Tone="@tone" Fraction="LoadCapacityTopDisplay.Fraction(Fill.P95, scaleMax)"
+                          PeakFraction="Fill.Max is null ? null : LoadCapacityTopDisplay.Fraction(Fill.Max, scaleMax)"
+                          ThresholdFraction="LoadCapacityTopDisplay.Fraction(LoadCapacityTopDisplay.Threshold(Fill.Axis, Thresholds), scaleMax)"
+                          Title="@LoadCapacityTopDisplay.FillTip(Fill)"
+                          ScaleNote="@(Fill.Axis == LoadAxis.Iowait ? T("échelle 0 à {0} %", LoadReportDisplay.Number(scaleMax, 0)) : null)"/>
+    <div class="lct-vd" title="@LoadCapacityTopDisplay.VerdictTip(Fill, Thresholds)"><span class="lct-dot lct-@LoadCapacityTopDisplay.Tone(Fill.Verdict)" aria-hidden="true"></span><span>@(string.IsNullOrEmpty(Fill.VerdictText) ? T("Pas de mesure") : Fill.VerdictText)</span></div>
+    <p class="lct-proj">@(string.IsNullOrEmpty(Fill.ProjectionText) ? " " : Fill.ProjectionText)</p>
+    @if (Fill.Axis == LoadAxis.Cpu && LoadCapacityTopDisplay.CpuProjectionLine(Projection) is { } target)
+    {
+        <p class="lct-proj" title="@LoadCapacityTopDisplay.ProjectionTip()">@target</p>
+    }
+    @if (WhatIf is { After: not null } whatIf && WhatIfInput is { } whatIfInput)
+    {
+        <p class="lct-whatif lct-whatif-@whatIf.Tone">@LoadWhatIfRules.TileLine(whatIfInput, whatIf)</p>
+    }
+    <p class="lct-avg">@LoadCapacityTopDisplay.AverageAndPeak(Fill)</p>
+    @if (LoadCapacityTopDisplay.Delta(Fill) is { } delta)
+    {
+        <p class="lct-avg lct-delta" title="@T("p95 de la période comparé au p95 de la période de même durée juste avant")">
+            <i class="bi @(LoadCapacityTopDisplay.DeltaDirection(Fill) switch { "up" => "bi-arrow-up-right", "down" => "bi-arrow-down-right", _ => "bi-arrow-right" })" aria-hidden="true"></i> @delta
+        </p>
+    }
+</article>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadFillDto Fill { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public LoadCapacityThresholds Thresholds { get; set; } = null!;
+
+    /// <summary>Projection with the target CPU (CPU tile only); null without an entered target.</summary>
+    [Parameter]
+    public LoadCpuProjectionDto? Projection { get; set; }
+
+    /// <summary>AI configured (otherwise the button stays disabled, the reason in a tooltip).</summary>
+    [Parameter]
+    public bool Available { get; set; }
+
+    [Parameter]
+    public bool Busy { get; set; }
+
+    /// <summary>Projected fill of the "Add VMs" simulator (CPU and RAM); null without a simulation.</summary>
+    [Parameter]
+    public LoadWhatIfAxis? WhatIf { get; set; }
+
+    [Parameter]
+    public LoadWhatIfInput? WhatIfInput { get; set; }
+
+    [Parameter]
+    public EventCallback OnAsk { get; set; }
+
+    private string Icon => Fill.Axis switch
+    {
+        LoadAxis.Cpu => "bi-cpu",
+        LoadAxis.Ram => "bi-memory",
+        LoadAxis.Storage => "bi-device-hdd",
+        _ => "bi-speedometer2"
+    };
+}

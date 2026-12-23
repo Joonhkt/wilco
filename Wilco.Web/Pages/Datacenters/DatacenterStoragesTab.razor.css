@@ -1,0 +1,10 @@
+.dcd-cell-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    /* A storage name fits on one line ("ceph-test2" is not cut at the hyphen next to the link icon). */
+    white-space: nowrap;
+}
+
+/* "Add a storage" on the left of the table bar, the CSV on the right: a single row. */
+.dcd-add { margin-right: auto; }

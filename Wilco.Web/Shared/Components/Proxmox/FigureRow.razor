@@ -1,0 +1,14 @@
+@*
+    Row of tiles of a page: four columns of equal width, tiles of the same size; CPU and RAM as UsageTile, the others as
+    StatCard with CssClass="vm-figure vm-figure-info". Same row for a VM page and a node page; the style is in FigureRow.razor.css.
+*@
+<div class="figure-row"><section class="vm-figures" aria-label="@Label">@ChildContent</section></div>
+
+@code {
+    /// <summary>Accessible name of the row.</summary>
+    [Parameter]
+    public string? Label { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

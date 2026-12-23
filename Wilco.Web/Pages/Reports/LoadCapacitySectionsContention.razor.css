@@ -1,0 +1,6 @@
+/* Reports › Load › capacity › Contention: one curve per node. theme.css colors only. */
+.lcc-node { padding: 0.25rem 0 0.5rem; }
+.lcc-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.15rem 0.75rem; }
+.lcc-chart { display: block; width: 100%; max-height: 7rem; }
+.lcc-line { fill: none; stroke: var(--series-1); stroke-width: 1.75; stroke-linejoin: round; }
+.lcs-legend .lcs-sw.lcc-sw-threshold { height: 0; width: 1rem; border-top: 2px dashed var(--text-primary); border-radius: 0; background: none; }

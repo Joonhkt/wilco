@@ -1,0 +1,406 @@
+@using System.Globalization
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject AccessState _Access
+@inject AuthenticationStateProvider _AuthProvider
+@inject IJSRuntime _Js
+
+@*
+    Gatus probes: "Monitors" tab of the client page (list, 30-day availability, client alerts,
+    YAML to copy when no location is set) and compact block of the VM page (Compact: the VM's probes, "+", link to the client's).
+    Gatus unreachable: the probes remain listed, without state, with the error; adding is still possible (wilco writes wilco.yaml).
+*@
+@if (_Hidden)
+{
+    @* Partial view of the client (the API answers "not found" without the whole client): the VM page block is not shown. *@
+}
+else if (_Probes is null && _ListError is not null)
+{
+    @* Unreadable probe list: its error, never "No probe". *@
+    <ApiErrorAlert Error="_ListError" OnRetry="LoadAsync"/>
+}
+else if (_Probes is null)
+{
+    <p class="cc-empty"><LoadingSpinner Inline/> @T("Lecture des sondes")</p>
+}
+else
+{
+    var shown = VmId is null ? _Probes : [.. _Probes.Where(p => p.VmId == VmId && p.DatacenterId == DatacenterId)];
+    @if (!Compact && _Summary is { } summary)
+    {
+        @* The client's availability in one figure, copyable to answer the client. *@
+        var average = AvailabilityRules.Format(summary.Average * 100);
+        <div class="pr-uptime">
+            @* A button that scrolls to the list (a "#pr-probes" link under <base href="/"> would open the dashboard); Copy stays beside it, outside the
+tile. *@
+            <StatCard Icon="bi-heart-pulse" Value="@average" Label="@T("Disponibilité sur 30 jours")" OnClick="ScrollToProbesAsync"
+                      Note="@(summary.Count > 1 ? T("La plus basse : {0} ({1})", summary.LowestName, AvailabilityRules.Format(summary.Lowest * 100)) : null)"/>
+            <CopyButton Compact Text="@T("{0} sur 30 jours", average)" Label="@T("Copier")" Title="@T("Copier le chiffre pour répondre au client")"/>
+        </div>
+    }
+    <section id="pr-probes" class="cs-card" aria-label="@T("Sondes")">
+        <div class="cs-card-head">
+            <h2>@T("Sondes")<span class="cs-dot">.</span></h2>
+            @if (_StatusError is null && _Status is not null)
+            {
+                <span class="cs-muted">@T("{0} en panne", shown.Count(p => StateOf(p) == false))</span>
+            }
+            @if (!Compact && shown.Count > 0)
+            {
+                <CsvExportButton FileName="@($"sondes-{ClientCode}")" Build="() => ProbesCsv(shown)"/>
+            }
+            @if (!Compact)
+            {
+                <TrashLink Kind="@TrashKinds.Probe" Watch="@shown.Count"/>
+            }
+            @if (_CanManage && VmId is not null && shown.Count > 0)
+            {
+                @* Before stopping, migrating or restoring the VM, all its probes paused (or resumed) in one click. *@
+                var allPaused = shown.All(p => p.Paused);
+                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_Busy || _Access.IsViewingAs)" @onclick="() => PauseVmAsync(!allPaused)"
+                        title="@(allPaused ? T("Reprendre les sondes de cette VM") : T("Mettre en pause les sondes de cette VM : plus de vérification ni d'alerte"))">
+                    <i class="bi @(allPaused ? "bi-play-fill" : "bi-pause-fill")" aria-hidden="true"></i> @(allPaused ? T("Reprendre") : T("Pause"))
+                </button>
+            }
+            @if (_CanManage)
+            {
+                <button type="button" class="btn btn-sm act-blue" disabled="@_Access.IsViewingAs" title="@T("Ajouter une sonde")" @onclick="() => AddAsync()">
+                    <i class="bi bi-activity" aria-hidden="true"></i> @T("Ajouter une sonde")
+                </button>
+            }
+        </div>
+        @if (_StatusNotSet)
+        {
+            @* Gatus monitoring not set up: one sentence under the list header (the state of the probes comes first), the button leads to Integrations
+for those who can. *@
+            <div class="pr-notice" role="status">
+                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                <span>@T("Le suivi des sondes n'est pas réglé : leur état n'est pas lu.")@(_CanManage ? "" : " " + T("Demandez à un administrateur."))</span>
+                @if (_CanManage)
+                {
+                    <a class="btn btn-sm act-blue" href="/integrations"><i class="bi bi-plug" aria-hidden="true"></i> @T("Régler le suivi")</a>
+                }
+            </div>
+        }
+        @if (_StatusError is not null)
+        {
+            @* A single sentence: Gatus not set up → banner above; connected but silent → retry (the technical detail stays in the tooltip). *@
+            @if (!_StatusNotSet)
+            {
+                <p class="small text-warning" title="@_StatusError"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Le suivi des sondes ne répond pas : leur état n'est pas lu.")
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="LoadAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")</button></p>
+            }
+        }
+        @if (shown.Count == 0)
+        {
+            <p class="cc-empty">@(Compact ? T("Cette VM n'est surveillée par aucune sonde.") : T("Aucune sonde pour ce client."))</p>
+        }
+        else
+        {
+            <table class="table table-sm">
+                @if (!Compact)
+                {
+                    <thead><tr><th>@T("Sonde")</th><th>@T("Adresse")</th><th>@T("30 derniers jours")</th><th></th></tr></thead>
+                }
+                <tbody>
+                    @foreach (var p in shown)
+                    {
+                        var up = UptimeOf(p);
+                        <tr>
+                            <td>
+                                <i class="bi @(StateOf(p) switch { true => "bi-check-circle-fill text-success", false => "bi-x-circle-fill text-danger", _ => "bi-dash-circle text-muted" })" aria-hidden="true"></i>
+                                @p.Name <span class="text-muted small">@Wilco.Pages.Clients.ProbeDialog.TypeLabel(p.Type)</span>
+                                @if (p.Paused)
+                                {
+                                    <span class="badge badge-warning" title="@T("En pause : plus de vérification ni d'alerte")">@T("En pause")</span>
+                                }
+                                @if (EndpointOf(p) is { Healthy: false, DownSince: { } since } down)
+                                {
+                                    @* Since when, and the failing condition; hovering gives the last check and the response time. *@
+                                    <div class="pr-down small text-danger" title="@DownTitle(down)">
+                                        @(down.DownSinceAtLeast ? T("En panne depuis au moins {0}", SinceLabel(since)) : T("En panne depuis {0}", SinceLabel(since)))@if (down.FailedCondition is { } why){<span class="text-muted"> : @why</span>}
+                                    </div>
+                                }
+                            </td>
+                            @if (!Compact)
+                            {
+                                <td class="font-mono small">@p.Target</td>
+                            }
+                            <td>@(up is { } u ? DisplayFormat.Percent(u * 100) : "—")</td>
+                            @if (!Compact)
+                            {
+                                <td class="text-end">
+                                    @if (_CanManage)
+                                    {
+                                    <button type="button" class="btn btn-sm btn-outline-secondary btn-icon" disabled="@(_Busy || _Access.IsViewingAs)" title="@(p.Paused ? T("Reprendre") : T("Pause"))" aria-label="@(p.Paused ? T("Reprendre") : T("Pause"))" @onclick="() => PauseAsync(p)"><i class="bi @(p.Paused ? "bi-play-fill" : "bi-pause-fill")" aria-hidden="true"></i></button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary btn-icon" disabled="@_Access.IsViewingAs" title="@T("Modifier")" aria-label="@T("Modifier")" @onclick="() => _Dialog.OpenAsync(p)"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+                                    <button type="button" class="btn btn-sm act-red btn-icon" disabled="@_Access.IsViewingAs" title="@T("Retirer")" aria-label="@T("Retirer")" @onclick="() => RemoveAsync(p)"><i class="bi bi-trash3" aria-hidden="true"></i></button>
+                                    }
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+        @if (Compact && _CanManage && _Suggestion is { } suggestion)
+        {
+            <button type="button" class="btn btn-sm act-blue" disabled="@_Access.IsViewingAs" @onclick="() => AddSuggestedAsync(suggestion)">
+                <i class="bi bi-heart-pulse" aria-hidden="true"></i> 
+                @string.Format(CultureInfo.CurrentCulture, T("Ajouter la sonde HTTP de {0}"), suggestion.Name)
+            </button>
+        }
+        @if (Compact && ClientCode is { } code)
+        {
+            <a class="small" href="@AppLinks.Client(code, "sondes")">@T("Toutes les sondes du client")</a>
+        }
+    </section>
+
+    @if (!Compact && _CanManage)
+    {
+        @* Collapsed: the state of the probes first, the alert form and the YAML only at the admin's request. *@
+        <details class="cs-card pr-fold">
+            <summary class="pr-fold-head"><h2>@T("Alertes de {0}", ClientCode)<span class="cs-dot">.</span></h2></summary>
+            <label class="form-check"><input type="checkbox" class="form-check-input" @bind="_Teams" disabled="@_Access.IsViewingAs"/> Teams</label>
+            <label class="form-check"><input type="checkbox" class="form-check-input" @bind="_Webhook" disabled="@_Access.IsViewingAs"/> @T("Webhook")</label>
+            <label class="form-label" for="pa-mail">@T("Mail")</label>
+            <input id="pa-mail" class="form-control" @bind="_Mail" autocomplete="off" disabled="@_Access.IsViewingAs" placeholder="@T("support@example.com")"/>
+            <div class="form-text">@T("Les adresses secrètes (Teams, webhook, messagerie) restent côté Gatus, en variables : jamais dans le fichier.")</div>
+            <FormError Message="@_Error"/>
+            <button type="button" class="btn btn-primary btn-sm mt-2" disabled="@(_Busy || _Access.IsViewingAs)" @onclick="SaveAlertsAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer les alertes")</button>
+        </details>
+
+        @if (_Config is { } config)
+        {
+            <details class="cs-card pr-fold">
+                <summary class="pr-fold-head"><h2>wilco.yaml<span class="cs-dot">.</span></h2></summary>
+                @if (config.CanWrite)
+                {
+                    <p class="small">@T("Écrit par {app} sur l'hôte Docker réglé : {0}.", config.Path ?? "")
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_Busy || _Access.IsViewingAs)" @onclick="WriteAsync"><i class="bi bi-file-earmark-code" aria-hidden="true"></i> @T("Réécrire le fichier")</button></p>
+                }
+                else
+                {
+                    <p class="small">@T("Aucun emplacement réglé : copiez ce YAML dans le dossier de configuration de Gatus, qui le recharge seul.")</p>
+                }
+                <details>
+                    <summary>@T("Voir le YAML")</summary>
+                    <textarea class="form-control font-mono" rows="12" readonly>@config.Yaml</textarea>
+                </details>
+                @if (config.Variables.Count > 0)
+                {
+                    <p class="small text-muted">@T("Variables à définir côté Gatus : {0}.", ObjectList.Values(config.Variables))</p>
+                }
+            </details>
+        }
+    }
+}
+
+<ProbeDialog @ref="_Dialog" ClientCode="@(ClientCode ?? "")" OnSaved="LoadAsync"/>
+
+@code {
+    /// <summary>Client code (the VM page gives it when the VM has one).</summary>
+    [Parameter, EditorRequired]
+    public string? ClientCode { get; set; }
+
+    /// <summary>Compact: block of the VM page (VM given), without alerts or YAML.</summary>
+    [Parameter]
+    public bool Compact { get; set; }
+
+    [Parameter]
+    public string? DatacenterId { get; set; }
+
+    [Parameter]
+    public int? VmId { get; set; }
+
+    private ProbeDialog _Dialog = null!;
+    private IReadOnlyList<ProbeDto>? _Probes;
+    private ErrorDetail? _ListError;
+    private IReadOnlyDictionary<string, GatusEndpointDto>? _Status;
+    private string? _StatusError;
+    private bool _StatusNotSet;
+    private bool _Hidden;
+    private ProbeClientAlerts _Alerts = new() { ClientCode = "" };
+    private string _Mail = "";
+    private bool _Teams, _Webhook;
+    private GatusConfigDto? _Config;
+    private string? _Error;
+    private bool _Busy;
+
+    /// <summary>Manage integrations: edit, remove, alerts and YAML; without this right, read-only.</summary>
+    private bool _CanManage;
+
+    /// <summary>Average of the client's probes, the lowest one named; null without a measure.</summary>
+    private ProbeUptimeSummary? _Summary;
+    private string? _LoadedFor;
+    private (string Name, string Target)? _Suggestion;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedFor == ClientCode)
+            return;
+        _LoadedFor = ClientCode;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var user = (await _AuthProvider.GetAuthenticationStateAsync()).User;
+        _CanManage = !_Access.IsViewingAs && UserRoles.AnyOf(user, UserRoles.ManageIntegrations);
+        _Hidden = false;
+        var listed = await _Api.GetProbesAsync(ClientCode);
+        if (Compact && listed.Data is null && listed.Error?.Code == ApiErrorCodes.NotFound)
+        {
+            _Hidden = true;
+            return;
+        }
+
+        if (listed.Data is not { } probes)
+        {
+            (_Probes, _ListError) = (null, listed.Error ?? new ErrorDetail { Code = ApiErrorCodes.InternalError, Message = Messages.Error_Internal });
+            return;
+        }
+
+        (_Probes, _ListError) = (probes, null);
+        // Gatus unreachable: the probe list is already displayed, only their state waits for the reading.
+        StateHasChanged();
+        var status = await _Api.GetProbeStatusAsync(ClientCode);
+        _StatusError = status.Data is null ? status.Error?.Message ?? "" : null;
+        _StatusNotSet = status.Data is null && status.Error?.Code == ApiErrorCodes.ConnectorNotConfigured;
+        // Unreadable state: no old icon or curve kept, the text "the state is not read" says the same as the lines.
+        _Status = status.Data?.GroupBy(e => e.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        _Summary = ProbeUptimeRules.Summarize((_Probes ?? []).Select(p => (p.Name, UptimeOf(p))));
+        if (Compact)
+            await SuggestAsync();
+        if (!Compact && _CanManage)
+        {
+            var alerts = (await _Api.GetProbeAlertsAsync()).Data ?? [];
+            _Alerts = alerts.FirstOrDefault(a => a.ClientCode == ClientCode) ?? new ProbeClientAlerts { ClientCode = ClientCode ?? "" };
+            (_Mail, _Teams, _Webhook) = (_Alerts.EmailTo ?? "", _Alerts.Teams, _Alerts.Webhook);
+            _Config = (await _Api.GetProbeConfigAsync()).Data;
+        }
+    }
+
+    private GatusEndpointDto? EndpointOf(ProbeDto p) => _Status is not null && _Status.TryGetValue(GatusConfigRules.GatusKey(p.ClientCode, p.Name), out var e) ? e : null;
+
+    private async Task ScrollToProbesAsync()
+    {
+        try
+        {
+            await _Js.TryVoidAsync("scrollHelper.scrollToElement", "pr-probes");
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit closed: nothing to scroll.
+        }
+    }
+
+    private static string SinceLabel(DateTimeOffset since) =>
+        since.ToLocalTime().Date == DateTimeOffset.Now.Date ? DisplayFormat.Time(since) : DisplayFormat.ShortDateTime(since);
+
+    private static string DownTitle(GatusEndpointDto e) => e.LastCheck is { } at
+        ? T("Dernière vérification {0} : {1} ms", DisplayFormat.TimeSeconds(at), e.LastDurationMs)
+        : "";
+
+    private string ProbesCsv(IReadOnlyList<ProbeDto> probes) => CsvExport.Build(probes,
+    [
+        new CsvColumn<ProbeDto>(T("Sonde"), p => p.Name), new(T("Type"), p => Wilco.Pages.Clients.ProbeDialog.TypeLabel(p.Type)), new(T("Adresse"), p => p.Target),
+        new(T("État"), p => StateOf(p) switch { true => T("En marche"), false => T("En panne"), _ => "" }), new(T("En pause"), p => p.Paused),
+        new(T("30 derniers jours"), p => UptimeOf(p) is { } up ? DisplayFormat.Percent(up * 100) : "")
+    ]);
+
+    private bool? StateOf(ProbeDto p) => EndpointOf(p)?.Healthy;
+
+    private double? UptimeOf(ProbeDto p) => EndpointOf(p)?.Uptime30d;
+
+    /// <summary>A web service read by the QEMU agent, not yet probed, becomes an HTTP probe in one click.</summary>
+    private async Task SuggestAsync()
+    {
+        _Suggestion = null;
+        if (DatacenterId is null || VmId is not { } vmId)
+            return;
+        var read = (await _Api.GetGuestServicesAsync(DatacenterId, vmId)).Data;
+        var service = read?.Services.FirstOrDefault(x => x.Kind == GuestServiceKind.Web && !x.Internal && !x.Monitored && x.Port > 0);
+        if (read is null || service is null)
+            return;
+        var host = string.IsNullOrWhiteSpace(read.Address) ? null : read.Address;
+        var target = service.Url ?? (host is null ? null : $"{(service.Port == 443 ? "https" : "http")}://{host}:{service.Port}");
+        if (target is not null && !(_Probes ?? []).Any(p => string.Equals(p.Target, target, StringComparison.OrdinalIgnoreCase)))
+            _Suggestion = (string.IsNullOrWhiteSpace(service.Name) ? T("service web") : service.Name, target);
+    }
+
+    private Task AddSuggestedAsync((string Name, string Target) suggestion) => _Dialog.OpenAsync(null, DatacenterId, VmId, ProbeType.Http, suggestion.Target);
+
+    private Task AddAsync() => _Dialog.OpenAsync(null, DatacenterId, VmId);
+
+    private async Task PauseAsync(ProbeDto probe)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetProbePausedAsync(probe.Id, !probe.Paused);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, T("Pause impossible"));
+        await LoadAsync();
+    }
+
+    private async Task PauseVmAsync(bool paused)
+    {
+        if (_Busy)
+            return;
+
+        if (DatacenterId is null || VmId is not { } vmId)
+            return;
+        _Busy = true;
+        var response = await _Api.SetVmProbesPausedAsync(DatacenterId, vmId, paused);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, T("Pause impossible"));
+        await LoadAsync();
+    }
+
+    private async Task RemoveAsync(ProbeDto probe)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Retirer la sonde"), T("Retirer « {0} » de Gatus ? Elle part dans la corbeille ; wilco.yaml est réécrit.", probe.Name), T("Retirer"), danger: true))
+            return;
+        var response = await _Api.DeleteProbeAsync(probe.Id);
+        if (response.Data)
+            _Toasts.ShowSuccess(T("Sonde « {0} » retirée", probe.Name));
+        else
+            _Toasts.ShowError(response.Error?.Message ?? "");
+        await LoadAsync();
+    }
+
+    private async Task SaveAlertsAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetProbeAlertsAsync(_Alerts with { ClientCode = ClientCode ?? "", Teams = _Teams, Webhook = _Webhook, EmailTo = TextRules.NullIfBlank(_Mail) });
+        _Busy = false;
+        _Error = response.Data is null ? response.Error?.Message : null;
+        if (response.Data is not null)
+        {
+            _Toasts.ShowSuccess(T("Alertes enregistrées"));
+            _Config = (await _Api.GetProbeConfigAsync()).Data;
+        }
+    }
+
+    private async Task WriteAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.WriteProbeConfigAsync();
+        _Busy = false;
+        if (response.Data is not null)
+            _Toasts.ShowSuccess(T("wilco.yaml écrit"));
+        else
+            _Toasts.ShowError(response.Error?.Message ?? "");
+    }
+}

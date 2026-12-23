@@ -1,0 +1,92 @@
+@using Wilco.Pages.Reports
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    Choice of a page's datacenter (tools, reports): a single datacenter, chosen by default if it is the only one. These pages cover a
+    whole datacenter: one of which the person only sees a pool or VMs is not offered (the API would refuse it).
+*@
+@if (_Datacenters is null)
+{
+    <LoadingSpinner Inline/>
+}
+else if (_Datacenters.Count == 0 && _PartialOnly)
+{
+    <span class="text-muted">@T("Vous ne voyez qu'un pool, des VM ou des nœuds de vos datacenters (page Droits) : cette page porte sur un datacenter entier.")</span>
+}
+else if (_Datacenters.Count == 0)
+{
+    <span class="text-muted">
+        @T("Aucun datacenter.")
+        <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+            @T("Ajoutez-en un dans") <a href="/infrastructure">@T("Administration › Datacenters et PBS")</a>.
+        </AuthorizeView>
+    </span>
+}
+else if (Pills)
+{
+    <DatacenterPills ShowAll="false" Datacenters="_Datacenters.Select(dc => (dc.Id, dc.Name))" Selected="@(Value ?? "")" OnSelect="OnChangeAsync"/>
+}
+else
+{
+    <SingleSelect TValue="string" Filter="true" Icon="bi-buildings" AriaLabel="Datacenter" Placeholder="@T("Choisir un datacenter")" CssClass="datacenter-picker"
+                  Options="_Options" Value="@(Value ?? "")" ValueChanged="OnChangeAsync"/>
+}
+
+@code {
+    private IReadOnlyList<DatacenterDto>? _Datacenters;
+    private IReadOnlyList<SelectOption<string>> _Options = [];
+
+    /// <summary>The person sees datacenters, but none in full.</summary>
+    private bool _PartialOnly;
+
+    [Parameter]
+    public string? Value { get; set; }
+
+    [Parameter]
+    public EventCallback<string> ValueChanged { get; set; }
+
+    /// <summary>Report pills (<see cref="DatacenterPills"/>) instead of the drop-down list.</summary>
+    [Parameter]
+    public bool Pills { get; set; }
+
+    /// <summary>Full datacenter (arming, protection) of the current choice.</summary>
+    [Parameter]
+    public EventCallback<DatacenterDto?> SelectedChanged { get; set; }
+
+    public DatacenterDto? Selected => _Datacenters?.FirstOrDefault(d => d.Id == Value);
+
+    // Last choice reported: the parent is only notified of a real change (otherwise a render loop).
+    private string? _Notified = "\0";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var response = await _Api.GetDatacentersAsync();
+        await _Access.EnsureLoadedAsync();
+        var whole = (response.Data ?? []).Where(d => _Access.ReadsWholeDatacenter(d.Id)).ToList();
+        _PartialOnly = whole.Count == 0 && response.Data is { Count: > 0 };
+        _Datacenters = whole;
+        _Options =
+        [
+            .. _Datacenters.Select(dc => new SelectOption<string>(dc.Id, dc.Name)
+            {
+                Hint = dc.Protection == DatacenterProtection.Production ? T("production") : T("test")
+            })
+        ];
+        if (string.IsNullOrEmpty(Value) && _Datacenters.Count == 1)
+            await ValueChanged.InvokeAsync(_Datacenters[0].Id);
+        await NotifyAsync();
+    }
+
+    protected override async Task OnParametersSetAsync() => await NotifyAsync();
+
+    private async Task NotifyAsync()
+    {
+        if (_Datacenters is null || _Notified == Value)
+            return;
+        _Notified = Value;
+        await SelectedChanged.InvokeAsync(Selected);
+    }
+
+    private async Task OnChangeAsync(string id) => await ValueChanged.InvokeAsync(id);
+}

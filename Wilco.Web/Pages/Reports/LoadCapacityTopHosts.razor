@@ -1,0 +1,146 @@
+@*
+    Host rows: name, CPU / RAM / storage bars, IOwait, short verdict. A click expands the detail: curves, peak, average, hardware and
+    what is missing to get back under the target. The bars show the p95 (tooltip: source, period, step).
+*@
+@if (Capacity.Hosts.Count > 0)
+{
+    <section class="lct-card" aria-label="@T("Hôtes")">
+        <header class="lct-card-head">
+            <h3>@T("Hôtes")</h3>
+            <span class="lr-dim">@(LoadCapacityTopDisplay.PercentileLegend) @T("Un clic pour le détail.")</span>
+        </header>
+        <div class="lct-scroll">
+            <div class="lct-hosts">
+                <div class="lct-hh">
+                    <span>@T("Hôte")</span>
+                    @foreach (var axis in _Axes)
+                    {
+                        <span title="@T("p95 de la période")">@LoadCapacityTopDisplay.AxisLabel(axis)</span>
+                    }
+                    <span>@T("Verdict")</span>
+                    <span></span>
+                </div>
+                @foreach (var host in Capacity.Hosts)
+                {
+                    var open = _Open.Contains(host.Node);
+                    var specs = Hardware.FirstOrDefault(h => h.Node == host.Node)?.Specs;
+                    <div class="lct-hrow @(open ? "on" : "")">
+                        <button type="button" class="lct-hbtn" aria-expanded="@(open ? "true" : "false")" aria-label="@T("Détail de {0}", host.Node)" @onclick="() => Toggle(host.Node)">
+                            <span class="lct-hn">@host.Node</span>
+                            @foreach (var axis in _Axes)
+                            {
+                                var fill = FillOf(host, axis);
+                                if (fill is null)
+                                {
+                                    <span class="lr-dim">—</span>
+                                }
+                                else if (axis == LoadAxis.Iowait)
+                                {
+                                    <span class="lct-iov lct-t-@LoadCapacityTopDisplay.FillTone(fill, Capacity.Thresholds)" title="@LoadCapacityTopDisplay.FillTip(fill)">@LoadCapacityTopDisplay.Pct(fill.P95, 1)</span>
+                                }
+                                else
+                                {
+                                    <span class="lct-bc" title="@LoadCapacityTopDisplay.FillTip(fill)">
+                                        <span class="lct-bt"><span class="lct-bf lct-@LoadCapacityTopDisplay.FillTone(fill, Capacity.Thresholds)" style="width: @LoadCapacityTopDisplay.BarWidth(LoadCapacityTopDisplay.Fraction(fill.P95, 100))%"></span></span>
+                                        <span class="lct-pc">@LoadCapacityTopDisplay.Pct(fill.P95)</span>
+                                    </span>
+                                }
+                            }
+                            <span class="lct-vd2"><span class="lct-dot lct-@LoadCapacityTopDisplay.Tone(host.Verdict)" aria-hidden="true"></span>@(string.IsNullOrEmpty(host.VerdictText) ? T("Pas de mesure") : host.VerdictText)</span>
+                            <i class="bi @(open ? "bi-chevron-up" : "bi-chevron-down") lr-dim" aria-hidden="true"></i>
+                        </button>
+                        @if (open)
+                        {
+                            <div class="lct-det">
+                                <div class="lct-dg">
+                                    @foreach (var axis in _Axes)
+                                    {
+                                        var fill = FillOf(host, axis);
+                                        if (fill is null)
+                                            continue;
+                                        var scaleMax = LoadCapacityTopDisplay.ScaleMax(axis, Capacity.Thresholds);
+                                        var (line, area) = LoadCapacityTopDisplay.Spark(fill.Points, scaleMax);
+                                        var decimals = axis == LoadAxis.Iowait ? 1 : 0;
+                                        var thresholdY = LoadCapacityTopDisplay.ThresholdY(LoadCapacityTopDisplay.Threshold(axis, Capacity.Thresholds), scaleMax).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+                                        <div title="@LoadCapacityTopDisplay.FillTip(fill)">
+                                            <div class="lct-dl">@LoadCapacityTopDisplay.AxisLabel(axis)</div>
+                                            @if (line.Length == 0)
+                                            {
+                                                <p class="lr-dim">@T("Pas de courbe")</p>
+                                            }
+                                            else
+                                            {
+                                                <svg class="lct-spk" viewBox="0 0 300 56" preserveAspectRatio="none" role="img" aria-label="@T("Courbe {0} de {1}", LoadCapacityTopDisplay.AxisLabel(axis), host.Node)">
+                                                    <polygon class="lct-sa" points="@area"/>
+                                                    <polyline class="lct-sl" points="@line"/>
+                                                    <line x1="0" x2="300" y1="@thresholdY" y2="@thresholdY" class="lct-thr"/>
+                                                </svg>
+                                            }
+                                            <p class="lr-dim lct-small">@T("pic {0}, moyenne {1}", LoadCapacityTopDisplay.Pct(fill.Max, decimals), LoadCapacityTopDisplay.Pct(fill.Average, decimals))@(axis == LoadAxis.Iowait ? " " + T("(échelle 0 à {0} %)", LoadReportDisplay.Number(scaleMax, 0)) : "")</p>
+                                        </div>
+                                    }
+                                    <div>
+                                        <div class="lct-dl">@T("Matériel")</div>
+                                        <ul class="lct-hw">
+                                            <li title="@LoadReportDisplay.CpuTooltip(specs)">@LoadReportDisplay.CpuText(specs)</li>
+                                            <li title="@LoadReportDisplay.RamTooltip(specs)">@RamLine(host, specs)</li>
+                                            <li title="@LoadReportDisplay.DisksTooltip(specs)">@LoadReportDisplay.DisksText(specs)</li>
+                                        </ul>
+                                        <LoadCapacityTopHostsTarget Node="@host.Node" Target="@Capacity.CpuTargets.FirstOrDefault(t => t.Node == host.Node)"/>
+                                    </div>
+                                </div>
+                                <div class="lct-adv">
+                                    <span class="lct-dot lct-@LoadCapacityTopDisplay.Tone(host.Verdict)" aria-hidden="true"></span>
+                                    <span>@Advice(host)</span>
+                                    <button type="button" class="lct-ia" disabled title="@T("Bientôt")" aria-label="@T("Demander à l'IA : {0}", host.Node)"><i class="bi bi-stars" aria-hidden="true"></i> @T("Demander à l'IA")</button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadCapacityDto Capacity { get; set; } = null!;
+
+    /// <summary>Hosts of the existing block (hardware read, <see cref="LoadHostDto.Specs" />).</summary>
+    [Parameter]
+    public IReadOnlyList<LoadHostDto> Hardware { get; set; } = [];
+
+    private static readonly LoadAxis[] _Axes = [LoadAxis.Cpu, LoadAxis.Ram, LoadAxis.Storage, LoadAxis.Iowait];
+    private readonly HashSet<string> _Open = new(StringComparer.Ordinal);
+
+    private void Toggle(string node)
+    {
+        if (!_Open.Remove(node))
+            _Open.Add(node);
+    }
+
+    private static LoadFillDto? FillOf(LoadCapacityHostDto host, LoadAxis axis) => host.Axes.FirstOrDefault(a => a.Axis == axis);
+
+    /// <summary>"192 GB DDR4 3200": RAM read from the host, type and speed from the hardware.</summary>
+    private static string RamLine(LoadCapacityHostDto host, NodeHardwareSpecs? specs)
+    {
+        var total = FillOf(host, LoadAxis.Ram)?.Total;
+        var kind = LoadReportDisplay.RamText(specs);
+        var amount = total is > 0 ? DisplayFormat.Amount((long)total.Value) : null;
+        return amount is null ? kind : kind == "—" ? amount : $"{amount} {kind}";
+    }
+
+    /// <summary>What is missing to get back under the target (per axis), otherwise the verdict.</summary>
+    private string Advice(LoadCapacityHostDto host)
+    {
+        var missing = host.Axes
+            .Select(a => (a.Axis, Text: LoadCapacityTopDisplay.MissingText(a, Capacity.Thresholds)))
+            .Where(m => m.Text is not null)
+            .Select(m => $"{LoadCapacityTopDisplay.AxisLabel(m.Axis)} : {m.Text}")
+            .ToList();
+        if (missing.Count > 0)
+            return string.Join(Words.Semicolon, missing);
+        return string.IsNullOrEmpty(host.VerdictText) ? T("Pas de mesure") : host.VerdictText;
+    }
+}

@@ -1,0 +1,11 @@
+/* Collapsed preview of a reverse proxy change. */
+.rps-diff-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 1rem 0 0.4rem; font-size: 0.8125rem; }
+.rps-diff-head code, .rps-file { color: var(--text-muted); overflow-wrap: anywhere; }
+.rps-file { display: block; margin: 0.5rem 0 0.25rem; font-size: 0.75rem; }
+.rps-toggle { padding: 0; font-weight: 600; }
+.rps-tag { padding: 0.05rem 0.5rem; border-radius: var(--radius-pill); background: var(--info-bg); color: var(--info-text); font-size: 0.75rem; font-weight: 600; }
+.rps-diff { max-height: 18rem; margin: 0; padding: 0.6rem 0; overflow: auto; border-radius: var(--radius-10); background: var(--code-bg); color: var(--code-text); font-family: var(--font-mono); font-size: 0.78rem; line-height: 1.5; }
+.rps-diff div { padding: 0 1rem; white-space: pre; }
+.rps-diff .rps-add { background: color-mix(in srgb, var(--success) 32%, transparent); }
+.rps-diff .rps-del { background: color-mix(in srgb, var(--danger) 28%, transparent); }
+.rps-diff .rps-ctx { opacity: 0.75; }

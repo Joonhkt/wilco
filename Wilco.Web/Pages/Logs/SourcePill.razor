@@ -1,0 +1,25 @@
+@*
+    Badge of a Logs source: icon and color according to the kind (node neutral, VM blue, container purple), name.
+*@
+<span class="lg-src @Css" title="@(Source is null ? null : T("{0} · {1}", Source.DatacenterName, Source.Name))">
+    <i class="bi @Icon" aria-hidden="true"></i> @(Source?.Name ?? T("Source inconnue"))
+</span>
+
+@code {
+    [Parameter]
+    public LogSourceDto? Source { get; set; }
+
+    private string Css => Source?.Kind switch
+    {
+        LogSourceKind.Vm => "vm",
+        LogSourceKind.Container => "ct",
+        _ => ""
+    };
+
+    private string Icon => Source?.Kind switch
+    {
+        LogSourceKind.Vm => "bi-display",
+        LogSourceKind.Container => "bi-box",
+        _ => "bi-hdd-network"
+    };
+}

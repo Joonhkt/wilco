@@ -1,0 +1,494 @@
+@*
+    Migration plan of "The whole cluster": one column per step (the server being emptied in navy, arrows towards
+    those receiving with the number of VMs, the RAM after the step as a gauge, maintenance cap marked), the verdict at the top, and the
+    detail of the chosen step: the "Where the VMs go" flow, each VM and its target. On a phone: one card per step.
+*@
+@{
+    var p = Plan;
+    var rows = p.Nodes.Count;
+    var selected = p.Steps.FirstOrDefault(s => s.Number == Selected) ?? p.Steps.FirstOrDefault();
+}
+
+@inject IJSRuntime _Js
+
+<section class="mw-card mp" aria-label="@T("Plan de migration")">
+    <div class="mp-head">
+        <h2 class="mw-section-title">@T("Plan de migration")<span class="title-accent">.</span></h2>
+        @if (Loading)
+        {
+            <span class="mp-recalc"><LoadingSpinner Inline="true" /> @T("recalcul")</span>
+        }
+        else if (Recalculated)
+        {
+            <span class="mp-recalc"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("recalculé pour le nouvel ordre")</span>
+        }
+        <span class="mp-verdict mp-verdict-@VerdictClass(p.Verdict)" title="@p.Reason">
+            <i class="bi @VerdictIcon(p.Verdict)" aria-hidden="true"></i>
+            @switch (p.Verdict)
+            {
+                case ClusterPlanVerdict.Feasible:
+                    @(p.Steps.Count == 0 ? T("Rien à déplacer") : T("Faisable · RAM au plus {0} sur un nœud", DisplayFormat.CompactPercent(p.Peak)))
+                    break;
+                case ClusterPlanVerdict.Reserve:
+                    @T("Faisable, réserve entamée · {0}", p.PeakNode is null ? "" : $"{p.PeakNode} {DisplayFormat.CompactPercent(p.Peak)}")
+                    break;
+                default:
+                    @(p.Steps.FirstOrDefault(s => s.Number == p.BlockedStep)?.RamUnreadable == true
+                        ? T("Impossible : RAM illisible")
+                        : T("Impossible à l'étape {0}", p.BlockedStep ?? 0))
+                    break;
+            }
+        </span>
+    </div>
+
+    @if (p.Steps.Count > 0)
+    {
+        @* Large screen: nodes as rows, one column per step. *@
+        <div class="mp-plan" style="grid-template-columns: 210px repeat(@p.Steps.Count, minmax(0, 1fr))" role="table"
+             aria-label="@T("Plan de migration")">
+            <div class="mp-col mp-names" role="rowgroup">
+                <div class="mp-hd"><small>@T("Nœuds · maintenant")</small></div>
+                <div class="mp-cells">
+                    @foreach (var node in p.Nodes)
+                    {
+                        <div class="mp-cell mp-name" title="@Split(node.MemUsed, node.MemGuests, 0)">
+                            <span class="mp-name-line">
+                                <b>@node.Node</b>
+                                <small>@DisplayFormat.Bytes(node.MemTotal)</small>
+                                @if (node.HaMaster)
+                                {
+                                    <span class="mp-ha">@T("maître HA")</span>
+                                }
+                            </span>
+                            <span class="mp-val"><b>@Pct(node.MemUsed, node.MemTotal)</b><small>@DisplayFormat.Bytes(node.MemUsed)</small></span>
+                            @Gauge(node.MemUsed, node.MemGuests, 0, node.MemTotal)
+                        </div>
+                    }
+                </div>
+                <div class="mp-ft"><small>@T("avant de lancer")</small></div>
+            </div>
+            @foreach (var step in p.Steps)
+            {
+                var source = Index(step.Node);
+                <div class="mp-col mp-step @(step.Number == selected?.Number ? "mp-on" : "")" role="button" tabindex="0" aria-pressed="@(step.Number == selected?.Number ? "true" : "false")"
+                     title="@T("Détail de l'étape {0}", step.Number)" @onclick="() => Select(step.Number)" data-own-enter @onkeydown="e => KeyAsync(e, step.Number)">
+                    <div class="mp-hd mp-step-hd">
+                        <span class="mp-n">@step.Number</span>
+                        <span class="mp-t"><small>@T("Étape {0}", step.Number)</small><b>@step.Node</b></span>
+                    </div>
+                    <div class="mp-cells" style="height: @(rows * RowHeight)px">
+                        <svg class="mp-lane" viewBox="0 0 34 @(rows * RowHeight)" preserveAspectRatio="none" aria-hidden="true">
+                            @foreach (var load in step.Loads.Where(l => l.Arriving > 0))
+                            {
+                                var (path, tip) = Arrow(source, Index(load.Node));
+                                <path class="@(load.ArrivingByHa == load.Arriving ? "mp-ha-path" : "")" d="@path"></path>
+                                <polygon points="@tip"></polygon>
+                            }
+                        </svg>
+                        @foreach (var load in step.Loads.Where(l => l.Arriving > 0))
+                        {
+                            <span class="mp-cnt" style="top: @Mid(source, Index(load.Node))px" title="@T("{0} VM vers {1}", load.Arriving, load.Node)">@load.Arriving</span>
+                        }
+                        @foreach (var node in p.Nodes)
+                        {
+                            var load = step.Loads.FirstOrDefault(l => l.Node == node.Node);
+                            @if (node.Node == step.Node)
+                            {
+                                <div class="mp-cell mp-src">
+                                    <div class="mp-src-box">
+                                        <b><i class="bi bi-cone-striped" aria-hidden="true"></i> @T("en maintenance")</b>
+                                        @if (ClusterPlanQuestionRules.ShowsStuck(step))
+                                        {
+                                            <small class="mp-stuck">@Stuck(step)</small>
+                                        }
+                                        else
+                                        {
+                                            <small>@Leaving(step)</small>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                            else if (load is null)
+                            {
+                                <div class="mp-cell mp-idle"><span class="mp-val"><b>@T("hors ligne")</b></span></div>
+                            }
+                            else if (load.Unavailable is { } reason)
+                            {
+                                <div class="mp-cell mp-idle" title="@reason"><span class="mp-val"><b>@T("ne reçoit rien")</b><small>@reason</small></span></div>
+                            }
+                            else
+                            {
+                                var after = ClusterAfter(load);
+                                <div class="mp-cell" title="@LoadTitle(load)">
+                                    <span class="mp-val">
+                                        <b class="@HotClass(after)">@DisplayFormat.CompactPercent(after)</b>
+                                        @if (load.Arriving + load.Returned > 0)
+                                        {
+                                            <small>@Arrivals(load)</small>
+                                        }
+                                    </span>
+                                    @Gauge(load.MemUsed - load.MemReturned, load.MemGuests, load.MemAdded + load.MemReturned, load.MemTotal)
+                                </div>
+                            }
+                        }
+                    </div>
+                    <div class="mp-ft">@StepVerdict(step)</div>
+                </div>
+            }
+        </div>
+
+        @* Phone: one card per step, the receiving nodes as gauges. *@
+        <ol class="mp-cards">
+            @foreach (var step in p.Steps)
+            {
+                <li class="mp-card @(step.Number == selected?.Number ? "mp-on" : "")">
+                    <button type="button" class="mp-card-hd" @onclick="() => Select(step.Number)" aria-expanded="@(step.Number == selected?.Number ? "true" : "false")">
+                        <span class="mp-n">@step.Number</span>
+                        <span class="mp-t"><b>@T("{0} se vide", step.Node)</b><small>@(ClusterPlanQuestionRules.ShowsStuck(step) ? Stuck(step) : Leaving(step))</small></span>
+                        <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                    </button>
+                    @foreach (var load in step.Loads.Where(l => l.Arriving > 0))
+                    {
+                        var after = ClusterAfter(load);
+                        <div class="mp-card-row" title="@LoadTitle(load)">
+                            <span>@load.Node</span>
+                            @Gauge(load.MemUsed - load.MemReturned, load.MemGuests, load.MemAdded + load.MemReturned, load.MemTotal)
+                            <b class="@HotClass(after)">@DisplayFormat.CompactPercent(after)</b>
+                        </div>
+                    }
+                    <div class="mp-ft">@StepVerdict(step)</div>
+                </li>
+            }
+        </ol>
+
+        <div class="mp-legend" aria-hidden="true">
+            <span><span class="mp-key mp-key-system"></span>@T("Système")</span>
+            <span><span class="mp-key mp-key-vms"></span>@T("VM")</span>
+            <span><span class="mp-key mp-key-added"></span>@T("VM qui arrivent")</span>
+            <span><span class="mp-key mp-key-mark"></span>@T("plafond de la maintenance {0} %", p.CeilingPercent)</span>
+            <span><span class="mp-key mp-key-over"></span>@T("au-dessus de {0} % (Santé)", p.WarningPercent)</span>
+            @* Evacuate, then HA: the legend is only useful if HA really moves a VM (left by the plan). *@
+            @if (p.Steps.Any(s => s.Guests.Any(g => g.HaMoved)))
+            {
+                <span><span class="mp-key mp-key-ha"></span>@T("déplacée par la HA")</span>
+            }
+        </div>
+        <div class="mp-foot">
+            <p class="mp-note">
+                @(p.KeepMoved
+                      ? T("Simulation sur la RAM utilisée maintenant, mêmes règles que « Où vont les VM » : les VM restent où elles sont allées, chaque étape part de la précédente. Refaite au lancement et avant chaque serveur.")
+                      : T("Simulation sur la RAM utilisée maintenant, mêmes règles que « Où vont les VM » : chaque serveur se vide, puis retrouve ses VM avant le suivant. Refaite au lancement et avant chaque serveur."))
+            </p>
+            <label class="mp-keep" title="@T("Plus rapide : les VM ne reviennent qu'à la fin, avec « Récupérer » ; l'ordre compte alors pour la RAM")">
+                <input type="checkbox" checked="@KeepMoved" disabled="@Loading" @onchange="e => KeepMovedChanged.InvokeAsync(e.Value is true)"/>
+                @T("Ne pas ramener les VM entre deux serveurs")
+            </label>
+        </div>
+
+        @if (selected is { } open)
+        {
+            <div class="mp-detail" id="@DetailId">
+                <h3 class="mp-detail-title">
+                    @T("Étape {0} · {1} se vide", open.Number, open.Node)
+                    <small>@DetailSub(open)</small>
+                </h3>
+                <MaintenanceFlow Preview="StepPreview(open)" NonMigratable="NonMigratable"/>
+                <ul class="mp-vms">
+                    @foreach (var guest in open.Guests)
+                    {
+                        var noRoom = open.ShutdownSuggestion.Contains(guest.VmId);
+                        <li class="@(noRoom || IsStuck(guest) ? "mp-vm-bad" : "")">
+                            <i class="bi @(guest.Type == GuestType.Lxc ? "bi-box" : "bi-pc-display")" aria-hidden="true"></i>
+                            <span class="mp-vm-name" title="@($"{guest.Name} ({guest.VmId})")">@guest.Name</span>
+                            <span class="mp-vm-mem">@(guest.Status == "running" ? DisplayFormat.Bytes(guest.MemTotal) : "—")</span>
+                            <span class="mp-vm-to" title="@guest.Reason">@Destination(guest, noRoom, open.RamUnreadable)</span>
+                        </li>
+                    }
+                </ul>
+                @if (open.ShutdownSuggestion.Count > 0)
+                {
+                    <div class="mp-suggest">
+                        <span><i class="bi bi-lightbulb" aria-hidden="true"></i> @(open.ShutdownSuggestion.Count > 1
+                            ? T("Place insuffisante : éteindre {0} pendant l'étape {1}, redémarrées à leur retour ?", Names(open, open.ShutdownSuggestion), open.Number)
+                            : T("Place insuffisante : éteindre {0} pendant l'étape {1}, redémarrée à son retour ?", Names(open, open.ShutdownSuggestion), open.Number))</span>
+                        <ActionChoice Label="@T("Éteindre")" Icon="bi-power" Tone="ActionTone.Red" Disabled="Loading" OnClick="() => OnShutdown.InvokeAsync(open.ShutdownSuggestion)"
+                                      Hint="@(open.ShutdownSuggestion.Count > 1 ? T("Éteintes proprement pendant l'étape, redémarrées au retour de leur serveur") : T("Éteinte proprement pendant l'étape, redémarrée au retour de son serveur"))"/>
+                    </div>
+                }
+            </div>
+        }
+
+        @if (ShutdownVmIds.Count > 0)
+        {
+            <div class="mp-chosen">
+                <span>@T("Éteintes pendant leur étape :")</span>
+                @foreach (var id in ShutdownVmIds)
+                {
+                    var name = p.Steps.SelectMany(s => s.Guests).FirstOrDefault(g => g.VmId == id)?.Name ?? id.ToString(CultureInfo.InvariantCulture);
+                    <button type="button" class="mp-chip" title="@T("Ne plus l'éteindre")" aria-label="@T("Ne plus éteindre {0}", name)" disabled="@Loading"
+                            @onclick="() => OnToggleShutdown.InvokeAsync(id)">
+                        <i class="bi bi-stop-circle" aria-hidden="true"></i> @name <i class="bi bi-x" aria-hidden="true"></i>
+                    </button>
+                }
+            </div>
+        }
+    }
+    else
+    {
+        <p class="text-muted small mb-0">@T("Aucun serveur à vider : rien à déplacer.")</p>
+    }
+</section>
+
+@code {
+    /// <summary>Height of a node row (px): arrows are drawn from centre to centre.</summary>
+    private const int RowHeight = 72;
+
+    [Parameter, EditorRequired]
+    public ClusterPlanDto Plan { get; set; } = null!;
+
+    /// <summary>Target datacenter (preview of the step passed to the "Where the VMs go" flow).</summary>
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Loading { get; set; }
+
+    /// <summary>Order changed: "recalculated for the new order" next to the title.</summary>
+    [Parameter]
+    public bool Recalculated { get; set; }
+
+    [Parameter]
+    public MaintenanceNonMigratable NonMigratable { get; set; }
+
+    [Parameter]
+    public bool KeepMoved { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> KeepMovedChanged { get; set; }
+
+    /// <summary>VMs chosen to be shut down during their step.</summary>
+    [Parameter]
+    public IReadOnlyList<int> ShutdownVmIds { get; set; } = [];
+
+    /// <summary>"Shut it down during step N": the VMs of the step with no room.</summary>
+    [Parameter]
+    public EventCallback<IReadOnlyList<int>> OnShutdown { get; set; }
+
+    [Parameter]
+    public EventCallback<int> OnToggleShutdown { get; set; }
+
+    private const string DetailId = "mp-detail";
+
+    private bool _ScrollToDetail;
+
+    /// <summary>Open step (null: the first blocked one, otherwise the first).</summary>
+    private int? Selected { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        if (Selected is { } n && Plan.Steps.All(s => s.Number != n))
+            Selected = null;
+        Selected ??= Plan.BlockedStep ?? Plan.Steps.FirstOrDefault(s => s.Verdict == ClusterPlanVerdict.Reserve)?.Number;
+    }
+
+    private void Select(int number) => Selected = number;
+
+    private Task KeyAsync(KeyboardEventArgs e, int number)
+    {
+        if (e.Key is "Enter" or " ")
+            Select(number);
+        return Task.CompletedTask;
+    }
+
+    private int Index(string node) => Plan.Nodes.Select((n, i) => (n, i)).FirstOrDefault(x => x.n.Node == node).i;
+
+    private static double ClusterAfter(ClusterPlanLoadDto load) => DisplayFormat.Ratio(load.MemUsed + load.MemAdded, load.MemTotal);
+
+    private static string Pct(long used, long total) => total > 0 ? DisplayFormat.CompactPercent(DisplayFormat.Ratio(used, total)) : "—";
+
+    private string HotClass(double after) => after * 100 > Plan.CeilingPercent ? "mp-bad" : after * 100 > Plan.WarningPercent ? "mp-warn" : "";
+
+    /// <summary>Curve from the server being emptied to a receiving row, on the left margin of the column, and its tip.</summary>
+    private static (string Path, string Tip) Arrow(int from, int to)
+    {
+        var y1 = from * RowHeight + RowHeight / 2;
+        var y2 = to * RowHeight + RowHeight / 2;
+        var inv = CultureInfo.InvariantCulture;
+        return (string.Create(inv, $"M 32 {y1} C 4 {y1}, 4 {y2}, 26 {y2}"), string.Create(inv, $"25,{y2 - 5} 33,{y2} 25,{y2 + 5}"));
+    }
+
+    private static int Mid(int from, int to) => (from * RowHeight + to * RowHeight) / 2 + RowHeight / 2;
+
+    /// <summary>RAM of a node: system (node RAM minus that of its VMs), VMs present, VMs arriving.</summary>
+    private string Split(long used, long guests, long added)
+    {
+        var text = T("Système {0} · VM {1}", DisplayFormat.Bytes(Math.Max(0, used - guests)), DisplayFormat.Bytes(Math.Min(guests, used)));
+        return added > 0 ? text + " · " + T("VM qui arrivent {0}", DisplayFormat.Bytes(added)) : text;
+    }
+
+    /// <summary>Tooltip of a target: the breakdown, and why VMs arriving add no or little RAM.</summary>
+    private string LoadTitle(ClusterPlanLoadDto load)
+    {
+        var parts = new List<string> { Split(load.MemUsed - load.MemReturned, load.MemGuests, load.MemAdded + load.MemReturned) };
+        if (load.Returned > 0)
+            parts.Add(T("{0} VM revenues sur leur nœud", load.Returned));
+        if (load.ArrivingStopped + load.ReturnedStopped > 0)
+            parts.Add(T("{0} VM éteintes : pas de RAM", load.ArrivingStopped + load.ReturnedStopped));
+        if (load.ArrivingUnread > 0)
+            parts.Add(T("{0} VM sans RAM utilisée lisible : RAM allouée comptée", load.ArrivingUnread));
+        return string.Join(Environment.NewLine, parts);
+    }
+
+    /// <summary>"+X GB · N VMs": VMs arriving and VMs returned to their node (all in blue), powered-off ones stated.</summary>
+    private string Arrivals(ClusterPlanLoadDto load)
+    {
+        var mem = DisplayFormat.Bytes(load.MemAdded + load.MemReturned);
+        var count = load.Arriving + load.Returned;
+        var stopped = load.ArrivingStopped + load.ReturnedStopped;
+        // Only stopped VMs: no "+0 B".
+        if (stopped == count && load.MemAdded + load.MemReturned == 0)
+            return count == 1 ? T("1 VM arrêtée, sans RAM") : T("{0} VM arrêtées, sans RAM", count);
+        if (load.Arriving == 0)
+        {
+            return stopped > 0
+                ? T("+{0} · {1}", mem, Words.N(count, T("VM revenue"), T("VM revenues"))) + ", " + MaintenanceCountTexts.Stopped(stopped)
+                : T("+{0} · {1}", mem, Words.N(count, T("VM revenue"), T("VM revenues")));
+        }
+
+        var arriving = T("+{0} · {1}", mem, Words.N(count, T("VM"), T("VM@@pluriel")));
+        return stopped > 0 ? arriving + ", " + MaintenanceCountTexts.Stopped(stopped) : arriving;
+    }
+
+    private RenderFragment Gauge(long used, long guests, long added, long total) => __builder =>
+    {
+        var before = Math.Min(100, DisplayFormat.Ratio(used, total) * 100);
+        var vms = Math.Min(before, DisplayFormat.Ratio(Math.Max(0, guests), total) * 100);
+        var plus = Math.Max(0, Math.Min(100 - before, DisplayFormat.Ratio(added, total) * 100));
+        var over = (before + plus) > Plan.WarningPercent;
+        <span class="mp-bar" aria-hidden="true">
+            <span class="mp-bar-system" style="width: @InvariantNumber.Hundredths(before - vms)%"></span>
+            @if (vms > 0)
+            {
+                <span class="mp-bar-vms" style="left: @InvariantNumber.Hundredths(before - vms)%; width: @InvariantNumber.Hundredths(vms)%"></span>
+            }
+            @if (plus > 0)
+            {
+                <span class="mp-bar-added @((before + plus) > Plan.CeilingPercent ? "mp-fail" : over ? "mp-over" : "")" style="left: @InvariantNumber.Hundredths(before)%; width: @InvariantNumber.Hundredths(plus)%"></span>
+            }
+            <span class="mp-bar-mark" style="left: @InvariantNumber.Hundredths(Plan.CeilingPercent)%"></span>
+        </span>
+    };
+
+    /// <summary>
+    ///     Verdict of a step. A step that gets stuck ("1 VM with no room") is a button, which opens the step and scrolls to
+    ///     the explanation under the plan; a feasible step remains plain text.
+    /// </summary>
+    private RenderFragment StepVerdict(ClusterPlanStepDto step) => __builder =>
+    {
+        var text = step.Verdict switch
+        {
+            ClusterPlanVerdict.Feasible => T("au plus {0}", DisplayFormat.CompactPercent(step.Peak)),
+            ClusterPlanVerdict.Reserve => T("réserve entamée"),
+            _ => Stuck(step)
+        };
+        if (step.Verdict == ClusterPlanVerdict.Feasible)
+        {
+            <span class="mp-step-verdict mp-verdict-@VerdictClass(step.Verdict)" title="@step.Reason">
+                <i class="bi @VerdictIcon(step.Verdict)" aria-hidden="true"></i>
+                @text
+            </span>
+        }
+        else
+        {
+            <button type="button" data-tone="none" class="mp-step-verdict mp-step-explain mp-verdict-@VerdictClass(step.Verdict)" title="@T("Voir l'explication : {0}", step.Reason ?? text)"
+                    aria-label="@T("{0} : voir l'explication de l'étape {1}", text, step.Number)" @onclick="() => Explain(step.Number)">
+                <i class="bi @VerdictIcon(step.Verdict)" aria-hidden="true"></i>
+                @text
+            </button>
+        }
+    };
+
+    /// <summary>Opens the step and scrolls to its explanation (after the render: the detail must exist).</summary>
+    private void Explain(int number)
+    {
+        Select(number);
+        _ScrollToDetail = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_ScrollToDetail)
+            return;
+        _ScrollToDetail = false;
+        await _Js.TryVoidAsync("scrollHelper.scrollToElement", DetailId);
+    }
+
+    private static string VerdictClass(ClusterPlanVerdict verdict) => verdict switch
+    {
+        ClusterPlanVerdict.Feasible => "ok",
+        ClusterPlanVerdict.Reserve => "warn",
+        _ => "bad"
+    };
+
+    private static string VerdictIcon(ClusterPlanVerdict verdict) => verdict switch
+    {
+        ClusterPlanVerdict.Feasible => "bi-check-circle-fill",
+        ClusterPlanVerdict.Reserve => "bi-exclamation-triangle-fill",
+        _ => "bi-x-circle-fill"
+    };
+
+    private static bool IsStuck(MaintenanceGuestDto guest) => guest is { Migratable: false, HaMoved: false, ShutdownChosen: false, Status: "running" };
+
+    private static string Stuck(ClusterPlanStepDto step)
+    {
+        if (step.RamUnreadable)
+            return T("RAM illisible");
+        var count = step.Guests.Count(IsStuck);
+        var vms = Words.N(count, "VM", T("VM@@pluriel"));
+        return step.ShutdownSuggestion.Count == count ? T("{0} sans place", vms) : count == 1 ? T("{0} bloquée", vms) : T("{0} bloquées", vms);
+    }
+
+    private string Leaving(ClusterPlanStepDto step)
+    {
+        var vms = Words.N(step.Leaving, "VM", T("VM@@pluriel"));
+        return step.Leaving switch
+        {
+            0 => T("aucune VM ne part"),
+            1 => Plan.KeepMoved ? T("{0} part", vms) : T("{0} part, puis revient", vms),
+            _ => Plan.KeepMoved ? T("{0} partent", vms) : T("{0} partent, puis reviennent", vms)
+        };
+    }
+
+    private string DetailSub(ClusterPlanStepDto step) => step.Verdict switch
+    {
+        ClusterPlanVerdict.Impossible when step.RamUnreadable => T("RAM du nœud illisible : droits du jeton ({0})", ObjectList.Values(step.UnreadableNodes)),
+        ClusterPlanVerdict.Impossible => T("{0} : la maintenance de {1} serait refusée à son tour", Stuck(step), step.Node),
+        _ when step.Leaving == 0 => T("aucune VM ne part"),
+        _ when Plan.KeepMoved => T("{0}, elles restent où elles vont", Leaving(step)),
+        _ => T("{0} sur {1} à son retour", Leaving(step), step.Node)
+    };
+
+    private string Destination(MaintenanceGuestDto guest, bool noRoom, bool ramUnreadable) => guest switch
+    {
+        { ShutdownChosen: true } => T("éteinte pendant l'étape"),
+        { HaMoved: true } => T("déplacée par la HA"),
+        { Migratable: true, Target: { } target } when guest.Status != "running" => T("→ {0} arrêtée", target),
+        { Migratable: true, Target: { } target } when guest.Reason is { } reason => $"→ {target} · {reason}",
+        { Migratable: true, Target: { } target } => $"→ {target}",
+        _ when noRoom => T("aucun nœud sous {0} %", Plan.CeilingPercent),
+        { Status: "running" } when ramUnreadable => T("RAM des nœuds illisible"),
+        { Status: "running", Reason: { Length: > 0 } why } => T("ne peut pas partir : {0}", why),
+        { Status: "running" } => T("ne peut pas partir"),
+        _ => T("reste, arrêtée")
+    };
+
+    private static string Names(ClusterPlanStepDto step, IEnumerable<int> ids) =>
+        ObjectList.Values(ids.Select(id => step.Guests.FirstOrDefault(g => g.VmId == id)?.Name ?? id.ToString(CultureInfo.InvariantCulture)));
+
+    /// <summary>The step as a node preview: the "Where the VMs go" flow draws it as for a single node.</summary>
+    private MaintenancePreviewDto StepPreview(ClusterPlanStepDto step) => new()
+    {
+        Datacenter = Datacenter, Node = step.Node, NodeOnline = true, Operations = MaintenanceOperations.Evacuate, Guests = step.Guests, Targets = step.Targets,
+        RamThresholdPercent = Plan.CeilingPercent, RamWarningPercent = Plan.WarningPercent
+    };
+}

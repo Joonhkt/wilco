@@ -1,0 +1,500 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+@inject IJSRuntime _Js
+@inject NavigationManager _Nav
+
+@*
+    Reports › Network: nodes and PBS of all datacenters, their addresses, their networks and the gateway they go out through.
+    Key figures, points of attention, diagram per datacenter ("VMs and VLANs" and "Open ports" options), declared
+    tunnels, open ports, host table, devices added by hand. The datacenter filter and "Add a device" are in
+    the reports header. The search (name, IP, network, VLAN, bridge, VM number) lists what it finds, highlights it and expands it on the
+    diagram, and filters the host table. The access of a firewall is entered on the card of its gateway (tunnels read from it); the
+    UniFi controllers in the UniFi section (port of each host, devices, site-to-site VPN).
+*@
+<SectionContent SectionName="@ReportsPage.Toolbar">
+    @if (_Report is { } head && head.Sites.Count > 1)
+    {
+        @* Never on two lines: "⋯" then icons only (TabFitMore, tab-fit.js). *@
+        <div class="dc-tabs net-dc-filter" role="group" aria-label="@T("Datacenter")" data-tab-fit>
+            <button type="button" class="dc-tab @(_Dc is null ? "active" : "")" aria-pressed="@(_Dc is null ? "true" : "false")" @onclick="() => ChooseDcAsync(null)"
+                    title="@T("Tous")" aria-label="@T("Tous")" data-fit-item><i class="bi bi-grid" aria-hidden="true"></i> <span class="tab-fit-label">@T("Tous")</span></button>
+            @foreach (var site in head.Sites)
+            {
+                var id = site.Id;
+                <button type="button" class="dc-tab @(_Dc == id ? "active" : "")" aria-pressed="@(_Dc == id ? "true" : "false")" @onclick="() => ChooseDcAsync(id)"
+                        title="@site.Name" aria-label="@site.Name" data-fit-item><i class="bi bi-buildings" aria-hidden="true"></i> <span class="tab-fit-label">@site.Name</span></button>
+            }
+            <TabFitMore Items="@([new(AllDcKey, "Tous", "bi-grid"), .. head.Sites.Select(x => new SheetTab(x.Id, x.Name, "bi-buildings"))])" Current="@(_Dc ?? AllDcKey)"
+                        OnSelect="@((string k) => ChooseDcAsync(k == AllDcKey ? null : k))"/>
+        </div>
+    }
+    @if (_CanEdit)
+    {
+        <button type="button" class="btn btn-primary net-add-device" @onclick="() => _DeviceDialog.ShowAsync(null, null)"><i class="bi bi-router" aria-hidden="true"></i> @T("Ajouter un appareil")</button>
+    }
+</SectionContent>
+
+<ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync(false)"/>
+@if (_Report is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else if (_Report.Sites.Count == 0)
+{
+    <div class="empty-state"><i class="bi bi-diagram-2"></i><p>@T("Aucun datacenter à afficher : aucun n'est configuré, ou vous n'en voyez qu'un pool, des VM ou des nœuds (page Droits).")</p></div>
+}
+else
+{
+    var report = _Report;
+    var hosts = report.Hosts.Where(h => InDc(h.DatacenterId)).ToList();
+    var gateways = report.Gateways.Where(g => _Dc is null || g.DatacenterIds.Contains(_Dc)).ToList();
+    var attention = report.Attention.Concat(GuestServiceRules.Attention(_Services ?? [])).Where(a => _Dc is null || a.DatacenterId == _Dc).ToList();
+    var networks = hosts.Select(h => h.Network).OfType<string>().Distinct().Count();
+    var found = NetworkSearch.Find(report, _Search, _Dc);
+    var query = _Search.Trim();
+    var shownHosts = Filtered(hosts).ToList();
+    var unifiPorts = report.UnifiControllers.Count > 0;
+
+    <div class="net-search-bar">
+        <input type="search" class="form-control net-search-input" placeholder="@T("Rechercher")" title="@T("VM, hôte, IP, réseau, VLAN, pont, appareil")"
+               aria-label="@T("Rechercher dans le rapport Réseau (VM, hôte, IP, réseau, VLAN, pont, appareil)")" @bind="_Search" @bind:event="oninput"/>
+    </div>
+
+    @if (query.Length > 0)
+    {
+        <section class="net-card net-results" aria-label="@T("Résultats de la recherche")">
+            <div class="net-card-head">
+                <h2>@T("Résultats")</h2>
+                <span class="text-muted">@found.Count</span>
+                <span class="net-spacer"></span>
+                <button type="button" class="btn btn-link btn-sm" @onclick="ClearSearch">@T("Effacer la recherche")</button>
+            </div>
+            @if (found.Count == 0)
+            {
+                <p class="text-muted mb-0">@(_Dc is null ? T("Rien ne correspond à « {0} ».", query) : T("Rien ne correspond à « {0} » dans ce datacenter.", query))</p>
+            }
+            <ul class="net-results-list">
+                @foreach (var hit in found.Take(ResultsShown))
+                {
+                    var target = Target(hit);
+                    <li class="net-result">
+                        <i class="bi @HitIcon(hit)" aria-hidden="true"></i>
+                        @if (HitLink(hit) is { } href)
+                        {
+                            <a href="@href" class="net-result-name">@hit.Name</a>
+                        }
+                        else
+                        {
+                            <strong class="net-result-name">@hit.Name</strong>
+                        }
+                        <span class="font-mono">@hit.Ip</span>
+                        <span class="text-muted net-result-where">@(hit.Contains ? T("contient {0} · ", query) : "")@hit.Where</span>
+                        @if (target is not null)
+                        {
+                            <button type="button" class="btn btn-link btn-sm net-result-show" @onclick="() => Show(hit, target)">@T("Voir sur la page")</button>
+                        }
+                    </li>
+                }
+            </ul>
+            @if (found.Count > ResultsShown)
+            {
+                <p class="text-muted small mb-0">@T("Et {0} autres : précisez la recherche.", found.Count - ResultsShown)</p>
+            }
+        </section>
+    }
+
+    <div class="px-summary-grid mb-3" data-row-fit="kpi">
+        <StatCard Icon="bi-hdd-network" Value="@DisplayFormat.Count(hosts.Count)"
+                  Label="@T("hôtes · {0}, {1} PBS", Plural(hosts.Count(h => h.Kind == NetworkHostKind.Node), T("nœud"), T("nœuds")), hosts.Count(h => h.Kind == NetworkHostKind.Pbs))"
+                  Href="@Here("net-hosts")"/>
+        <StatCard Icon="bi-diagram-2" Value="@networks.ToString(CultureInfo.CurrentCulture)" Label="@Words.Of(networks, T("réseau d'administration"), T("réseaux d'administration"))" Href="@Here("net-schema")"/>
+        <StatCard Icon="bi-router" Value="@DisplayFormat.Count(gateways.Count)" Label="@Words.Of(gateways.Count, T("passerelle"), T("passerelles"))" Title="@GatewaysLabel(gateways)" Href="@Here("net-schema")"/>
+        @* Same count and same hue as the banners that follow (orange warnings, blue information). *@
+        <StatCard Icon="bi-exclamation-triangle" Value="@DisplayFormat.Count(attention.Count)"
+                  Label="@Words.Of(attention.Count, T("point d'attention"), T("points d'attention"))"
+                  CssClass="@(attention.Any(a => a.Level == NetworkAttentionLevel.Danger) ? "px-stat-alert" : attention.Any(a => a.Level == NetworkAttentionLevel.Warning) ? "px-stat-warn" : null)"
+                  Href="@Here(attention.Count > 0 ? "net-attention" : "net-schema")"/>
+    </div>
+
+    @if (attention.Count > 0)
+    {
+        <section class="net-attention" id="net-attention" aria-label="@T("Points d'attention")">
+            @foreach (var item in attention.OrderBy(a => a.Level))
+            {
+                <div class="net-alert net-alert-@item.Level.ToString().ToLowerInvariant()">
+                    <i class="bi @(item.Level == NetworkAttentionLevel.Info ? "bi-info-circle" : "bi-exclamation-triangle-fill")" aria-hidden="true"></i>
+                    <strong>@item.Title</strong>
+                    <span class="net-alert-text">@item.Text</span>
+                    @if (item is { VmId: { } vmId, DatacenterId: { } vmDc })
+                    {
+                        <a href="@AppLinks.Guest(vmDc, vmId)">@T("Voir la VM")</a>
+                    }
+                    @if (item.AddDeviceIp is { } ip && _CanEdit)
+                    {
+                        <button type="button" class="btn btn-link btn-sm net-alert-link" @onclick="() => _DeviceDialog.ShowAsync(null, ip)">@T("Ajouter l'appareil")</button>
+                    }
+                </div>
+            }
+        </section>
+    }
+
+    <ReseauSchema Report="report" Dc="@_Dc" Found="found" ShowPorts="_ShowPorts" ShowVlans="_ShowVlans" VlanThreshold="_VlanThreshold" ShowRoutes="_ShowRoutes" CanEdit="_CanEdit"
+                  ShowPortsChanged="v => _ShowPorts = v" ShowVlansChanged="v => _ShowVlans = v" ShowRoutesChanged="v => _ShowRoutes = v"
+                  OnAddDevice="ip => _DeviceDialog.ShowAsync(null, ip)" OnEditVlan="v => _VlanDialog.ShowAsync(v)"
+                  OnFirewall="f => _FirewallDialog.ShowAsync(f.Access, f.Gateway.Ip, f.Gateway.Name)"/>
+
+    <ReseauTunnels Report="report" Dc="@_Dc" Found="found" CanEdit="_CanEdit" OnEdit="t => _TunnelDialog.ShowAsync(t)" OnFirewall="f => _FirewallDialog.ShowAsync(f, null, null)"/>
+
+    @if (_ShowPorts)
+    {
+        <ReseauFlows Flows="@report.Flows.Where(f => _Dc is null || f.FromDatacenterId == _Dc || f.ToDatacenterId == _Dc).ToList()" Services="_Services"/>
+    }
+
+    <section class="net-card" id="net-hosts" aria-label="@T("Hôtes")">
+        <div class="net-card-head">
+            <h2>@T("Hôtes")</h2>
+            <span class="text-muted">@(query.Length > 0 ? T("{0} sur {1}, filtrés par la recherche", shownHosts.Count, hosts.Count) : hosts.Count)</span>
+            <span class="net-spacer"></span>
+            <CsvExportButton FileName="reseau-hotes" Build="ExportHosts"/>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm net-table">
+                <thead>
+                <tr>
+                    <th>@T("Hôte")</th><th>@T("Type")</th><th>@T("Datacenter")</th><th>@T("IP")</th><th>@T("Réseau · interface")</th><th>@T("Passerelle")</th><th>@T("Ce qu'est la passerelle")</th>
+                    <th title="@T("Chemin de chaque nœud vers les autres datacenters et les PBS (traceroute par la clé SSH) : cliquer pour le détail")">@T("Chemin réseau")</th>
+                    @if (unifiPorts)
+                    {
+                        <th title="@T("Commutateur et port où l'hôte est branché, lus sur le contrôleur UniFi")">@T("Port UniFi")</th>
+                    }
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var host in shownHosts)
+                {
+                    var gateway = host.Gateway is null ? null : report.Gateways.FirstOrDefault(g => g.Ip == host.Gateway);
+                    var rowId = ReseauSchema.HostId(host.DatacenterId, host.Name);
+                    var routesOpen = host.Routes is { Error: null } && _OpenRoutes.Contains(rowId);
+                    <tr class="@(host.GatewayKind is NetworkGatewayKind.Vm ? "net-row-warning" : "")">
+                        <td>
+                            @if (host.Kind == NetworkHostKind.Node && host.DatacenterId is { } dc)
+                            {
+                                <a href="@AppLinks.Node(dc, host.Name)">@host.Name</a>
+                            }
+                            else if (host.ServerId is { } server)
+                            {
+                                <a href="@AppLinks.Pbs(server)">@host.Name</a>
+                            }
+                            else
+                            {
+                                @host.Name
+                            }
+                            @if (host.Error is { } error)
+                            {
+                                <i class="bi bi-exclamation-circle text-warning ms-1" title="@error" aria-label="@error"></i>
+                            }
+                        </td>
+                        <td class="text-nowrap"><i class="bi @(host.Kind == NetworkHostKind.Pbs ? "bi-archive" : "bi-hdd-rack")" aria-hidden="true"></i> @(host.Kind == NetworkHostKind.Pbs ? "PBS" : T("nœud"))</td>
+                        <td>@(host.DatacenterName ?? "—")</td>
+                        <td class="font-mono">@(host.Ip ?? "—")</td>
+                        <td class="font-mono">@(host.Network ?? "—")@(host.Interface is { } iface ? $" · {iface}" : "")</td>
+                        <td class="font-mono">@(host.Gateway ?? "—")</td>
+                        <td><ReseauGatewayNature Gateway="gateway" CanEdit="_CanEdit" OnAddDevice="ip => _DeviceDialog.ShowAsync(null, ip)"/></td>
+                        <td>
+                            @if (host.Kind == NetworkHostKind.Pbs)
+                            {
+                                <span class="text-muted" title="@T("Les chemins réseau sont relevés depuis les nœuds (vers les PBS)")">—</span>
+                            }
+                            else if (host.Routes is null)
+                            {
+                                <span class="text-muted" title="@T("Pas encore relevés : ils le sont en fond, à la suite de la lecture du rapport (clé SSH de maintenance)")">—</span>
+                            }
+                            else if (host.Routes.Error is { } routesError)
+                            {
+                                <span class="text-muted net-route-unread" title="@routesError">@T("non lu") <i class="bi bi-info-circle" aria-label="@routesError"></i></span>
+                            }
+                            else
+                            {
+                                var routes = host.Routes;
+                                <button type="button" class="net-route-toggle @(routes.Traces.Any(t => !t.Reached) ? "net-route-toggle-miss" : "")" aria-expanded="@(routesOpen ? "true" : "false")"
+                                        title="@RoutesTitle(routes)" @onclick="() => ToggleRoutes(rowId)">
+                                    @ReseauRouteDetail.Summary(routes)
+                                    <i class="bi @(routesOpen ? "bi-chevron-up" : "bi-chevron-down")" aria-hidden="true"></i>
+                                </button>
+                            }
+                        </td>
+                        @if (unifiPorts)
+                        {
+                            <td class="text-nowrap">@(host.UnifiPort ?? "—")</td>
+                        }
+                    </tr>
+                    @if (routesOpen)
+                    {
+                        <tr class="net-route-row">
+                            <td colspan="@(unifiPorts ? 9 : 8)"><ReseauRouteDetail Routes="host.Routes!"/></td>
+                        </tr>
+                    }
+                }
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="net-card" id="net-devices" aria-label="@T("Appareils ajoutés")">
+        <div class="net-card-head">
+            <h2>@T("Appareils ajoutés à la main")</h2>
+            <span class="text-muted">@T("passerelles, pare-feu, routeurs que Proxmox ne voit pas")</span>
+        </div>
+        @if (report.Devices.Count == 0)
+        {
+            <p class="text-muted mb-0">@T("Aucun appareil : une passerelle qui n'est ni une VM, ni un nœud, ni un PBS reste « inconnue » tant qu'on ne l'ajoute pas.")</p>
+        }
+        @foreach (var device in report.Devices)
+        {
+            <div class="net-device">
+                <i class="bi @DeviceIcon(device.Role)" aria-hidden="true"></i>
+                <strong>@device.Name</strong>
+                <span class="font-mono">@device.Ip</span>
+                <span>@NetworkReport.RoleText(device.Role)</span>
+                <span class="text-muted net-device-text">@device.Description</span>
+                @if (_CanEdit)
+                {
+                    <button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="() => _DeviceDialog.ShowAsync(device, null)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                }
+            </div>
+        }
+    </section>
+
+    <ReseauUnifi Report="report" Dc="@_Dc" Found="found" CanEdit="_CanEdit" OnEdit="c => _UnifiDialog.ShowAsync(c)"/>
+}
+
+<ReseauDeviceDialog @ref="_DeviceDialog" OnSaved="ReloadAsync"/>
+<ReseauFirewallDialog @ref="_FirewallDialog" OnSaved="ReloadAsync"/>
+<ReseauUnifiDialog @ref="_UnifiDialog" OnSaved="ReloadAsync"/>
+<ReseauTunnelDialog @ref="_TunnelDialog" OnSaved="ReloadAsync"/>
+<ReseauVlanDialog @ref="_VlanDialog" OnSaved="ReloadAsync"/>
+
+@code {
+    /// <summary>Key figure (clickable): the part of the page it counts, filter kept.</summary>
+    private string Here(string anchor) => $"{_Nav.Uri.Split('#')[0]}#{anchor}";
+
+    private NetworkReportDto? _Report;
+
+    /// <summary>VM services (points of attention, cross-checked ports), null while they are not read.</summary>
+    private IReadOnlyList<DatacenterServicesDto>? _Services;
+    private ErrorDetail? _Error;
+    private string? _Dc;
+
+    // Key of "All" in the "⋯" menu of the datacenter bar (an identifier is never "*").
+    private const string AllDcKey = "*";
+    /// <summary>Search results shown before "… and N more".</summary>
+    private const int ResultsShown = 30;
+
+    private string _Search = "";
+    private string? _ScrollTo;
+    private bool _ShowPorts = true;
+    private bool _ShowVlans = true;
+    private bool _ShowRoutes = true;
+
+    /// <summary>Rows of the host table whose hops are expanded.</summary>
+    private readonly HashSet<string> _OpenRoutes = new(StringComparer.Ordinal);
+    private bool _CanEdit;
+    private int _LoadedKey = -1;
+    private ReseauDeviceDialog _DeviceDialog = null!;
+    private ReseauFirewallDialog _FirewallDialog = null!;
+    private ReseauUnifiDialog _UnifiDialog = null!;
+    private ReseauTunnelDialog _TunnelDialog = null!;
+    private int _VlanThreshold = 40;
+    private ReseauVlanDialog _VlanDialog = null!;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? AuthState { get; set; }
+
+    /// <summary>"Refresh" button of the reports: each increase reads Proxmox and the PBS again.</summary>
+    [Parameter]
+    public int RefreshKey { get; set; }
+
+    /// <summary>New reading announced in the header ("Read now"): in progress, then finished with the time of the reading.</summary>
+    [Parameter]
+    public EventCallback<ReportReading> Reading { get; set; }
+
+    /// <summary>Prefiltered datacenter ("dc" parameter of the address).</summary>
+    [Parameter]
+    public string? Dc { get; set; }
+
+    /// <summary>Datacenter filter changed: the page puts it in the address (?dc=…), for a shareable link.</summary>
+    [Parameter]
+    public EventCallback<string?> DcChanged { get; set; }
+
+    private async Task ChooseDcAsync(string? dc)
+    {
+        _Dc = dc;
+        await DcChanged.InvokeAsync(dc);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        var user = AuthState is null ? null : (await AuthState).User;
+        _CanEdit = user is not null && !_Access.IsViewingAs && UserRoles.AnyOf(user, UserRoles.ManageNetwork);
+        _Dc = Dc;
+        _VlanThreshold = (int)await _Settings.GetIntegerAsync(RapportsSettings.VlanSummary);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (RefreshKey == _LoadedKey)
+            return;
+        var refresh = _LoadedKey >= 0;
+        _LoadedKey = RefreshKey;
+        try
+        {
+            await LoadAsync(refresh);
+        }
+        finally
+        {
+            await Reading.InvokeAsync(new ReportReading(false, _Report?.ReadAt));
+        }
+    }
+
+    private async Task LoadAsync(bool refresh)
+    {
+        if (refresh)
+            _Report = null;
+        _Error = null;
+        StateHasChanged();
+        var response = await _Api.GetNetworkReportAsync(refresh);
+        (_Report, _Error) = (response.Data ?? _Report, response.Error);
+        _Services = (await _Api.GetServicesAsync()).Data ?? _Services;
+        if (_Dc is not null && _Report?.Sites.All(s => s.Id != _Dc) == true)
+            _Dc = null;
+    }
+
+    /// <summary>After an input: devices, tunnels and VLANs are read again from the database, Proxmox is not read again.</summary>
+    private Task ReloadAsync() => LoadAsync(false);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_ScrollTo is not { } id)
+            return;
+        _ScrollTo = null;
+        await _Js.TryVoidAsync("scrollHelper.scrollToElement", id);
+    }
+
+    private void ClearSearch() => _Search = "";
+
+    private void ToggleRoutes(string rowId)
+    {
+        if (!_OpenRoutes.Remove(rowId))
+            _OpenRoutes.Add(rowId);
+    }
+
+    /// <summary>Hover on the "Hops" cell: each target and its path.</summary>
+    private static string RoutesTitle(NetworkRoutesDto routes) =>
+        string.Join('\n', routes.Traces.Select(t => T("{0} : {1}", ReseauRouteDetail.TargetText(t), ReseauRouteDetail.TraceText(t, routes.Tool is not null))
+                                                    + (t.Hops.Count > 0 ? $" ({ReseauRouteDetail.Path(t.Hops)})" : "")));
+
+    private static string? RoutesText(NetworkHostDto host) => host.Routes switch
+    {
+        null => null,
+        { Error: { } error } => T("non lu : {0}", error),
+        var routes => ReseauRouteDetail.Summary(routes)
+    };
+
+    /// <summary>"Show on the page": a VM or a VLAN reopens "VMs and VLANs", then the page scrolls to it.</summary>
+    private void Show(NetworkSearchHit hit, string target)
+    {
+        if (hit.Zone is not null)
+            _ShowVlans = true;
+        _ScrollTo = target;
+    }
+
+    /// <summary>Element of the page that shows the result: VLAN area, host square, datacenter column, devices, tunnels.</summary>
+    private static string? Target(NetworkSearchHit hit) => hit switch
+    {
+        { Zone: { } zone } => ReseauSchema.ZoneId(zone),
+        { Kind: NetworkSearchKind.Node or NetworkSearchKind.Pbs } => ReseauSchema.HostId(hit.DatacenterId, hit.Name),
+        { Kind: NetworkSearchKind.Network or NetworkSearchKind.Gateway } => ReseauSchema.SiteId(hit.DatacenterId),
+        { Kind: NetworkSearchKind.Device } => "net-devices",
+        { Kind: NetworkSearchKind.Tunnel } => "net-tunnels",
+        { Kind: NetworkSearchKind.Unifi } => "net-unifi",
+        _ => null
+    };
+
+    private static string? HitLink(NetworkSearchHit hit) => hit switch
+    {
+        { Kind: NetworkSearchKind.Guest, DatacenterId: { } dc, VmId: { } vmId } => AppLinks.Guest(dc, vmId),
+        { Kind: NetworkSearchKind.Node, DatacenterId: { } dc } => AppLinks.Node(dc, hit.Name),
+        { Kind: NetworkSearchKind.Pbs, ServerId: { } server } => AppLinks.Pbs(server),
+        _ => null
+    };
+
+    private static string HitIcon(NetworkSearchHit hit) => hit.Kind switch
+    {
+        NetworkSearchKind.Guest => hit.GuestType == GuestType.Lxc ? "bi-box" : "bi-pc-display",
+        NetworkSearchKind.Node => "bi-hdd-rack",
+        NetworkSearchKind.Pbs => "bi-archive",
+        NetworkSearchKind.Device => "bi-shield-lock",
+        NetworkSearchKind.Gateway => "bi-question-circle",
+        NetworkSearchKind.Vlan => "bi-tag",
+        NetworkSearchKind.Tunnel => "bi-arrow-left-right",
+        NetworkSearchKind.Unifi => "bi-wifi",
+        _ => "bi-diagram-2"
+    };
+
+    private bool InDc(string? datacenterId) => _Dc is null || datacenterId == _Dc;
+
+    private IEnumerable<NetworkHostDto> Filtered(IEnumerable<NetworkHostDto> hosts)
+    {
+        var search = _Search.Trim();
+        return search.Length == 0
+            ? hosts
+            : hosts.Where(h => new[] { h.Name, h.Ip, h.Gateway, h.Network, h.DatacenterName, GatewayName(h.Gateway), h.UnifiPort }
+                .Any(v => v?.Contains(search, StringComparison.CurrentCultureIgnoreCase) == true));
+    }
+
+    private string? GatewayName(string? ip) => ip is null ? null : _Report?.Gateways.FirstOrDefault(g => g.Ip == ip)?.Name;
+
+    private static string Plural(int count, string one, string many) => $"{count} {(count > 1 ? many : one)}";
+
+    private static string GatewaysLabel(IReadOnlyList<NetworkGatewayDto> gateways)
+    {
+        var parts = new List<string>();
+        void Add(NetworkGatewayKind kind, string one, string many)
+        {
+            var count = gateways.Count(g => g.Kind == kind);
+            if (count > 0)
+                parts.Add(Plural(count, one, many));
+        }
+
+        Add(NetworkGatewayKind.Vm, "VM", "VM");
+        Add(NetworkGatewayKind.Device, T("appareil"), T("appareils"));
+        Add(NetworkGatewayKind.Unifi, "UniFi", "UniFi");
+        Add(NetworkGatewayKind.Node, T("nœud"), T("nœuds"));
+        Add(NetworkGatewayKind.Pbs, "PBS", "PBS");
+        Add(NetworkGatewayKind.Unknown, T("inconnue"), T("inconnues"));
+        return parts.Count == 0 ? Words.Of(gateways.Count, T("passerelle"), T("passerelles")) : $"{Words.Of(gateways.Count, T("passerelle"), T("passerelles"))} · {ObjectList.Values(parts)}";
+    }
+
+    internal static string DeviceIcon(NetworkDeviceRole role) => role switch
+    {
+        NetworkDeviceRole.Firewall => "bi-shield-lock",
+        NetworkDeviceRole.Router => "bi-router",
+        NetworkDeviceRole.Switch => "bi-hdd-network",
+        _ => "bi-signpost-split"
+    };
+
+    private string ExportHosts() => CsvExport.Build(Filtered(_Report?.Hosts.Where(h => InDc(h.DatacenterId)) ?? []).ToList(),
+    [
+        new CsvColumn<NetworkHostDto>(T("Hôte"), h => h.Name), new(T("Type"), h => h.Kind == NetworkHostKind.Pbs ? "PBS" : T("nœud")), new(T("Datacenter"), h => h.DatacenterName),
+        new("IP", h => h.Ip), new(T("Réseau"), h => h.Network), new(T("Interface"), h => h.Interface), new(T("Passerelle"), h => h.Gateway),
+        new(T("Ce qu'est la passerelle"), h => ReseauGatewayNature.Text(_Report?.Gateways.FirstOrDefault(g => g.Ip == h.Gateway))),
+        new(T("Version"), h => h.Version), new(T("Cœurs"), h => h.Cores > 0 ? h.Cores : null), new("RAM", h => h.MemTotal > 0 ? DisplayFormat.Bytes(h.MemTotal) : null),
+        new(T("Chemin réseau"), RoutesText), new(T("Port UniFi"), h => h.UnifiPort), new(T("Erreur"), h => h.Error)
+    ]);
+}

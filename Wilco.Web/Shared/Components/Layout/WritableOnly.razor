@@ -1,0 +1,19 @@
+@inject AccessState _Access
+@implements IDisposable
+
+@* Writing only: the content (button, menu, form that modifies) is not shown in "view as", which is read-only. A single place decides, instead of a test on each button. *@
+@if (!_Access.IsViewingAs)
+{
+    @ChildContent
+}
+
+@code {
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    protected override void OnInitialized() => _Access.Changed += OnChanged;
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => _Access.Changed -= OnChanged;
+}

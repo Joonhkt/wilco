@@ -1,0 +1,19 @@
+.nav-section {
+    list-style: none;
+    margin: 0.9rem 1rem 0.2rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--sidebar-section);
+    white-space: nowrap;
+}
+
+.nav-section.collapsed {
+    margin: 0.6rem 0.9rem;
+    border-top: 1px solid var(--sidebar-hover);
+}
+
+/* Without a title: a plain line, collapsed or not. */
+.nav-section.nav-line {
+    margin: 0.6rem 0.9rem;
+    border-top: 1px solid var(--sidebar-hover);
+}

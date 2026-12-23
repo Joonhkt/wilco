@@ -1,0 +1,129 @@
+/* Banner of the PBS pages: title and badges on the left, navy panel of figures on the right (one column below 1100 px). */
+
+.pbs-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+    gap: 2.5rem;
+    align-items: center;
+}
+
+/* Server list: the banner actions keep their labels at 1400 px. */
+.pbs-hero:has(.pbs-hero-actions) {
+    grid-template-columns: minmax(0, 1.8fr) minmax(0, 1.6fr);
+}
+
+.pbs-hero-wide {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 2fr);
+    gap: 2.25rem;
+}
+
+.pbs-hero-main {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1.1rem;
+    min-width: 0;
+}
+
+.pbs-hero-title {
+    margin: 0;
+    max-width: 100%;
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    line-height: 1.08;
+    letter-spacing: var(--tracking-title);
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+
+.pbs-hero-dot {
+    color: var(--brand-accent);
+}
+
+/* Navy panel: same colors in both themes (--pbs-panel-* tokens). */
+.pbs-panel {
+    display: grid;
+    grid-template-columns: repeat(var(--pbs-figures, 3), minmax(0, 1fr));
+    gap: 1.25rem;
+    padding: 1.9rem 2.1rem;
+    border-radius: var(--radius-28);
+    background: var(--pbs-panel-bg);
+    color: var(--pbs-panel-text);
+}
+
+/* Badges below the title (number of servers, version, token state…), placed by the page. */
+.pbs-hero-main ::deep .pbs-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+}
+
+.pbs-hero-main ::deep .pbs-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.15rem;
+    padding: 0 0.9rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.pbs-hero-main ::deep .pbs-chip > .bi {
+    color: var(--brand-accent);
+}
+
+.pbs-hero-main ::deep .pbs-chip-ok,
+.pbs-hero-main ::deep .pbs-chip-ok > .bi { color: var(--pbs-ok-text); font-weight: 600; }
+.pbs-hero-main ::deep .pbs-chip-warn,
+.pbs-hero-main ::deep .pbs-chip-warn > .bi { color: var(--pbs-warn-text); font-weight: 600; }
+.pbs-hero-main ::deep .pbs-chip-crit,
+.pbs-hero-main ::deep .pbs-chip-crit > .bi { color: var(--pbs-crit-text); font-weight: 600; }
+
+/* Badge that opens a detail (rights diagnostics): discreet hover, open state = light selection background, never underlined. */
+.pbs-hero-main ::deep a.pbs-chip { cursor: pointer; }
+.pbs-hero-main ::deep a.pbs-chip:hover { border-color: var(--border-color); }
+.pbs-hero-main ::deep a.pbs-chip[aria-expanded="true"] { background: var(--selected-bg); border-color: transparent; }
+
+.pbs-hero-main ::deep .pbs-hero-actions {
+    align-self: stretch;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+/* Secondary button placed on the page background: white in light mode, like the header actions (skin.css). */
+.pbs-hero-main ::deep .pbs-hero-actions .btn-outline-secondary,
+.pbs-hero-main ::deep .pbs-hero-actions .btn-outline-secondary:hover:not(:disabled) {
+    background: var(--btn-secondary-on-page);
+}
+
+.pbs-hero-main ::deep .pbs-hero-note {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+@media (max-width: 1100px) {
+    .pbs-hero,
+    .pbs-hero:has(.pbs-hero-actions),
+    .pbs-hero-wide {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 1.5rem;
+    }
+}
+
+@media (max-width: 767px) {
+
+    .pbs-panel {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        padding: 1.25rem;
+        border-radius: var(--radius-20);
+    }
+}

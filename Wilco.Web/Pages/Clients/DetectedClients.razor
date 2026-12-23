@@ -1,0 +1,211 @@
+@using Entities.Services
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    Clients recognised by the VLANs of their zones (addressing plan of Settings › Clients) in the clients' datacenters, read without
+    writing anything; what each one is missing; a client outside the register is taken over in one click (its page only, datacenter
+    armed).
+*@
+<section class="dc-detected" aria-label="@T("Clients détectés")">
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_Read is null)
+    {
+        @if (_Error is null)
+        {
+            <p class="dc-muted"><LoadingSpinner Inline/> @T("Lecture des VLAN des clients")</p>
+        }
+    }
+    else
+    {
+        var shown = Shown();
+        <div class="dc-head">
+            <p class="dc-summary">
+                @(_Read.Clients.Count switch
+                {
+                    0 when _Read.Datacenters.Count == 0 => T("Aucun datacenter de clients à lire"),
+                    // No client: the empty page below says so on its own.
+                    0 => null,
+                    1 => T("1 client trouvé dans les VLAN des clients de {0}", ObjectList.Values(_Read.Datacenters.Select(d => d.Name))),
+                    _ => T("{0} clients trouvés dans les VLAN des clients de {1}", _Read.Clients.Count, ObjectList.Values(_Read.Datacenters.Select(d => d.Name)))
+                })
+                @if (_Read.NextFreeCc is { } next)
+                {
+                    <span>@(_Read.Clients.Count > 0 ? " · " : "")@T("prochain n° libre : {0}", next.ToString("00", System.Globalization.CultureInfo.InvariantCulture))</span>
+                }
+            </p>
+            <div class="search-wrapper">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input type="search" class="form-control form-control-sm search-input" placeholder="@T("Chercher un client")" @bind="_Search" @bind:event="oninput"
+                       aria-label="@T("Chercher un client (nom, code, n°, VLAN)")" autocomplete="off"/>
+            </div>
+            <MultiSelect Icon="bi-exclamation-diamond" TValue="ClientMissingPart" Label="@T("Ce qui manque")" AllLabel="@T("Tout")" Options="MissingOptions"
+                         @bind-Selected="_MissingFilter"/>
+        </div>
+        @if (!_Read.TerrakubeConfigured)
+        {
+            <p class="dc-muted"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Terrakube n'est pas réglé (Intégrations) : seul Proxmox est lu.")</p>
+        }
+        else if (_Read.TerrakubeError is { } terrakube)
+        {
+            <p class="dc-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Terrakube : {0}", terrakube)</p>
+        }
+        @foreach (var note in _Read.Notes)
+        {
+            <p class="dc-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @note</p>
+        }
+        @if (shown.Count == 0)
+        {
+            <EmptyState Icon="bi-search" Title="@(_Read.Clients.Count == 0 ? T("Aucun client détecté") : T("Aucun client ne correspond"))"
+                        Reason="@(_Read.Clients.Count == 0 ? T("« Composer un environnement » en crée un ; un client déjà dans Proxmox apparaît ici.") : T("Changez la recherche ou le filtre."))"
+                        AdditionalClass="empty-state-compact"/>
+        }
+        else
+        {
+        <div class="card-section dc-table">
+            <div class="table-responsive">
+                <table class="table table-sm align-middle">
+                    <thead>
+                    <tr>
+                        <th style="width:56px">@T("N°")</th>
+                        <th>@T("Client")</th>
+                        <th>@T("VLAN trouvés")</th>
+                        <th>@T("Machines")</th>
+                        <th>@T("État")</th>
+                        <th style="width:140px"><span class="visually-hidden">@T("Actions")</span></th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var c in shown)
+                    {
+                        <tr>
+                            <td class="dc-cc">@c.Cc.ToString("00", System.Globalization.CultureInfo.InvariantCulture)</td>
+                            <td>
+                                <span class="dc-name">@c.Name</span>
+                                @if ((c.RegistryCode ?? c.SuggestedCode) is { } clientCode)
+                                {
+                                    <code class="dc-code">@clientCode</code>
+                                }
+                            </td>
+                            <td>
+                                @foreach (var vlan in c.Vlans)
+                                {
+                                    <span class="dc-vlan @(vlan.Vnet is null ? "dc-vlan-off" : "")" title="@VlanTitle(vlan)">@vlan.Tag</span>
+                                }
+                            </td>
+                            <td>@MachinesLabel(c.Machines)</td>
+                            <td>
+                                @if (c.Missing.Count == 0)
+                                {
+                                    <span class="dc-pill dc-pill-ok">@T("Complet")</span>
+                                }
+                                else
+                                {
+                                    <span class="dc-pill dc-pill-warning">@T("Manque : {0}", ObjectList.Values(c.Missing.Select(p => MissingLabel(p, _Read.Zones))))</span>
+                                }
+                            </td>
+                            <td class="text-end">
+                                @if (c.RegistryCode is { } registered)
+                                {
+                                    <a class="btn btn-outline-secondary btn-sm" href="@AppLinks.Client(registered)"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir")</a>
+                                }
+                                else
+                                {
+                                    <button type="button" class="btn btn-outline-primary btn-sm" disabled="@(_Access.IsViewingAs || !c.CanTakeOver || _Busy)"
+                                            title="@(c.TakeOverBlocker ?? T("Crée sa fiche avec ce que Proxmox montre, sans rien déployer"))"
+                                            @onclick="() => TakeOverAsync(c)"><i class="bi bi-box-arrow-in-down" aria-hidden="true"></i> @T("Reprendre@@client")</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <p class="dc-muted">@T("Clients affichés : {0} sur {1}. Un client détecté mais jamais déployé par {app} se reprend en un clic : sa fiche est créée avec ce que Proxmox montre.", shown.Count, _Read.Clients.Count)</p>
+        }
+    }
+</section>
+
+@code {
+    /// <summary>After a takeover: the register is reread (the created page appears there).</summary>
+    [Parameter]
+    public EventCallback OnTaken { get; set; }
+
+    private DetectedClientsDto? _Read;
+    private ErrorDetail? _Error;
+    private string _Search = "";
+    private IReadOnlySet<ClientMissingPart> _MissingFilter = new HashSet<ClientMissingPart>();
+    private bool _Busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (RendererInfo.IsInteractive)
+            await LoadAsync();
+    }
+
+    /// <summary>Reread by the Refresh of the register header: a single button on the page.</summary>
+    public Task ReloadAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetDetectedClientsAsync();
+        (_Read, _Error) = response.Success ? (response.Data, null) : (_Read, response.Error);
+    }
+
+    private List<DetectedClientDto> Shown() =>
+    [
+        .. (_Read?.Clients ?? []).Where(c => _MissingFilter.Count == 0 || c.Missing.Any(_MissingFilter.Contains)).Where(c => _Search.Trim() is not { Length: > 0 } q
+            || c.Name.Contains(q, StringComparison.CurrentCultureIgnoreCase) || (c.Pool?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || ((c.RegistryCode ?? c.SuggestedCode)?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || c.Cc.ToString("00", System.Globalization.CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal)
+            || c.Vlans.Any(v => v.Tag.ToString(System.Globalization.CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal)))
+    ];
+
+    private IReadOnlyList<SelectOption<ClientMissingPart>> MissingOptions =>
+    [
+        .. Enum.GetValues<ClientMissingPart>().Select(p => new SelectOption<ClientMissingPart>(p, MissingLabel(p, _Read?.Zones ?? []))
+            { Count = (_Read?.Clients ?? []).Count(c => c.Missing.Contains(p)) })
+    ];
+
+    /// <summary>What is missing: "VLAN" followed by the zone name (Settings › Clients), the pool, the backups, the probes.</summary>
+    internal static string MissingLabel(ClientMissingPart part, IReadOnlyList<string> zones) => part switch
+    {
+        ClientMissingPart.SecurityVlan or ClientMissingPart.FrontVlan or ClientMissingPart.BackVlan =>
+            T("VLAN {0}", zones.ElementAtOrDefault(part - ClientMissingPart.SecurityVlan) ?? (part - ClientMissingPart.SecurityVlan + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        ClientMissingPart.Pool => T("pool"),
+        ClientMissingPart.Backups => T("sauvegardes"),
+        _ => T("sondes")
+    };
+
+    private static string VlanTitle(ClientVlanDto vlan) =>
+        vlan.Vnet is null ? T("{0} : absent de Proxmox", vlan.Zone) : $"{vlan.Zone} · {vlan.Vnet}{(vlan.Cidr is { } cidr ? $" · {cidr}" : "")}";
+
+    private static string MachinesLabel(IReadOnlyList<ClientMachineDto> machines)
+    {
+        if (machines.Count == 0)
+            return T("aucune");
+        var containers = machines.Count(m => m.Type == GuestType.Lxc);
+        return containers == 0 ? T("{0} VM", machines.Count) : T("{0} VM · {1} CT", machines.Count - containers, containers);
+    }
+
+    /// <summary>"Resume": a window (target and arming of the datacenter), then the page created; nothing is deployed or written to Proxmox.</summary>
+    private async Task TakeOverAsync(DetectedClientDto client)
+    {
+        var cc = client.Cc.ToString("00", System.Globalization.CultureInfo.InvariantCulture);
+        _Busy = true;
+        var created = await _Runner.RunClientAsync(
+            new ConfirmDialogRequest(T("Reprendre {0}", client.Name),
+                T("Sa fiche est créée au registre avec ce que Proxmox montre (code {0}, pool {1}). Rien n'est déployé, rien n'est écrit dans Proxmox ni dans Terrakube.",
+                    client.SuggestedCode ?? "", client.Pool ?? ""),
+                T("Reprendre@@client"), Target: new OperationTarget(client.Datacenter, T("n° {0} · {1}", cc, client.Name)), Icon: "bi-box-arrow-in-down"),
+            () => _Api.TakeOverDetectedClientAsync(new ClientTakeOverRequest { DatacenterId = client.Datacenter.Id, Cc = client.Cc }),
+            T("Reprise {0}", DisplayFormat.Of(client.Name)), T("Fiche {0} créée.", DisplayFormat.Of(client.Name)));
+        _Busy = false;
+        if (created is null)
+            return;
+        await LoadAsync();
+        await OnTaken.InvokeAsync();
+    }
+}

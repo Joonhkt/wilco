@@ -1,0 +1,69 @@
+/* "Free host RAM": a wide window, analysis per node, follow-up VM by VM, before and after. */
+.ramr { display: flex; flex-direction: column; gap: 1rem; }
+.ramr-crumb { margin: 0 0 .5rem; color: var(--text-muted); font-size: .85rem; }
+.ramr-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem; }
+.ramr-field { display: flex; flex-direction: column; gap: .25rem; min-width: 12rem; }
+.ramr-pair { display: flex; align-items: center; gap: .5rem; white-space: nowrap; }
+.ramr-pair input { width: 5rem; }
+.ramr-reading { display: flex; align-items: center; gap: .5rem; color: var(--text-muted); }
+.ramr-empty { display: flex; flex-direction: column; align-items: center; gap: .25rem; padding: 1.5rem; text-align: center; }
+.ramr-empty .bi { font-size: 2rem; color: var(--success); }
+.ramr-total p { margin: 0 0 .5rem; }
+.ramr-big { font-size: 1.25rem; }
+.ramr-bar { display: flex; height: .75rem; overflow: hidden; border-radius: var(--radius-8, 8px); background: var(--border-color); }
+.ramr-bar-used { background: var(--info); }
+.ramr-bar-free { background: var(--success); }
+.ramr-legend { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: .25rem; font-size: .85rem; color: var(--text-muted); }
+.ramr-dot { display: inline-block; width: .65rem; height: .65rem; border-radius: 50%; }
+.ramr-dot-rest { background: var(--border-color); }
+.ramr-block { display: flex; flex-direction: column; gap: .5rem; }
+.ramr-title { display: flex; align-items: baseline; gap: .5rem; margin: 0; font-size: 1rem; font-weight: 600; }
+.ramr-nodes { display: flex; flex-direction: column; }
+.ramr-node-head, .ramr-node-row { display: grid; grid-template-columns: minmax(9rem, 1.4fr) repeat(4, minmax(7rem, 1fr)); gap: .5rem; align-items: center; }
+.ramr-node-head { padding: 0 .5rem .25rem; font-size: .8rem; color: var(--text-muted); }
+.ramr-node { border-top: 1px solid var(--border-color); }
+.ramr-node-row { width: 100%; padding: .5rem; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+.ramr-node-row:hover { background: var(--bg-hover); }
+.ramr-node-row > span, .ramr-vms td { white-space: nowrap; }
+.ramr-gain { color: var(--success); }
+.ramr-vms { margin: 0 0 .5rem 1.5rem; width: calc(100% - 1.5rem); }
+.ramr-small { margin-left: 1.5rem; }
+.ramr-note { display: flex; flex-direction: column; gap: .25rem; margin: 0; }
+.ramr-note .btn { align-self: flex-start; }
+.ramr-ignored summary { cursor: pointer; }
+.ramr-groups { display: flex; flex-direction: column; gap: .5rem; margin: .5rem 0 0; padding: 0; list-style: none; }
+.ramr-groups li { display: grid; grid-template-columns: 2rem 1fr auto; gap: .5rem; align-items: center; }
+.ramr-count { font-weight: 600; font-variant-numeric: tabular-nums; font-size: 1.1rem; text-align: center; }
+.ramr-hint { margin: 0; color: var(--text-muted); font-size: .85rem; }
+.ramr-rows { display: flex; flex-direction: column; gap: .25rem; margin: 0; padding: 0; list-style: none; }
+.ramr-rows li { display: flex; align-items: center; gap: .75rem; padding: .35rem 0; border-bottom: 1px solid var(--border-color); }
+.ramr-rows li > span:first-child { min-width: 9rem; }
+.ramr-steps { display: flex; gap: .35rem; flex: 1; }
+.ramr-step { display: inline-flex; align-items: center; gap: .25rem; padding: .15rem .5rem; border-radius: var(--radius-8, 8px); font-size: .8rem; white-space: nowrap; }
+.ramr-step-done { background: var(--bg-primary); color: var(--primary); }
+.ramr-step-now { background: var(--info-bg); color: var(--info-text); }
+.ramr-step-next { background: var(--bg-secondary); color: var(--text-muted); }
+.ramr-result { margin-left: auto; text-align: right; white-space: nowrap; }
+.ramr-after { display: grid; grid-template-columns: minmax(9rem, 1fr) 2fr minmax(8rem, auto); gap: .75rem; align-items: center; }
+.ramr-after-bar { display: flex; flex-direction: column; gap: .15rem; }
+.ramr-scale { position: relative; height: .75rem; border-radius: var(--radius-8, 8px); background: var(--border-color); overflow: hidden; }
+.ramr-before, .ramr-now { position: absolute; top: 0; bottom: 0; left: 0; }
+.ramr-before { background: var(--warning); opacity: .45; }
+.ramr-now { background: var(--success); }
+.ramr-axis { display: flex; justify-content: space-between; }
+.ramr-blocked { color: var(--text-muted); font-size: .85rem; margin-right: .5rem; }
+
+/* Without the "Tools" function: form read-only, without an added frame. */
+.tool-readonly { border: 0; margin: 0; padding: 0; min-width: 0; }
+
+/* Phone: no more column headers, one block per node (name, then four values two by two, each under its label);
+   the VM table scrolls inside its frame. Nothing goes out of the card. */
+@media (max-width: 640px) {
+    .ramr-node-head { display: none; }
+    .ramr-node-row { grid-template-columns: 1fr 1fr; row-gap: .375rem; }
+    .ramr-node-row > span { white-space: normal; }
+    .ramr-node-row > span:first-child { grid-column: 1 / -1; }
+    .ramr-node-row > span[data-label]::before { content: attr(data-label); display: block; font-size: .75rem; color: var(--text-muted); }
+    .ramr-vms { display: block; width: 100%; margin-left: 0; overflow-x: auto; }
+    .ramr-small { margin-left: 0; }
+}

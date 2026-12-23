@@ -1,0 +1,44 @@
+/* "New CephFS": name, banner of the metadata servers, advanced settings, steps or command. Theme tokens only. */
+.cfc-field { display: block; margin-bottom: 0.25rem; }
+.cfc-hint { margin: 0.25rem 0 0.75rem; color: var(--text-muted); font-size: 0.8125rem; }
+
+.cfc-mds {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-bottom: 0.75rem;
+    padding: 0.75rem;
+    border-radius: var(--radius-12);
+}
+
+.cfc-mds > span { font-size: 0.8125rem; }
+.cfc-mds-ok { background: var(--success-bg); color: var(--success-text); }
+.cfc-mds-warn { background: var(--warning-bg); color: var(--warning-text); }
+
+.cfc-switch { display: flex; gap: 0.75rem; align-items: flex-start; margin: 0.5rem 0 0.75rem; }
+.cfc-switch > span { display: flex; flex-direction: column; }
+.cfc-switch small { color: var(--text-muted); }
+
+.cfc-fold {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-secondary);
+    font-weight: 600;
+    font-size: 0.875rem;
+    cursor: pointer;
+}
+
+.cfc-advanced, .cfc-steps {
+    margin: 0.75rem 0;
+    padding: 0.75rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+}
+
+.cfc-steps ol { margin: 0.25rem 0 0; padding-left: 1.25rem; }
+.cfc-steps li { padding: 0.125rem 0; }
+

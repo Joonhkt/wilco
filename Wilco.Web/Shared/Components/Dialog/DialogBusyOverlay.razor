@@ -1,0 +1,50 @@
+@implements IDisposable
+
+@*
+    Large loading indicator of a window that waits more than DialogBusyScope.SlowAfter (1 s): placed last in the body
+    (.dialog-content), it covers it exactly (same size, no jump) as long as the action runs; the content stays in the page
+    underneath, its inputs are kept. The footer stays visible (Cancel, Close). The short text comes from the waiting button (BusyText); past DialogBusyScope.TooLongAfter (5 s), a line says that the wait is longer than expected.
+*@
+@if (Scope.Slow)
+{
+    <div @ref="_Overlay" class="dialog-busy-overlay" tabindex="-1">
+        <LoadingSpinner ShowMessage="@(Scope.Message is not null)" Message="@(Scope.Message ?? T("Chargement"))"/>
+        @if (Scope.TooLong)
+        {
+            <div class="text-muted small mt-1" role="status">@T("Cela prend plus longtemps que prévu.")</div>
+        }
+    </div>
+}
+
+@code {
+    private ElementReference _Overlay;
+    private bool _WasShown;
+
+    [Parameter, EditorRequired]
+    public DialogBusyScope Scope { get; set; } = null!;
+
+    protected override void OnInitialized() => Scope.Changed += OnChanged;
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    // Body already scrolled down (submit button in the footer): the indicator is at the top; bring it on screen by focusing it.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var shown = Scope.Slow;
+        if (shown && !_WasShown)
+        {
+            try
+            {
+                await _Overlay.FocusAsync();
+            }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+            {
+                // Window already closed or connection lost: the indicator is only less well placed.
+            }
+        }
+
+        _WasShown = shown;
+    }
+
+    public void Dispose() => Scope.Changed -= OnChanged;
+}

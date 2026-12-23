@@ -1,0 +1,78 @@
+@*
+    Reports › Load and optimization › Ceph: snapshot at the time of the reading (the Proxmox RRD has no Ceph history). Health and
+    raw capacity used, throughput and IOPS of the cluster, then the latency of each OSD, slowest first. Never presented as a peak.
+*@
+<section class="lr-card" aria-label="@T("Ceph")" id="@($"charge-{Dc.DatacenterId}-{LoadRecommendationRules.SectionCeph}")">
+    <header class="lr-card-head">
+        <h3>@T("Ceph")</h3><span class="lr-dim">@T("latence par OSD, les plus lentes d'abord ; débit et IOPS du cluster")</span>
+    </header>
+    @if (!Ceph.Installed)
+    {
+        <p class="lr-empty">@(Ceph.Error is null ? T("Pas de Ceph dans ce datacenter.") : T("Ceph illisible : {0}", Ceph.Error))</p>
+    }
+    else
+    {
+        var at = Ceph.ReadAt is { } read ? LoadReportDisplay.Time(read) : "—";
+        <dl class="lr-facts lr-ceph-facts">
+            <div>
+                <dt>@T("Santé")</dt>
+                <dd><span class="lr-health lr-health-@HealthTone">@HealthText</span></dd>
+            </div>
+            <div>
+                <dt>@T("Capacité brute utilisée")</dt>
+                <dd>@(Ceph.RawUsed is { } used && Ceph.RawTotal is > 0 and var total ? DisplayFormat.WholePercent((double)used / total) : "—")</dd>
+                @if (Ceph.RawUsed is { } rawUsed && Ceph.RawTotal is { } rawTotal)
+                {
+                    <dd class="lr-dim">@DisplayFormat.Bytes(rawUsed) / @DisplayFormat.Bytes(rawTotal)</dd>
+                }
+            </div>
+            <div><dt>@T("Débit en lecture")</dt><dd>@LoadReportDisplay.Rate(Ceph.ReadBytesPerSecond)</dd><dd class="lr-dim">@T("instantané à {0}", at)</dd></div>
+            <div><dt>@T("Débit en écriture")</dt><dd>@LoadReportDisplay.Rate(Ceph.WriteBytesPerSecond)</dd><dd class="lr-dim">@T("instantané à {0}", at)</dd></div>
+            <div><dt>@T("IOPS en lecture")</dt><dd>@LoadReportDisplay.Iops(Ceph.ReadOpsPerSecond)</dd><dd class="lr-dim">@T("instantané à {0}", at)</dd></div>
+            <div><dt>@T("IOPS en écriture")</dt><dd>@LoadReportDisplay.Iops(Ceph.WriteOpsPerSecond)</dd><dd class="lr-dim">@T("instantané à {0}", at)</dd></div>
+        </dl>
+        @if (Ceph.Osds.Count > 0)
+        {
+            <SortableTable TItem="LoadCephOsdDto" Items="Ceph.Osds" ExportFileName="@("charge-ceph-osd-" + Dc.DatacenterName)" ColumnCount="4">
+                <HeaderTemplate Context="sort">
+                    @sort.Header("OSD", o => o.Name)
+                    @sort.Header("Nœud", o => o.Host ?? "")
+                    @sort.Header("Latence commit instantanée à la lecture", o => o.CommitLatencyMs ?? -1, null, o => LoadReportDisplay.Millis(o.CommitLatencyMs))
+                    @sort.Header("Latence apply instantanée à la lecture", o => o.ApplyLatencyMs ?? -1, null, o => LoadReportDisplay.Millis(o.ApplyLatencyMs))
+                </HeaderTemplate>
+                <RowTemplate Context="row">
+                    <td class="fw-semibold">@row.Name</td>
+                    <td>@row.Host</td>
+                    <td class="lr-num">@LoadReportDisplay.Millis(row.CommitLatencyMs)</td>
+                    <td class="lr-num">@LoadReportDisplay.Millis(row.ApplyLatencyMs)</td>
+                </RowTemplate>
+            </SortableTable>
+            <p class="lr-note">@T("Latences instantanées à {0} : ce n'est pas un historique.", at)</p>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadDatacenterDto Dc { get; set; } = null!;
+
+    private LoadCephDto Ceph => Dc.Ceph;
+
+    // HEALTH_OK, HEALTH_WARN, HEALTH_ERR in the user's language; other value: as Ceph gives it.
+    private string HealthText => Ceph.Health switch
+    {
+        "HEALTH_OK" => T("Sain"),
+        "HEALTH_WARN" => T("Avertissement"),
+        "HEALTH_ERR" => T("Erreur"),
+        null => "—",
+        var other => other
+    };
+
+    private string HealthTone => Ceph.Health switch
+    {
+        "HEALTH_OK" => "ok",
+        "HEALTH_WARN" => "warn",
+        "HEALTH_ERR" => "bad",
+        _ => "muted"
+    };
+}

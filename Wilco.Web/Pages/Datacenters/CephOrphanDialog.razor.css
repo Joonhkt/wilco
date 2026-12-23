@@ -1,0 +1,29 @@
+/* Wipe the disk of an orphan OSD: OSD, LVM group, state, then the target and arming. Red header (disk wiped). */
+
+.cod-facts {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.375rem 0.75rem;
+    margin: 0 0 1rem;
+    font-size: 0.875rem;
+}
+
+.cod-facts dt {
+    color: var(--text-muted);
+    font-weight: 500;
+}
+
+.cod-facts dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.cod-reasons {
+    margin: 0;
+    padding-left: 1.125rem;
+}
+
+.cod-reasons li + li {
+    margin-top: 0.25rem;
+}

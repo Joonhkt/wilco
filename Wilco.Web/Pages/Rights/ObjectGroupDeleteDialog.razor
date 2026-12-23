@@ -1,0 +1,132 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Deletion of an object group (Permissions › Objects), a single window. Given to someone or to a key: refused, they are named
+    ("Where is it used?" alongside). Only a member of other groups: the window says from which groups it will be removed and who loses what;
+    the removal and the deletion are done together, on the API side.
+*@
+<DetailDialog @ref="_Dialog" TitleIcon="@(_Refused ? "bi-slash-circle" : "bi-trash3")" CssClass="ogd-dialog" CloseLabel="@(_Refused ? T("Fermer") : T("Annuler"))"
+              Title="@(_Refused ? T("Le groupe d'objets « {0} » ne peut pas être supprimé", _Name) : T("Supprimer le groupe d'objets « {0} » ?", _Name))">
+    <ChildContent>
+        @if (_Preview is { } preview)
+        {
+            @if (_Refused)
+            {
+                @if (preview.Given.Count > 0)
+                {
+                    <p class="ogd-text">@T("Il est donné à :")</p>
+                    <ul class="ogd-list">
+                        @foreach (var holder in preview.Given)
+                        {
+                            <li>@ObjectGroupViewRules.HolderText(holder)</li>
+                        }
+                    </ul>
+                    <p class="ogd-text">@T("Retirez-le d'abord à ces personnes et à ces clés : tant que quelqu'un le tient, il reste.")</p>
+                }
+                else
+                {
+                    <p class="ogd-text">@preview.Refusal</p>
+                }
+            }
+            else
+            {
+                var parents = preview.Parents.Select(p => p.Name).ToList();
+                @if (parents.Count > 0)
+                {
+                    <p class="ogd-text"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> <strong><ObjectLines Text="@T("Il sera retiré de : {0}", ObjectList.BelowCapped(parents))"/></strong></p>
+                    <p class="ogd-text">@(preview.Losers.Count > 0
+                        ? T("Perdront {0} (via {1}) : {2}.", Words.N(preview.Objects.Count, T("objet"), T("objets")), Words.List(parents, 6), ObjectGroupViewRules.HoldersSentence(preview.Losers))
+                        : T("Personne ne tient ces groupes : rien ne change pour personne."))</p>
+                }
+                else
+                {
+                    <p class="ogd-text">@T("Aucun groupe ne le contient : il disparaît seul.")</p>
+                }
+
+                <p class="ogd-hint">@T("Personne n'a reçu « {0} » directement.", _Name)</p>
+            }
+        }
+        <FormError Message="@_Error"/>
+    </ChildContent>
+    <FooterStart>
+        @if (_Refused)
+        {
+            <button type="button" class="btn btn-secondary me-auto" @onclick="OpenUsageAsync"><i class="bi bi-signpost-split" aria-hidden="true"></i> @T("Où est-il utilisé ?")</button>
+        }
+    </FooterStart>
+    <Footer>
+        @if (!_Refused)
+        {
+            <button type="button" class="btn btn-danger" @onclick="DeleteAsync" disabled="@(_Busy || _Preview is null)">
+                <i class="bi bi-trash3" aria-hidden="true"></i> @(_Preview is { Parents.Count: > 0 } withParents ? T("Supprimer et retirer de {0}", Words.List([.. withParents.Parents.Select(p => p.Name)], 2)) : T("Supprimer"))
+            </button>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog _Dialog = null!;
+    private string _Id = "";
+    private string _Name = "";
+    private ObjectGroupDeletePreviewDto? _Preview;
+    private string? _Error;
+    private bool _Busy;
+
+    private bool _Refused => _Preview is { Allowed: false };
+
+    /// <summary>Group deleted (and removed from its parents): the list re-reads itself.</summary>
+    [Parameter]
+    public EventCallback OnDeleted { get; set; }
+
+    /// <summary>"Where is it used?" from a refusal.</summary>
+    [Parameter]
+    public EventCallback<(ObjectMemberType Type, string Id, string Name)> OnOpenUsage { get; set; }
+
+    public async Task OpenAsync(ObjectGroupDto group)
+    {
+        (_Id, _Name, _Preview, _Error, _Busy) = (group.Id, group.Name, null, null, false);
+        var response = await _Api.PreviewObjectGroupDeleteAsync(group.Id);
+        if (!response.Success || response.Data is not { } preview)
+        {
+            _Toasts.ShowError(response.Error, T("Suppression impossible à vérifier."));
+            return;
+        }
+
+        _Preview = preview;
+        // Rendered before opening: without a changing parameter, the window would stay empty or on the previous group.
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_Busy)
+            return;
+        (_Busy, _Error) = (true, null);
+        var response = await _Api.DeleteObjectGroupAsync(_Id);
+        _Busy = false;
+        if (!response.Success)
+        {
+            // Given to someone in the meantime: the window re-reads and says why.
+            _Error = response.Error?.Message ?? T("Groupe non supprimé.");
+            var again = await _Api.PreviewObjectGroupDeleteAsync(_Id);
+            if (again.Data is { Allowed: false } refused)
+                _Preview = refused;
+            return;
+        }
+
+        var parents = response.Data?.Parents.Select(p => p.Name).ToList() ?? [];
+        _Toasts.ShowSuccess(parents.Count > 0
+            ? T("Groupe d'objets {0} supprimé, retiré de : {1}", _Name, ObjectList.BelowCapped(parents))
+            : T("Groupe d'objets {0} supprimé", _Name));
+        await _Dialog.CloseAsync();
+        await OnDeleted.InvokeAsync();
+    }
+
+    private async Task OpenUsageAsync()
+    {
+        await _Dialog.CloseAsync();
+        await OnOpenUsage.InvokeAsync((ObjectMemberType.Group, _Id, _Name));
+    }
+}

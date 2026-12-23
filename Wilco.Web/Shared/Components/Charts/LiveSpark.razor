@@ -1,0 +1,217 @@
+@inject IJSRuntime _Js
+
+@*
+    Small live chart, SVG without a library: one series (area and line), an optional second one (orange line: I/O wait,
+    outbound, write), over the window ending at End. Click: OnOpen (detail window), without following the link of the tile that carries it.
+    Frozen (unreachable datacenter): grey, stopped at the time of the outage, nothing moves.
+    The first drawing is rendered here, then the drawing belongs to js/live-spark.js. The series is sent once in
+    full (reset), then each reading only sends its new points (push); the script rebuilds the paths and sets the tooltips (text of
+    each point formatted here, once). This component then only redraws if its frame changes (classes, height, gridlines):
+    the attributes held by the script (d, aria-label, display of the wait line) keep here their value from the first render.
+*@
+<span @ref="_Root" class="live-spark @(Grid ? "live-gridded" : null) @(Frozen ? "live-frozen" : null) @(OnOpen.HasDelegate ? "live-open" : null) @CssClass"
+      style="--live-h:@(Height)px" role="@(OnOpen.HasDelegate ? "button" : "img")" tabindex="@(OnOpen.HasDelegate ? "0" : null)" aria-label="@_Aria"
+      title="@(Hint ?? (OnOpen.HasDelegate ? T("Clic : le détail") : null))"
+      data-own-space data-own-enter @onkeydown="OnKeyAsync" @onclick="OpenAsync" @onclick:preventDefault="OnOpen.HasDelegate" @onclick:stopPropagation="OnOpen.HasDelegate">
+    <svg viewBox="0 0 100 @Height" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        @if (Grid)
+        {
+            <line class="live-grid" x1="0" y1="1" x2="100" y2="1"></line>
+            <line class="live-grid" x1="0" y1="@LivePlot.Number(Height / 2.0)" x2="100" y2="@LivePlot.Number(Height / 2.0)"></line>
+        }
+        <path class="live-area" d="@NullIfEmpty(_Area)"></path>
+        <path class="live-line" d="@NullIfEmpty(_Line)"></path>
+        @* No chart yet: a pale dotted baseline says it is going to be drawn here. *@
+        <line class="live-wait" x1="0" y1="@LivePlot.Number(Height - 1)" x2="100" y2="@LivePlot.Number(Height - 1)" style="@(_Area.Length > 0 ? "display:none" : null)"></line>
+        <path class="live-line live-second" d="@NullIfEmpty(_Second)"></path>
+    </svg>
+    @if (Grid)
+    {
+        @* Each dashed line says its value, at its left end. *@
+        @foreach (var (fromTop, text) in LivePlot.GridLabels(_Top, Format))
+        {
+            <span class="live-grid-label" style="top:@(LivePlot.Number(fromTop == 0 ? 100.0 / Height : fromTop * 100))%" aria-hidden="true">@text</span>
+        }
+    }
+    <span class="live-spark-cursor" aria-hidden="true"></span>
+    @if (Hint is not null && Tag)
+    {
+        <span class="live-spark-tag" aria-hidden="true">@Entities.Resources.Messages.Ui_Live_Tag</span>
+    }
+</span>
+
+@code {
+    /// <summary>Main series, oldest to most recent.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<LivePoint> Points { get; set; } = [];
+
+    /// <summary>Second series, on the same scale, without area.</summary>
+    [Parameter]
+    public IReadOnlyList<LivePoint>? Second { get; set; }
+
+    /// <summary>End of the window: the last reading, or the time of the outage (frozen chart).</summary>
+    [Parameter]
+    public DateTimeOffset End { get; set; }
+
+    [Parameter]
+    public int Minutes { get; set; } = LiveStore.SparkMinutes;
+
+    /// <summary>Top of the scale (1 for a fraction); otherwise the largest value, rounded.</summary>
+    [Parameter]
+    public double? Top { get; set; }
+
+    /// <summary>Height of the drawing in pixels.</summary>
+    [Parameter]
+    public int Height { get; set; } = 22;
+
+    /// <summary>Guide lines (top and middle): large chart of the detail window.</summary>
+    [Parameter]
+    public bool Grid { get; set; }
+
+    /// <summary>"Live" mention on the chart: false when the page already carries the "Live" badge at the top (VM page).</summary>
+    [Parameter]
+    public bool Tag { get; set; } = true;
+
+    /// <summary>Value shown in the tooltip (unit included).</summary>
+    [Parameter]
+    public Func<double, string> Format { get; set; } = LiveFormat.Percent;
+
+    [Parameter]
+    public string Label { get; set; } = "";
+
+    [Parameter]
+    public string? SecondLabel { get; set; }
+
+    [Parameter]
+    public bool Frozen { get; set; }
+
+    [Parameter]
+    public EventCallback OnOpen { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    /// <summary>
+    ///     Tooltip that says what it is (CPU and RAM tiles: "Value read every N s…"); with it, the small "Direct" label
+    ///     is placed in the corner of the chart.
+    /// </summary>
+    [Parameter]
+    public string? Hint { get; set; }
+
+    private ElementReference _Root;
+
+    // The script holds the drawing (reset accepted): the values below no longer move, so Blazor never rewrites what the script sets.
+    private bool _ScriptOwned;
+    private string _Area = "";
+    private string _Line = "";
+    private string _Second = "";
+    private string _Aria = "";
+    private double _Top = 1;
+    private string? _Shell;
+
+    // What the script already has: points of the window, series settings, end, scale, height, read label.
+    private IReadOnlyList<LivePoint> _SentMain = [];
+    private IReadOnlyList<LivePoint> _SentSecond = [];
+    private string? _SentSeries;
+    private (DateTimeOffset End, double Top, int Height, string Aria) _SentFrame;
+
+    private TimeSpan Window => TimeSpan.FromMinutes(Minutes);
+
+    private string AriaLabel => LivePlot.Last(Points) is { } last ? T("{0} sur {1} min, maintenant {2}", Label, Minutes, Format(last)) : Label;
+
+    private static string? NullIfEmpty(string value) => value.Length > 0 ? value : null;
+
+    // Anything that changes the formatting of the points: everything must then be sent again.
+    private string SeriesKey() => string.Join('|', Minutes, Label, SecondLabel, Second is null, Frozen, Format(0.5), Format(1234.5));
+
+    // The frame rendered by Blazor: it only redraws when one of them changes.
+    private string ShellKey() => string.Join('|', Grid, Frozen, OnOpen.HasDelegate, CssClass, Height, Hint, Tag, Grid ? _Top : 0, Grid ? Format(_Top) : "");
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _Top = Top ?? LivePlot.Top(Points.Select(p => p.Value).Concat((Second ?? []).Select(p => p.Value)));
+        if (!_ScriptOwned)
+        {
+            var main = LivePlot.Trace(Points, End, Window, _Top, 100, Height);
+            (_Area, _Line, _Second, _Aria) = (main.Area, main.Line,
+                Second is null ? "" : LivePlot.Trace(Second, End, Window, _Top, 100, Height).Line, AriaLabel);
+            return;
+        }
+
+        if (Message(reset: false) is not { } message)
+            return;
+        if (!await _Js.TryAsync(false, message.Reset ? "liveSpark.reset" : "liveSpark.push", _Root, message.Push) && !message.Reset)
+            await ResetAsync();
+    }
+
+    protected override bool ShouldRender()
+    {
+        if (!_ScriptOwned)
+            return true;
+        var shell = ShellKey();
+        if (shell == _Shell)
+            return false;
+        _Shell = shell;
+        return true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await ResetAsync();
+    }
+
+    // The whole series to the script; refused (script missing): the drawing stays rendered here, as before.
+    private async Task ResetAsync()
+    {
+        var (_, push) = Message(reset: true)!.Value;
+        if (await _Js.TryAsync(false, "liveSpark.reset", _Root, push))
+        {
+            _Shell ??= ShellKey();
+            _ScriptOwned = true;
+        }
+        else
+            (_ScriptOwned, _SentSeries) = (false, null);
+    }
+
+    /// <summary>Message of the reading (what the script does not have yet), null if there is nothing new; sends are noted before leaving.</summary>
+    private (bool Reset, LiveSparkPush Push)? Message(bool reset)
+    {
+        var series = SeriesKey();
+        var main = LiveSparkDelta.Window(Points, End, Window);
+        var second = Second is null ? [] : LiveSparkDelta.Window(Second, End, Window);
+        var aria = AriaLabel;
+        IReadOnlyList<LivePoint>? addMain = null, addSecond = null;
+        if (!reset && series == _SentSeries)
+        {
+            addMain = LiveSparkDelta.Added(_SentMain, main);
+            addSecond = LiveSparkDelta.Added(_SentSecond, second);
+        }
+
+        reset = addMain is null || addSecond is null;
+        if (reset)
+            (addMain, addSecond) = (main, second);
+        else if (addMain!.Count == 0 && addSecond!.Count == 0 && _SentFrame == (End, _Top, Height, aria))
+            return null;
+
+        var others = Second is null || addMain.Count == 0 ? null : Second.Where(p => p.Value is not null).GroupBy(p => p.At).ToDictionary(g => g.Key, g => g.Last().Value!.Value);
+        var push = new LiveSparkPush(End.ToUnixTimeMilliseconds(), (long)Window.TotalMilliseconds, _Top, Height,
+            LiveSparkDelta.Payload(addMain, p => Tip(p, others)), LiveSparkDelta.Payload(addSecond!, null), reset || aria != _SentFrame.Aria ? aria : null);
+        (_SentMain, _SentSecond, _SentSeries, _SentFrame) = (main, second, series, (End, _Top, Height, aria));
+        return (reset, push);
+    }
+
+    // Tooltip of a point: "14:20:03", then each series ("CPU 12%"), lines separated by "~".
+    private string? Tip(LivePoint point, Dictionary<DateTimeOffset, double>? others)
+    {
+        if (point.Value is not { } value || !double.IsFinite(value))
+            return null;
+        var tip = $"{LiveFormat.Time(point.At)}~{Label} {Format(value)}";
+        return others is not null && others.TryGetValue(point.At, out var other) ? $"{tip}~{SecondLabel} {Format(other)}" : tip;
+    }
+
+    // With the keyboard: Enter or Space opens the detail, like the click (Space does not scroll the page).
+    private Task OnKeyAsync(KeyboardEventArgs e) => e.Key is "Enter" or " " ? OpenAsync() : Task.CompletedTask;
+
+    private Task OpenAsync() => OnOpen.HasDelegate ? OnOpen.InvokeAsync() : Task.CompletedTask;
+}

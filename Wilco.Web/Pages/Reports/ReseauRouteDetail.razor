@@ -1,0 +1,95 @@
+@*
+    Hops of a node ("route" command of the maintenance SSH key), expanded below its row of the host table: tool, default
+    route, then for each target (gateway of another datacenter, PBS) its hops in order, a silent hop noted "*".
+*@
+<div class="net-route-detail">
+    <div class="net-route-meta">
+        <span>@(Routes.Tool is { } tool ? T("relevé par {0}", tool) : T("aucun outil de traceroute sur le nœud : premier saut seulement (installer traceroute)"))</span>
+        @if (Routes.DefaultGateway is { } gateway)
+        {
+            <span>@T("route par défaut") <span class="font-mono">@gateway</span>@(Routes.DefaultDevice is { } dev ? $" ({dev})" : "")</span>
+        }
+        <span>@T("le {0}", DisplayFormat.DayAt(Routes.ReadAt))</span>
+        @if (Routes.Truncated)
+        {
+            <span class="net-chip net-chip-warning" title="@T("Durée maximale par nœud atteinte (Paramètres) : chemins gardés tels que lus")">@T("coupé")</span>
+        }
+    </div>
+    @if (Routes.Traces.Count == 0)
+    {
+        <p class="text-muted small mb-0">@T("Aucun chemin relevé.")</p>
+    }
+    @foreach (var trace in Routes.Traces)
+    {
+        <div class="net-trace">
+            <span class="net-trace-target">
+                <i class="bi @TargetIcon(trace.TargetKind)" aria-hidden="true"></i>
+                <strong>@TargetText(trace)</strong>
+                <span class="font-mono">@trace.Target</span>
+            </span>
+            <span class="net-trace-count @(trace.Reached ? "" : "net-text-warning")">@TraceText(trace, Routes.Tool is not null)</span>
+            @if (trace.Hops.Count > 0)
+            {
+                <ol class="net-hops" aria-label="@T("Sauts vers {0}", trace.Target)">
+                    @foreach (var hop in trace.Hops)
+                    {
+                        <li class="net-hop @(hop.Ip is null ? "net-hop-silent" : "") @(hop.Ip == trace.Target ? "net-hop-target" : "")"
+                            title="@(hop.Ip is null ? T("Saut {0} : pas de réponse", hop.Index) : T("Saut {0}", hop.Index))">
+                            <span class="font-mono">@(hop.Ip ?? "*")</span>
+                            @if (hop.Ms is { } ms)
+                            {
+                                <small>@Ms(ms)</small>
+                            }
+                        </li>
+                    }
+                </ol>
+            }
+            else if (trace.Via is { } via)
+            {
+                <span class="text-muted small">@T("premier saut") <span class="font-mono">@via</span>@(trace.Device is { } device ? $" ({device})" : "")</span>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public NetworkRoutesDto Routes { get; set; } = null!;
+
+    internal static string TargetIcon(NetworkRouteTargetKind? kind) => kind == NetworkRouteTargetKind.Pbs ? "bi-archive" : "bi-signpost-split";
+
+    /// <summary>"passerelle de Lyon", "PBS pbs-01".</summary>
+    internal static string TargetText(NetworkTraceDto trace) => trace.TargetKind switch
+    {
+        NetworkRouteTargetKind.Pbs => DisplayFormat.Pbs(trace.TargetName ?? ""),
+        NetworkRouteTargetKind.Gateway => T("passerelle de {0}", trace.TargetName),
+        _ => trace.Target
+    };
+
+    internal static string Hops(int count) => count > 1 ? T("{0} sauts", count) : T("{0} saut", count);
+
+    internal static string Ms(double ms) => $"{ms.ToString(ms < 10 ? "0.0" : "0", CultureInfo.CurrentCulture)} ms";
+
+    /// <summary>"4 hops · 15 ms", "no response from the target", "no route", "direct (same network)".</summary>
+    internal static string TraceText(NetworkTraceDto trace, bool traced)
+    {
+        if (trace.NoRoute)
+            return T("aucune route dans la table du nœud");
+        if (trace is { Reached: true, HopCount: { } count })
+            return count == 1 && trace.Via is null ? (trace.Ms is { } d ? T("direct (même réseau) · {0}", Ms(d)) : T("direct (même réseau)")) : $"{Hops(count)}{(trace.Ms is { } ms ? $" · {Ms(ms)}" : "")}";
+        return traced ? T("pas de réponse de la cible ({0} relevés)", Hops(trace.Hops.Count)) : T("chemin non tracé");
+    }
+
+    /// <summary>Summary of a "Hops" cell: "3 targets · 1 to 5 hops", "· 1 without a response".</summary>
+    internal static string Summary(NetworkRoutesDto routes)
+    {
+        var reached = routes.Traces.Where(t => t.HopCount is not null).Select(t => t.HopCount!.Value).ToList();
+        var missed = routes.Traces.Count(t => !t.Reached);
+        var targets = routes.Traces.Count > 1 ? T("{0} cibles", routes.Traces.Count) : T("{0} cible", routes.Traces.Count);
+        var hops = reached.Count == 0 ? "" : reached.Min() == reached.Max() ? $" · {Hops(reached[0])}" : T(" · {0} à {1} sauts", reached.Min(), reached.Max());
+        return targets + hops + (missed > 0 ? T(" · {0} sans réponse", missed) : "");
+    }
+
+    /// <summary>Path on one line: "10.0.100.1 → * → 172.16.2.1 → 172.22.0.1".</summary>
+    internal static string Path(IReadOnlyList<NetworkHopDto> hops) => string.Join(" → ", hops.Select(h => h.Ip ?? "*"));
+}

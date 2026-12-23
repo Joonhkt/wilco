@@ -1,0 +1,134 @@
+/* "New environment" window: what, size, name and duration, access, quota. theme.css tokens only (light and dark). */
+
+.lnd-field { display: flex; flex-direction: column; gap: 0.45rem; min-width: 0; margin-bottom: 1rem; }
+
+.lnd-row { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
+
+.lnd-row > .lnd-field { flex: 1 1 280px; }
+
+.lnd-hint { font-size: 0.78rem; color: var(--text-muted); }
+
+.lnd-error { color: var(--danger-text); }
+
+.lnd-note {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-bottom: 1rem;
+    padding: 0.6rem 0.9rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+}
+
+.lnd-note strong { flex: 1 1 auto; font-weight: 600; }
+
+/* Sizes: three squares side by side, large letter. */
+::deep .lnd-sizes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+/* Choice squares of the same size: wide enough for "Test 1 : serveur AlmaLinux" on one line, all as tall as a two-line name (models and templates are two grids). */
+::deep div.pick-squares.vmx-squares.lnd-squares { grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr)); grid-auto-rows: 1fr; }
+::deep .lnd-squares .pick-square { min-height: 5.8rem; }
+
+/* Full name, wrapping if needed, models and templates: "Combo client / serveur" and "… + Entra ID" can be told apart, "Test 1 : serveur …" reads
+   to the end (no more truncation at 2 lines); the template description (Windows 11 / 2022 / 2025) below. */
+::deep .lnd-squares .pick-square-name { display: block; white-space: normal; overflow-wrap: anywhere; overflow: visible; }
+
+.lnd-days { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+.lnd-day {
+    min-width: 56px;
+    height: 42px;
+    padding: 0 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-10);
+    background: var(--bg-card);
+    color: var(--text-primary);
+}
+
+.lnd-day.selected {
+    border: 2px solid var(--primary);
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+}
+
+/* Version: the latest of each channel with its badge, or another one typed below. */
+.lnd-version { display: inline-flex; align-items: center; font-variant-numeric: tabular-nums; }
+.lnd-version-input { max-width: 14rem; margin-top: 0.5rem; }
+
+/* Access: one line on a light background (account, keys, evening shutdown), "my keys" on the right. */
+.lnd-access {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.25rem;
+    padding: 0.7rem 1rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+    font-size: 0.85rem;
+}
+
+.lnd-access i { color: var(--primary); }
+
+.lnd-check { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0; }
+
+.lnd-keys { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.6rem; }
+
+.lnd-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+
+.lnd-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: 30px;
+    padding: 0 0.75rem;
+    border-radius: var(--radius-pill);
+    background: var(--badge-neutral-bg);
+    font-size: 0.8rem;
+}
+
+.lnd-chip-mine { background: var(--primary-light); }
+
+/* Quota: bar on a visible track, the creation in a lighter shade (red if it exceeds). */
+.lnd-quota { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: 1rem; font-size: 0.85rem; }
+
+.lnd-quota strong { font-weight: 600; }
+
+.lnd-bar { position: relative; width: 160px; height: 8px; border-radius: var(--radius-4); background: var(--bar-track); overflow: hidden; }
+
+.lnd-bar-fill, .lnd-bar-next { position: absolute; top: 0; bottom: 0; left: 0; }
+
+.lnd-bar-fill { background: var(--primary); }
+
+.lnd-bar-next { background: var(--primary-fill); }
+
+.lnd-bar-next.over { background: var(--danger); }
+
+.lnd-refusal { margin: 0.6rem 0 0; color: var(--warning-text); font-size: 0.85rem; }
+
+/* The sentence stays next to the icon, one node per line below. */
+.lnd-refusal ::deep .obj-line:first-of-type { display: inline; }
+
+/* My keys: checked by default, can be unchecked for this environment; without a key, warned. */
+.lnd-chip-off { background: var(--badge-neutral-bg); color: var(--text-muted); }
+button.lnd-chip { border: 0; color: inherit; }
+button.lnd-chip.lnd-chip-off { color: var(--text-muted); }
+.lnd-keys a, .lnd-nokey a { color: var(--pill-active-text, var(--primary)); font-weight: 600; text-decoration: none; }
+
+.lnd-nokey {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    margin: 0.5rem 0 0;
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--radius-10);
+    background: var(--warning-bg);
+    color: var(--warning-text);
+    font-size: 0.8125rem;
+    line-height: 1.4;
+}
+
+.lnd-nokey strong { font-weight: 600; }
+
+/* Reason for the grayed-out "Create" button: on its left, in the window footer. */
+.lnd-why { margin-right: auto; color: var(--warning-text); font-size: 0.85rem; text-align: left; }

@@ -1,0 +1,91 @@
+@*
+    VLAN block of a site: all the badges (even 500), each in the color of its VLAN like the
+    diagram, compact (no "unreachable" red); search by number, name (client), network, IP or VM;
+    a click opens the VLAN panel: subnet, gateway, bridge and its VMs (name, IP, node, state), the following ones in "+N" on hover.
+*@
+@{
+    var shown = NetworkVlanView.Filter(Vlans, _Query);
+    var open = Vlans.FirstOrDefault(v => Key(v) == _Open);
+}
+<div class="vb" id="@Anchor">
+    <h3 class="vb-title">@T("VLAN") <span class="vb-count">· @Vlans.Count(v => v.Tag is not null)</span></h3>
+    <div class="vb-layout @(open is null ? "" : "vb-with-panel")">
+        <div class="vb-main">
+            @if (Vlans.Count > 12)
+            {
+                <div class="vb-tools">
+                    <input type="search" class="form-control vb-search" placeholder="@T("N°, nom, client, IP")" aria-label="@T("Chercher un VLAN")" @bind="_Query" @bind:event="oninput"/>
+                </div>
+            }
+            <div class="vb-grid">
+                @foreach (var vlan in shown)
+                {
+                    var empty = vlan.Guests.Count == 0;
+                    <button type="button" class="vb-pill @(empty ? "vb-empty" : "") @(Key(vlan) == _Open ? "selected" : "")" style="--vlan: @vlan.Color"
+                            title="@($"{vlan.Name}{(vlan.Network is null ? "" : $" · {vlan.Network}")}")" @onclick="() => Toggle(vlan)">
+                        <strong>@(vlan.Tag?.ToString(CultureInfo.CurrentCulture) ?? "—")</strong>
+                        <span class="vb-name">@vlan.Name</span>
+                        <span class="vb-vms">@(empty ? T("vide") : Words.N(vlan.Guests.Count, "VM", T("VM@@pluriel")))</span>
+                    </button>
+                }
+                @if (shown.Count == 0)
+                {
+                    <span class="vb-none">@T("Aucun VLAN ne répond à la recherche.")</span>
+                }
+            </div>
+        </div>
+        @if (open is not null)
+        {
+            var guests = NetworkVlanView.Guests(open);
+            <aside class="vb-panel" aria-label="@($"VLAN {open.Tag} · {open.Name}")">
+                <div class="vb-panel-head">
+                    <strong>VLAN @(open.Tag?.ToString(CultureInfo.CurrentCulture) ?? "—") · @open.Name</strong>
+                    <button type="button" class="vb-close" aria-label="@T("Fermer")" @onclick="() => _Open = null"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                </div>
+                <dl class="vb-facts">
+                    <dt>@T("Sous-réseau")</dt><dd>@(open.Network ?? T("inconnu"))@(open.NetworkGuessed ? T(" (déduit)") : "")</dd>
+                    <dt>@T("Passerelle")</dt><dd>@(open.GatewayName ?? open.Gateway ?? T("inconnue"))</dd>
+                    <dt>@T("Pont")</dt><dd>@(open.Bridges.Count > 0 ? ObjectList.Values(open.Bridges) : open.Bridge ?? "—")@(open.Tag is { } tag ? $" · tag {tag}" : "")</dd>
+                </dl>
+                @if (guests.Count == 0)
+                {
+                    <EmptyState Icon="bi-inbox" Title="@T("Aucune VM sur ce VLAN.")" AdditionalClass="empty-state-compact"/>
+                }
+                @foreach (var guest in guests.Take(MaxRows))
+                {
+                    var state = NetworkVlanView.State(guest);
+                    <div class="vb-vm">
+                        <strong class="vb-vm-name">@guest.Name</strong>
+                        <span class="vb-vm-ip">@(guest.Ip ?? "—")</span>
+                        <span class="vb-vm-node">@guest.Node</span>
+                        <span class="vb-state vb-state-@state.ToString().ToLowerInvariant()">@(state switch { VlanGuestState.Running => T("marche"), VlanGuestState.Unreachable => T("injoignable"), _ => T("arrêtée") })</span>
+                    </div>
+                }
+                @if (guests.Count > MaxRows)
+                {
+                    <div class="vb-more"><MoreChip Items="Rest(guests)" Label="@T("Autres VM du VLAN")"/></div>
+                }
+            </aside>
+        }
+    </div>
+</div>
+
+@code {
+    private const int MaxRows = 8;
+
+    private string _Query = "";
+    private string? _Open;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<NetworkVlanDto> Vlans { get; set; } = [];
+
+    [Parameter]
+    public string? Anchor { get; set; }
+
+    private static IReadOnlyList<string> Rest(IReadOnlyList<NetworkGuestDto> guests) =>
+        [.. guests.Skip(MaxRows).Select(g => $"{g.Name} · {g.Ip ?? "—"} · {g.Node}")];
+
+    private static string Key(NetworkVlanDto vlan) => $"{vlan.Tag}|{vlan.Bridge}";
+
+    private void Toggle(NetworkVlanDto vlan) => _Open = _Open == Key(vlan) ? null : Key(vlan);
+}

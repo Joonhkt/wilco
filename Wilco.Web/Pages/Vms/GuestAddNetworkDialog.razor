@@ -1,0 +1,302 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Add a network device" window (VM page › Resources › Network), and "Edit the card" (the same window, with the model, MAC address,
+    rate and MTU of an existing card, and "Remove the card" in two steps): network of the node (SDN VNets then bridges), optional VLAN,
+    model (VM) and firewall, then target and arming at the bottom; the card takes the first free netN (the API picks it and checks
+    everything again: NicAddRules).
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Edit is null ? T("Ajouter une carte réseau") : T("Modifier la carte {0}", _Edit.Key))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadChoicesAsync"/>
+
+        <div class="vmx-section">
+            <label class="vmx-label" for="add-net-network">@T("Réseau")</label>
+            @if (_Loading)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else if (_Choices.Count == 0 && _Error is null)
+            {
+                <EmptyState Icon="bi-diagram-3" Title="@(_Access.LimitedToGroups(Capabilities.VmConfig, Datacenter.Id) ? T("Aucun réseau de vos groupes d'objets sur {0}.", Guest.Summary.Node) : T("Aucun réseau sur {0}.", Guest.Summary.Node))" AdditionalClass="empty-state-compact"/>
+            }
+            else
+            {
+                <SingleSelect TValue="string" Id="add-net-network" Options="NetworkOptions()" Value="_Bridge" ValueChanged="SetBridge" Searchable="true"
+                              AriaLabel="@T("Réseau de la carte")" Placeholder="@T("Choisir un réseau")"/>
+            }
+        </div>
+
+        <div class="vmx-section">
+            @if (TakesVlan)
+            {
+                <label class="vmx-label" for="add-net-vlan">@T("VLAN")</label>
+                <div class="vmx-inline">
+                    <input id="add-net-vlan" type="number" class="form-control vmx-number @(VlanError is null ? "" : "is-invalid")" min="1" max="4094" placeholder="@T("aucun")" @bind="_Vlan" @bind:event="oninput"/>
+                    @if (VlanError is null)
+                    {
+                        <span class="text-muted small">@T("facultatif, de 1 à 4094")</span>
+                    }
+                    else
+                    {
+                        <span class="text-danger small" role="alert">@VlanError</span>
+                    }
+                </div>
+            }
+            else if (_Bridge is not null)
+            {
+                <span class="text-muted small">@T("VLAN porté par le VNet")</span>
+            }
+        </div>
+
+        @if (!IsContainer)
+        {
+            <div class="vmx-section">
+                <label class="vmx-label" for="add-net-model">@T("Modèle de carte")</label>
+                <SingleSelect TValue="string" Id="add-net-model" Options="ModelOptions()" Value="_Model" ValueChanged="v => _Model = v" Disabled="ForeignModel"
+                              AriaLabel="@T("Modèle de la carte")"/>
+            </div>
+        }
+
+        @if (_Edit is not null)
+        {
+            @* Edit the card: MAC address (VM), capped rate and MTU (virtio, or container); empty, nothing is limited. *@
+            @if (!IsContainer)
+            {
+                <div class="vmx-section">
+                    <label class="vmx-label" for="add-net-mac">@T("Adresse MAC")</label>
+                    <input id="add-net-mac" class="form-control vmx-number @(MacError is null ? "" : "is-invalid")" @bind="_Mac" @bind:event="oninput" spellcheck="false" autocomplete="off"/>
+                    @if (MacError is not null)
+                    {
+                        <span class="text-danger small" role="alert">@MacError</span>
+                    }
+                </div>
+            }
+
+            <div class="vmx-section">
+                <label class="vmx-label" for="add-net-rate">@T("Débit plafonné")</label>
+                <div class="vmx-inline">
+                    <input id="add-net-rate" type="number" class="form-control vmx-number" min="1" max="@NicEditRules.MaxRateMbps" placeholder="@T("aucun")" @bind="_Rate" @bind:event="oninput"/>
+                    <span class="text-muted small">@T("Mo/s")</span>
+                </div>
+            </div>
+
+            @if (IsContainer || _Model == "virtio")
+            {
+                <div class="vmx-section">
+                    <label class="vmx-label" for="add-net-mtu">@T("MTU")</label>
+                    <div class="vmx-inline">
+                        <input id="add-net-mtu" type="number" class="form-control vmx-number" placeholder="@T("pont")" @bind="_Mtu" @bind:event="oninput"/>
+                        <span class="text-muted small">@T("1 : celui du pont")</span>
+                    </div>
+                </div>
+            }
+
+            @if (_ConfirmRemove)
+            {
+                <div class="alert alert-danger" role="alert">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    @T("Retirer {0} coupe cette carte de la machine : plus de réseau par elle, adresse MAC perdue.", _Edit.Key)
+                    <button type="button" class="btn btn-sm btn-danger" disabled="@(!CanChange)" @onclick="RemoveAsync"><i class="bi bi-trash" aria-hidden="true"></i> @T("Confirmer le retrait")</button>
+                </div>
+            }
+        }
+
+        <div class="vmx-section">
+            <label class="add-net-box">
+                <input type="checkbox" checked="@_Firewall" @onchange="e => _Firewall = e.Value is true"/>
+                <span class="add-net-text">@T("Pare-feu Proxmox")<span class="add-net-hint">@T("filtre le trafic de cette carte avec les règles de la VM")</span></span>
+            </label>
+        </div>
+
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, _Edit is null ? AuditActions.AddNetwork : AuditActions.NetworkEdit, AuditActions.NetworkRemove))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        @* VLAN or MAC refused: the reason written next to the greyed out button, not only on hover. *@
+        @if ((VlanError ?? MacError) is { } footerRefusal)
+        {
+            <span class="vm-dialog-hint text-danger">@footerRefusal</span>
+        }
+        else
+        {
+            <span class="vm-dialog-hint">@HotplugHint</span>
+        }
+        @if (_Edit is not null)
+        {
+            <button type="button" class="btn btn-cmd btn-secondary" disabled="@(!CanChange)" @onclick="() => _ConfirmRemove = true"><i class="bi bi-trash" aria-hidden="true"></i> @T("Retirer la carte")</button>
+        }
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : VlanError ?? MacError)" Above="true" CssClass="vm-dialog-primary">
+            <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(!CanAdd)" @onclick="AddAsync">
+                <i class="bi bi-ethernet" aria-hidden="true"></i> @(_Edit is null ? T("Ajouter la carte") : T("Enregistrer la carte"))
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private ErrorDetail? _ActionError;
+    private OperationTargetCard? _TargetCard;
+    private IReadOnlyList<NetworkChoiceDto> _Choices = [];
+    private ErrorDetail? _Error;
+    private string? _Bridge;
+    private int? _Vlan;
+    private string _Model = NicAddRules.DefaultModel;
+    private bool _Firewall;
+    private bool _Loading;
+    private bool _Busy;
+    private bool _Ready;
+
+    // Edit the card: the card being edited (null: addition), its extra options and the two-step removal.
+    private GuestNetwork? _Edit;
+    private string _Mac = "";
+    private int? _Rate;
+    private int? _Mtu;
+    private bool _ConfirmRemove;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private bool IsContainer => Guest.Summary.Type == GuestType.Lxc;
+
+    private bool TakesVlan => _Bridge is not null && GuestNetworkChoices.TakesVlan(_Choices, _Bridge);
+
+    /// <summary>Message of the shared validator, as soon as the typed number goes out of bounds.</summary>
+    private string? VlanError => TakesVlan ? ProxmoxValidator.VlanTag(_Vlan) : null;
+
+    private string HotplugHint => !Guest.Summary.IsRunning ? T("VM arrêtée")
+        : IsContainer || _Model == NicAddRules.DefaultModel ? T("À chaud") : T("À chaud si la VM le permet, sinon au prochain redémarrage");
+
+    private string? MacError => _Edit is not null && !IsContainer && _Mac.Trim().Length > 0 && !NicEditRules.IsUnicastMac(_Mac.Trim()) ? Messages.Validation_NetMac : null;
+
+    private bool CanChange => !_Busy && !Locked && !_Access.IsViewingAs && _Ready;
+
+    private bool CanAdd => _Bridge is not null && VlanError is null && MacError is null && !_Busy && !Locked && !_Access.IsViewingAs && _Ready;
+
+    /// <summary>Opens the window: without <paramref name="edit" />, adding a card; with it, editing that card.</summary>
+    public async Task ShowAsync(GuestNetwork? edit = null)
+    {
+        _Busy = false;
+        (_Bridge, _Vlan, _Model, _Firewall, _Busy, _ActionError) = (null, null, NicAddRules.DefaultModel, false, false, null);
+        (_Edit, _Mac, _Rate, _Mtu, _ConfirmRemove) = (edit, edit?.Mac ?? "", edit?.RateMbps, edit?.Mtu, false);
+        if (edit is not null)
+        {
+            (_Vlan, _Model, _Firewall) = (edit.VlanTag, IsContainer ? NicAddRules.DefaultModel : edit.Model ?? NicAddRules.DefaultModel, edit.Firewall);
+        }
+
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        await LoadChoicesAsync();
+        // Addition: unticked as in Proxmox, unless firewall profiles are set on the VM (without the firewall, the card ignores them).
+        if (edit is null)
+        {
+            var target = new FirewallProfileTarget { Kind = FirewallTargetKind.Guest, DatacenterId = Datacenter.Id, VmId = Guest.Summary.VmId };
+            var applied = await _Api.GetFirewallProfileApplicationsAsync(null, [target.Id]);
+            if (_Edit is null && applied.Data is { Count: > 0 })
+            {
+                _Firewall = true;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private async Task LoadChoicesAsync()
+    {
+        _Loading = true;
+        StateHasChanged();
+        var response = await _Api.GetGuestNetworkChoicesAsync(Datacenter.Id, Guest.Summary.VmId);
+        (_Choices, _Error) = response is { Success: true, Data: { } data } ? (data.Choices, null) : (_Choices, response.Error);
+        // Proposed: the network of the VM's first card, otherwise the first one in the list.
+        var first = _Edit?.Bridge ?? Guest.Networks.Select(n => n.Bridge).FirstOrDefault(b => b is not null && _Choices.Any(c => c.Name == b));
+        _Bridge = first ?? _Choices.FirstOrDefault()?.Name;
+        _Loading = false;
+        StateHasChanged();
+    }
+
+    private void SetBridge(string bridge)
+    {
+        _Bridge = bridge;
+        if (!GuestNetworkChoices.TakesVlan(_Choices, bridge))
+            _Vlan = null;
+    }
+
+    /// <summary>SDN VNets then bridges of the node, like the network card editing of the page.</summary>
+    private List<SelectOption<string>> NetworkOptions() => _Choices.Select(c => new SelectOption<string>(c.Name, c.Name)
+    {
+        Icon = c.Kind == NetworkChoiceKind.Vnet ? "bi-diagram-3" : "bi-hdd-network",
+        Hint = string.Join(" · ", (c.Kind == NetworkChoiceKind.Vnet
+                ? new[] { T("VNet SDN"), c.Alias, c.Tag is { } tag ? $"VLAN {tag}" : null }
+                : new[] { T("pont de {0}", Guest.Summary.Node), c.VlanAware ? T("VLAN aware") : null, c.Comment })
+            .Concat(c.Subnets).Where(p => !string.IsNullOrEmpty(p)))
+    }).ToList();
+
+    /// <summary>Card of a VM whose valid model is not in the list (e1000-82545em, pcnet…): shown, never changed by this window.</summary>
+    private bool ForeignModel => _Edit is { Model: { Length: > 0 } model } && !IsContainer && !NicEditRules.Models.Contains(model, StringComparer.Ordinal);
+
+    private List<SelectOption<string>> ModelOptions() =>
+        (_Edit is null ? NicAddRules.Models : NicEditRules.Models).Concat(ForeignModel ? [_Edit!.Model!] : []).Select(m => new SelectOption<string>(m, m)).ToList();
+
+    private async Task AddAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (!CanAdd || _Bridge is not { } bridge)
+            return;
+        var g = Guest.Summary;
+        _Busy = true;
+        _ActionError = null;
+        var edit = _Edit;
+        var request = new AddNetworkRequest { Bridge = bridge, VlanTag = TakesVlan ? _Vlan : null, Model = _Model, Firewall = _Firewall };
+        var update = new UpdateNetworkRequest
+        {
+            Bridge = bridge, VlanTag = TakesVlan ? _Vlan : null, Model = IsContainer || ForeignModel ? "" : _Model, Mac = IsContainer || _Mac.Trim().Length == 0 ? null : _Mac.Trim(),
+            RateMbps = _Rate, Mtu = _Mtu, Firewall = _Firewall
+        };
+        var result = await _Runner.RunInFormAsync(
+            () => edit is null ? _Api.AddNetworkAsync(Datacenter.Id, g.VmId, request) : _Api.UpdateNetworkAsync(Datacenter.Id, g.VmId, edit.Key, update),
+            T("Carte réseau — {0}", g.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>"Confirm removal": the edited card is deleted from the configuration (same window, same target, same arming).</summary>
+    private async Task RemoveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Edit is not { } edit || !CanChange)
+            return;
+        var g = Guest.Summary;
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.RemoveNetworkAsync(Datacenter.Id, g.VmId, edit.Key), T("Carte {0} retirée — {1}", edit.Key, g.Name),
+            onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

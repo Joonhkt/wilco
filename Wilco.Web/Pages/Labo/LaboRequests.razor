@@ -1,0 +1,255 @@
+@page "/lab/requests"
+@attribute [Authorize(Roles = UserRoles.ApproveLaboExtensions)]
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject AccessState _Access
+
+@*
+    Extension requests: one card per pending request (requester, reason, ticket,
+    effect of an approval in one sentence: expiry today → after approval, deletion), reply, Refuse, Grant; next to it,
+    the history of requests (pending, granted, refused, with the reply).
+*@
+<PageTitle>@T("Demandes de prolongation - {app}")</PageTitle>
+
+<div class="page-header req-head" data-row-fit="actions">
+    <h1 class="labo-h1">@T("Demandes de prolongation")<span class="labo-dot" aria-hidden="true">.</span></h1>
+    @if (_Requests is not null && Pending.Count > 0)
+    {
+        <span class="req-count" title="@T("Demandes en attente")">@Pending.Count</span>
+    }
+    <span class="req-spacer"></span>
+    <CsvExportButton FileName="labo-prolongations" Build="BuildCsv"/>
+    <RefreshButton OnClick="LoadAsync" data-rf-keep />
+</div>
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+@if (_Requests is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    var now = DateTimeOffset.UtcNow;
+    <div class="req-layout">
+        <div class="req-main">
+            @if (Pending.Count == 0)
+            {
+                <div class="card-section empty-state">
+                    <i class="bi bi-inbox"></i>
+                    <p>@T("Aucune demande en attente.")</p>
+                </div>
+            }
+            @foreach (var request in Pending)
+            {
+                var effect = LaboGrants.Effect(now, request);
+                <article class="req-card">
+                    <div class="req-card-head">
+                        <span class="rights-avatar large" aria-hidden="true">@PersonInitials.Of(request.RequesterName)</span>
+                        <span class="req-who">
+                            @if (request.EnvironmentExists && _OpensEnvironments)
+                            {
+                                <a class="req-env" href="/lab/environments/@request.EnvironmentId">@request.EnvironmentName</a>
+                            }
+                            else
+                            {
+                                @* "Grant extensions" without lab administration: the page of someone else's environment stays closed. *@
+                                <span class="req-env">@request.EnvironmentName</span>
+                            }
+                            <span class="req-sub" title="@T("Demandé le {0}", DisplayFormat.DateMinutes(request.CreatedAt))">
+                                @request.RequesterName · @LaboGrants.Ago(now, request.CreatedAt) · @Extensions(request.Extensions)
+                                @if (request.OwnerName != request.RequesterName && !string.IsNullOrEmpty(request.OwnerName))
+                                {
+                                    <span>@(" " + T("· environnement de {0}", request.OwnerName))</span>
+                                }
+                                @if (!request.EnvironmentExists)
+                                {
+                                    <span>@(" " + T("· supprimé"))</span>
+                                }
+                            </span>
+                        </span>
+                        <span class="req-spacer"></span>
+                        @if (request.TicketReference is { } ticket)
+                        {
+                            @if (request.TicketUrl is { } url)
+                            {
+                                <a class="req-ticket" href="@url" target="_blank" rel="noopener" title="@T("Ouvrir le ticket")"><i class="bi bi-ticket-perforated" aria-hidden="true"></i>@T("Ticket {0}", ticket)</a>
+                            }
+                            else
+                            {
+                                <span class="req-ticket"><i class="bi bi-ticket-perforated" aria-hidden="true"></i>@T("Ticket {0}", ticket)</span>
+                            }
+                        }
+                    </div>
+                    <p class="req-reason">@request.Reason</p>
+                    @if (effect is not null)
+                    {
+                        @* The effect of an approval in one sentence rather than as a timeline. *@
+                        <p class="req-effect @(effect.ExpiresSoon ? "req-effect-soon" : "")" title="@effect.Description">
+                            @T("Expire le") <strong>@Date(effect.ExpiresAt)</strong> → <strong>@Date(effect.NewExpiresAt)</strong> @T("(+{0} j)", effect.Days)
+                            <span class="text-muted">@(" " + T("· supprimé le {0}", Date(effect.NewDeleteAt)))</span>
+                        </p>
+                    }
+                    @if (!_Access.IsViewingAs)
+                    {
+                        <div class="req-form">
+                            <input class="form-control" maxlength="1000" placeholder="@T("Réponse (obligatoire pour un refus)")" aria-label="@T("Réponse (obligatoire pour un refus)")"
+                                   value="@Response(request.Id)" @oninput="e => _Responses[request.Id] = e.Value?.ToString() ?? string.Empty"/>
+                            <button class="btn btn-outline-danger" disabled="@_Busy" @onclick="() => DecideAsync(request, false)"><i class="bi bi-x-circle" aria-hidden="true"></i> @T("Refuser")</button>
+                            <button class="btn btn-primary" disabled="@(!request.EnvironmentExists || _Busy)" @onclick="() => DecideAsync(request, true)"
+                                    title="@(request.EnvironmentExists ? null : T("Environnement supprimé : la demande ne peut plus qu'être refusée"))"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Accorder")</button>
+                        </div>
+                        @if (_Errors.TryGetValue(request.Id, out var error))
+                        {
+                            <FormError Message="@error"/>
+                        }
+                    }
+                </article>
+            }
+        </div>
+
+        <aside class="req-history" aria-labelledby="req-history-title">
+            <h2 id="req-history-title">@T("Historique")<span class="labo-dot" aria-hidden="true">.</span></h2>
+            @if (LaboGrants.History(_Requests).Count == 0)
+            {
+                <p class="req-history-empty">@T("Aucune demande de prolongation.")</p>
+            }
+            <ol class="req-events">
+                @foreach (var request in LaboGrants.History(_Requests))
+                {
+                    var (_, stateLabel) = LaboUi.Request(request.State);
+                    <li class="req-event req-event-@request.State.ToString().ToLowerInvariant()">
+                        <span class="req-event-icon" aria-hidden="true">
+                            <i class="bi @(request.State switch { LaboExtensionState.Granted => "bi-check-lg", LaboExtensionState.Refused => "bi-x-lg", _ => "bi-envelope-paper" })"></i>
+                        </span>
+                        <span class="req-event-body">
+                            <span>
+                                <strong class="@(request.EnvironmentExists ? "" : "req-gone")">@request.EnvironmentName</strong>
+                                @if (!request.EnvironmentExists)
+                                {
+                                    <span class="req-gone-tag">@T("supprimé")</span>
+                                }
+                            </span>
+                            <span class="req-event-line">
+                                @request.RequesterName ·
+                                @if (request.DecidedAt is { } decided)
+                                {
+                                    <span title="@T("{0} le {1} par {2}", stateLabel, DisplayFormat.DateMinutes(decided), request.DecidedBy)">
+                                        @stateLabel @DisplayFormat.ShortDate(decided) · @LaboGrants.ShortAuthor(request.DecidedBy)
+                                    </span>
+                                }
+                                else
+                                {
+                                    <span title="@stateLabel">@DisplayFormat.ShortDateTime(request.CreatedAt)</span>
+                                }
+                            </span>
+                            @if (!string.IsNullOrEmpty(request.Response))
+                            {
+                                <span class="req-event-quote">« @request.Response »</span>
+                            }
+                        </span>
+                    </li>
+                }
+            </ol>
+        </aside>
+    </div>
+}
+
+@code {
+    private IReadOnlyList<LaboExtensionRequestDto>? _Requests;
+    private ErrorDetail? _Error;
+    private bool _Busy;
+    private readonly Dictionary<long, string> _Responses = [];
+    private readonly Dictionary<long, string> _Errors = [];
+
+    /// <summary>Link to the environment page: only with lab administration (it alone opens other users' environments).</summary>
+    private bool _OpensEnvironments;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    /// <summary>Pending requests, oldest first (API order).</summary>
+    private IReadOnlyList<LaboExtensionRequestDto> Pending => _Requests?.Where(r => r.State == LaboExtensionState.Pending).ToList() ?? [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (_AuthenticationState is not null)
+            _OpensEnvironments = _Access.Ui((await _AuthenticationState).User).InAny(UserRoles.ManageLabo);
+        // Prerendering (F5, typed address): the page and the spinner right away, the readings once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+    }
+
+    // Pending and latest decisions (their number: setting "Handled extension requests shown"); the duration of an
+    // extension and the reminder delay come with each request: no reading of the lab settings (reserved for its administration).
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetLaboExtensionRequestsAsync(false);
+        _Error = response.Error;
+        _Requests = response.Data;
+    }
+
+    /// <summary>CSV of what is displayed: the pending requests then the history, with their decision.</summary>
+    private string BuildCsv() => CsvExport.Build((_Requests ?? []).OrderBy(r => r.CreatedAt).ToList(),
+    [
+        new CsvColumn<LaboExtensionRequestDto>(T("Environnement"), r => r.EnvironmentName),
+        new(T("Demandeur"), r => r.RequesterName),
+        new(T("Demandé le"), r => r.CreatedAt),
+        new(T("État"), r => LaboUi.Request(r.State).Label),
+        new(T("Décidé le"), r => r.DecidedAt),
+        new(T("Décidé par"), r => r.DecidedBy),
+        new(T("Réponse"), r => r.Response),
+        new(T("Ticket"), r => r.TicketReference)
+    ]);
+
+    private static string Date(DateTimeOffset at) => DisplayFormat.ShortDate(at);
+
+    private static string Extensions(int count) => count switch
+    {
+        0 => T("aucune prolongation"),
+        1 => T("1 prolongation"),
+        _ => T("{0} prolongations", count)
+    };
+
+    private string Response(long id) => _Responses.GetValueOrDefault(id) ?? "";
+
+    private async Task DecideAsync(LaboExtensionRequestDto request, bool grant)
+    {
+        var text = Response(request.Id).Trim();
+        _Errors.Remove(request.Id);
+        if (LaboValidator.ExtensionResponse(text, refusal: !grant) is { } invalid)
+        {
+            _Errors[request.Id] = invalid;
+            return;
+        }
+
+        // "by email" only if the requester has an address; otherwise they are notified in their bell.
+        var notified = request.RequesterHasMail ? T("par mail") : T("dans sa cloche");
+        string message;
+        if (!grant)
+            message = T("{0} est prévenu {1}, avec votre motif. L'environnement garde sa date de suppression automatique.", request.RequesterName, notified);
+        else if (LaboGrants.Effect(DateTimeOffset.UtcNow, request) is { } effect)
+            message = T("{0} à partir du {1} : expiration le {2:dd/MM/yyyy},", LaboUi.Days(effect.Days), Date(effect.From), effect.NewExpiresAt.ToLocalTime()) + " " +
+                      T("suppression automatique le {0:dd/MM/yyyy}. {1} est prévenu {2}.", effect.NewDeleteAt.ToLocalTime(), request.RequesterName, notified);
+        else
+            message = T("{0} est prolongé à partir de son expiration actuelle ; {1} est prévenu {2}.", request.EnvironmentName, request.RequesterName, notified);
+        if (!await _Dialogs.ConfirmAsync(grant ? T("Accorder la prolongation de {0} ?", request.EnvironmentName) : T("Refuser la prolongation de {0} ?", request.EnvironmentName),
+                message, grant ? T("Accorder") : T("Refuser"), danger: !grant))
+            return;
+
+        _Busy = true;
+        var response = await _Api.DecideLaboExtensionAsync(request.Id, grant, new LaboExtensionDecision { Response = text });
+        _Busy = false;
+        if (response.Success)
+        {
+            _Responses.Remove(request.Id);
+            await LoadAsync();
+        }
+        else
+            _Errors[request.Id] = response.Error?.Message ?? T("Échec");
+    }
+}

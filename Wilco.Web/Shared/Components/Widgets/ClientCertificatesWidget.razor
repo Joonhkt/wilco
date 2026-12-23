@@ -1,0 +1,42 @@
+@*
+    Client certificates: one square per client (waffle), green if it is valid, orange or red if it expires soon (thresholds of the checks),
+    grey if it is not read; the count of those to renew below. On hover: the client and its state (ClientStateLinks.Label); a click opens its page.
+*@
+@using Entities.Settings
+@inject PublicSettingsState _Settings
+<WidgetLoad Response="Board.Data.Clients" Context="accueil">
+    @{
+        var clients = accueil.Clients.OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        var renew = clients.Count(c => c.Checks?.Certificate is ClientCheckLevel.Warning or ClientCheckLevel.Critical);
+    }
+    @if (clients.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucun client.")</div>
+    }
+    else
+    {
+        <div class="wa" role="img" aria-label="@T("{0}, {1} à renouveler", Words.N(clients.Count, T("certificat"), T("certificats")), renew)">
+            @foreach (var client in clients)
+            {
+                <a data-tone="none" class="wa-cell wa-@Tone(client.Checks?.Certificate)" href="@AppLinks.Client(client.Code)"
+                   title="@($"{client.Name} ({ClientStateLinks.Label(ClientSupport.State(client))}) : {(client.Checks?.CertificateDays is { } days ? T("expire dans {0} j", days) : T("pas lu"))}")"></a>
+            }
+        </div>
+        <span class="wa-caption">@Strong(T("**{0}** à renouveler sous {1}", renew, Words.N(_WarningDays, T("jour"), T("jours"))))</span>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private long _WarningDays = SettingRules.DefaultInteger(ClientChecksSettings.CertificateWarningDays);
+
+    protected override async Task OnInitializedAsync() =>
+        _WarningDays = await _Settings.GetIntegerAsync(ClientChecksSettings.CertificateWarningDays);
+
+    private static string Tone(ClientCheckLevel? level) => SeverityTone.Bootstrap(SeverityTone.Of(level));
+}

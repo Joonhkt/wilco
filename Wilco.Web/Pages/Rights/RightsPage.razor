@@ -1,0 +1,744 @@
+@page "/rights"
+@attribute [Authorize(Roles = UserRoles.ReadAccounts)]
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject ViewAsState _ViewAs
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+@inject AuthenticationStateProvider _Auth
+@inject IJSRuntime _Js
+@using static Entities.Services.RightsLabelRules
+
+@*
+    Permissions page: title, pill tabs and creation buttons on one line; on the left the list
+    of people and groups (search, counters, state as an icon); on the right the chosen page (account actions in a menu,
+    assignments in a dense table, adding a role in a banner) and what the person sees (spaces as icons, functions and
+    scopes as a list).
+*@
+<PageTitle>@T("Droits - {app}")</PageTitle>
+
+<div class="rt-head" data-row-fit="actions">
+    <h1>@T("Droits")<span class="rt-dot" aria-hidden="true">.</span></h1>
+    @if (!ReadOnly)
+    {
+        @* Never on two lines: "⋯" then icons only (TabFitMore, tab-fit.js). *@
+        <div class="dc-tabs rt-tabs" role="tablist" aria-label="@T("Onglets de la page Droits")" data-tab-fit>
+            @foreach (var tab in RightsTabs)
+            {
+                var on = tab.Key == CurrentRightsTab;
+                <button type="button" role="tab" class="dc-tab @(on ? "active" : "")" aria-selected="@(on ? "true" : "false")" title="@T(tab.Label)" aria-label="@T(tab.Label)"
+                        @onclick="@(() => SelectTab(tab.Key == PeopleTabKey ? null : tab.Key))" data-fit-item><i class="bi @tab.Icon" aria-hidden="true"></i> <span class="tab-fit-label">@T(tab.Label)</span></button>
+            }
+            <TabFitMore Items="RightsTabs" Current="@CurrentRightsTab" OnSelect="@((string k) => SelectTab(k == PeopleTabKey ? null : k))"/>
+        </div>
+    }
+    @if ((ShowPeople || ShowLinked || ShowPreview) && !ReadOnly)
+    {
+        <span class="rt-head-spacer"></span>
+        <button type="button" class="btn btn-secondary rt-fold @(ShowPreview ? "active" : "")" title="@T("Tester un compte")" aria-label="@T("Tester un compte")" @onclick="@(() => SelectTab(PreviewTabKey))"><i class="bi bi-person-bounding-box" aria-hidden="true"></i> <span class="rt-fold-label">@T("Tester un compte")</span></button>
+        @if (ShowPeople)
+        {
+            <CsvExportButton FileName="droits" Build="BuildCsv"/>
+            <button type="button" class="btn btn-secondary rt-fold" title="@T("Nouveau groupe")" aria-label="@T("Nouveau groupe")" @onclick="StartNewGroup"><i class="bi bi-people" aria-hidden="true"></i> <span class="rt-fold-label">@T("Nouveau groupe")</span></button>
+            <button type="button" class="btn btn-primary" @onclick="StartNewUser"><i class="bi bi-person-plus" aria-hidden="true"></i> @T("Nouveau compte local")</button>
+        }
+    }
+</div>
+
+@if (ReadOnly)
+{
+    <p class="rt-readonly">
+        <i class="bi bi-eye" aria-hidden="true"></i> @T("Lecture seule : choisissez une personne pour voir l'application comme elle. Gérer les comptes demande « Gérer les droits ».")
+    </p>
+}
+
+@if (!TabShowsItsOwnError)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+@if (_AccountNotFound)
+{
+    <p class="rt-readonly" role="alert"><i class="bi bi-exclamation-circle" aria-hidden="true"></i> @T("Personne introuvable")</p>
+}
+
+@* Pending removals of an admin role: an admin other than the one asking confirms or refuses; also opened by the mail link. *@
+@if (!ReadOnly && ShowPeople && (_LinkError is not null || _LinkRevocation is { Status: not AdminRevocationStatus.Pending } || _RequestNote is not null || _Revocations.Count > 0))
+{
+    <section class="rt-revocations" aria-label="@T("Demandes d'admin en attente")">
+        @if (_LinkError is { } linkError)
+        {
+            <p class="rt-revocation-note"><i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i>@linkError</p>
+        }
+        else if (_LinkRevocation is { Status: not AdminRevocationStatus.Pending } decided)
+        {
+            <p class="rt-revocation-note"><i class="bi bi-info-circle-fill" aria-hidden="true"></i>@RevocationOutcome(decided)</p>
+        }
+        @if (_RequestNote is { } requestNote)
+        {
+            <p class="rt-revocation-note"><i class="bi bi-info-circle-fill" aria-hidden="true"></i>@requestNote</p>
+        }
+        @foreach (var request in _Revocations)
+        {
+            @RevocationRow(request)
+        }
+    </section>
+}
+
+@if (_Loading && _Users.Count == 0 && _Roles.Count == 0)
+{
+    <LoadingSpinner/>
+}
+else if (ShowObjects && !ReadOnly)
+{
+    <ObjectsTab OnChanged="LoadObjectGroupsAsync" OnOpenHolder="OpenHolderAsync"/>
+}
+else if (ShowRoles && !ReadOnly)
+{
+    <RolesTab Roles="_Roles" OnChanged="LoadAsync"/>
+}
+else if (ShowTokens && !ReadOnly)
+{
+    <ApiTokensTab/>
+}
+else if (ShowLinked && !ReadOnly)
+{
+    <LinkedGroupsTab Roles="_Roles" Datacenters="_Datacenters" ObjectGroups="_ObjectGroups" Clients="_ClientChoices" Prefill="_LinkPrefill" OnChanged="LinkedChangedAsync"/>
+}
+else if (ShowPreview && !ReadOnly)
+{
+    <AccountPreviewTab Datacenters="_Datacenters"/>
+}
+else
+{
+    <div class="rt-layout">
+        <section class="rt-list" aria-label="@T("Personnes")">
+            <label class="rt-search">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <span class="visually-hidden">@T("Rechercher")</span>
+                <input type="search" placeholder="@T("Personne, groupe, rôle")" @bind="_Search" @bind:event="oninput"/>
+            </label>
+            @if (!ReadOnly && Pending.Count + LocalPending.Count > 0)
+            {
+                @* Without permissions, those to handle: at the top of the list; local accounts without a role too. *@
+                <span class="rt-list-title">@T("Sans droit · {0}", Pending.Count + LocalPending.Count)</span>
+                @foreach (var user in LocalPending.Where(u => Matches(u.DisplayName) || Matches(u.Login)))
+                {
+                    @UserRow(user)
+                }
+                @foreach (var person in Pending.Where(p => Matches(p.DisplayName) || Matches(p.Login)))
+                {
+                    @PersonRow(person)
+                }
+            }
+            @* The count follows the search: the people shown, "No one" if the search finds none. *@
+            @{ var shownUsers = _Users.Where(u => (ReadOnly || !RightsListRules.HasNoRole(u, _Assignments)) && MatchesRow(u.DisplayName, u.Login, PrincipalType.User, u.Id, u.GroupIds)).ToList(); }
+            <span class="rt-list-title @(!ReadOnly && Pending.Count + LocalPending.Count > 0 ? "rt-list-title-next" : "")">@T("Personnes · {0}", shownUsers.Count)</span>
+            @foreach (var user in shownUsers)
+            {
+                @UserRow(user)
+            }
+            @if (_Users.Count == 0 && _ListsRead)
+            {
+                <span class="rt-empty">@T("Aucun compte local. L'administrateur de configuration reste disponible.")</span>
+            }
+            else if (shownUsers.Count == 0 && _Search.Trim().Length > 0)
+            {
+                <span class="rt-empty">@T("Aucune personne")</span>
+            }
+            @if (!ReadOnly && _People.Count > Pending.Count)
+            {
+                @* People who came through OpenID or the directory and have a right; those without permissions are at the top. *@
+                <span class="rt-list-title rt-list-title-next">@T("Venues par OpenID ou l'annuaire · {0}", _People.Count - Pending.Count)</span>
+                @foreach (var person in _People.Where(p => HasRights(p) && MatchesRow(p.DisplayName, p.Login, PrincipalType.User, p.Id, LinkedGroupIds(p))))
+                {
+                    @PersonRow(person)
+                }
+            }
+            @if (!ReadOnly)
+            {
+                <span class="rt-list-title rt-list-title-next">@T("Groupes · {0}", _Groups.Count)</span>
+                @foreach (var group in _Groups.Where(g => Matches(g.Name) || RightsLabelRules.RoleNames(_Assignments, PrincipalType.Group, g.Id, [], RoleLabel).Any(Matches)))
+                {
+                    var selected = IsSelected(PrincipalType.Group, group.Id);
+                    <button type="button" class="rights-item rt-row @(selected ? "active" : "")" aria-current="@(selected ? "true" : null)"
+                            @onclick="() => PickAsync(PrincipalType.Group, group.Id)">
+                        <span class="rt-avatar group" aria-hidden="true"><i class="bi bi-people-fill"></i></span>
+                        <span class="rt-row-text">
+                            <strong>@RightsListRules.GroupTitle(group, _Groups, GroupSource)</strong>
+                            <span class="rt-row-sub">@GroupSubtitle(group)</span>
+                        </span>
+                    </button>
+                }
+                @if (_Groups.Count == 0 && _ListsRead)
+                {
+                    <span class="rt-empty">@T("Aucun groupe.")</span>
+                }
+            }
+        </section>
+
+        <div class="rt-detail" id="rt-detail">
+            @if (_UserForm is not null)
+            {
+                <section class="rt-card">
+                    <h2 class="rt-card-title">@(_UserForm.Id is null ? T("Nouvelle personne") : T("Modifier le compte"))<span class="rt-dot" aria-hidden="true">.</span></h2>
+                    <div class="rights-form">
+                        <label class="form-label">@T("Identifiant")<input class="form-control" @bind="_UserForm.Login" placeholder="@T("prenom.nom")"/></label>
+                        <label class="form-label">@T("Nom affiché")<input class="form-control" @bind="_UserForm.DisplayName" placeholder="Sophie Laurent"/></label>
+                        <label class="form-label">@T("E-mail")<input class="form-control" @bind="_UserForm.Email" placeholder="@T("facultatif")"/></label>
+                    </div>
+                    @if (_UserForm.Id is null)
+                    {
+                        <div class="form-label">@T("Mêmes rôles que")
+                            <SingleSelect TValue="string" CssClass="w-auto" AriaLabel="@T("Mêmes rôles que")" Placeholder="Personne" Icon="bi-people" @bind-Value="_UserForm.CopyFrom"
+                                          Options="@([.. _Users.Select(u => new SelectOption<string>(u.Id, u.DisplayName))])"/>
+                        </div>
+                        <p class="text-muted small mb-0">
+                            @Strong(T("Un **mot de passe provisoire**, affiché une seule fois, est à transmettre par un canal sûr ; la personne choisit le sien à sa première connexion."))
+                        </p>
+                    }
+                    <FormError Message="@_FormError"/>
+                    <div class="form-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="CancelForms"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                        <button type="button" class="btn btn-primary btn-sm" @onclick="SaveUserAsync" disabled="@_Busy"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                    </div>
+                </section>
+            }
+            else if (_GroupForm is not null)
+            {
+                <section class="rt-card">
+                    <h2 class="rt-card-title">@(_GroupForm.Id is null ? T("Nouveau groupe") : T("Modifier le groupe"))<span class="rt-dot" aria-hidden="true">.</span></h2>
+                    <div class="rights-form">
+                        <label class="form-label">@T("Nom")<input class="form-control" @bind="_GroupForm.Name" placeholder="Support"/></label>
+                        <label class="form-label">Description<input class="form-control" @bind="_GroupForm.Description"/></label>
+                        <label class="form-label"><span>@T("Groupe Entra ID") <span class="text-muted">@T("(facultatif, identifiant d'objet)")</span></span>
+                            <input class="form-control" @bind="_GroupForm.EntraGroupId" placeholder="00000000-0000-0000-0000-000000000000"/>
+                        </label>
+                    </div>
+                    <FormError Message="@_FormError"/>
+                    <div class="form-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="CancelForms"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                        <button type="button" class="btn btn-primary btn-sm" @onclick="SaveGroupAsync" disabled="@_Busy"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                    </div>
+                </section>
+            }
+            else if (SelectedUser is { } user)
+            {
+                <section class="rt-card" aria-labelledby="rt-who">
+                    <div class="rt-who">
+                        <span class="rt-avatar large @(IsSelf(user) ? "self" : "")" aria-hidden="true">@PersonInitials.Of(user.DisplayName)</span>
+                        <div class="rt-who-text">
+                            <h2 id="rt-who">
+                                @user.DisplayName
+                                @BlockedBadge()
+                                @if (!user.Enabled)
+                                {
+                                    <span class="rt-badge" title="@T("La personne ne peut plus se connecter ; ses droits sont gardés")"><i class="bi bi-slash-circle" aria-hidden="true"></i>@T("désactivé")</span>
+                                }
+                                @if (user.MustChangePassword)
+                                {
+                                    <span class="rt-badge warning" title="@T("Mot de passe provisoire : aucun droit tant qu'il n'est pas changé")"><i class="bi bi-key-fill" aria-hidden="true"></i>@T("provisoire")</span>
+                                }
+                                @if (user.LoginReserved)
+                                {
+                                    <span class="rt-badge danger" title="@T("Un compte de la configuration du serveur porte cet identifiant et passe avant : ce compte ne peut pas se connecter")"><i class="bi bi-x-circle-fill" aria-hidden="true"></i>@T("identifiant réservé")</span>
+                                }
+                            </h2>
+                            <span class="rt-who-sub" title="@PasswordLabel(user)">
+                                @user.Login@(user.Email is null ? "" : " · " + user.Email) ·
+                                @(user.LastLoginAt is { } last ? T("dernière connexion ") + DisplayFormat.DateTime(last) : T("jamais connecté"))
+                                @if (!ReadOnly)
+                                {
+                                    @(" · " + PasswordLabel(user))
+                                }
+                            </span>
+                        </div>
+                        <span class="rt-who-actions">
+                            <AuthorizeView Roles="@UserRoles.ViewAs">
+                                <button type="button" class="btn btn-primary" @onclick="() => ViewAsAsync(user)" disabled="@(!user.Enabled || _Access.IsViewingAs)"
+                                        title="@(_Access.IsViewingAs ? T("Quittez d'abord « voir comme »") : T("Afficher l'application telle que la voit cette personne, en lecture seule (début et fin tracés dans l'audit)"))">
+                                    <i class="bi bi-person-bounding-box" aria-hidden="true"></i> @T("Voir comme {0}", TextRules.FirstName(user.DisplayName))
+                                </button>
+                            </AuthorizeView>
+                            @if (!ReadOnly)
+                            {
+                                <span class="rt-more" data-own-enter @onkeydown="@(e => { if (e.Key == "Escape") _MenuOpen = false; })">
+                                    <button type="button" class="btn btn-secondary btn-icon @(_MenuOpen ? "active" : "")" @onclick="() => _MenuOpen = !_MenuOpen"
+                                            aria-haspopup="menu" aria-expanded="@(_MenuOpen ? "true" : "false")" aria-label="@T("Plus d'actions")"
+                                            title="@T("Plus d'actions : réinitialiser le mot de passe, modifier, désactiver, supprimer")">
+                                        <i class="bi bi-three-dots" aria-hidden="true"></i>
+                                    </button>
+                                    @if (_MenuOpen)
+                                    {
+                                        <span class="menu-backdrop" @onclick="() => _MenuOpen = false"></span>
+                                        <span class="rt-menu" role="menu" aria-label="@T("Actions sur le compte")" @onclick="() => _MenuOpen = false">
+                                            <button type="button" role="menuitem" data-tone="none" class="rt-menu-item" @onclick="() => ResetPasswordAsync(user)" disabled="@(_Busy || IsSelf(user))"
+                                                    title="@(IsSelf(user) ? T("Votre propre mot de passe se change depuis « Mon compte »") : T("Nouveau mot de passe provisoire, que la personne devra changer"))">
+                                                <i class="bi bi-key-fill" aria-hidden="true"></i> @T("Réinitialiser le mot de passe")
+                                            </button>
+                                            <button type="button" role="menuitem" class="rt-menu-item act-blue" @onclick="() => EditUser(user)">
+                                                <i class="bi bi-pencil-fill" aria-hidden="true"></i> @T("Modifier")
+                                            </button>
+                                            <button type="button" role="menuitem" class="rt-menu-item" @onclick="() => ToggleEnabledAsync(user)" disabled="@(IsSelf(user) && user.Enabled)"
+                                                    title="@(IsSelf(user) ? T("Vous ne pouvez pas désactiver votre propre compte") : null)">
+                                                <i class="bi @(user.Enabled ? "bi-person-dash-fill" : "bi-person-check-fill")" aria-hidden="true"></i> @(user.Enabled ? T("Désactiver") : T("Réactiver"))
+                                            </button>
+                                            <span class="rt-menu-separator" aria-hidden="true"></span>
+                                            <button type="button" role="menuitem" class="rt-menu-item act-red" @onclick="() => DeleteUserAsync(user)" disabled="@IsSelf(user)"
+                                                    title="@(IsSelf(user) ? T("Vous ne pouvez pas supprimer votre propre compte") : null)">
+                                                <i class="bi bi-trash3" aria-hidden="true"></i> @T("Supprimer le compte")
+                                            </button>
+                                        </span>
+                                    }
+                                </span>
+                            }
+                        </span>
+                    </div>
+                    @if (!ReadOnly)
+                    {
+                        @if (user.GroupIds.Count > 0)
+                        {
+                            <p class="rt-groups">
+                                <i class="bi bi-people-fill" aria-hidden="true"></i> @ObjectList.Values(user.GroupIds.Select(GroupName))
+                            </p>
+                        }
+                        @Assignments(PrincipalType.User, user.Id, user.GroupIds)
+                    }
+                </section>
+                @if (!ReadOnly)
+                {
+                    @AccessCard(PrincipalType.User, user.Id, user.DisplayName)
+                }
+            }
+            else if (SelectedPerson is { } person)
+            {
+                <section class="rt-card" aria-labelledby="rt-who">
+                    <div class="rt-who">
+                        <span class="rt-avatar large" aria-hidden="true">@PersonInitials.Of(person.DisplayName)</span>
+                        <div class="rt-who-text">
+                            <h2 id="rt-who">
+                                @person.DisplayName
+                                <span class="rt-badge">@person.SourceLabel</span>
+                                @BlockedBadge()
+                                @if (!HasRights(person))
+                                {
+                                    <span class="rt-badge warning">@T("Sans droit")</span>
+                                }
+                            </h2>
+                            <span class="rt-who-sub">
+                                @(person.Email ?? person.Login) · @T("1re connexion le {0}", DisplayFormat.DayAt(person.FirstLoginAt))
+                                @if (person.LastLoginAt > person.FirstLoginAt.AddMinutes(1))
+                                {
+                                    @(" · " + T("dernière connexion ") + DisplayFormat.DayAt(person.LastLoginAt))
+                                }
+                            </span>
+                        </div>
+                        <span class="rt-who-actions">
+                            <AuthorizeView Roles="@UserRoles.ViewAs">
+                                <button type="button" class="btn btn-primary" @onclick="() => ViewAsPrincipalAsync(person.Id, person.DisplayName)" disabled="@(_Sending || _Access.IsViewingAs)">
+                                    <i class="bi bi-person-bounding-box" aria-hidden="true"></i> @T("Voir comme {0}", TextRules.FirstName(person.DisplayName))
+                                </button>
+                            </AuthorizeView>
+                        </span>
+                    </div>
+                    <div class="rt-subtitle">@T("Ses groupes")</div>
+                    @if (person.Groups.Count == 0)
+                    {
+                        <EmptyState Icon="bi-inbox" Title="@T("Aucun groupe dans le jeton ou l'annuaire.")" AdditionalClass="empty-state-compact"/>
+                    }
+                    else
+                    {
+                        <div class="rt-table-wrap">
+                            <table class="rt-table">
+                                <tbody>
+                                @foreach (var external in person.Groups)
+                                {
+                                    var linked = external.LinkedGroupId is { } linkedId ? _Assignments.Where(a => a.PrincipalType == PrincipalType.Group && a.PrincipalId == linkedId).ToList() : [];
+                                    <tr>
+                                        <td class="rt-role">@external.Name</td>
+                                        <td class="rt-by">@external.SourceLabel</td>
+                                        <td>
+                                            @if (linked.Count > 0)
+                                            {
+                                                @ObjectList.Values(linked.Select(a => $"{RoleLabel(a.Profile)} · {ScopeChip(a)}"))
+                                            }
+                                            else
+                                            {
+                                                <span class="text-muted">@T("pas relié")</span>
+                                            }
+                                        </td>
+                                        <td class="rt-col-actions">
+                                            @if (linked.Count == 0)
+                                            {
+                                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => LinkFromPerson(external)"><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Relier")</button>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                    <div class="rt-subtitle">@T("Ses droits")</div>
+                    @Assignments(PrincipalType.User, person.Id, LinkedGroupIds(person))
+                </section>
+                @AccessCard(PrincipalType.User, person.Id, person.DisplayName)
+            }
+            else if (SelectedGroup is { } group)
+            {
+                <section class="rt-card" aria-labelledby="rt-who">
+                    <div class="rt-who">
+                        <span class="rt-avatar large group" aria-hidden="true"><i class="bi bi-people-fill"></i></span>
+                        <div class="rt-who-text">
+                            <h2 id="rt-who">@group.Name</h2>
+                            <span class="rt-who-sub" title="@group.EntraGroupId">@(string.IsNullOrEmpty(group.Description) ? T("Groupe") : group.Description) · @GroupSource(group)</span>
+                        </div>
+                        <span class="rt-who-actions">
+                            <button type="button" class="btn btn-cmd act-blue" @onclick="() => EditGroup(group)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                            <button type="button" class="btn btn-outline-danger btn-icon" @onclick="() => DeleteGroupAsync(group)" title="@T("Supprimer le groupe")"
+                                    aria-label="@T("Supprimer le groupe")"><i class="bi bi-trash3"></i></button>
+                        </span>
+                    </div>
+                    <div class="rt-subtitle">@T("Membres · {0}", _Members.Count + group.PeopleCount)</div>
+                    <div class="rights-members">
+                        @foreach (var member in _Users)
+                        {
+                            <label class="form-check">
+                                <input type="checkbox" class="form-check-input" checked="@_Members.Contains(member.Id)" @onchange="() => ToggleMember(member.Id)"/>
+                                @member.DisplayName
+                            </label>
+                        }
+                    </div>
+                    @if (ViaGroup(group) is { Count: > 0 } via)
+                    {
+                        <p class="rt-groups">@T("Venues par {0} : {1}", group.SourceLabel, ObjectList.Values(via))</p>
+                    }
+                    @if (!_Members.SetEquals(group.MemberIds))
+                    {
+                        <div>
+                            <button type="button" class="btn btn-primary btn-sm" @onclick="() => SaveMembersAsync(group)" disabled="@_Busy"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer les membres")</button>
+                        </div>
+                    }
+                    @Assignments(PrincipalType.Group, group.Id, [])
+                </section>
+                @AccessCard(PrincipalType.Group, group.Id, group.Name)
+            }
+            else
+            {
+                <section class="rt-card rt-choose">
+                    <i class="bi bi-person-lock" aria-hidden="true"></i>
+                    @(ReadOnly ? T("Choisissez une personne.") : T("Choisissez une personne ou un groupe, ou créez-en un."))
+                </section>
+            }
+
+            @if (!ReadOnly)
+            {
+                <p class="rt-note" title="@T("DevOps, IT et le compte de configuration valent Admin infra ; Proxmox : l'infrastructure sans datacenters ni droits ; Support : Lecture infra.")">
+                    <i class="bi bi-info-circle" aria-hidden="true"></i> @T("Un rôle se donne sur « Tout » ou sur des groupes d'objets (onglet Objets) ; un client ou le labo pour les rôles qui en ont.")
+                </p>
+            }
+        </div>
+    </div>
+}
+
+@* "Where is it used?" of a group clicked in the roles table; its lines open the page of the person, group or key. *@
+<ObjectUsageDialog @ref="_Usage" OnOpenHolder="OpenHolderAsync"/>
+
+@* "Give rights" assistant: opened by the "Assistant" button of the quick line and by "Give rights" in "What … can access". *@
+<GrantAssistant @ref="_Assistant" Users="_Users" People="_People" PeopleGroups="_Groups" Roles="_Roles" Groups="_ObjectGroups" Assignments="_Assignments"
+                OnGiven="LoadAsync"/>
+
+@* Temporary password: shown only once (the API never returns it again), forgotten when the window is closed. *@
+<DetailDialog @ref="_PasswordDialog" Title="@T("Mot de passe provisoire de {0}", _Temporary?.User.DisplayName)" OnClose="ForgetTemporaryPassword">
+    @if (_Temporary is { } temporary)
+    {
+        <p>
+            @T("Identifiant :") <code>@temporary.User.Login</code><br/>
+            @T("Mot de passe provisoire :")
+        </p>
+        <div class="temporary-password">
+            <code>@temporary.Password</code>
+            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="CopyTemporaryPasswordAsync">
+                <i class="bi @(_Copied ? "bi-check-lg" : "bi-clipboard")" aria-hidden="true"></i> @(_Copied ? T("Copié") : T("Copier"))
+            </button>
+        </div>
+        <p class="text-warning small mt-2">
+            <i class="bi bi-exclamation-triangle"></i> @T("Copiez-le maintenant : il ne sera plus affiché. Transmettez-le à la personne par un canal sûr.")
+        </p>
+        <p class="text-muted small mb-0">
+            @T("À sa prochaine connexion, {0} devra choisir son propre mot de passe ; d'ici là, son compte n'a accès à rien d'autre.", temporary.User.DisplayName)
+        </p>
+    }
+</DetailDialog>
+
+@code {
+    /// <summary>
+    ///     A pending admin request: the same line at the top of Permissions › People and on the person's page, with a button that also
+    ///     allows accepting; same buttons, same 4-digit code.
+    /// </summary>
+    private RenderFragment RevocationRow(AdminRevocationDto request) => __builder =>
+    {
+    <div class="rt-revocation @(request.Id == _LinkRevocation?.Id || request.Id == RequestId ? "active" : "")">
+        <i class="bi @(request is { LoserNames: "", GainerNames.Length: > 0 } ? "bi-person-plus" : "bi-person-dash") rt-revocation-icon" aria-hidden="true"></i>
+        <span class="rt-row-text">
+            <strong>@(request.Gesture == AdminGesture.RoleRevoke ? T("Retirer {0} à {1}", request.RoleName, request.PrincipalName) : request.Summary)</strong>
+            @* Access request: it does not expire, only the link in its mail does; "since" rather than an end. *@
+            <span class="rt-row-sub">@RevocationWho(request)@(request.Gesture == AdminGesture.GroupArrival
+                                                                 ? T("Demandé par {0}, depuis le {1}", request.RequestedByName, DisplayFormat.DateAt(request.RequestedAt))
+                                                                 : T("Demandé par {0}, expire le {1}", request.RequestedByName, DisplayFormat.DateAt(request.ExpiresAt)))</span>
+        </span>
+        @if (request.Mine)
+        {
+            <span class="rt-note">@T("En attente d'un autre admin")</span>
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@_Busy" @onclick="() => CancelRevocationAsync(request)"><i class="bi bi-x-circle" aria-hidden="true"></i> @T("Annuler la demande")</button>
+        }
+        else if (_CodeFor == request.Id)
+        {
+            @* Accepting an access request = giving admin: the 4-digit code, on the same line (the list, the bell and the notification agree). *@
+            <AccessCodeEntry RequestId="@request.Id" LinkToken="@(request.Id == _LinkRevocation?.Id ? RevocationToken : null)" OnAnswered="r => CodeAnsweredAsync(request, r)" OnCancel="() => _CodeFor = null"/>
+        }
+        else
+        {
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@_Busy" @onclick="() => DecideRevocationAsync(request, false)"><i class="bi bi-x-circle" aria-hidden="true"></i> @T("Refuser")</button>
+            @* Access request: solid "Accept"; a removal or another action keeps "Confirm" in red. *@
+            @if (request.Gesture == AdminGesture.GroupArrival)
+            {
+                <button type="button" class="btn btn-primary btn-sm" disabled="@_Busy" @onclick="() => DecideRevocationAsync(request, true)"><i class="bi bi-check2" aria-hidden="true"></i> @T("Accepter")</button>
+            }
+            else
+            {
+                <button type="button" class="btn btn-danger btn-sm" disabled="@_Busy" @onclick="() => DecideRevocationAsync(request, true)"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Confirmer")</button>
+            }
+        }
+    </div>
+    };
+
+    private RenderFragment Assignments(PrincipalType type, string id, IReadOnlyList<string> groupIds) => __builder =>
+    {
+        var direct = _Assignments.Where(a => a.PrincipalType == type && a.PrincipalId == id).ToList();
+        var inherited = _Assignments.Where(a => a.PrincipalType == PrincipalType.Group && groupIds.Contains(a.PrincipalId)).ToList();
+        // Pending access requests of this person: the role waits for another admin, hourglass.
+        var waiting = type == PrincipalType.User ? _Revocations.Where(r => r.Gesture == AdminGesture.GroupArrival && r.PrincipalId == id).ToList() : [];
+        @if (!ReadOnly && waiting.Count > 0)
+        {
+            <div class="rt-revocations" aria-label="@T("Demandes d'accès en attente")">
+                @foreach (var request in waiting)
+                {
+                    @RevocationRow(request)
+                }
+            </div>
+        }
+        @if (direct.Count == 0 && inherited.Count == 0 && waiting.Count == 0)
+        {
+            <p class="rt-empty">@T("Aucun rôle :") @(type == PrincipalType.User ? T("cette personne ne voit rien de l'application.") : T("le groupe ne donne rien à ses membres."))</p>
+        }
+        else
+        {
+            <div class="rt-table-wrap">
+                <table class="rt-table">
+                    <thead>
+                    <tr>
+                        <th scope="col">@T("Rôle")</th>
+                        <th scope="col">@T("Périmètre")</th>
+                        <th scope="col">@T("Donné par")</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var request in waiting)
+                    {
+                        <tr>
+                            <td class="rt-role"><i class="bi bi-hourglass-split" aria-hidden="true"></i> @request.RoleName <span class="rt-note">@T("en attente")</span></td>
+                            <td>@T("Tout")</td>
+                            <td>@T("Groupe {0}, en attente d'un autre admin", request.GroupName)</td>
+                        </tr>
+                    }
+                    @foreach (var role in GrantScopeRules.ByRole(direct))
+                    {
+                        var latest = role.OrderByDescending(a => a.CreatedAt).First();
+                        <tr>
+                            <td class="rt-role">@RoleLabel(role.Key)</td>
+                            <td>
+                                <span class="rt-scopes">
+                                    @foreach (var assignment in role)
+                                    {
+                                        var item = assignment;
+                                        <span class="rt-scope" title="@ScopeText(item)">
+                                            <i class="bi @ScopeIcon(item.ScopeType)" aria-hidden="true"></i>
+                                            @if (item.ScopeType == ScopeType.Group && item.ScopeId is { } groupId)
+                                            {
+                                                <button type="button" class="rt-scope-name" @onclick="() => OpenGroupUsageAsync(groupId, ScopeChip(item))">@ScopeChip(item)</button>
+                                            }
+                                            else
+                                            {
+                                                @ScopeChip(item)
+                                            }
+                                            @if (_Revocations.Any(r => r.AssignmentId == item.Id))
+                                            {
+                                                <span class="rt-own" title="@T("Retrait demandé : en attente d'un autre admin")">
+                                                    <i class="bi bi-hourglass-split" aria-hidden="true"></i><span class="visually-hidden">@T("retrait demandé")</span>
+                                                </span>
+                                            }
+                                            else if (IsOwnAdmin(item))
+                                            {
+                                                <span class="rt-own" title="@T("Vous ne pouvez pas retirer votre propre droit d'administration : demandez-le à un autre admin.")">
+                                                    <i class="bi bi-lock-fill" aria-hidden="true"></i><span class="visually-hidden">@T("votre droit")</span>
+                                                </span>
+                                            }
+                                            else
+                                            {
+                                                <button type="button" class="rt-scope-x" @onclick="() => RevokeAsync(item)" title="@T("Retirer")"
+                                                        aria-label="@T("Retirer {0} sur {1}", RoleLabel(item.Profile), ScopeText(item))"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                                            }
+                                        </span>
+                                    }
+                                </span>
+                            </td>
+                            <td class="rt-by" title="@DisplayFormat.DateAt(latest.CreatedAt)">@(string.Equals(latest.CreatedBy, "system", StringComparison.OrdinalIgnoreCase) ? T("Système") : latest.CreatedBy) · @DisplayFormat.DayAt(latest.CreatedAt)</td>
+                        </tr>
+                    }
+                    @foreach (var role in GrantScopeRules.ByRole(inherited))
+                    {
+                        <tr class="rt-inherited">
+                            <td class="rt-role">@RoleLabel(role.Key)</td>
+                            <td>
+                                <span class="rt-scopes">
+                                    @foreach (var assignment in role)
+                                    {
+                                        <span class="rt-scope" title="@ScopeText(assignment)"><i class="bi @ScopeIcon(assignment.ScopeType)" aria-hidden="true"></i>@ScopeChip(assignment)</span>
+                                    }
+                                </span>
+                            </td>
+                            <td class="rt-by">via @ObjectList.Values(role.Select(a => GroupName(a.PrincipalId)).Distinct())</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+
+        <div class="rt-grant" role="group" aria-label="@T("Donner un rôle")">
+            <SingleSelect TValue="string" CssClass="w-auto" AriaLabel="@T("Rôle")" Placeholder="Choisir le rôle" Icon="bi-shield-fill-check" @bind-Value="_GrantRole" @bind-Value:after="OnGrantRoleChanged"
+                          Options="@([.. _Roles.Select(r => GrantCeilingRules.RoleOption(_Access.Current?.Grants, r))])"/>
+            @if (_GrantRole == Profiles.AdminInfra)
+            {
+                @* Infra admin: "Global" apart, then the datacenters through their default groups, one assignment per checkbox. *@
+                <MultiSelect TValue="string" Choice="true" CssClass="w-auto" Label="Datacenters" AllLabel="Aucun datacenter" AriaLabel="Datacenters" Icon="bi-buildings"
+                             Options="AdminScopeOptions()" Selected="_AdminScopes" SelectedChanged="OnAdminScopesChanged"/>
+                <button type="button" class="btn btn-primary btn-sm rt-grant-add" @onclick="() => SaveAdminScopesAsync(type, id)" disabled="@_Busy"><i class="bi bi-person-check" aria-hidden="true"></i> @T("Enregistrer")</button>
+            }
+            else
+            {
+                @* A right = a role on "All" or object groups; "Assistant" before "Give". *@
+                <MultiSelect TValue="string" Choice="true" CssClass="w-auto" Label="Groupes d'objets" AllLabel="Tout" AriaLabel="Périmètre" Icon="bi-folder2-open"
+                             Options="GrantScopeOptions()" Selected="_GrantScopes" SelectedChanged="OnGrantScopesChanged"/>
+                <button type="button" class="btn btn-secondary btn-sm rt-grant-add" @onclick="() => OpenAssistantAsync(type, id)" disabled="@_Busy"
+                        title="@T("Pas à pas : qui, pour quoi faire, où ; un pool de VM propose ce qu'il lui faut")"><i class="bi bi-magic" aria-hidden="true"></i> @T("Assistant")</button>
+                <button type="button" class="btn btn-primary btn-sm rt-grant-add" @onclick="() => GrantAsync(type, id)" disabled="@(_Busy || string.IsNullOrEmpty(_GrantRole) || _GrantScopes.Count == 0)"><i class="bi bi-person-check" aria-hidden="true"></i> @T("Donner")</button>
+            }
+        </div>
+        @if (_GrantRole.Length > 0 && _GrantRole != Profiles.AdminInfra)
+        {
+            <p class="text-muted small mb-0">
+                <i class="bi bi-info-circle" aria-hidden="true"></i>
+                @(_GrantScopes.Contains(GrantScopeRules.All) ? T("Tout : ce qui existe et ce qui sera créé plus tard.") : T("Les groupes s'additionnent ; aucun n'interdit. Un datacenter entier : son groupe « Datacenter … »."))
+            </p>
+        }
+        <FormError Message="@_GrantError"/>
+    };
+
+    /// <summary>A person who came through OpenID or the directory in the list: their roles, or their 1st sign-in and the "No permissions" badge.</summary>
+    private RenderFragment PersonRow(ExternalPersonDto person) => __builder =>
+    {
+        var selected = IsSelected(PrincipalType.User, person.Id);
+        var none = !HasRights(person);
+        <button type="button" class="rights-item rt-row @(selected ? "active" : "")" aria-current="@(selected ? "true" : null)"
+                @onclick="() => PickAsync(PrincipalType.User, person.Id)" title="@($"{person.Login} · {person.SourceLabel}")">
+            <span class="rt-avatar">@PersonInitials.Of(person.DisplayName)</span>
+            <span class="rt-row-text">
+                <strong>@person.DisplayName</strong>
+                @* Without permissions: only the day they came, so that it fits next to the badge (source in a tooltip, detail on the page). *@
+                <span class="rt-row-sub">@(none ? T("Première connexion le {0}", DisplayFormat.DayAt(person.FirstLoginAt)) : $"{RolesSummary(PrincipalType.User, person.Id, LinkedGroupIds(person))} · {person.SourceLabel}")</span>
+            </span>
+            @if (none)
+            {
+                <span class="rt-badge warning">@T("Sans droit")</span>
+            }
+            else if (IsBlocked(person.Id, LinkedGroupIds(person)))
+            {
+                <span class="rt-badge danger">@RoleLabel(Profiles.Bloque)</span>
+            }
+        </button>
+    };
+
+    private RenderFragment AccessCard(PrincipalType type, string id, string name) => __builder =>
+    {
+        <section class="rt-card rt-sees" aria-labelledby="rt-sees-title">
+            <div class="rt-sees-head">
+                <h2 id="rt-sees-title"><i class="bi bi-eye" aria-hidden="true"></i><span>@T("À quoi a droit {0}", name)<span class="rt-dot" aria-hidden="true">.</span></span></h2>
+                @if (_SelectedAccess is { MustChangePassword: true })
+                {
+                    <span class="rt-sees-note"
+                          title="@T("Mot de passe provisoire pas encore changé : d'ici là, la personne ne voit que la page pour choisir le sien. Voici ce qu'elle verra ensuite.")">
+                        <i class="bi bi-key-fill" aria-hidden="true"></i>@T("après son mot de passe")
+                    </span>
+                }
+                @if (_SelectedAccess is { } spaces)
+                {
+                    <span class="rt-spaces">
+                        @foreach (var (label, icon, on) in SpacesOf(spaces))
+                        {
+                            <span class="rt-space @(on ? "on" : "")" title="@T("{0} : {1}", label, on ? T("oui") : T("non"))">
+                                <i class="bi @icon" aria-hidden="true"></i><span class="visually-hidden">@T("{0} : {1}", label, on ? T("oui") : T("non"))</span>
+                            </span>
+                        }
+                    </span>
+                }
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenAssistantAsync(type, id)" disabled="@_Busy"><i class="bi bi-person-check" aria-hidden="true"></i> @T("Donner des droits")</button>
+            </div>
+            <AccessExplainBody Explanation="_Explanation" OnOpenGroup="@(g => OpenGroupUsageAsync(g.Id, g.Name))"/>
+        </section>
+    };
+
+    /// <summary>Page: "Blocked" badge based on the effective rights computed by the API (direct, group).</summary>
+    private RenderFragment BlockedBadge() => __builder =>
+    {
+        @if (_SelectedAccess is { Blocked: true })
+        {
+            <span class="rt-badge danger" title="@T("Aucun droit, quels que soient ses autres rôles et groupes")"><i class="bi bi-slash-circle" aria-hidden="true"></i>@RoleLabel(Profiles.Bloque)</span>
+        }
+    };
+
+    /// <summary>Row of a local account in the list (People, or No permissions without any role).</summary>
+    private RenderFragment UserRow(UserDto user) => __builder =>
+    {
+        var selected = IsSelected(PrincipalType.User, user.Id);
+        <button type="button" class="rights-item rt-row @(selected ? "active" : "")" aria-current="@(selected ? "true" : null)"
+                @onclick="() => PickAsync(PrincipalType.User, user.Id)" title="@($"{user.Login} · {PasswordLabel(user)}")">
+            <span class="rt-avatar @(IsSelf(user) ? "self" : "")">@PersonInitials.Of(user.DisplayName)</span>
+            <span class="rt-row-text">
+                <strong>@user.DisplayName</strong>
+                <span class="rt-row-sub">@UserSubtitle(user)</span>
+            </span>
+            @if (IsBlocked(user.Id, user.GroupIds))
+            {
+                <span class="rt-badge danger">@RoleLabel(Profiles.Bloque)</span>
+            }
+            @if (IsSelf(user))
+            {
+                <i class="bi bi-lock-fill rt-flag" title="@T("Vous")" aria-label="@T("Vous")"></i>
+            }
+            else if (user.LoginReserved)
+            {
+                <i class="bi bi-x-circle-fill rt-flag danger" title="@T("Identifiant réservé : ce compte ne peut pas se connecter")" aria-label="@T("Identifiant réservé")"></i>
+            }
+            else if (user.MustChangePassword)
+            {
+                <i class="bi bi-key-fill rt-flag warning" title="@T("Doit changer son mot de passe")" aria-label="@T("Doit changer son mot de passe")"></i>
+            }
+            else if (!user.Enabled)
+            {
+                <i class="bi bi-slash-circle rt-flag" title="@T("Compte désactivé")" aria-label="@T("Compte désactivé")"></i>
+            }
+        </button>
+    };
+}

@@ -1,0 +1,13 @@
+@*
+    guest-exec blocked by the QEMU agent (Alma, Rocky, RHEL): next to the reason, the exact command to run in the VM (QemuGaRules.ManualCommand),
+    to copy; it unblocks guest-exec and guest-exec-status in /etc/sysconfig/qemu-ga then restarts the agent. wilco never runs it remotely: you read it,
+    then paste it into the VM, as administrator. The full text unfolds under the button.
+*@
+<span class="ebh">
+    <CopyButton Text="@QemuGaRules.ManualCommand" CssClass="btn-sm" Label="@T("Copier la commande")"
+                Title="@T("À lancer dans la VM, en administrateur : autorise guest-exec dans /etc/sysconfig/qemu-ga puis relance l'agent")"/>
+    <details class="ebh-details">
+        <summary><i class="bi bi-terminal" aria-hidden="true"></i> @T("Voir la commande")</summary>
+        <pre class="ebh-code"><code>@QemuGaRules.ManualCommand</code></pre>
+    </details>
+</span>

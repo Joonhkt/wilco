@@ -1,0 +1,523 @@
+@using Entities.Settings
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject OperationsState _Ops
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject PublicSettingsState _Settings
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+
+@*
+    Header bell: always there, to the left of the tasks. Red badge = new lines in the followed families;
+    nothing new: the bell alone. A click opens the panel: filters by family with their count, "New" then "Read", each
+    line leads to its object and becomes read, on hover "Mark read", "Mark all read" for the chosen filter (greyed out under "View as").
+    The toast answers my action; the bell keeps what happens without me, and my failures. API unreachable: no badge, the panel
+    says so, "Retry". Read again on first display (never during prerendering), on every page change, at the configured interval and when one of
+    my tasks fails. Escape or a click elsewhere closes it.
+*@
+<div class="ops-menu" data-own-enter @onkeydown="OnKey">
+    <button type="button" class="ops-trigger @(_Open ? "active" : "")" @onclick="ToggleAsync" aria-haspopup="true"
+            aria-expanded="@(_Open ? "true" : "false")" aria-label="@Label" title="@Label">
+        <i class="bi bi-bell" aria-hidden="true"></i>
+        @if (_Bell is { New: > 0 } bell && !_Failed)
+        {
+            <span class="ops-count bell-count" aria-hidden="true">@(bell.New > 99 ? "99+" : bell.New.ToString(CultureInfo.CurrentCulture))</span>
+        }
+    </button>
+    @if (_Open)
+    {
+        <span class="vm-more-backdrop" @onclick="Close"></span>
+        <div class="ops-panel bell-panel" role="dialog" aria-label="@T("Notifications")">
+            @{
+                IReadOnlyList<BellItemDto> shown = _Bell is null ? [] : BellRules.Filter(_Bell.Items, _Filter);
+                var unread = shown.Count(i => i.ReadAt is null);
+            }
+            <div class="bell-head">
+                <h3>@T("Notifications")<span class="bell-dot-title">.</span></h3>
+                @if (!_Failed && unread > 0)
+                {
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Busy || _Access.IsViewingAs)" @onclick="ReadAllAsync"
+                            title="@(_Access.IsViewingAs ? T("« Voir comme » : lecture seule") : null)">
+                        <i class="bi bi-check2-all" aria-hidden="true"></i> @T("Tout marquer lu")
+                    </button>
+                }
+            </div>
+            @if (_Failed)
+            {
+                <div class="ops-scroll">
+                    <div class="bell-error" role="alert">
+                        <strong><i class="bi bi-exclamation-octagon-fill" aria-hidden="true"></i> @T("Notifications illisibles")</strong>
+                        @if (_FailedReason is { } reason)
+                        {
+                            <span>@T("Lecture refusée : {0} ({1}). Les pages restent : Clients › Alertes, Santé, Tâches.", reason, _FailedAt)</span>
+                        }
+                        else
+                        {
+                            <span>@T("L'API ne répond pas ({0}). Les pages restent : Clients › Alertes, Santé, Tâches.", _FailedAt)</span>
+                        }
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@_Busy" @onclick="RetryAsync">
+                            <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")
+                        </button>
+                    </div>
+                </div>
+            }
+            else if (_Bell is null)
+            {
+                <p class="ops-empty"><LoadingSpinner Inline="true" /> @T("Chargement")</p>
+            }
+            else
+            {
+                var families = _Bell.Families.Where(f => f.Allowed && f.Followed && (f.Total > 0 || f.Family == _Filter)).ToList();
+                @if (families.Count > 0)
+                {
+                    @* "All" plus 3 families overflow the bell: icon and count only from 3 families on. *@
+                    <div class="ca-pills bell-pills @(families.Count >= 3 ? "bell-pills-compact" : "")" role="group" aria-label="@T("Familles")">
+                        <button type="button" class="ca-pill" aria-pressed="@(_Filter is null ? "true" : "false")" @onclick="() => _Filter = null">
+                            <i class="bi bi-bell" aria-hidden="true"></i><span class="bell-pill-label">@T("Toutes") · </span>@_Bell.Items.Count
+                        </button>
+                        @foreach (var family in families)
+                        {
+                            <button type="button" class="ca-pill" aria-pressed="@(_Filter == family.Family ? "true" : "false")" title="@(FamilyHint(family.Family) is { } hint ? $"{FamilyLabel(family.Family)} · {hint}" : FamilyLabel(family.Family))" @onclick="() => _Filter = family.Family">
+                                <i class="bi @FamilyIcon(family.Family)" aria-hidden="true"></i><span class="bell-pill-label">@FamilyLabel(family.Family) · </span>@family.Total
+                            </button>
+                        }
+                    </div>
+                }
+                <div class="ops-scroll">
+                    @if (shown.Count == 0)
+                    {
+                        <div class="bell-empty">
+                            <i class="bi bi-check2-circle" aria-hidden="true"></i>
+                            <strong>@T("Rien de nouveau.")</strong>
+                            <span>@T("Ce qui vous concerne arrive ici.")</span>
+                        </div>
+                    }
+                    else
+                    {
+                        @if (unread > 0)
+                        {
+                            <h4 class="section-title-uppercase bell-section">@T("Nouvelles")<span class="title-count">@unread</span></h4>
+                            <ul class="ops-list">
+                                @foreach (var item in shown.Where(i => i.ReadAt is null))
+                                {
+                                    @Row(item)
+                                }
+                            </ul>
+                        }
+                        @if (unread < shown.Count)
+                        {
+                            <h4 class="section-title-uppercase bell-section">@T("Lues")</h4>
+                            <ul class="ops-list">
+                                @foreach (var item in shown.Where(i => i.ReadAt is not null))
+                                {
+                                    @Row(item)
+                                }
+                            </ul>
+                        }
+                    }
+                </div>
+                @if (_Bell.Notes.Count > 0)
+                {
+                    <div class="bell-note"><i class="bi bi-info-circle" aria-hidden="true"></i><span>@string.Join(Words.Semicolon, _Bell.Notes)</span></div>
+                }
+            }
+            @if (_Filter == BellFamily.Clients)
+            {
+                <a class="ops-all" href="@AppLinks.ClientsAlerts" @onclick="Close"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Toutes les alertes des clients")<span class="bell-right">@T("Clients › Alertes")</span></a>
+            }
+            else
+            {
+                <a class="ops-all" href="/account#notifications" @onclick="Close" data-tone="none"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Régler mes notifications")<span class="bell-right">@T("Mon compte")</span></a>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private BellDto? _Bell;
+    private bool _Open;
+    private bool _Busy;
+    private bool _Failed;
+    private string _FailedAt = "";
+
+    /// <summary>Reason given by the API (right refused, too many requests, internal error); null when it does not answer at all.</summary>
+    private string? _FailedReason;
+    private BellFamily? _Filter;
+    private Timer? _Timer;
+    private Timer? _PendingTimer;
+    private Timer? _PushTimer;
+    private int _Failures;
+    private bool _Disposed;
+
+    private string Label => _Bell is { New: > 0 } bell && !_Failed ? Words.Format(bell.New, T("Notifications : {0} nouvelle"), T("Notifications : {0} nouvelles")) : T("Notifications");
+
+    protected override void OnInitialized()
+    {
+        _Navigation.LocationChanged += OnLocationChanged;
+        _Ops.Changed += OnOpsChanged;
+        _Hub.NotificationsChanged += OnNotificationsChanged;
+        _Failures = MyFailures();
+    }
+
+    /// <summary>Read after the first display, never during prerendering: a slow source (silent datacenter) holds back no page.</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        await RefreshAsync();
+        StateHasChanged();
+        var seconds = Math.Max(15, (int)await _Settings.GetIntegerAsync(NotificationsSettings.BellRefreshSeconds));
+        if (!_Disposed)
+            _Timer = new Timer(_ => _ = InvokeAsync(async () =>
+            {
+                await RefreshAsync();
+                StateHasChanged();
+            }), null, TimeSpan.FromSeconds(seconds), TimeSpan.FromSeconds(seconds));
+    }
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Navigation.LocationChanged -= OnLocationChanged;
+        _Ops.Changed -= OnOpsChanged;
+        _Hub.NotificationsChanged -= OnNotificationsChanged;
+        _PushTimer?.Dispose();
+        _Timer?.Dispose();
+        _PendingTimer?.Dispose();
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => _ = InvokeAsync(async () =>
+    {
+        await RefreshAsync();
+        StateHasChanged();
+    });
+
+    /// <summary>
+    ///     The server says a line may have changed (task or job finished, infrastructure, rights): the bell reads itself again right away. Several
+    ///     signals close together (end of a bulk job) give only one reading; the refresh timer remains the safety net.
+    /// </summary>
+    // Received on the hub thread: the timer is replaced on the render thread, never two at once nor one after Dispose.
+    private void OnNotificationsChanged() => _ = InvokeAsync(() =>
+    {
+        if (_Disposed)
+            return;
+        _PushTimer?.Dispose();
+        _PushTimer = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            if (_Disposed)
+                return;
+            await RefreshAsync();
+            StateHasChanged();
+        }), null, TimeSpan.FromMilliseconds(400), Timeout.InfiniteTimeSpan);
+    });
+
+    /// <summary>One of my tasks has just failed (toast right away): the bell is read again, its line comes in at the top.</summary>
+    private void OnOpsChanged()
+    {
+        if (_Open && _Ops.PanelOpen)
+            _ = InvokeAsync(() =>
+            {
+                Close();
+                StateHasChanged();
+            });
+        var failures = MyFailures();
+        if (failures <= _Failures)
+        {
+            _Failures = failures;
+            return;
+        }
+
+        _Failures = failures;
+        _ = InvokeAsync(async () =>
+        {
+            await RefreshAsync();
+            StateHasChanged();
+        });
+    }
+
+    private int MyFailures() =>
+        _Ops.Tasks.Count(t => t.State == TaskState.Error) + _Ops.Jobs.Count(j => j.State is JobState.Error or JobState.Interrupted);
+
+    /// <summary>The bell without the Clients family when the Clients space is hidden (lines, tab and badge).</summary>
+    private BellDto Shown(BellDto bell) => !_Access.ClientsHidden ? bell : bell with
+    {
+        Items = [.. bell.Items.Where(i => i.Family != BellFamily.Clients)],
+        Families = [.. bell.Families.Where(f => f.Family != BellFamily.Clients)],
+        New = Math.Max(0, bell.New - bell.Families.Where(f => f.Family == BellFamily.Clients && f.Followed).Sum(f => f.New))
+    };
+
+    private async Task RefreshAsync()
+    {
+        var at = DateTimeOffset.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
+        try
+        {
+            await _Access.EnsureLoadedAsync();
+            var response = await _Api.GetBellAsync();
+            if (response is { Success: true, Data: { } bell })
+            {
+                _Bell = Shown(bell);
+                _Failed = false;
+                if (bell.Pending)
+                    await RereadSoonAsync();
+                return;
+            }
+
+            // API response (401, 429, 500…): its reason, not a timeout; connection impossible or timeout exceeded: "does not answer".
+            _FailedReason = response.Error is { Message: { Length: > 0 } message } && message != Messages.Error_Network_Connection ? message : null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            // Silent API: timeout exceeded, below.
+            _FailedReason = null;
+        }
+
+        _Failed = true;
+        _FailedAt = _FailedReason is null ? T("délai dépassé à {0}", at) : T("à {0}", at);
+    }
+
+    /// <summary>A slow source is finishing its first reading (API startup): the bell shows with the rest and reads itself again shortly after.</summary>
+    private async Task RereadSoonAsync()
+    {
+        if (_Disposed || _PendingTimer is not null)
+            return;
+        var seconds = Math.Max(1, (int)await _Settings.GetIntegerAsync(NotificationsSettings.BellPendingSeconds));
+        _PendingTimer = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            _PendingTimer?.Dispose();
+            _PendingTimer = null;
+            if (_Disposed)
+                return;
+            await RefreshAsync();
+            StateHasChanged();
+        }), null, TimeSpan.FromSeconds(seconds), Timeout.InfiniteTimeSpan);
+    }
+
+    private async Task ToggleAsync()
+    {
+        if (_Open)
+        {
+            Close();
+            return;
+        }
+
+        // A menu already open on the page (Tasks, "⋯") closes: the panel does not cover it.
+        await _Js.TryVoidAsync("openMenus.closeAll");
+        _Ops.SetPanelOpen(false);
+        _Open = true;
+        // The panel opens right away on the last known list; the API response updates it when it arrives.
+        StateHasChanged();
+        await RefreshAsync();
+    }
+
+    private async Task RetryAsync()
+    {
+        _Busy = true;
+        await RefreshAsync();
+        _Busy = false;
+    }
+
+    private void Close() => _Open = false;
+
+    private void OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            Close();
+    }
+
+    /// <summary>Line opened: it becomes read (except under "View as") and the panel closes; the link leads to its object.</summary>
+    private async Task OpenAsync(BellItemDto item)
+    {
+        Close();
+        if (item.ReadAt is null && !_Access.IsViewingAs)
+            await MarkAsync(item);
+    }
+
+    private async Task MarkAsync(BellItemDto item)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var response = await _Api.MarkBellReadAsync(new BellReadRequest { Keys = [item.Key] });
+            if (!response.Success)
+            {
+                _Toasts.ShowError(response.Error, T("Marquage comme lu impossible."));
+                return;
+            }
+
+            if (_Bell is null)
+                return;
+            var now = DateTimeOffset.UtcNow;
+            var items = _Bell.Items.Select(i => i.Key == item.Key ? i with { ReadAt = now } : i).ToList();
+            _Bell = _Bell with
+            {
+                Items = [.. items.Where(i => i.ReadAt is null), .. items.Where(i => i.ReadAt is not null).OrderByDescending(i => i.ReadAt)],
+                New = Math.Max(0, _Bell.New - 1),
+                Families = [.. _Bell.Families.Select(f => f.Family == item.Family ? f with { New = Math.Max(0, f.New - 1) } : f)]
+            };
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>Key of the line with an action in progress (one at a time).</summary>
+    private string? _ActionKey;
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    /// <summary>
+    ///     Action of a line: the matching API call (the same ones as the Permissions page, same guards: never oneself, only once),
+    ///     the toast answers, the bell reads itself again (the line disappears, "New administrator" arrives for an approval).
+    /// </summary>
+    private async Task RunActionAsync(BellItemDto item, BellActionDto action)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (_ActionKey is not null)
+                return;
+            // Accepting = granting admin: first the code, in the same line; Refusing remains a single click.
+            if (action.Kind == BellActionKind.AccessAccept)
+            {
+                _CodeKey = item.Key;
+                return;
+            }
+
+            _ActionKey = item.Key;
+            try
+            {
+                await AnsweredAsync(item, await _Api.DecideAdminRevocationAsync(action.Target, false));
+            }
+            finally
+            {
+                _ActionKey = null;
+            }
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>Line whose acceptance code is being entered.</summary>
+    private string? _CodeKey;
+
+    /// <summary>API response to an action of the line: the toast answers, the bell reads itself again.</summary>
+    private async Task AnsweredAsync(BellItemDto item, ApiResponse<AdminRevocationDto> response)
+    {
+        _CodeKey = null;
+        if (response.Success)
+            _Toasts.ShowSuccess(response.Data?.Status == AdminRevocationStatus.Confirmed ? T("Demande acceptée") : T("Demande refusée"));
+        else
+            _Toasts.ShowError(response.Error, T("Demande non traitée."));
+        await RefreshAsync();
+        StateHasChanged();
+    }
+
+    private async Task ReadAllAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.MarkBellAllReadAsync(new BellReadAllRequest { Family = _Filter });
+        if (response is { Success: true, Data: { } bell })
+            _Bell = Shown(bell);
+        else if (!response.Success)
+            _Toasts.ShowError(response.Error, T("Marquage comme lu impossible."));
+        _Busy = false;
+    }
+
+    private RenderFragment Row(BellItemDto item) => __builder =>
+    {
+        var read = item.ReadAt is not null;
+        var when = item.At is { } at ? BellRules.When(at, DateTimeOffset.UtcNow, TimeZoneInfo.Local) : null;
+        var sub = BellRules.SubLine(FamilyLabel(item.Family), item.Detail, when);
+        <li class="ops-item bell-item @(read ? "bell-read" : "bell-unread")" @key="item.Key">
+            <span class="bell-ico @ToneClass(item.Tone)" aria-hidden="true"><i class="bi @item.Icon"></i></span>
+            <div class="ops-text">
+                <a class="ops-title ops-open" href="@item.Link" @onclick="() => OpenAsync(item)" title="@item.Title">@item.Title</a>
+                <span class="ops-sub @(item.Actions.Count > 0 ? "bell-sub-full" : "")" title="@sub">@sub</span>
+                @* Line actions: an access request is accepted or refused here, without opening the Permissions page. *@
+                @if (_CodeKey == item.Key && item.Actions.FirstOrDefault(a => a.Kind == BellActionKind.AccessAccept) is { } accepting)
+                {
+                    @* Accepting an access request = granting admin: the 4-digit code is entered in the same line. *@
+                    <span class="bell-actions"><AccessCodeEntry RequestId="@accepting.Target" OnAnswered="r => AnsweredAsync(item, r)" OnCancel="() => _CodeKey = null"/></span>
+                }
+                else if (item.Actions.Count > 0)
+                {
+                    <span class="bell-actions">
+                        @foreach (var action in item.Actions)
+                        {
+                            <button type="button" class="btn @(action.Primary ? "btn-primary" : "btn-secondary")" disabled="@(_Sending || _ActionKey is not null || _Access.IsViewingAs)"
+                                    title="@(_Access.IsViewingAs ? T("« Voir comme » : lecture seule") : null)" @onclick="() => RunActionAsync(item, action)">
+                                <i class="bi @(action.Kind == BellActionKind.AccessRefuse ? "bi-x-lg" : "bi-check2")" aria-hidden="true"></i> @action.Label
+                            </button>
+                        }
+                    </span>
+                }
+            </div>
+            @if (read)
+            {
+                <i class="bi bi-chevron-right bell-go" aria-hidden="true"></i>
+            }
+            else
+            {
+                <span class="bell-dot" title="@T("Non lue")"></span>
+                <button type="button" class="bell-mark" title="@T("Marquer lu")" aria-label="@T("Marquer lu")" disabled="@_Access.IsViewingAs"
+                        @onclick="() => MarkAsync(item)">
+                    <i class="bi bi-check2" aria-hidden="true"></i>
+                </button>
+            }
+        </li>
+    };
+
+    private static string ToneClass(BellTone tone) => tone switch
+    {
+        BellTone.Danger => "t-danger",
+        BellTone.Warning => "t-warning",
+        BellTone.Muted => "t-muted",
+        _ => "t-primary"
+    };
+
+    /// <summary>Icon of a family (panel filters, My account).</summary>
+    public static string FamilyIcon(BellFamily family) => family switch
+    {
+        BellFamily.Clients => "bi-buildings",
+        BellFamily.Tasks => "bi-x-octagon",
+        BellFamily.Admin => "bi-shield-check",
+        BellFamily.Vulnerabilities => "wi-shield-breach",
+        BellFamily.Backups => "bi-archive",
+        BellFamily.Operations => "bi-gear",
+        BellFamily.Labo => "bi-eyedropper",
+        _ => "bi-hdd-network"
+    };
+
+    /// <summary>What a family counts, when its short name can be confused with another page (Tasks: only yours, not those of Health or of the Wall).</summary>
+    private static string? FamilyHint(BellFamily family) => family == BellFamily.Tasks
+        ? T("Vos jobs et tâches en échec, et vos rappels de déménagement (pas toutes les tâches du parc)")
+        : null;
+
+    /// <summary>Short name of a family (panel filters, subtitle of a line).</summary>
+    public static string FamilyLabel(BellFamily family) => family switch
+    {
+        BellFamily.Clients => T("Clients"),
+        BellFamily.Tasks => T("Tâches"),
+        BellFamily.Admin => T("Admin"),
+        BellFamily.Vulnerabilities => T("Failles"),
+        BellFamily.Backups => T("Sauvegardes"),
+        BellFamily.Operations => T("Exploitation@@famille"),
+        BellFamily.Labo => T("Labo"),
+        _ => T("Nœuds")
+    };
+}

@@ -1,0 +1,66 @@
+@inject IProxmoxApiClient _Api
+@implements IDisposable
+
+@*
+    Log of a replication: the last run read on the VM's node, read-only, without target or arming.
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Journal de la réplication {0}", _Job?.Id ?? ""))" TitleIcon="bi-text-left" CssClass="rld">
+    <ChildContent>
+        @if (_Job is { } job)
+        {
+            <p class="rld-head">
+                @(job.LastSync is { } last ? T("Dernier passage, {0}", DisplayFormat.DateMinutes(last)) : T("Aucun passage réussi"))
+                @if (job.Duration is { } d)
+                {
+                    @($" · {Durations.Format(TimeSpan.FromSeconds(Math.Max(1, d)))}")
+                }
+                @if (job.Status == ReplicationStatus.Failed)
+                {
+                    <span class="np-chip np-chip-danger">@T("En échec")</span>
+                }
+            </p>
+            @if (_Lines is null && _Error is null)
+            {
+                <LoadingSpinner/>
+            }
+            <ApiErrorAlert Error="_Error"/>
+            @if (_Lines is { } lines)
+            {
+                <pre class="rld-log">@(lines.Count == 0 ? T("Journal vide.") : string.Join('\n', lines))</pre>
+            }
+        }
+    </ChildContent>
+    <FooterStart>
+        <small class="text-muted">@T("Lecture seule : pas de cible ni d'armement.")</small>
+    </FooterStart>
+</DetailDialog>
+
+@code {
+    /// <summary>Reading of the current opening: a window reopened on another job abandons the earlier reading.</summary>
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private DetailDialog? _Dialog;
+    private ReplicationJobDto? _Job;
+    private IReadOnlyList<string>? _Lines;
+    private ErrorDetail? _Error;
+
+    /// <summary>Opens the window and reads the job log.</summary>
+    public async Task ShowAsync(string datacenterId, ReplicationJobDto job)
+    {
+        var ct = _Reads.Renew();
+        (_Job, _Lines, _Error) = (job, null, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        var read = await _Api.GetReplicationLogAsync(datacenterId, job.Id);
+        if (ct.IsCancellationRequested)
+            return;
+        if (read is { Success: true, Data: { } log })
+            _Lines = log.Lines;
+        else
+            _Error = read.Error;
+        StateHasChanged();
+    }
+}

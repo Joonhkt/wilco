@@ -1,0 +1,143 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Detach the disk" window (VM page › Resources › Disks): a single button, two visible choices.
+    "Detach only" keeps the volume on its storage ("unused", can be attached later); "Detach and delete" destroys it
+    (disk name retyped). A disk of the boot order leaves it. Target and arming at the bottom, a single window.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Détacher le disque {0}", _Disk?.Key)" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Disk is { } disk)
+        {
+            @if (_Delete)
+            {
+                <p class="text-muted small">@T("Détacher et supprimer détruit le volume {0} ({1}, {2}) : irréversible.", disk.Key, SizeText(disk), disk.Storage)</p>
+            }
+            else
+            {
+                <p class="text-muted small">
+                    <strong>@T("Détacher")</strong> @T("ne supprime rien :") <code>@disk.Key</code> (@SizeText(disk), @disk.Storage)
+                    @T("reste sur le stockage comme volume « inutilisé » de la VM, et peut être rattaché plus tard.")
+                </p>
+            }
+
+            <div class="vmx-section dtd-choices" role="radiogroup" aria-label="@T("Que faire du volume")">
+                <label class="dtd-choice @(_Delete ? "" : "on")">
+                    <input type="radio" name="detach-choice" checked="@(!_Delete)" @onchange="() => _Delete = false"/>
+                    <span class="dtd-text">@T("Détacher seulement")<span class="dtd-hint">@T("Le volume reste, la VM ne le voit plus")</span></span>
+                </label>
+                <label class="dtd-choice danger @(_Delete ? "on" : "")">
+                    <input type="radio" name="detach-choice" checked="@_Delete" @onchange="() => _Delete = true"/>
+                    <span class="dtd-text">@T("Détacher et supprimer")<span class="dtd-hint">@T("Le volume est détruit : irréversible")</span></span>
+                </label>
+            </div>
+
+            @if (_Delete)
+            {
+                <div class="vmx-section">
+                    <label class="vmx-label" for="detach-confirm">@T("Tapez {0} pour confirmer", disk.Key)</label>
+                    <input id="detach-confirm" class="form-control form-control-sm" @bind="_Confirm" @bind:event="oninput" autocomplete="off" aria-label="@T("Nom du disque retapé")"/>
+                </div>
+            }
+
+            @if (NextBoot is not null)
+            {
+                <p class="text-muted small mb-2">
+                    <i class="bi bi-info-circle" aria-hidden="true"></i>
+                    @(NextBoot.Length > 0
+                        ? T("Le disque est dans l'ordre de démarrage : il en sort. Le démarrage suit alors {0}.", NextBoot)
+                        : T("Le disque est dans l'ordre de démarrage : il en sort, et l'ordre reste vide."))
+                </p>
+            }
+        }
+
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.DetachDisk, AuditActions.RemoveDisk))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <span class="vm-dialog-hint">@VmDetail.DiskHotplugHint(Guest)</span>
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : null)" Above="true" CssClass="vm-dialog-primary">
+            <button type="button" class="btn btn-cmd @(_Delete ? "btn-danger" : "btn-primary") vm-dialog-primary" disabled="@(!CanRun)" @onclick="RunAsync">
+                <i class="bi @(_Delete ? CommandIcons.Delete : "bi-eject")" aria-hidden="true"></i> @(_Delete ? T("Détacher et supprimer") : T("Détacher"))
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private static string SizeText(GuestDisk disk)
+    {
+        if (disk.SizeBytes is long bytes)
+            return DisplayFormat.Bytes(bytes);
+        return disk.Size ?? "—";
+    }
+
+    private DetailDialog? _Dialog;
+    private ErrorDetail? _ActionError;
+    private OperationTargetCard? _TargetCard;
+    private GuestDisk? _Disk;
+    private bool _Delete;
+    private string _Confirm = "";
+    private bool _Busy;
+    private bool _Ready;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>The device that will boot instead, when the detached disk is in the boot order; null if it is not.</summary>
+    private string? NextBoot
+    {
+        get
+        {
+            var order = BootOrderRules.Order(Guest.BootOrder);
+            return _Disk is not null && order.Contains(_Disk.Key, StringComparer.Ordinal) ? order.FirstOrDefault(k => k != _Disk.Key) ?? "" : null;
+        }
+    }
+
+    private bool CanRun => _Disk is not null && (!_Delete || ConfirmNameRules.Matches(_Confirm, _Disk.Key)) && !_Busy && !Locked && !_Access.IsViewingAs && _Ready;
+
+    public async Task ShowAsync(GuestDisk disk)
+    {
+        _Busy = false;
+        (_Disk, _Delete, _Confirm, _Busy, _ActionError) = (disk, false, "", false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (!CanRun || _Disk is not { } disk)
+            return;
+        var g = Guest.Summary;
+        _Busy = true;
+        _ActionError = null;
+        var destroy = _Delete;
+        var result = await _Runner.RunInFormAsync(
+            () => destroy ? _Api.RemoveDiskAsync(Datacenter.Id, g.VmId, new RemoveDiskRequest { Disk = disk.Key, ConfirmName = _Confirm.Trim() })
+                : _Api.DetachDiskAsync(Datacenter.Id, g.VmId, new DetachDiskRequest { Disk = disk.Key }),
+            destroy ? T("Supprimer le disque {0} — {1}", disk.Key, g.Name) : T("Détacher le disque {0} — {1}", disk.Key, g.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

@@ -1,0 +1,750 @@
+﻿@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+@inject IJSRuntime _Js
+
+@*
+    Detail of a job as a tree: numbered subtasks (state, progress "X / Y", duration; the current subtask framed and unfolded) →
+    steps (state, label and message, target and log of the Proxmox task, duration, progress bar of a running migration), manual actions (instruction, command to copy,
+    output that caused the stop, "Done" / "Skip"), decision after a blocking subtask fails ("Continue
+    anyway", admins), technical output of a step (log of an update). A job without subtasks keeps its list of steps. Shared
+    by the operation page, the job panel and the detail of a job. Cluster maintenance: one title per server (state,
+    actions done), its numbered actions below.
+*@
+@if (Job.Phases.Count == 0)
+{
+    <div class="jt-steps jt-steps-flat @(Compact ? "jt-compact" : "")">@StepsList(Job.Steps)</div>
+}
+else
+{
+    var current = JobPhases.Current(Job);
+    var now = DateTimeOffset.UtcNow;
+    var groups = JobPhases.Groups(Job);
+    <ol class="jt @(Compact ? "jt-compact" : "")">
+        @foreach (var phase in Job.Phases)
+        {
+            var group = groups.FirstOrDefault(g => g.Phases.Any(p => p.Index == phase.Index));
+            if (group.Phases is { } members && members[0].Index == phase.Index)
+            {
+                var groupState = JobPhases.GroupState(Job, members);
+                var groupDone = members.Count(p => JobPhases.StepsOf(Job, p.Index) is var own && JobResume.PhaseDone(p, own) && !JobResume.PhaseCut(own));
+                @* "Zone by zone": the servers of a zone under a single title "zone: servers", zone icon. *@
+                var zone = JobPhases.IsZoneGroup(group.Group, members);
+                <li class="jt-group jt-@StateCss(groupState)" @key="@($"g-{phase.Index}")" title="@(zone ? null : members[0].Description)">
+                    <i class="bi @(zone ? "bi-diagram-3" : "bi-hdd-rack")" aria-hidden="true"></i>
+                    <b>@group.Group</b>
+                    @StateMark(groupState, JobStateBadge.Text(groupState))
+                    <span class="jt-count" title="@(zone ? T("Gestes faits sur les gestes de la zone") : T("Gestes faits sur les gestes du serveur"))">@groupDone / @members.Count</span>
+                </li>
+            }
+            var number = group.Phases is { } list ? list.ToList().FindIndex(p => p.Index == phase.Index) + 1 : phase.Index + 1;
+            var steps = JobPhases.StepsOf(Job, phase.Index);
+            var open = IsOpen(phase, current);
+            var isCurrent = phase.Index == current?.Index;
+            var finished = steps.Count(s => s.State is not (JobState.Pending or JobState.Running or JobState.Waiting or JobState.Cancelled) && !JobPhases.NeverLaunched(s));
+            var shown = JobResume.ShownState(phase, steps);
+            <li class="jt-phase jt-@StateCss(shown) @(isCurrent ? "jt-current" : "")" @key="phase.Index">
+                <div class="jt-head" @onclick="() => Toggle(phase.Index)" data-own-enter @onkeydown="e => OnHeadKey(e, phase.Index)" role="button" tabindex="0"
+                     aria-expanded="@(open ? "true" : "false")" title="@(open ? T("Replier la sous-tâche") : T("Déplier la sous-tâche"))">
+                    <span class="jt-number">@number</span>
+                    @StateMark(shown, isCurrent ? T("Sous-tâche en cours : {0}", JobStateBadge.Text(shown)) : JobStateBadge.Text(shown))
+                    <span class="jt-label">
+                        @* The small icon of the step, that of the wizard's timeline, a single mapping. *@
+                        @if (MaintenanceWizardLabelRules.PhaseIcon(Job, phase) is { } stepIcon)
+                        {
+                            <i class="bi @stepIcon jt-step-icon" aria-hidden="true"></i>
+                        }
+                        <b>@JobPhases.ShortLabel(phase)</b>
+                        @if (!phase.Blocking)
+                        {
+                            <span class="jt-chip" title="@T("Si une étape de cette sous-tâche échoue, le job continue : le contrôle qui suit dit ce qui reste")">@T("non bloquante")</span>
+                        }
+                    </span>
+                    <JobStepBar Fraction="JobStepProgress.Of(phase, steps, FractionOfStep)" Tone="JobStepProgress.Tone(shown)"/>
+                    @if (phase.Planned)
+                    {
+                        <span class="jt-count" title="@T("Étapes terminées sur les étapes de la sous-tâche")">@finished / @steps.Count</span>
+                    }
+                    else if (phase.State == JobState.Pending)
+                    {
+                        <span class="jt-count" title="@T("Les étapes sont calculées au démarrage de la sous-tâche, sur l'état du moment")">@T("à venir")</span>
+                    }
+                    else
+                    {
+                        <span class="jt-count">@JobStateBadge.Text(phase.State)</span>
+                    }
+                    <button type="button" class="btn btn-link btn-sm p-0 btn-icon journal-btn" title="@T("Journal de la sous-tâche")" aria-label="@T("Journal de la sous-tâche")"
+                            @onclick="() => OpenPhaseJournalAsync(phase)" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true"><i class="bi bi-journal-text" aria-hidden="true"></i></button>
+                    <span class="jt-duration">@(phase.StartedAt is { } started ? JobRules.Elapsed(started, phase.EndedAt, now) : "")</span>
+                </div>
+                @if (!string.IsNullOrEmpty(phase.Description) && open)
+                {
+                    <p class="jt-note">@phase.Description</p>
+                }
+                @if (phase.ContinuedBy is { } by)
+                {
+                    <div class="jt-note"><i class="bi bi-skip-end-circle"></i> @T("Suite lancée malgré l'échec par {0}.", by)</div>
+                }
+                @if (phase.AwaitingDecision)
+                {
+                    <div class="job-decision">
+                        <i class="bi bi-sign-stop"></i>
+                        <div>
+                            <strong>@T("Sous-tâche bloquante en échec : la suite est suspendue.")</strong>
+                            @if (phase.Message is { } reason)
+                            {
+                                <div class="job-decision-reason">@reason</div>
+                            }
+                            <div class="small">
+                                @T("Corrigez la cause (Santé, journal de l'étape), puis réessayez, faites continuer l'opération ou interrompez-la ; rien ne sera lancé d'ici là.")
+                            </div>
+                            <div class="job-decision-actions">
+                                @* Datacenter administration on the job's one, or its launcher, like the API; never in "view as". *@
+                                <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                                    @if (_Access.CanAct(Capabilities.Datacenters, Job))
+                                    {
+                                        @* "Fixed": the failed steps start again; once successful, the rest resumes. *@
+                                        <button type="button" class="btn btn-primary btn-sm btn-cmd" disabled="@(_Busy || Replaying(steps))" @onclick="() => RetryPhaseAsync(phase)">
+                                            <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("C'est réglé, réessayer")
+                                        </button>
+                                        <button type="button" class="btn btn-danger btn-sm btn-cmd" disabled="@(_Busy || Replaying(steps))" @onclick="() => ContinueAsync(phase)">
+                                            <i class="bi bi-skip-end-fill" aria-hidden="true"></i> @T("Continuer quand même")
+                                        </button>
+                                    }
+                                </AuthorizeView>
+                                @if (_Access.CanInterrupt(Job))
+                                {
+                                    <button type="button" class="btn btn-outline-danger btn-sm btn-cmd" disabled="@_Busy" @onclick="CancelAsync">
+                                        <i class="bi bi-stop-circle" aria-hidden="true"></i> @T("Interrompre l'opération")
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                }
+                else if (phase.Message is { } message && phase.State is JobState.Error or JobState.Warning && !open)
+                {
+                    <div class="jt-note jt-note-error"><i class="bi bi-exclamation-circle"></i> @message</div>
+                }
+                @if (open && JobPhases.ShowSteps(phase, steps))
+                {
+                    <div class="jt-steps">@StepsList(steps)</div>
+                }
+            </li>
+        }
+    </ol>
+}
+
+<TaskLogDialog @ref="_LogDialog"/>
+
+@code {
+    private readonly HashSet<int> _Toggled = [];
+    private readonly Dictionary<int, JobStepOutputDto> _Outputs = [];
+    // Output of a step: open by default when the step is running (StepOutputRules), the person's choice is remembered for the page.
+    private readonly Dictionary<int, StepOutputRules.Choice> _OutputChoice = [];
+    private readonly HashSet<int> _OutputFull = [];
+
+    /// <summary>Running steps whose "Skip" awaits confirmation on the line.</summary>
+    private readonly HashSet<int> _PassConfirm = [];
+    private TaskLogDialog? _LogDialog;
+    private DatacenterDto? _Datacenter;
+    private Timer? _Timer;
+    private bool _Busy;
+
+    /// <summary>Progress of the Proxmox tasks of the running steps that write it (migrations…), by UPID, read again from their log.</summary>
+    private readonly Dictionary<string, TaskProgress> _Progress = new(StringComparer.Ordinal);
+
+    private Timer? _ProgressTimer;
+    private bool _ReadingProgress;
+    private bool _Disposed;
+
+    /// <summary>Displayed job (updated by the parent on each SignalR progress).</summary>
+    [Parameter, EditorRequired]
+    public JobDto Job { get; set; } = null!;
+
+    /// <summary>Tighter (job panel of the Tools page).</summary>
+    [Parameter]
+    public bool Compact { get; set; }
+
+    /// <summary>All subtasks unfolded from the start (otherwise: the current one, those pending or failed).</summary>
+    [Parameter]
+    public bool ExpandAll { get; set; }
+
+    /// <summary>
+    ///     The monitored wait (quorum / Ceph guard) is shown separately, above the tree (operation page): the step only says
+    ///     "waiting".
+    /// </summary>
+    [Parameter]
+    public bool WatchApart { get; set; }
+
+    // Open output of a step: followed down to its last line, unless the person scrolls back up to read it.
+    protected override Task OnAfterRenderAsync(bool firstRender) => Job.Steps.Any(OutputOpen) ? FollowOutput.StickAsync(_Js) : Task.CompletedTask;
+
+    // "Skip" confirmation: removed as soon as the step is no longer running (never during rendering).
+    protected override async Task OnParametersSetAsync()
+    {
+        // The output opened by default is read as soon as the step starts.
+        if (Job.Steps.FirstOrDefault(s => s.Index == StepOutputRules.AutoOpenIndex(Job.Steps)) is { } auto && OutputOpen(auto) && !_Outputs.ContainsKey(auto.Index))
+            await LoadOutputAsync(auto.Index, silent: true);
+    }
+
+    private int? AutoOpen => StepOutputRules.AutoOpenIndex(Job.Steps);
+
+    private bool OutputOpen(JobStepDto step) => StepOutputRules.IsOpen(step, AutoOpen, _OutputChoice.GetValueOrDefault(step.Index));
+
+    protected override void OnParametersSet()
+    {
+        if (_PassConfirm.Count > 0)
+            _PassConfirm.RemoveWhere(index => Job.Steps.FirstOrDefault(s => s.Index == index) is { } step && !JobPassRules.NeedsConfirm(step.State));
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        // Progress bar of the running migrations: their log read again at the pace of the task banner.
+        var period = TimeSpan.FromSeconds(Math.Max(1, await _Settings.GetIntegerAsync(Entities.Settings.TasksSettings.LogRefreshSeconds)));
+        // Disposed during the readings above: no timer that would outlive the component.
+        if (_Disposed)
+            return;
+        // Output of a running step (node update): read again as long as it is shown, at the same pace (setting, no longer a hard-coded 3 s).
+        _Timer = new Timer(_ => _ = InvokeAsync(RefreshRunningOutputsAsync), null, period, period);
+        _ProgressTimer = new Timer(_ => _ = InvokeAsync(ReadProgressAsync), null, TimeSpan.Zero, period);
+    }
+
+    private RenderFragment StepsList(IReadOnlyList<JobStepDto> steps) => __builder =>
+    {
+        var now = DateTimeOffset.UtcNow;
+        <ul class="jt-step-list">
+            @foreach (var step in steps)
+            {
+                var task = JobRules.StepTask(Job, step);
+                var manual = step is { State: JobState.Waiting, Manual: { } m } ? m : null;
+                var watch = step is { State: JobState.Running, Watch: { } w } ? w : null;
+                <li class="jt-step jt-step-@StateCss(step.State) @(manual is not null || watch is not null ? "jt-step-attention" : "")" @key="step.Index">
+                    <div class="jt-step-line">
+                        @StateMark(step.State, JobStateBadge.Text(step.State))
+                        <span class="jt-step-label">
+                            @if (manual is not null || watch is not null)
+                            {
+                                <b>@step.Label</b>
+                            }
+                            else
+                            {
+                                @step.Label
+                            }
+                            @if (manual is null && watch is null && !string.IsNullOrWhiteSpace(step.Message))
+                            {
+                                <span class="jt-step-message"> · @step.Message</span>
+                            }
+                            @if (step.State == JobState.Error)
+                            {
+                                <HaRepairStepButton DatacenterId="@Job.DatacenterId" DatacenterName="@Job.DatacenterName" Protection="@_Datacenter?.Protection" Message="@step.Message"
+                                                    ArmedJobId="@(JobArmingRules.AnswersWithoutArming(Job, _Access.Current?.PrincipalId, DateTimeOffset.UtcNow) ? Job.Id : null)"/>
+                            }
+                        </span>
+                        <span class="jt-step-links">
+                            @if (step.Link is { } link && Uri.TryCreate(link.Url, UriKind.Absolute, out var linkUri) && linkUri.Scheme is "http" or "https")
+                            {
+                                <a class="btn btn-link btn-sm p-0 jt-link" href="@link.Url" target="_blank" rel="noopener noreferrer" title="@link.Url">@link.Label</a>
+                            }
+                            @if (watch is not null && WatchApart)
+                            {
+                                <span class="jt-chip jt-chip-wait" title="@T("Attente surveillée : voir au-dessus")">@T("patiente")</span>
+                            }
+                            @if (task is not null && TaskTargets.Of(task) is not null)
+                            {
+                                <TaskTargetLink Task="task"/>
+                            }
+                            @* Log of the line: the step's Proxmox task if it has one, otherwise its wilco log. *@
+                            <button type="button" class="btn btn-link btn-sm p-0 jt-link btn-icon journal-btn"
+                                    title="@(task is not null ? T("Journal de la tâche Proxmox ({0})", task.Upid) : T("Journal de l'étape"))" aria-label="@T("Journal de l'étape")"
+                                    @onclick="() => OpenStepJournalAsync(step, task)"><i class="bi bi-journal-text" aria-hidden="true"></i></button>
+                            @if (step.HasOutput)
+                            {
+                                <button type="button" class="btn btn-link btn-sm p-0 jt-link" @onclick="() => ToggleOutputAsync(step)"
+                                        title="@T("Sortie technique de l'étape (journal complet de la mise à jour)")">
+                                    @(OutputOpen(step) ? T("Masquer la sortie") : T("Sortie"))
+                                </button>
+                            }
+                        </span>
+                        <span class="jt-duration" title="@(step.StartedAt is { } begun ? T("Début : {0}", DisplayFormat.DateTime(begun)) : null)">
+                            @JobRules.Elapsed(step.StartedAt, step.EndedAt, now)
+                        </span>
+                    </div>
+                    @if (step.State == JobState.Running && JobRules.StepProgressTask(Job, step) is { } progressTask
+                                                         && _Progress.GetValueOrDefault(progressTask.Upid) is { } progress)
+                    {
+                        <div class="jt-step-extra"><TaskProgressBar Progress="progress" TaskType="@progressTask.Type" CssClass="jt-progress"/></div>
+                    }
+                    @if (step is { State: JobState.Running, Recovery: { } recovery })
+                    {
+                        <div class="jt-step-extra"><CephRecoveryBar Recovery="recovery"/></div>
+                    }
+                    @if (step is { State: JobState.Running, Upgrade: { } nodeUpgrade })
+                    {
+                        <div class="jt-step-extra"><NodeUpgradeBar Upgrade="nodeUpgrade"/></div>
+                    }
+                    @if (step.Return is { } nodeReturn)
+                    {
+                        <div class="jt-step-extra"><NodeReturnPanel Return="nodeReturn" DatacenterId="@Job.DatacenterId" DatacenterName="@Job.DatacenterName"/></div>
+                    }
+                    @if (manual is not null)
+                    {
+                        <div class="jt-step-extra">@ManualPanel(step, manual)</div>
+                    }
+                    else if (TaskNodeWaitRules.CanRetry(Job, step) && _Access.CanInterrupt(Job))
+                    {
+                        @* Task lost along with its node: this step alone starts again, under the datacenter's arming. *@
+                        <div class="jt-step-extra">
+                            <button type="button" class="btn btn-primary btn-sm btn-cmd" disabled="@_Busy" @onclick="() => RetryAsync(step)">
+                                <i class="bi @CommandIcons.Relaunch" aria-hidden="true"></i> @T("Relancer la tâche")
+                            </button>
+                        </div>
+                    }
+                    else if (watch is not null && !WatchApart)
+                    {
+                        <div class="jt-step-extra">@WatchPanel(watch)</div>
+                    }
+                    @if (manual is null && !Job.IsFinished && JobPassRules.Decide(step.State, step.CanPass) != JobPassMode.None && _Access.CanAct(JobPassRules.Capability(Job.Tool), Job))
+                    {
+                        @* "Skip" a VM or a disk: pending, one click; running, confirmation on the line (no window) before stopping the task; recorded in the job log and the audit. *@
+                        <div class="jt-step-extra">
+                            @if (JobPassRules.NeedsConfirm(step.State) && _PassConfirm.Contains(step.Index))
+                            {
+                                <span class="me-2">@T("Arrêter la tâche en cours ?")</span>
+                                <button type="button" class="btn btn-sm btn-cmd act-red" disabled="@_Busy" @onclick="() => PassAsync(step)">
+                                    <i class="bi bi-skip-forward" aria-hidden="true"></i> @T("Arrêter et passer")
+                                </button>
+                                <button type="button" class="btn btn-outline-secondary btn-sm btn-cmd" disabled="@_Busy" @onclick="() => _PassConfirm.Remove(step.Index)">
+                                    <i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")
+                                </button>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-outline-secondary btn-sm btn-cmd" disabled="@_Busy" @onclick="() => AskPassAsync(step)"
+                                        title="@(step.State == JobState.Running ? T("Arrête la tâche en cours : la VM ou le disque reste où il est") : T("Ne lance pas cette étape : la VM ou le disque reste où il est"))">
+                                    <i class="bi bi-skip-forward" aria-hidden="true"></i> @T("Passer")
+                                </button>
+                            }
+                        </div>
+                    }
+                    @if (OutputOpen(step))
+                    {
+                        var lines = _Outputs.GetValueOrDefault(step.Index)?.Lines ?? [];
+                        <div class="jt-step-extra">
+                            <JobStepScreen JobId="@Job.Id" Index="step.Index" At="_Outputs.GetValueOrDefault(step.Index)?.ScreenAt"/>
+                            <StepOutputPane Lines="lines" Expanded="_OutputFull.Contains(step.Index)"
+                                            ExpandedChanged="full => { if (full) _OutputFull.Add(step.Index); else _OutputFull.Remove(step.Index); }"/>
+                        </div>
+                    }
+                </li>
+            }
+        </ul>
+    };
+
+    private RenderFragment ManualPanel(JobStepDto step, JobManualActionDto manual) => __builder =>
+    {
+        <div class="job-manual">
+            <div class="job-manual-title"><i class="bi bi-person-raised-hand"></i> @(manual.Gate ? T("Étape à la main : feu vert attendu") : T("Action manuelle attendue"))</div>
+            <p class="job-manual-instruction">@manual.Instruction</p>
+            @if (manual.Detects)
+            {
+                <p class="job-manual-detects">@T("L'application relit l'état à chaque intervalle : l'étape se valide seule dès qu'elle constate que c'est fait.")</p>
+            }
+            @if (manual.Command is { } command)
+            {
+                <div class="copy-block"><pre>@command</pre><CopyButton Text="@command" Compact Title="@T("Copier la commande")"/></div>
+            }
+            @if (manual.Context is { } context)
+            {
+                <details class="job-manual-context" open>
+                    <summary>@T("Sortie qui a provoqué l'arrêt")</summary>
+                    <div class="copy-block"><pre class="job-output">@context</pre><CopyButton Text="@context" Compact Title="@T("Copier la sortie")"/></div>
+                </details>
+            }
+            @* Node maintenance on the job's datacenter, or its launcher: as the API checks it. *@
+            @if (_Access.CanAct(Capabilities.NodesMaintenance, Job) && manual.Choices.Count > 0)
+            {
+                @* Choice question (VM that cannot leave): one button per choice, the same as in the wizard, before launch. *@
+                <div class="job-manual-actions">
+                    @foreach (var choice in manual.Choices)
+                    {
+                        <ActionChoice Label="@choice.Label" Icon="@choice.Icon" Tone="@JobQuestionRules.Tone(choice)" Hint="@choice.Hint" Disabled="@_Busy"
+                                      OnClick="() => ChooseAsync(step, choice)"/>
+                    }
+                </div>
+                @if (JobQuestionRules.Countdown(manual, DateTimeOffset.UtcNow) is { } countdown)
+                {
+                    <p class="job-manual-default"><i class="bi bi-hourglass-split" aria-hidden="true"></i> @countdown</p>
+                }
+            }
+            else if (_Access.CanAct(Capabilities.NodesMaintenance, Job))
+            {
+                <div class="job-manual-actions">
+                    @if (manual.Gate)
+                    {
+                        <button type="button" class="btn btn-primary btn-sm btn-cmd" disabled="@_Busy" @onclick="() => ResolveAsync(step, JobManualResolution.Done)">
+                            <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Lancer l'étape")
+                        </button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-primary btn-sm btn-cmd" disabled="@_Busy" @onclick="() => ResolveAsync(step, JobManualResolution.Done)">
+                            <i class="bi bi-check2-circle" aria-hidden="true"></i> @T("C'est fait")
+                        </button>
+                    }
+                    @if (manual.CanSkip)
+                    {
+                        <button type="button" class="btn btn-outline-secondary btn-sm btn-cmd" disabled="@_Busy" @onclick="() => ResolveAsync(step, JobManualResolution.Skipped)">
+                            <i class="bi bi-skip-forward" aria-hidden="true"></i> @T("Passer")
+                        </button>
+                    }
+                </div>
+            }
+        </div>
+    };
+
+    /// <summary>Current wait (quorum / Ceph guard of a maintenance): what is missing, last measurement, trend, worsenings, deadline.</summary>
+    private static RenderFragment WatchPanel(JobWatchDto watch) => __builder =>
+    {
+        var now = DateTimeOffset.UtcNow;
+        <div class="job-watch">
+            <div class="job-watch-title"><i class="bi bi-hourglass-split"></i> @T("En attente du retour à la normale")</div>
+            <p class="job-watch-reason">@watch.Reason</p>
+            <dl class="job-watch-facts">
+                <dt>@T("Dernière mesure")</dt>
+                <dd>@watch.Measure <span class="text-muted">@T("({0}, prochaine dans {1})", DisplayFormat.DateTime(watch.MeasuredAt), JobRules.Elapsed(now, watch.NextCheckAt, now))</span></dd>
+                @* Wait without a measurement that gets worse (locked VM, silent node): neither trend nor worsenings. *@
+                @if (watch.MaxWorsened > 0)
+                {
+                    <dt>@T("Tendance")</dt>
+                    <dd><span class="badge @TrendCss(watch.Trend)">@GuardWatch.TrendLabel(watch.Trend)</span></dd>
+                    <dt>@T("Aggravations")</dt>
+                    <dd>
+                        <span class="@(watch.Worsened > 0 ? "text-danger" : "")">@watch.Worsened / @watch.MaxWorsened</span>
+                        <span class="text-muted">@T(": à {0}, notification aux administrateurs et au demandeur, et décision demandée", watch.MaxWorsened)</span>
+                    </dd>
+                }
+                <dt>@T("Échéance")</dt>
+                <dd>@DisplayFormat.DateTime(watch.Deadline) <span class="text-muted">@T("(dans {0}, attente depuis {1})", JobRules.Elapsed(now, watch.Deadline, now), JobRules.Elapsed(watch.StartedAt, now, now))</span></dd>
+            </dl>
+        </div>
+    };
+
+    private static string TrendCss(WatchTrend trend) => trend switch
+    {
+        WatchTrend.Better => "badge-success",
+        WatchTrend.Worse => "badge-danger",
+        WatchTrend.Stable => "badge-warning",
+        _ => "badge-secondary"
+    };
+
+    private bool IsOpen(JobPhaseDto phase, JobPhaseDto? current)
+    {
+        var byDefault = ExpandAll || phase.Index == current?.Index || phase.AwaitingDecision
+                        || phase.State is JobState.Waiting or JobState.Error or JobState.Running;
+        return byDefault ^ _Toggled.Contains(phase.Index);
+    }
+
+    private void Toggle(int phase)
+    {
+        if (!_Toggled.Remove(phase))
+            _Toggled.Add(phase);
+    }
+
+    /// <summary>State class of a subtask or a step (colour of the number, the icon, the message).</summary>
+    private static string StateCss(JobState state) => state switch
+    {
+        JobState.Ok => "ok",
+        JobState.Warning or JobState.Interrupted => "warning",
+        JobState.Error => "error",
+        JobState.Running => "running",
+        JobState.Waiting => "waiting",
+        JobState.Skipped or JobState.Cancelled => "skipped",
+        _ => "pending"
+    };
+
+    /// <summary>State mark of a subtask or a step: the theme's loading indicator while it runs, otherwise its icon.</summary>
+    private RenderFragment StateMark(JobState state, string title) => state == JobState.Running
+        ? @<span class="jt-state jt-state-running" role="img" aria-label="@JobStateBadge.Text(state)" title="@title"><RunningIcon /></span>
+        : @<i class="bi @StateIcon(state) jt-state jt-state-@StateCss(state)" role="img" aria-label="@JobStateBadge.Text(state)" title="@title"></i>;
+
+    /// <summary>State icon of a subtask or a step.</summary>
+    private static string StateIcon(JobState state) => state switch
+    {
+        JobState.Ok => "bi-check-circle-fill",
+        JobState.Running => "bi-arrow-repeat",
+        JobState.Waiting => "bi-person-raised-hand",
+        JobState.Warning => "bi-exclamation-triangle-fill",
+        JobState.Error => "bi-x-octagon-fill",
+        JobState.Interrupted => "bi-power",
+        JobState.Cancelled => "bi-slash-circle",
+        JobState.Skipped => "bi-skip-forward",
+        _ => "bi-hourglass-split"
+    };
+
+    private void OnHeadKey(KeyboardEventArgs e, int phase)
+    {
+        if (e.Key is "Enter")
+            Toggle(phase);
+    }
+
+    private async Task OpenStepJournalAsync(JobStepDto step, TaskDto? task)
+    {
+        if (task is not null)
+            await OpenTaskAsync(task);
+        else if (_LogDialog is not null)
+            await _LogDialog.ShowJournalAsync(Job, step);
+    }
+
+    private async Task OpenPhaseJournalAsync(JobPhaseDto phase)
+    {
+        if (_LogDialog is not null)
+            await _LogDialog.ShowJournalAsync(Job, phase: phase);
+    }
+
+    private async Task OpenTaskAsync(TaskDto task)
+    {
+        if (_LogDialog is not null)
+            await _LogDialog.ShowAsync(task);
+    }
+
+    private async Task ToggleOutputAsync(JobStepDto step)
+    {
+        var open = !OutputOpen(step);
+        _OutputChoice[step.Index] = open ? StepOutputRules.Choice.Opened : StepOutputRules.Choice.Closed;
+        if (open)
+            await LoadOutputAsync(step.Index);
+    }
+
+    /// <summary>Reads the output of a step; <paramref name="silent" />: re-reading (timer, new render), a failure is not repeated each round, only the opening click toasts it.</summary>
+    private async Task LoadOutputAsync(int index, bool silent = false)
+    {
+        var response = await _Api.GetJobStepOutputAsync(Job.Id, index);
+        if (response.Data is { } output)
+            _Outputs[index] = output;
+        else if (!silent)
+            _Toasts.ShowError(response.Error, Messages.Ui_SousTaches_OutputFailed);
+        StateHasChanged();
+    }
+
+    // One round at a time: a slow API no longer causes two re-readings of the same outputs to start.
+    private bool _RefreshingOutputs;
+
+    private async Task RefreshRunningOutputsAsync()
+    {
+        if (_RefreshingOutputs)
+            return;
+        _RefreshingOutputs = true;
+        try
+        {
+            // apt log of a running update: read again silently (even when closed) for the bar of its step.
+            foreach (var step in Job.Steps.Where(s => s is { State: JobState.Running, HasOutput: true } && !OutputOpen(s)).ToList())
+            {
+                try
+                {
+                    if ((await _Api.GetJobStepOutputAsync(Job.Id, step.Index)).Data is { } output)
+                    {
+                        _Outputs[step.Index] = output;
+                        StateHasChanged();
+                    }
+                }
+                catch (HttpRequestException)
+                {
+                    // Log unreadable for now: the bar will resume at the next reading.
+                }
+            }
+
+            foreach (var index in Job.Steps.Where(OutputOpen).Select(s => s.Index).ToList())
+            {
+                if (Job.Steps.FirstOrDefault(s => s.Index == index)?.State is JobState.Running or JobState.Waiting || _Outputs.GetValueOrDefault(index)?.Running == true)
+                    await LoadOutputAsync(index, silent: true);
+            }
+        }
+        finally
+        {
+            _RefreshingOutputs = false;
+        }
+    }
+
+    /// <summary>Datacenter of the job (protection): the confirmation recalls it and offers to arm it if it is locked, except under the job's arming.</summary>
+    private async Task<OperationTarget?> TargetAsync()
+    {
+        _Datacenter ??= (await _Api.GetDatacenterAsync(Job.DatacenterId)).Data;
+        var protection = _Datacenter?.Protection ?? DatacenterProtection.Production;
+        // Job running under its authorisation, started by the person who answers: no re-arming, the API checks it again.
+        return new OperationTarget(new DatacenterRef(Job.DatacenterId, Job.DatacenterName, protection), Job.Title,
+            ArmingRequired: !JobArmingRules.AnswersWithoutArming(Job, _Access.Current?.PrincipalId, DateTimeOffset.UtcNow), Passkey: PasskeyPlan.ForTool(Job.Tool));
+    }
+
+    private async Task ResolveAsync(JobStepDto step, JobManualResolution resolution)
+    {
+        var done = resolution == JobManualResolution.Done;
+        // Go-ahead of a "by hand" step: "Run "Update"?", not the generic "is it done?" window.
+        var gate = done && step.Manual?.Gate == true && Job.Phases.FirstOrDefault(p => p.Index == step.Phase) is not null;
+        var gateLabel = gate ? JobPhases.ShortLabel(Job.Phases.First(p => p.Index == step.Phase)) : step.Label;
+        var confirmed = await _Dialogs.ConfirmAsync(gate
+            ? new ConfirmDialogRequest(string.Format(CultureInfo.CurrentCulture, Messages.Ui_SousTaches_GateTitle, gateLabel), Messages.Ui_SousTaches_GateMessage,
+                Messages.Ui_SousTaches_GateConfirm, Target: await TargetAsync(), Icon: CommandIcons.StepGate)
+            : new ConfirmDialogRequest(
+                string.Format(CultureInfo.CurrentCulture, done ? Messages.Ui_SousTaches_DoneTitle : Messages.Ui_SousTaches_SkipTitle, step.Label),
+                done ? Messages.Ui_SousTaches_DoneMessage : Messages.Ui_SousTaches_SkipMessage,
+                done ? Messages.Ui_SousTaches_DoneConfirm : Messages.Ui_SousTaches_SkipConfirm,
+                Target: await TargetAsync(), Icon: done ? CommandIcons.StepDone : CommandIcons.StepSkip));
+        if (!confirmed)
+            return;
+
+        _Busy = true;
+        var response = await _Api.ResolveJobManualAsync(Job.Id, step.Index, resolution);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, Messages.Ui_SousTaches_ResolveFailed);
+    }
+
+    /// <summary>Click on "Skip": pending, it is skipped right away; running, the confirmation is shown on the line.</summary>
+    private Task AskPassAsync(JobStepDto step)
+    {
+        if (!JobPassRules.NeedsConfirm(step.State))
+            return PassAsync(step);
+        _PassConfirm.Add(step.Index);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>"Skip" a VM or a disk (confirmed on the line when the task is running); the API refuses readably without the rights or the arming.</summary>
+    private async Task PassAsync(JobStepDto step)
+    {
+        if (_Busy)
+            return;
+
+        _PassConfirm.Remove(step.Index);
+        _Busy = true;
+        ApiResponse<JobDto> response;
+        try
+        {
+            response = await _Api.PassJobStepAsync(Job.Id, step.Index);
+        }
+        finally
+        {
+            _Busy = false;
+        }
+
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, Messages.Ui_SousTaches_ResolveFailed);
+    }
+
+    /// <summary>Answer to a choice question: confirmation (target datacenter, arming), then the choice identifier to the waiting step.</summary>
+    private async Task ChooseAsync(JobStepDto step, JobManualChoiceDto choice)
+    {
+        var confirmed = await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(choice.Label, step.Manual?.Instruction ?? "", choice.Label, Danger: choice.Danger,
+            Target: await TargetAsync(), Icon: choice.Icon));
+        if (!confirmed)
+            return;
+
+        _Busy = true;
+        var response = await _Api.ResolveJobChoiceAsync(Job.Id, step.Index, choice.Id);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, Messages.Ui_SousTaches_ResolveFailed);
+    }
+
+    private async Task ContinueAsync(JobPhaseDto phase)
+    {
+        var confirmed = await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(
+            string.Format(CultureInfo.CurrentCulture, Messages.Ui_SousTaches_ContinueTitle, phase.Label),
+            string.Format(CultureInfo.CurrentCulture, Messages.Ui_SousTaches_ContinueMessage, phase.Message ?? "?"),
+            Messages.Ui_SousTaches_ContinueConfirm, Danger: true, Target: await TargetAsync(), Icon: CommandIcons.ForceContinue));
+        if (!confirmed)
+            return;
+
+        _Busy = true;
+        var response = await _Api.ContinueJobAsync(Job.Id);
+        _Busy = false;
+        if (response.Success)
+            _Toasts.ShowWarning(string.Format(CultureInfo.CurrentCulture, Messages.Ui_SousTaches_Continued, Job.Title));
+        else
+            _Toasts.ShowError(response.Error, Messages.Ui_SousTaches_ContinueFailed);
+    }
+
+    /// <summary>Current subtask of "Fixed, try again": its steps start again, the decision buttons await their outcome.</summary>
+    private static bool Replaying(IReadOnlyCollection<JobStepDto> steps) => steps.Any(s => s.State is JobState.Running or JobState.Pending or JobState.Waiting);
+
+    private async Task RetryPhaseAsync(JobPhaseDto phase)
+    {
+        var confirmed = await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(
+            string.Format(CultureInfo.CurrentCulture, Messages.Ui_SousTaches_RetryPhaseTitle, phase.Label), Messages.Ui_SousTaches_RetryPhaseMessage,
+            Messages.Ui_SousTaches_RetryPhaseConfirm, Target: await TargetAsync(), Icon: CommandIcons.Relaunch));
+        if (!confirmed)
+            return;
+
+        _Busy = true;
+        var response = await _Api.RetryJobPhaseAsync(Job.Id);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, Messages.Ui_SousTaches_RetryPhaseFailed);
+    }
+
+    private async Task RetryAsync(JobStepDto step)
+    {
+        var confirmed = await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(
+            string.Format(CultureInfo.CurrentCulture, Messages.Ui_Jobs_RetryTitle, step.Label), Messages.Ui_Jobs_RetryMessage, Messages.Ui_Jobs_RetryConfirm,
+            Target: await TargetAsync(), Icon: CommandIcons.Relaunch));
+        if (!confirmed)
+            return;
+
+        _Busy = true;
+        var response = await _Api.RetryJobStepAsync(Job.Id, step.Index);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, Messages.Ui_Jobs_RetryFailed);
+    }
+
+    private Task CancelAsync() => JobCancelGesture.RunAsync(_Api, _Dialogs, _Toasts, Job, toastOnSuccess: true);
+
+    /// <summary>Reads again the log of the current tasks of the steps that write their progress (migration, move, backup…).</summary>
+    /// <summary>Read fraction of a running step: Ceph, apt log, or log of its Proxmox task (migration…).</summary>
+    private double? FractionOfStep(JobStepDto step) =>
+        JobStepProgress.Fraction(step, JobRules.StepProgressTask(Job, step) is { } task ? _Progress.GetValueOrDefault(task.Upid)?.Fraction : null,
+            _Outputs.GetValueOrDefault(step.Index)?.Lines);
+
+    private async Task ReadProgressAsync()
+    {
+        if (_ReadingProgress)
+            return;
+        // Migration under HA: the log of the real migration (qmigrate), not that of the request (hamigrate).
+        var running = Job.Steps.Where(s => s.State == JobState.Running).Select(s => JobRules.StepProgressTask(Job, s))
+            .OfType<TaskDto>().Where(t => TaskProgressParser.Reports(t.Type)).ToList();
+        foreach (var upid in _Progress.Keys.Where(k => running.All(t => t.Upid != k)).ToList())
+            _Progress.Remove(upid);
+        if (running.Count == 0)
+            return;
+        _ReadingProgress = true;
+        try
+        {
+            foreach (var task in running)
+            {
+                if ((await _Api.GetTaskLogAsync(task.DatacenterId, task.Upid)).Data is { } log && TaskProgressParser.Read(log, DateTimeOffset.UtcNow - task.StartedAt) is { } read)
+                    _Progress[task.Upid] = read;
+            }
+        }
+        catch (HttpRequestException)
+        {
+            // Log unreadable for now: the progress will resume at the next reading.
+        }
+        finally
+        {
+            _ReadingProgress = false;
+        }
+
+        StateHasChanged();
+    }
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Timer?.Dispose();
+        _ProgressTimer?.Dispose();
+    }
+}

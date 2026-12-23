@@ -1,0 +1,65 @@
+/* Window of a PBS job: type cards, fields, counters, consequence of the dangerous box. Theme tokens only. */
+.pbj-kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; margin-bottom: 0.75rem; }
+
+.pbj-kind {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.125rem;
+    padding: 0.625rem 0.75rem;
+    border: 0;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+}
+
+.pbj-kind.active { background: var(--primary-light); color: var(--primary-text); }
+.pbj-kind small { color: var(--text-muted); }
+
+.pbj-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem 1rem; margin-bottom: 0.5rem; }
+.pbj-grid label { display: block; }
+.pbj-hint { display: block; margin-top: 0.25rem; color: var(--text-muted); font-size: 0.8125rem; }
+
+.pbj-switch { display: flex; gap: 0.75rem; align-items: flex-start; margin: 0.5rem 0; }
+.pbj-switch > span { display: flex; flex-direction: column; }
+.pbj-switch small { color: var(--text-muted); }
+
+.pbj-danger {
+    display: flex;
+    gap: 0.5rem;
+    margin: 0.5rem 0;
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--radius-12);
+    background: var(--danger-bg);
+    color: var(--danger);
+}
+
+.pbj-keeps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.5rem 1rem; margin: 0.5rem 0; }
+.pbj-step { display: inline-flex; align-items: center; border-radius: var(--radius-12); background: var(--bg-input); }
+.pbj-step-value { min-width: 2.5rem; text-align: center; font-weight: 600; }
+.pbj-preview { margin: 0.5rem 0; color: var(--text-secondary); }
+.pbj-inline { display: flex; align-items: center; gap: 0.5rem; margin: 0.25rem 0 0.5rem; }
+.pbj-inline input { width: 6rem; }
+
+.pbj-fold {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin: 0.25rem 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-secondary);
+    font-weight: 600;
+    font-size: 0.875rem;
+    cursor: pointer;
+}
+
+.pbj-advanced { padding: 0.75rem; border-radius: var(--radius-12); background: var(--bg-secondary); }
+
+@media (max-width: 600px) {
+    .pbj-kinds, .pbj-grid { grid-template-columns: 1fr; }
+    .pbj-keeps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

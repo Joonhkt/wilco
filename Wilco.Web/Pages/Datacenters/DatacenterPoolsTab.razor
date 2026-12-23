@@ -1,0 +1,156 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IDialogService _Dialogs
+
+@*
+    Pools tab of a datacenter page: each pool with its VMs, its storages and its comment; "New
+    pool" in the table bar, pencil and bin at the end of the line. An empty pool is deleted (name to type); a pool that has members
+    is refused in PoolDialog, which says what to do and offers "Edit the pool".
+*@
+<section class="dcd-tabs-card" aria-label="@T("Pools")">
+    @if (_Pools is null)
+    {
+        @if (_Error is not null)
+        {
+            <ApiErrorAlert Error="_Error"/>
+        }
+        else
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else
+    {
+        <SortableTable TItem="ResourcePoolDto" ExportFileName="pools" Items="_Pools.Pools" DefaultSortColumn="Pool_0" ColumnCount="@(CanManage ? 5 : 4)"
+                       ContainerCssClass="px-table-auto" RowCssClass="@(p => p.Id == _Fresh ? "dpl-fresh" : "")">
+            <EmptyTemplate>
+                <p class="text-muted small m-0">@T("Aucun pool. Un pool range les VM d'un client ou d'un projet.")</p>
+            </EmptyTemplate>
+            <Toolbar>
+                <span class="dpl-count">@Words.N(_Pools.Pools.Count, T("pool"), T("pools"))</span>
+                @if (CanManage)
+                {
+                    <button type="button" class="btn btn-primary btn-sm dcd-add" @onclick="() => OpenAsync(null)">
+                        <i class="bi @CommandIcons.Create" aria-hidden="true"></i> @T("Nouveau pool")
+                    </button>
+                }
+            </Toolbar>
+            <HeaderTemplate Context="sort">
+                @sort.Header("Pool", p => p.Id)
+                @sort.Header("VM", p => p.Vms.Count, null, p => string.Join(' ', p.Vms.Select(v => v.Name)))
+                @sort.Header("Stockages", p => p.Storages.Count, null, p => string.Join(' ', p.Storages))
+                @sort.Header("Commentaire", p => p.Comment ?? "")
+                @if (CanManage)
+                {
+                    @sort.Header("", null, "width:90px")
+                }
+            </HeaderTemplate>
+            <RowTemplate Context="pool">
+                <td class="fw-semibold"><i class="bi bi-collection np-muted" aria-hidden="true"></i> @pool.Id</td>
+                <td title="@ObjectList.Lines(pool.Vms.Select(v => v.Name))">@Words.N(pool.Vms.Count, T("VM"), T("VM@@pluriel"))</td>
+                <td title="@ObjectList.Lines(pool.Storages)">@(pool.Storages.Count == 0 ? T("aucun") : Words.N(pool.Storages.Count, T("stockage"), T("stockages")))</td>
+                <td class="text-muted small">@pool.Comment</td>
+                @if (CanManage)
+                {
+                    <td class="dpl-acts">
+                        <button type="button" class="btn btn-icon" title="@T("Modifier")" aria-label="@(T("Modifier {0}", pool.Id))" @onclick="() => OpenAsync(pool)">
+                            <i class="bi bi-pencil" aria-hidden="true"></i>
+                        </button>
+                        <button disabled="@_Sending" type="button" class="btn btn-icon dpl-delete" title="@T("Supprimer")" aria-label="@(T("Supprimer {0}", pool.Id))" @onclick="() => DeleteAsync(pool)">
+                            <i class="bi bi-trash" aria-hidden="true"></i>
+                        </button>
+                    </td>
+                }
+            </RowTemplate>
+        </SortableTable>
+    }
+</section>
+<PoolDialog @ref="_Dialog" Datacenter="Datacenter" Guests="Guests" OnSaved="SavedAsync"/>
+
+@code {
+    private PoolDialog? _Dialog;
+    private ResourcePoolsDto? _Pools;
+    private ErrorDetail? _Error;
+    private string? _LoadedId;
+
+    /// <summary>Pool just created or edited: its line in green.</summary>
+    private string? _Fresh;
+
+    [Parameter, EditorRequired]
+    public DatacenterOverviewDto Overview { get; set; } = null!;
+
+    /// <summary>VMs of the datacenter (with their pool), offered in the window.</summary>
+    [Parameter]
+    public IReadOnlyList<GuestSummary> Guests { get; set; } = [];
+
+    /// <summary>Pool saved or deleted: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private DatacenterRef Datacenter => new(Overview.Datacenter.Id, Overview.Datacenter.Name, Overview.Datacenter.Protection);
+
+    /// <summary>Same rights as the datacenter options (ManageClusterOptions, node maintenance function).</summary>
+    private bool CanManage => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Overview.Datacenter.Id) && !_Access.IsViewingAs;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive || Overview.Datacenter.Id == _LoadedId)
+            return;
+        (_LoadedId, _Pools, _Error) = (Overview.Datacenter.Id, null, null);
+        var read = await _Api.GetPoolsAsync(_LoadedId);
+        if (_LoadedId != Overview.Datacenter.Id)
+            return;
+        if (read is { Success: true, Data: { } pools })
+            _Pools = pools;
+        else
+            _Error = read.Error;
+    }
+
+    private async Task OpenAsync(ResourcePoolDto? pool)
+    {
+        if (_Dialog is not null && _Pools is not null)
+            await _Dialog.ShowAsync(_Pools, pool);
+    }
+
+    private async Task SavedAsync((ResourcePoolsDto Pools, string Id) saved)
+    {
+        (_Pools, _Fresh) = (saved.Pools, saved.Id);
+        await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    /// <summary>Delete: an empty pool, name to type, target and arming; a pool that has members, the refusal window.</summary>
+    private async Task DeleteAsync(ResourcePoolDto pool)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (!PoolRules.IsEmpty(pool))
+            {
+                if (_Dialog is not null && _Pools is not null)
+                    await _Dialog.ShowRefusalAsync(_Pools, pool);
+                return;
+            }
+
+            var deleted = await _Runner.RunClientAsync(
+                new ConfirmDialogRequest(T("Supprimer le pool {0}", pool.Id), T("Le pool {0} est vide : rien ne sera touché, seule la définition du pool disparaît.", pool.Id),
+                    T("Supprimer le pool"), Danger: true, HeavyTargetName: pool.Id,
+                    Target: new OperationTarget(Datacenter, T("pool {0}", pool.Id), Passkey: PasskeyPlan.ForAudits([AuditActions.PoolDelete], count: 1)), Icon: CommandIcons.Delete),
+                () => _Api.DeletePoolAsync(Overview.Datacenter.Id, pool.Id, _Dialogs.Typed), T("Suppression du pool {0}", pool.Id), T("Pool {0} supprimé", pool.Id));
+            if (deleted is null)
+                return;
+            _Pools = deleted;
+            await OnChanged.InvokeAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+}

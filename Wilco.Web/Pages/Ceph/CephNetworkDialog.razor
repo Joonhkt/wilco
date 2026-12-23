@@ -1,0 +1,79 @@
+@*
+    "Encrypt the Ceph network": state of messenger v2 (ms_cluster_mode, ms_service_mode, ms_client_mode) and, if it is not encrypted,
+    the commands to run on a node as root (CephNetworkRules.Commands). The Proxmox API reads the Ceph configuration database
+    (cfg/value) but does not write it: the application writes nothing and restarts no daemon; each one takes the setting at its next
+    restart.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Chiffrer le réseau Ceph")" TitleIcon="bi-shield-lock" CssClass="cnd" OnClose="OnClosed">
+    @if (_Network is { } network)
+    {
+        <p class="cnd-state cnd-state-@Tone(network.State)">
+            <i class="bi @Icon(network.State)" aria-hidden="true"></i>
+            <span>@StateText(network.State)</span>
+        </p>
+        <dl class="cnd-modes">
+            <dt>@T("Entre démons")</dt><dd><code>@network.ClusterMode</code></dd>
+            <dt>@T("Services")</dt><dd><code>@network.ServiceMode</code></dd>
+            <dt>@T("Clients")</dt><dd><code>@network.ClientMode</code></dd>
+        </dl>
+        @* Security: "secure crc" everywhere = encryption preferred, not enforced; the following commands switch to "secure" only. *@
+        @if (network.State == CephNetworkState.Preferred)
+        {
+            <p class="cnd-intro">@T("Une fois chaque démon redémarré, imposez le chiffrement : lancez ces commandes sur un nœud du cluster, en root.")</p>
+            <pre class="cnd-code"><code>@EnforceCommands</code></pre>
+            <CopyButton Text="@EnforceCommands" CssClass="btn-sm" Label="@T("Copier les commandes")" Title="@T("À lancer sur un nœud du cluster, en root")"/>
+            <ul class="cnd-notes">
+                <li>@T("« secure crc » accepte encore l'ancien mode : un démon pas redémarré parle toujours en clair.")</li>
+                <li>@T("« secure » seul refuse tout lien en clair : chaque client (QEMU, krbd) doit savoir chiffrer.")</li>
+            </ul>
+        }
+        else if (network.State != CephNetworkState.Secure)
+        {
+            <p class="cnd-intro">@T("Proxmox ne sait pas écrire ce réglage : lancez ces commandes sur un nœud du cluster, en root.")</p>
+            <pre class="cnd-code"><code>@Commands</code></pre>
+            <CopyButton Text="@Commands" CssClass="btn-sm" Label="@T("Copier les commandes")" Title="@T("À lancer sur un nœud du cluster, en root")"/>
+            <ul class="cnd-notes">
+                <li>@T("« secure crc » chiffre et accepte encore l'ancien mode le temps de la transition.")</li>
+                <li>@T("Chaque démon le prend à son prochain redémarrage : {app} ne redémarre rien.")</li>
+                <li>@T("Le chiffrement coûte un peu de CPU sur chaque nœud.")</li>
+            </ul>
+        }
+    }
+</DetailDialog>
+
+@code {
+    private DetailDialog _Dialog = null!;
+    private CephNetworkEncryptionDto? _Network;
+
+    private static string Commands => string.Join('\n', CephNetworkRules.Commands());
+
+    private static string EnforceCommands => string.Join('\n', CephNetworkRules.EnforceCommands());
+
+    public async Task ShowAsync(CephNetworkEncryptionDto network)
+    {
+        _Network = network;
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+    }
+
+    private void OnClosed() => _Network = null;
+
+    /// <summary>"Ceph network: encrypted"; also on the Ceph page.</summary>
+    public static string StateText(CephNetworkState state) => state switch
+    {
+        CephNetworkState.Secure => T("Réseau Ceph : chiffré"),
+        CephNetworkState.Preferred => T("Réseau Ceph : chiffrement préféré, pas imposé"),
+        CephNetworkState.Partial => T("Réseau Ceph : en partie chiffré"),
+        _ => T("Réseau Ceph : non chiffré")
+    };
+
+    /// <summary>Closed padlock only when encryption is enforced; preferred: unfilled padlock.</summary>
+    public static string Icon(CephNetworkState state) => state switch
+    {
+        CephNetworkState.Secure => "bi-lock-fill",
+        CephNetworkState.Preferred => "bi-lock",
+        _ => "bi-unlock"
+    };
+
+    public static string Tone(CephNetworkState state) => state == CephNetworkState.Secure ? "ok" : "warn";
+}

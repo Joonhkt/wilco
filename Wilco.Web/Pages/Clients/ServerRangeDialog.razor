@@ -1,0 +1,94 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    "Sort the machines" window: one list, one save; environment (Production, Test, Staging) and role of
+    each of the client's machines, "All in Production". Classification in wilco only: neither Proxmox nor the servers change (no arming),
+    the API validates again and audits it.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Ranger les machines de {0}", ClientName)" CssClass="vm-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        <ul class="srd-list">
+            @foreach (var row in _Rows)
+            {
+                <li class="srd-row" @key="row.VmId">
+                    <span class="srd-name"><strong>@row.Name</strong><span>@row.Hint</span></span>
+                    <SingleSelect Icon="bi-tag" TValue="ServerEnvironment?" Options="_Environments" @bind-Value="row.Environment" Placeholder="@T("Choisir")"
+                                  AriaLabel="@T("Environnement de {0}", row.Name)" CssClass="srd-select"/>
+                    <SingleSelect Icon="bi-person-badge" TValue="ServerRole?" Options="_Roles" @bind-Value="row.Role" Placeholder="@T("Rôle")"
+                                  AriaLabel="@T("Rôle de {0}", row.Name)" CssClass="srd-select"/>
+                </li>
+            }
+        </ul>
+        <button type="button" class="btn btn-sm btn-outline-primary" @onclick="AllProduction"><i class="bi bi-lightning-charge" aria-hidden="true"></i> @T("Tout en Production")</button>
+        <p class="srd-note">@T("Ne change rien sur Proxmox ni sur les serveurs : seul le classement dans {app} bouge.")</p>
+        <ApiErrorAlert Error="_Error"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || _Rows.Count == 0)" @onclick="SaveAsync">
+            <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private List<ServerRangeRow> _Rows = [];
+    private ErrorDetail? _Error;
+    private bool _Busy;
+
+    private static IReadOnlyList<SelectOption<ServerEnvironment?>> _Environments =>
+        [.. ClientPartnerRules.Environments.Select(e => new SelectOption<ServerEnvironment?>(e, ClientSummaryTab.EnvironmentLabel(e)))];
+
+    private static IReadOnlyList<SelectOption<ServerRole?>> _Roles =>
+        [.. ClientPartnerRules.Roles.Select(r => new SelectOption<ServerRole?>(r, ClientSummaryTab.ServerRoleLabel(r)))];
+
+    [Parameter, EditorRequired]
+    public string ClientCode { get; set; } = "";
+
+    [Parameter]
+    public string ClientName { get; set; } = "";
+
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    /// <summary>Opens the window; <paramref name="first" />: the machine of the pencil, at the top of the list.</summary>
+    public async Task ShowAsync(IReadOnlyList<ClientVmDto> vms, int? first = null)
+    {
+        _Busy = false;
+        _Rows = ClientPartnerRules.RangeRows(vms.Select(v => new ServerRangeRow
+        {
+            VmId = v.VmId, Name = v.Name, Hint = v.ServerRole is { } role ? ClientSummaryTab.ServerRoleLabel(role) : v.OsLabel ?? "",
+            Environment = v.Environment, Role = v.ServerRole
+        }), first);
+        _Error = null;
+        // Rendered with the new lines BEFORE opening: otherwise the window shows those of the previous opening (none the first time)
+        // and the first choice goes to old lines, lost on save.
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private void AllProduction() => ClientPartnerRules.ProductionForUnset(_Rows);
+
+    private async Task SaveAsync()
+    {
+        // Second click sent before the render of the greyed button: a single submission.
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetClientServersAsync(ClientCode, ClientPartnerRules.RangeRequest(_Rows));
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Error = response.Error;
+            return;
+        }
+
+        _Toasts.ShowSuccess(T("Machines de {0} rangées.", ClientName), T("Ranger"));
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+}

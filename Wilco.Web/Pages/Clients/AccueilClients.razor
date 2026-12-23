@@ -1,0 +1,408 @@
+@page "/clients"
+@attribute [Authorize(Roles = UserRoles.UseClients)]
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+
+<PageTitle>@T("Clients - {app}")</PageTitle>
+
+@* Home of the Clients space: title, four key figures, search and All / Alerts filter, table
+   of clients (VMs as a bar, alerts as badges by kind, probes), legend and read time at the foot. *@
+<div class="clients-board">
+    <div class="page-header cb-head" data-row-fit="actions">
+        <h1 data-rf-keep>@T("Clients")<span class="cb-dot" aria-hidden="true">.</span></h1>
+        @if (_CanManageRegistry)
+        {
+            <a class="btn btn-outline-secondary" href="@AppLinks.ClientsRegistry" title="@T("Importer les pools, compléter les fiches")">@T("Registre") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        }
+        <div data-rf-keep>
+            <RefreshButton OnClick="LoadAsync" Loading="@(_Loading)" />
+        </div>
+    </div>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (_Accueil is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else if (_Accueil.RegistryEmpty)
+    {
+        <div class="card-section empty-state">
+            <i class="bi bi-journal-plus"></i>
+            <p>
+                @T("Le registre des clients est vide : aucun client n'est encore rattaché à son pool Proxmox.")
+                @if (_CanManageRegistry && _NoClientDatacenter)
+                {
+                    @* The register could not import anything: the setting that designates the clients' datacenters, in one click. *@
+                    <span>@T("Aucun datacenter des clients n'est encore désigné.")
+                        <AuthorizeView Roles="@UserRoles.ManageSettings">
+                            <Authorized><a href="@($"/settings?p={Entities.Settings.ClientsSettings.Datacenters.Key}")">@T("Désigner les datacenters des clients")</a></Authorized>
+                            <NotAuthorized>@T("Un administrateur doit les désigner (Paramètres › Datacenters des clients).")</NotAuthorized>
+                        </AuthorizeView>
+                    </span>
+                }
+                else if (_CanManageRegistry)
+                {
+                    <span>@T("Importez les pools du datacenter des clients depuis le") <a href="@AppLinks.ClientsRegistry">@T("registre")</a>.</span>
+                }
+                else
+                {
+                    <span>@T("Un administrateur (Admin infra, Opérateur client) doit d'abord l'importer.")</span>
+                }
+            </p>
+        </div>
+    }
+    else
+    {
+        var c = _Accueil;
+        var shown = ClientRules.Search(c.Clients, _Search, _AlertsOnly, c.CertificateWarningDays, _Channels);
+        // "?state=incident" (ring legend, red squares of the Incidents): the clients in this state, as a badge with its cross.
+        var state = ClientStateLinks.Parse(StateQuery);
+        if (state is { } wanted)
+            shown = [.. shown.Where(x => ClientSupport.State(x) == wanted)];
+        var inAlert = ClientBoard.ClientsWithAlerts(c.Clients, c.CertificateWarningDays);
+        var datacenters = ClientBoard.Datacenters(c.Clients);
+        var severalDatacenters = datacenters.Count > 1;
+        @if (c.Notes.Count > 0)
+        {
+            <div class="alert alert-warning mb-0">
+                <div>
+                    <strong><i class="bi bi-exclamation-triangle"></i> @T("Lecture partielle")</strong> @T(": le reste de la page est à jour.")
+                    <ul class="mb-0">
+                        @foreach (var note in c.Notes)
+                        {
+                            <li>@note</li>
+                        }
+                    </ul>
+                </div>
+            </div>
+        }
+
+        @* The Alerts tile alone; the other figures in one click. *@
+        <section class="cb-tiles" data-row-fit="kpi" aria-label="@T("Résumé")">
+            <StatCard Icon="bi-exclamation-triangle-fill" Value="@Number(c.Alerts)" Label="@T("Alertes · {0}", Words.N(inAlert, T("client"), T("clients")))"
+                      CssClass="@(c.Alerts > 0 || inAlert > 0 ? "cb-tile-alert" : null)" OnClick="() => _AlertsOnly = true"/>
+            @* VPN down and certificates to renew: visible by default, even at zero (clients also counted in the Alerts filter). *@
+            @* Client management: checks read in the background. *@
+            <StatCard Icon="bi-shield-lock-fill" Value="@Number(c.VpnDown)" Label="@T("VPN coupés")"
+                      Title="@T("Clients dont le tunnel VPN est absent ou dont l'IP distante ne répond plus (dernière vérification lue dans Semaphore)")"
+                      CssClass="@(c.VpnDown > 0 ? "cb-tile-alert" : null)" OnClick="() => _AlertsOnly = true"/>
+            <StatCard Icon="bi-patch-check-fill" Value="@Number(c.CertificatesExpiring)" Label="@T("Certificats à renouveler")"
+                      Title="@T("Clients dont le certificat TLS expire sous le seuil orange (Paramètres), lu par la source des sondes")"
+                      CssClass="@(c.CertificatesExpiring > 0 ? "cb-tile-alert" : null)" OnClick="() => _AlertsOnly = true"/>
+            @if (_MoreTiles)
+            {
+                <StatCard Icon="bi-buildings-fill" Value="@Number(c.Clients.Count)" Label="@Words.Of(c.Clients.Count, T("Client"), T("Clients"))" OnClick="() => _AlertsOnly = false"/>
+                <StatCard Icon="bi-pc-display" Value="@($"{c.VmRunning} / {c.VmTotal}")" Label="@T("VM en marche")"
+                          Title="@(c.VmTotal == 0 ? null : T("{0} VM en marche sur {1}", c.VmRunning, c.VmTotal))"
+                          Fraction="@(c.VmTotal == 0 ? null : (double)c.VmRunning / c.VmTotal)" Level="usage-ok" CssClass="cb-tile-vm"
+                          Href="@($"/inventory?status={InventoryFigures.Running}")"/>
+                <StatCard Icon="bi-activity" OnClick="() => _AlertsOnly = false" Value="@(c.UptimeConfigured ? $"{c.Clients.Sum(x => x.Uptime?.Up ?? 0)} / {c.Clients.Sum(x => x.Uptime?.Total ?? 0)}" : "—")"
+                          Label="@T("Sondes en ligne")" Title="@(c.UptimeConfigured ? T("Sondes en ligne sur le total · source : {0}", ProbeSourceRules.Name(c.ProbeSourceUsed)) : T("Connecteur des sondes non réglé (Administration › Intégrations)"))"/>
+            }
+        </section>
+
+        @* Connector not set up: its own line above the bar (never in the filter row, where it folded behind "Filters" and isolated the CSV). *@
+        @if (!c.SemaphoreConfigured)
+        {
+            <ConnectorNotConfigured Name="Semaphore"/>
+        }
+
+        <div class="filters-bar cb-filters" data-row-fit="filters">
+            <div class="search-wrapper">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input type="search" class="form-control form-control-sm search-input" placeholder="@T("Client, code, version")" @bind="_Search" @bind:event="oninput"
+                       aria-label="@T("Rechercher un client (raison sociale, code, pool, datacenter, version, canal)")" autocomplete="off"/>
+            </div>
+            <div class="cb-segments" data-rf-keep role="group" aria-label="@T("Filtre")">
+                <button type="button" class="cb-segment" aria-pressed="@(_AlertsOnly || state is not null ? "false" : "true")" @onclick="ShowAll">
+                    <i class="bi bi-people" aria-hidden="true"></i> @T("Tous · {0}", c.Clients.Count)
+                </button>
+                <button type="button" class="cb-segment" aria-pressed="@(_AlertsOnly && state is null ? "true" : "false")" @onclick="() => _AlertsOnly = true"
+                        title="@T("Clients en alerte (VPN et certificat compris), ou dont le datacenter n'a pas répondu")">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <span>@T("Alertes ·") <span class="@(inAlert > 0 ? "cb-segment-alert" : "")">@inAlert</span></span>
+                </button>
+            </div>
+            @if (state is { } level)
+            {
+                <span class="cb-state-chip" data-rf-keep title="@T("Filtre venu de l'adresse")">
+                    <i class="bi @StateIcon(level)" aria-hidden="true"></i>@StateLabel(level) · @shown.Count
+                    <button type="button" class="cb-state-clear" @onclick="ShowAll" aria-label="@T("Retirer le filtre")" title="@T("Retirer le filtre")">
+                        <i class="bi bi-x-lg" aria-hidden="true"></i>
+                    </button>
+                </span>
+            }
+            <span class="cb-tools" data-rf-keep>
+                <button type="button" class="btn btn-outline-secondary btn-sm" aria-expanded="@(_MoreTiles ? "true" : "false")" @onclick="() => _MoreTiles = !_MoreTiles">
+                    <i class="bi bi-bar-chart" aria-hidden="true"></i> @(_MoreTiles ? T("Moins de chiffres") : T("Autres chiffres"))
+                </button>
+                <CsvExportButton FileName="clients" Build="BuildCsv"/>
+            </span>
+        </div>
+
+        <section class="card-section cb-table" aria-label="@T("Clients")">
+            <SortableTable @ref="_Table" TItem="ClientSummaryDto" Items="shown" ColumnCount="9" OnRowClick="@(x => _Navigation.NavigateTo(AppLinks.Client(x.Code)))">
+                <HeaderTemplate Context="sort">
+                    @sort.Header("Client", x => x.Name)
+                    @sort.ExportOnly("Code", x => x.Code)
+                    @sort.ExportOnly("Datacenter", x => x.DatacenterName)
+                    @sort.Header("VM", x => x.VmTotal == 0 ? -1 : (double)x.VmRunning / x.VmTotal, "width:150px", x => $"{x.VmRunning}/{x.VmTotal}")
+                    @sort.Header("Alertes", x => x.Alerts.Count, null, x => string.Join(Words.Semicolon, x.Alerts.Select(a => T("{0} : {1}", a.Subject, a.Message))))
+                    @sort.Header("Dernière mise à jour", x => x.LastUpdate, "width:130px", x => x.LastUpdate?.ToLocalTime().ToString("dd/MM/yyyy HH:mm", CultureInfo.CurrentCulture))
+                    @sort.Header("Sondes", x => x.Uptime?.Status, "width:110px", x => x.Uptime is null ? "" : $"{ConnectorText.UptimeStatus(x.Uptime.Status)} {x.Uptime.Up}/{x.Uptime.Total}")
+                    @sort.Header("VPN", x => x.Checks is null ? -1 : ClientCheckRules.Severity(x.Checks.Vpn), "width:150px", x => x.Checks is null ? "" : VpnLabel(x.Checks))
+                    @sort.Header("Certificat", x => x.Checks?.CertificateDays ?? int.MaxValue, "width:110px", x => x.Checks?.CertificateDays?.ToString(CultureInfo.InvariantCulture))
+                    @sort.Header("Version", x => x.AppVersion, "width:170px")
+                    <th style="width:40px"><span class="visually-hidden">@T("Ouvrir")</span></th>
+                </HeaderTemplate>
+                <RowTemplate Context="x">
+                    <td>
+                        <a class="cb-name" href="@AppLinks.Client(x.Code)" @onclick:stopPropagation>@x.Name</a>
+                        <span class="cb-code">@x.Code@(severalDatacenters && x.DatacenterName is { } dc ? $" · {dc}" : "")</span>
+                        @if (x.Partial)
+                        {
+                            <span class="badge badge-secondary" title="@T("Votre périmètre ne couvre que certaines VM de ce client")">@T("partiel")</span>
+                        }
+                    </td>
+                    <td>
+                        @if (x.Error is not null)
+                        {
+                            <span class="text-warning" title="@x.Error"><i class="bi bi-wifi-off" aria-hidden="true"></i> @T("illisible")</span>
+                        }
+                        else
+                        {
+                            var missing = x.VmRunning < x.VmTotal;
+                            <div class="cb-vm" title="@(T("{0} VM en marche sur {1}", x.VmRunning, x.VmTotal))">
+                                <span class="usage-bar-mini cb-vm-bar">
+                                    <span class="usage-bar-fill @(missing ? "usage-warning" : "usage-ok")" style="width:@VmWidth(x)"></span>
+                                </span>
+                                <span class="cb-vm-count @(missing ? "cb-vm-missing" : "")">@x.VmRunning/@x.VmTotal</span>
+                            </div>
+                        }
+                    </td>
+                    <td>
+                        @if (x.Alerts.Count == 0 && x.Error is null)
+                        {
+                            <span class="cb-ok" title="@T("Rien à signaler")"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>@T("RAS")</span>
+                        }
+                        <span class="cb-alerts">
+                            @foreach (var group in ClientBoard.AlertGroups(x.Alerts, x.Code))
+                            {
+                                <span class="cb-alert @AlertCss(group) @(x.Checks?.InWindow == true ? "cb-alert-planned" : "")" title="@(x.Checks?.InWindow == true ? T("Maintenance prévue") : group.Title)">
+                                    <i class="bi @AlertIcon(group.Kind)" aria-hidden="true"></i><span class="visually-hidden">@T("{0} : ", ClientBoard.KindLabel(group.Kind))</span>@group.Label
+                                </span>
+                            }
+                        </span>
+                    </td>
+                    <td class="cb-muted">
+                        @if (x.LastUpdate is { } update)
+                        {
+                            <span title="@x.LastUpdateTemplate">@update.ToLocalTime().ToString("dd/MM/yyyy", CultureInfo.CurrentCulture)</span>
+                        }
+                        else
+                        {
+                            <span>—</span>
+                        }
+                    </td>
+                    <td>
+                        @if (x.Uptime is { } uptime)
+                        {
+                            <span class="cb-probe cb-probe-@uptime.Status.ToString().ToLowerInvariant()"
+                                  title="@(ConnectorText.UptimeStatus(uptime.Status) + " · " + (uptime.Up > 1 ? T("{0} sondes en ligne sur {1}", uptime.Up, uptime.Total) : T("{0} sonde en ligne sur {1}", uptime.Up, uptime.Total)))">
+                                @if (uptime.Status == UptimeStatus.Up)
+                                {
+                                    <span class="cb-probe-dot" aria-hidden="true"></span>
+                                }
+                                else
+                                {
+                                    <i class="bi @ProbeIcon(uptime.Status)" aria-hidden="true"></i>
+                                }
+                                <span class="visually-hidden">@T("{0} : ", ConnectorText.UptimeStatus(uptime.Status))</span>@uptime.Up/@uptime.Total
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="cb-muted" title="@(c.UptimeConfigured ? T("Aucune sonde trouvée pour ce client") : null)">—</span>
+                        }
+                    </td>
+                    <td>
+                        @if (x.Checks is { } checks)
+                        {
+                            <span class="cb-check cb-check-@ClientCheckTexts.LevelCss(checks.Vpn)" title="@VpnTitle(checks)">
+                                <span class="cc-level cc-level-@ClientCheckTexts.LevelCss(checks.Vpn)" aria-hidden="true"></span>@VpnLabel(checks)
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="cb-muted" title="@T("Contrôles pas encore lus (lecture de fond)")">—</span>
+                        }
+                    </td>
+                    <td>
+                        @if (x.Checks?.CertificateDays is { } days)
+                        {
+                            <span class="cb-check cb-check-@ClientCheckTexts.LevelCss(x.Checks.Certificate)" title="@T("Jours avant l'expiration du certificat TLS (source : {0})", ProbeSourceRules.Name(_Accueil?.ProbeSourceUsed ?? ProbeSource.None))">
+                                @(days < 0 ? T("expiré") : T("{0} j", days))
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="cb-muted">—</span>
+                        }
+                    </td>
+                    <td>
+                        @if (x.AppVersion is { Length: > 0 } version)
+                        {
+                            @* Channel badge alone, without tiles per channel. *@
+                            <span class="cb-version">@version<ChannelPill Version="@version"/></span>
+                        }
+                        else
+                        {
+                            <span class="cb-muted">—</span>
+                        }
+                    </td>
+                    <td class="cb-go"><i class="bi bi-chevron-right" aria-hidden="true"></i></td>
+                </RowTemplate>
+                <EmptyTemplate>@(c.Clients.Count > 0 ? T("Aucun client ne correspond aux filtres.") : c.Notes.Count > 0 ? T("Aucun client à afficher pour le moment : voyez l'encadré « Lecture partielle » ci-dessus.") : T("Aucun client dans votre périmètre : demandez-en l'accès à un administrateur (page Droits)."))</EmptyTemplate>
+            </SortableTable>
+            <div class="cb-foot">
+                <span class="cb-legend"><span class="cb-probe-dot" aria-hidden="true"></span>@T("En ligne")</span>
+                <span class="cb-legend cb-probe-down"><i class="bi @ProbeIcon(UptimeStatus.Down)" aria-hidden="true"></i>@T("En panne")</span>
+                <span class="cb-legend cb-probe-maintenance"><i class="bi @ProbeIcon(UptimeStatus.Maintenance)" aria-hidden="true"></i>@T("Maintenance")</span>
+                <span class="cb-foot-spacer"></span>
+                <span>@FootNote(datacenters, c.Clients.Count)</span>
+            </div>
+        </section>
+    }
+</div>
+
+@code {
+    private AccueilClientsDto? _Accueil;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private string _Search = "";
+    private bool _AlertsOnly;
+
+    /// <summary>State of the address ("?state=incident"): link of the ring or of the Incidents of the dashboard; null: all.</summary>
+    [SupplyParameterFromQuery(Name = "state")]
+    public string? StateQuery { get; set; }
+    private bool _MoreTiles;
+    private DateTime? _ReadAt;
+    private SortableTable<ClientSummaryDto>? _Table;
+
+    /// <summary>Link to the register: "Client registry", never in "View as" (administration page).</summary>
+    private bool _CanManageRegistry;
+
+    /// <summary>Empty register and no clients' datacenter designated: the message leads to the setting rather than to the register.</summary>
+    private bool _NoClientDatacenter;
+
+    /// <summary>Channels of Settings › Clients: the search also finds by channel name ("beta").</summary>
+    private AppChannels _Channels = AppChannels.Default;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        _CanManageRegistry = !_Access.IsViewingAs && _Access.Has(Capabilities.ClientsRegistry);
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        _Channels = await _Settings.GetAppChannelsAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Loading = true;
+        var response = await _Api.GetAccueilClientsAsync();
+        _Loading = false;
+        _Error = response.Error;
+        _Accueil = response.Data ?? _Accueil;
+        if (response.Data is not null)
+            _ReadAt = DateTime.Now;
+        if (response.Data is { RegistryEmpty: true } && _CanManageRegistry)
+            _NoClientDatacenter = (await _Api.GetClientRegistryDatacentersAsync()).Data is { Count: 0 };
+    }
+
+    /// <summary>CSV of the displayed lines (current search, filter and sort), like the table.</summary>
+    private string BuildCsv() => _Table?.BuildCsv() ?? "";
+
+    /// <summary>Table footer: "Metz · 6 clients · read at 14:32".</summary>
+    private string FootNote(IReadOnlyList<string> datacenters, int count)
+    {
+        var parts = new List<string>();
+        if (datacenters.Count > 0)
+            parts.Add(ObjectList.Values(datacenters));
+        parts.Add(Words.N(count, T("client"), T("clients")));
+        if (_ReadAt is { } read)
+            parts.Add(T("lu à {0}", read.ToString("HH:mm", CultureInfo.CurrentCulture)));
+        return string.Join(" · ", parts);
+    }
+
+    private static string Number(int value) => value.ToString(CultureInfo.CurrentCulture);
+
+    /// <summary>VPN of a client on the home page: "up", "tunnel missing", "ping lost", "never verified".</summary>
+    private static string VpnLabel(ClientCheckSummaryDto checks) => checks.VpnState switch
+    {
+        ClientVpnState.Up => T("établi"),
+        ClientVpnState.TunnelDown => T("coupé"),
+        ClientVpnState.PingFailed => T("ping perdu"),
+        ClientVpnState.Failed => T("vérif. en échec"),
+        _ => T("jamais vérifié")
+    };
+
+    private static string VpnTitle(ClientCheckSummaryDto checks) =>
+        checks.VpnCheckedAt is { } at ? T("Dernière vérification : {0}", DisplayFormat.DateTime(at)) : T("Aucune vérification lue dans Semaphore");
+
+    private static string VmWidth(ClientSummaryDto client) =>
+        CssLength.Percent(client.VmTotal == 0 ? 0 : (double)client.VmRunning / client.VmTotal);
+
+    private static string AlertCss(ClientAlertGroup group) =>
+        group.Kind is ClientAlertKind.VmStopped or ClientAlertKind.MonitorDown or ClientAlertKind.PoolMissing || group is { Kind: ClientAlertKind.DiskFull, Critical: true }
+            ? "cb-alert-danger"
+            : "cb-alert-warning";
+
+    private static string AlertIcon(ClientAlertKind kind) => kind switch
+    {
+        ClientAlertKind.VmStopped => "bi-stop-fill",
+        ClientAlertKind.BackupMissing => "bi-archive-fill",
+        ClientAlertKind.BackupOld => "bi-clock-history",
+        ClientAlertKind.PoolMissing => "bi-folder-x",
+        ClientAlertKind.DiskFull => "bi-hdd",
+        ClientAlertKind.OsEnded => "bi-shield-exclamation",
+        _ => "bi-activity"
+    };
+
+    private static string ProbeIcon(UptimeStatus status) => status switch
+    {
+        UptimeStatus.Down => "bi-x-octagon-fill",
+        UptimeStatus.Pending => "bi-hourglass-split",
+        UptimeStatus.Maintenance => "bi-pause-circle-fill",
+        _ => "bi-question-circle-fill"
+    };
+
+    /// <summary>"All" or the cross of the badge: the whole list, address filter removed.</summary>
+    private void ShowAll()
+    {
+        _AlertsOnly = false;
+        if (StateQuery is not null)
+            _Navigation.NavigateTo(AppLinks.Clients);
+    }
+
+    private static string StateLabel(ClientCheckLevel level) => level switch
+    {
+        ClientCheckLevel.Critical => T("En incident"),
+        ClientCheckLevel.Warning => T("À surveiller"),
+        _ => T("Sans souci")
+    };
+
+    private static string StateIcon(ClientCheckLevel level) => level switch
+    {
+        ClientCheckLevel.Critical => "bi-exclamation-octagon-fill",
+        ClientCheckLevel.Warning => "bi-exclamation-triangle-fill",
+        _ => "bi-check-circle-fill"
+    };
+}

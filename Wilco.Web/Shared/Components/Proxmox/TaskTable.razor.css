@@ -1,0 +1,101 @@
+/* Task table: state as an icon, short start, label in bold and discreet type, node · datacenter, clickable target and node. */
+
+/* Header of the State column (after the number): the sort icon alone (the label is still read by screen readers and used for the export). */
+.task-table ::deep thead th:nth-child(2) { font-size: 0; }
+
+.task-start {
+    color: var(--text-muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.task-title { font-weight: 600; }
+
+.task-dc,
+.task-user-proxmox {
+    color: var(--text-muted);
+}
+
+/* Space before "· datacenter" (Razor removes the markup's one). */
+.task-dc { margin-left: 0.3rem; }
+
+.task-problem {
+    margin-left: 0.35rem;
+    font-size: 0.8125rem;
+    color: var(--danger-text);
+    white-space: nowrap;
+}
+
+.task-problem-warning { color: var(--warning-text); }
+
+/* Node then datacenter below it: the column stays narrow, the Duration fits at 1440 px. */
+.task-node { white-space: nowrap; }
+.task-node .task-dc { display: block; margin-left: 0; font-size: 0.75rem; }
+.task-node a,
+.task-dc a { text-decoration: none; }
+.task-node > a { color: var(--text-primary); }
+.task-node > a:hover,
+.task-dc a:hover { color: var(--primary); }
+.task-dc a { color: inherit; }
+
+.task-duration {
+    text-align: right;
+    color: var(--text-muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Step of an operation: light blue pill to the operation page. */
+.task-job-pill {
+    display: flex;
+    width: fit-content;
+    align-items: center;
+    gap: 0.4rem;
+    max-width: 100%;
+    margin-top: 0.3rem;
+    padding: 0.1rem 0.65rem;
+    border-radius: var(--radius-pill);
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.task-job-pill > span { overflow-wrap: anywhere; }
+.task-job-pill:hover { color: var(--primary-text); background: var(--btn-soft-primary-hover-bg); }
+
+/* Label and pill on one line: the secondary columns fold (TaskColumns) before they wrap. */
+.task-title-cell { min-width: 400px; }
+
+/* Line of a failed task: very light red background. */
+.task-table ::deep tr.task-row-error > td { background-color: color-mix(in srgb, var(--danger) 6%, var(--bg-card)); }
+.task-table ::deep tr.task-row-error:hover > td { background-color: color-mix(in srgb, var(--danger) 10%, var(--bg-card)); }
+
+/* Placed in a card (Tasks page): without the table frame. */
+.task-table-flat ::deep .table-container {
+    border: none;
+    border-radius: 0;
+}
+
+/* Follow a task started outside wilco: icon only, secondary text colour. */
+.task-follow-btn.btn { color: var(--text-secondary); line-height: 1; }
+
+/* Stop a running task from the list: icon only, red of the Stop action. */
+.task-stop-btn.btn,
+.task-stop-btn.btn:hover:not(:disabled) { color: var(--danger-text); line-height: 1; }
+
+.task-stop-btn.btn:hover:not(:disabled) { background: var(--danger-bg); }
+
+.task-duration-long {
+    color: var(--warning-text);
+    font-weight: 600;
+}
+
+/* Full Target and Task: a name that is too long wraps in its cell (2 lines), never cut off; the secondary
+   columns fold first (TaskColumns). Selector in ".data-table.fit" to win over the "nowrap" and "…" of the table
+   that tightens (SortableTable.razor.css, loaded after this sheet). */
+.task-table ::deep .data-table.fit td.task-target-cell,
+.task-table ::deep .data-table.fit td.task-title-cell { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+.task-table ::deep td.task-target-cell .task-target { white-space: normal; align-items: baseline; }
+.task-table ::deep td.task-target-cell .task-target > span { overflow: visible; text-overflow: clip; min-width: 0; }

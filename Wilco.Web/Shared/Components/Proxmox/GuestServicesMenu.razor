@@ -1,0 +1,88 @@
+@*
+    Services of a VM as a menu: "Services · N ▾" pill under the VM page name, or "🌐 N" in the
+    Services column of the inventory. A click unfolds the list: a web service opens in a new tab, remote desktop gives an
+    .rdp file, SSH, PowerShell and share copy their command, the others their address (<see cref="GuestServiceAction" />).
+*@
+@inject IJSRuntime _Js
+
+@if (Services is { Services.Count: > 0 } read)
+{
+    var hasWeb = read.Services.Any(s => s.Kind == GuestServiceKind.Web);
+    <span class="svc-menu">
+        <button type="button" @ref="_Button" class="svc-chip @(Compact ? "svc-chip-compact" : "") @(hasWeb ? "svc-chip-web" : "")" @onclick="() => _Open = !_Open"
+                @onclick:stopPropagation="true" aria-haspopup="menu" aria-expanded="@(_Open ? "true" : "false")"
+                title="@string.Join(" · ", read.Services.Select(GuestServiceRules.Line))" aria-label="@(T("Services de {0} : {1}", Name, read.Services.Count))">
+            @if (hasWeb)
+            {
+                <i class="bi bi-globe2" aria-hidden="true"></i>
+            }
+            @(Compact ? DisplayFormat.Count(read.Services.Count) : T("Services · {0} ▾", read.Services.Count))
+        </button>
+        @if (_Open)
+        {
+            <div class="vm-more-backdrop" @ref="_Backdrop" @onclick="() => _Open = false" @onclick:stopPropagation="true"></div>
+            <div class="vm-more-menu svc-menu-list @(Compact ? "svc-menu-fixed" : "")" @ref="_Menu" role="menu" @onclick:stopPropagation="true" @onclick="() => _Open = false">
+                @foreach (var service in read.Services)
+                {
+                    <GuestServiceAction Service="service" Address="@read.Address" VmName="@Name" Class="vm-more-item">
+                        <i class="bi @GuestServiceDisplay.Icon(service)" aria-hidden="true"></i>
+                        <strong class="svc-menu-port">@service.Port</strong>
+                        <span class="svc-menu-name">@T(service.Name)@(service.Detail is { } detail ? $" · {detail}" : "")</span>
+                        <i class="bi @(service.Kind switch { GuestServiceKind.Web => "bi-box-arrow-up-right", GuestServiceKind.Rdp => "bi-download", _ => "bi-clipboard" }) svc-menu-go"
+                           aria-hidden="true"></i>
+                    </GuestServiceAction>
+                }
+                @if (OnShowAll.HasDelegate)
+                {
+                    <span class="vm-more-separator" role="separator"></span>
+                    <button type="button" class="vm-more-item svc-menu-all" role="menuitem" @onclick="ShowAllAsync"><i class="bi bi-list-ul" aria-hidden="true"></i> @T("Tous les services →")</button>
+                }
+            </div>
+        }
+    </span>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public GuestServicesDto? Services { get; set; }
+
+    /// <summary>Name of the VM, for the button's announcement and the .rdp file name.</summary>
+    [Parameter]
+    public string Name { get; set; } = "";
+
+    /// <summary>Inventory: "🌐 N" instead of "Services · N ▾".</summary>
+    [Parameter]
+    public bool Compact { get; set; }
+
+    /// <summary>VM page: "All services ›" opens the Services tab.</summary>
+    [Parameter]
+    public EventCallback OnShowAll { get; set; }
+
+    private bool _Open;
+    private bool _Placed;
+    private ElementReference _Button;
+    private ElementReference _Menu;
+    private ElementReference _Backdrop;
+
+    /// <summary>Inventory: the menu goes over the page, under the pill (a table cell would clip it).</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_Open)
+        {
+            _Placed = false;
+            return;
+        }
+
+        if (Compact && !_Placed)
+        {
+            _Placed = true;
+            await _Js.TryVoidAsync("placeFixedMenu", _Button, _Menu, _Backdrop);
+        }
+    }
+
+    private async Task ShowAllAsync()
+    {
+        _Open = false;
+        await OnShowAll.InvokeAsync();
+    }
+}

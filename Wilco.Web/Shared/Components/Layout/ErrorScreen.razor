@@ -1,0 +1,62 @@
+@* Error screen (access denied, page not found, server error): round navy badge with a coloured icon, title with the orange dot,
+   short sentence, button to the person's space, discreet notice. Used in the application and on the standalone error page. *@
+<section class="error-screen @(LowShape ? "error-screen-low" : "")">
+    <span class="error-screen-shape" aria-hidden="true"></span>
+    <span class="error-screen-badge @ToneClass" aria-hidden="true"><i class="bi @Icon"></i></span>
+    <h1 class="error-screen-title">@Title<span class="error-screen-dot">.</span></h1>
+    @if (!string.IsNullOrEmpty(Message))
+    {
+        <p class="error-screen-text">@Message</p>
+    }
+    @if (Actions is not null)
+    {
+        <div class="error-screen-actions">@Actions</div>
+    }
+    @if (Note is not null)
+    {
+        <span class="error-screen-note"><i class="bi bi-info-circle-fill" aria-hidden="true"></i><span>@Note</span></span>
+    }
+</section>
+
+@code {
+    /// <summary>Icon colour: that of a space (Infrastructure, Lab, Clients).</summary>
+    public enum Tones
+    {
+        Infrastructure,
+        Labo,
+        Clients
+    }
+
+    /// <summary>Bootstrap Icons icon of the badge ("bi-shield-lock-fill").</summary>
+    [Parameter, EditorRequired]
+    public string Icon { get; set; } = "";
+
+    [Parameter]
+    public Tones Tone { get; set; } = Tones.Infrastructure;
+
+    /// <summary>Short title, without a final period (the orange dot is added).</summary>
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    [Parameter]
+    public string? Message { get; set; }
+
+    /// <summary>Buttons, under the sentence.</summary>
+    [Parameter]
+    public RenderFragment? Actions { get; set; }
+
+    /// <summary>Discreet notice at the bottom, after an information icon.</summary>
+    [Parameter]
+    public RenderFragment? Note { get; set; }
+
+    /// <summary>Decorative round shape at the bottom left rather than at the top right.</summary>
+    [Parameter]
+    public bool LowShape { get; set; }
+
+    private string ToneClass => Tone switch
+    {
+        Tones.Labo => "error-screen-labo",
+        Tones.Clients => "error-screen-clients",
+        _ => "error-screen-infra"
+    };
+}

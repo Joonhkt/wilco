@@ -1,0 +1,21 @@
+/* "Set up the host": four lines, icon, name and detail, state pill, one action. */
+.nsc-count { margin-left: auto; color: var(--text-muted); font-size: 0.8125rem; }
+.nsc-list { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.75rem 0 0; padding: 0; list-style: none; }
+.nsc-line { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) auto minmax(7.5rem, max-content); align-items: center; gap: 0.75rem; padding: 0.5rem 0; }
+.nsc-icon { color: var(--text-muted); font-size: 1.05rem; }
+.nsc-name { display: flex; flex-direction: column; min-width: 0; }
+/* Whole detail: the repository list was cut with "…" on a narrow screen, it wraps. */
+.nsc-name small { color: var(--text-muted); overflow-wrap: anywhere; }
+.nsc-pill { padding: 0.125rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.nsc-ok { background: var(--success-bg); color: var(--success-text); }
+.nsc-warn { background: var(--warning-bg); color: var(--warning-text); }
+.nsc-todo { background: var(--bg-secondary); color: var(--text-muted); }
+.nsc-action { display: flex; justify-content: flex-end; }
+.nsc-action .btn { white-space: nowrap; }
+.nsc-muted { color: var(--text-muted); font-size: 0.8125rem; }
+.nsc-open { padding: 0; color: var(--text-muted); text-decoration: none; }
+
+@media (max-width: 575.98px) {
+    .nsc-line { grid-template-columns: 1.5rem minmax(0, 1fr) auto; }
+    .nsc-action { grid-column: 2 / -1; justify-content: flex-start; }
+}

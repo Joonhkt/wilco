@@ -1,0 +1,19 @@
+/* Curve of the PBS page: same proportions as the Load block of a node (NodePlanLoad.razor.css); second series dashed. */
+.pc-figure { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; margin: 0; --pc-curve: var(--primary); }
+.pc-figure figcaption { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
+.pc-figure figcaption span { font-size: 0.8125rem; font-weight: 600; color: var(--text-primary); }
+.pc-figure figcaption b { font-size: 1.125rem; font-weight: 600; color: var(--tile-number); font-variant-numeric: tabular-nums; }
+
+.pc-plot svg { display: block; width: 100%; height: 110px; overflow: visible; }
+.pc-grid { stroke: var(--border-subtle); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.pc-line { fill: none; stroke: var(--pc-curve); stroke-width: 1.8; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.pc-line-2 { stroke: var(--series-7); stroke-dasharray: 4 3; }
+.pc-area { fill: color-mix(in srgb, var(--pc-curve) 14%, transparent); stroke: none; }
+
+.pc-axis { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--text-muted); }
+.pc-foot { font-size: 0.75rem; color: var(--text-muted); }
+.pc-foot.pc-warn { color: var(--warning-text); }
+
+@media (max-width: 640px) {
+    .pc-plot svg { height: 90px; }
+}

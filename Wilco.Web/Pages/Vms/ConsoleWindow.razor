@@ -1,0 +1,416 @@
+@page "/vm-console/{DatacenterId}/{VmId:int}"
+@page "/client-console/{ClientCode}/{VmId:int}"
+@layout ConsoleLayout
+@attribute [Authorize(Roles = UserRoles.ConsoleWindow)]
+@implements IAsyncDisposable
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+@inject AccessState _Access
+@inject GuestActionRunner _Runner
+@inject HubService _Hub
+@inject AuthenticationStateProvider _AuthState
+@inject RouteResolver _Routes
+
+@*
+    Console of a VM in a separate window, opened by the console icon of an inventory row, like Proxmox's
+    noVNC console: the screen only, full frame, and a small bar on the left (full screen, Ctrl+Alt+Del, power). Stopped VM:
+    "VM stopped" and a Start button (confirmation and arming), then the console opens by itself. The stream goes through the API, as in
+    the Console tab of the page (opening without arming: ArmingExemptions allow list of the API).
+    Same window for Support ("/client-console/{client}/{VM}"): a client's VM, the client and the person recalled at the top, the
+    Power menu limited to "Reboot" (same confirmation and same arming as the client's page), "Start" on a stopped VM;
+    during the reboot, "Restart in progress" and the console reconnects on its own.
+*@
+<PageTitle>@WindowTitle</PageTitle>
+
+<div class="cw" @ref="_Frame">
+    @* Window title for screen readers; the toolbar is the visible header, displayed before any reading. *@
+    <h1 class="visually-hidden">@WindowTitle</h1>
+    <nav class="cw-bar" aria-label="@T("Outils de la console")">
+        <button type="button" class="cw-tool" title="@T("Plein écran")" aria-label="@T("Plein écran")" @onclick="FullscreenAsync"><i class="bi bi-arrows-fullscreen" aria-hidden="true"></i></button>
+        <button type="button" class="cw-tool" title="@T("Envoyer Ctrl+Alt+Suppr")" aria-label="@T("Envoyer Ctrl+Alt+Suppr")" disabled="@(_Console.State != ConsoleState.Connected)"
+                @onclick="CtrlAltDelAsync"><i class="bi bi-keyboard" aria-hidden="true"></i></button>
+        <button type="button" class="cw-tool" title="@T("Télécharger l'écran en PNG")" aria-label="@T("Télécharger l'écran en PNG")" disabled="@(_Console.State != ConsoleState.Connected)"
+                @onclick="CaptureAsync"><i class="bi bi-camera" aria-hidden="true"></i></button>
+        <button type="button" class="cw-tool" title="@T("Taper le presse-papiers (sans Entrée)")" aria-label="@T("Taper le presse-papiers (sans Entrée)")" disabled="@(_Console.State != ConsoleState.Connected)"
+                @onclick="TypeClipboardAsync"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+        <span class="cw-power">
+            <button type="button" class="cw-tool @(_KeysOpen ? "active" : "")" title="@T("Touches")" aria-label="@T("Touches")" aria-haspopup="menu" disabled="@(_Console.State != ConsoleState.Connected)"
+                    aria-expanded="@(_KeysOpen ? "true" : "false")" @onclick="() => _KeysOpen = !_KeysOpen"><i class="bi bi-command" aria-hidden="true"></i></button>
+            @if (_KeysOpen)
+            {
+                <span class="menu-backdrop" @onclick="() => _KeysOpen = false"></span>
+                <span class="cw-menu" role="menu">
+                    @for (var n = 1; n <= 6; n++)
+                    {
+                        var key = n;
+                        <button type="button" role="menuitem" class="btn-cmd cw-item" @onclick="() => SendFnAsync(key)"><i class="bi bi-keyboard" aria-hidden="true"></i> Ctrl+Alt+F@(key)</button>
+                    }
+                </span>
+            }
+        </span>
+        @if (Loaded && CanPower)
+        {
+            <span class="cw-power">
+                <button type="button" class="cw-tool @(_PowerOpen ? "active" : "")" title="@T("Alimentation")" aria-label="@T("Alimentation")" aria-haspopup="menu"
+                        aria-expanded="@(_PowerOpen ? "true" : "false")" @onclick="() => _PowerOpen = !_PowerOpen"><i class="bi bi-power" aria-hidden="true"></i></button>
+                @if (_PowerOpen)
+                {
+                    <span class="menu-backdrop" @onclick="() => _PowerOpen = false"></span>
+                    <span class="cw-menu" role="menu">
+                        @foreach (var (action, label, icon) in Actions)
+                        {
+                            <button type="button" role="menuitem" class="btn-cmd cw-item @ActionTones.Css(action)" disabled="@(!Can(action))" @onclick="() => PowerAsync(action)">
+                                <i class="bi @icon" aria-hidden="true"></i> @label
+                            </button>
+                        }
+                    </span>
+                }
+            </span>
+        }
+    </nav>
+
+    <div class="cw-screen-wrap">
+        <div class="cw-screen" @ref="_Screen"></div>
+        @if (IsClient && Loaded && Running && CanConsole)
+        {
+            @* Support: the VM, its client and the person at the top left, so that two windows are never confused. *@
+            <div class="cw-title"><span>@Name</span> <small>· @_Client!.Client.Name@(_Person.Length > 0 ? " · " + _Person : "")</small></div>
+        }
+        @if (_Error is { Code: ApiErrorCodes.NotFound } && !_Refused)
+        {
+            @* Unknown VM or out of rights: the same "not found" as any address. *@
+            <NotFoundScreen/>
+        }
+        else if (_Error is not null)
+        {
+            @* Scope refusal (403, 404, VM outside the pool): nothing to retry, the message says why. *@
+            <div class="cw-center">
+                @if (_Refused)
+                {
+                    <ApiErrorAlert Error="_Error"/>
+                }
+                else
+                {
+                    <ApiErrorAlert Error="_Error" OnRetry="RetryAsync"/>
+                }
+            </div>
+        }
+        else if (!Loaded)
+        {
+            <div class="cw-center"><LoadingSpinner/></div>
+        }
+        else if (!CanConsole)
+        {
+            <div class="cw-center">
+                <i class="bi bi-lock cw-big-icon" aria-hidden="true"></i>
+                <strong>@(IsClient ? T("La console demande la fonction « Accès aux VM » sur ce client.") : T("La console demande la fonction « Console des VM » sur cette VM."))</strong>
+            </div>
+        }
+        else if (_Restarting)
+        {
+            <div class="cw-center">
+                <span class="cw-big-icon"><LoadingSpinner Inline="true" /></span>
+                <strong>@T("Redémarrage en cours")</strong>
+                <small>@T("La console se reconnecte toute seule.")</small>
+            </div>
+        }
+        else if (!Running)
+        {
+            <div class="cw-center">
+                <span class="cw-big-icon" aria-hidden="true"><i class="bi bi-power"></i></span>
+                <strong class="cw-stopped">@(IsLxc ? T("Conteneur arrêté") : T("VM arrêtée"))</strong>
+                @if (CanPower)
+                {
+                    <button type="button" class="btn btn-cmd cw-start act-green" disabled="@(_Busy || _Access.IsViewingAs || !Can(PowerAction.Start))" @onclick="() => PowerAsync(PowerAction.Start)">
+                        <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Démarrer")
+                    </button>
+                    @if (Protection == DatacenterProtection.Production)
+                    {
+                        <small>@T("armement demandé")</small>
+                    }
+                }
+            </div>
+        }
+        else if (_Console.State is not (ConsoleState.Connected or ConsoleState.Connecting))
+        {
+            <div class="cw-center">
+                <i class="bi bi-display cw-big-icon" aria-hidden="true"></i>
+                <strong>@(_Console.State == ConsoleState.Failed ? T("Connexion perdue ou refusée") : T("Console fermée"))</strong>
+                @if (_Access.IsViewingAs)
+                {
+                    <small>@T("Indisponible en « Voir comme »")</small>
+                }
+                else if (!string.IsNullOrEmpty(_Console.Reason))
+                {
+                    <small>@_Console.Reason</small>
+                }
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    // Color of each entry: ActionTones (Force stop in solid red, Reset in yellow).
+    private static (PowerAction Action, string Label, string Icon)[] _Actions =>
+    [
+        (PowerAction.Start, T("Démarrer"), "bi-play-fill"), (PowerAction.Shutdown, T("Éteindre"), "bi-power"),
+        (PowerAction.Reboot, T("Redémarrer"), "bi-arrow-repeat"), (PowerAction.Stop, T("Forcer l'arrêt"), "bi-stop-fill"),
+        (PowerAction.Reset, T("Réinitialiser"), "bi-lightning-fill")
+    ];
+
+    /// <summary>Power menu: everything for infrastructure; "Reboot" only for Support (shutting down, force stopping, resetting stay with infra).</summary>
+    private (PowerAction Action, string Label, string Icon)[] Actions =>
+        IsClient ? [.. _Actions.Where(a => a.Action == PowerAction.Reboot)] : _Actions;
+
+    private ElementReference _Frame;
+    private ElementReference _Screen;
+    private VncConsoleSession _Console = null!;
+    private GuestDetailDto? _Guest;
+    private ClientDetailDto? _Client;
+    private ClientVmDto? _ClientVm;
+    private ErrorDetail? _Error;
+    private bool _Refused;
+    private bool _Busy;
+    private bool _PowerOpen;
+    private bool _ConnectWhenRunning = true;
+
+    /// <summary>Reboot launched from here (Support): "Restart in progress" until the task ends, then the console reconnects.</summary>
+    private bool _Restarting;
+
+    /// <summary>Name of the signed-in person, recalled at the top of a client's console.</summary>
+    private string _Person = "";
+
+    [Parameter]
+    public string DatacenterId { get; set; } = "";
+
+    /// <summary>Address by name ("/vm-console/labo/220") like the other pages: the datacenter is found before any loading.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        if (!string.IsNullOrEmpty(DatacenterId))
+            DatacenterId = await _Routes.DatacenterIdAsync(DatacenterId);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    /// <summary>Client code ("/client-console/{client}/{VM}", Support); empty: console of an infrastructure VM.</summary>
+    [Parameter]
+    public string ClientCode { get; set; } = "";
+
+    [Parameter]
+    public int VmId { get; set; }
+
+    private bool IsClient => !string.IsNullOrEmpty(ClientCode);
+
+    private bool Loaded => IsClient ? _ClientVm is not null : _Guest is not null;
+
+    private bool Running => IsClient ? _ClientVm?.IsRunning == true : _Guest?.Summary.IsRunning == true;
+
+    private bool IsLxc => !IsClient && _Guest?.Summary.Type == GuestType.Lxc;
+
+    private string Name => (IsClient ? _ClientVm?.Name : _Guest?.Summary.Name) ?? "…";
+
+    /// <summary>The console of this VM: "VM console" on it, or "VM access" on its client's VM.</summary>
+    private bool CanConsole => IsClient ? _ClientVm?.CanConsole == true : _Guest?.Allows(Capabilities.VmConsole) == true;
+
+    private bool CanPower => IsClient ? _ClientVm?.CanOperate == true : _Guest?.Allows(Capabilities.VmPower) == true;
+
+    private DatacenterProtection Protection => (IsClient ? _Client?.Datacenter : _Guest?.Datacenter)?.Protection ?? DatacenterProtection.Production;
+
+    /// <summary>Datacenter of the VM (the client's one for a client's console): the tasks of this datacenter concern it.</summary>
+    private string CurrentDatacenterId => IsClient ? _Client?.Datacenter.Id ?? "" : DatacenterId;
+
+    /// <summary>"VM 990116 ('vm-test-1') · console", like the Proxmox window; the client after it for a client's console.</summary>
+    private string WindowTitle => (IsClient ? _ClientVm?.Name : _Guest?.Summary.Name) is { } vmName
+        ? IsClient
+            ? T("{0} {1} ('{2}') · console · {3}", "VM", VmId, vmName, _Client?.Client.Name ?? ClientCode)
+            : T("{0} {1} ('{2}') · console", (_Guest?.Summary.Type == GuestType.Lxc ? "CT" : "VM"), VmId, vmName)
+        : IsClient
+            ? T("{0} {1} · console · {2}", "VM", VmId, _Client?.Client.Name ?? ClientCode)
+            : T("{0} {1} · console", (_Guest?.Summary.Type == GuestType.Lxc ? "CT" : "VM"), VmId);
+
+    private DatacenterRef DatacenterRef => _Guest?.Datacenter ?? new DatacenterRef(DatacenterId, "", DatacenterProtection.Production);
+
+    private bool Can(PowerAction action) => IsClient
+        ? _ClientVm is not null && !_Busy && !_Access.IsViewingAs && _ClientVm.CanOperate && _ClientVm.AllowedActions.Contains(action)
+        : _Guest is not null && !_Busy && !_Access.IsViewingAs && !GuestLockRules.IsBusyLock(_Guest.Summary.Lock) && _Guest.AllowedActions.Contains(action);
+
+    protected override void OnInitialized()
+    {
+        _Console = new VncConsoleSession(_Js, change => InvokeAsync(() => { change(); StateHasChanged(); }));
+        _Hub.TaskUpdated += OnTaskUpdated;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        if (IsClient)
+            _Person = (await _AuthState.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
+        await LoadAsync();
+        await TryConnectAsync();
+    }
+
+    /// <summary>"Retry" after a reading error: the VM is read again, then the console opens if it is running.</summary>
+    private async Task RetryAsync()
+    {
+        await LoadAsync();
+        await TryConnectAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (IsClient)
+        {
+            var client = await _Api.GetClientAsync(ClientCode);
+            if (client.Success && client.Data is { } detail)
+            {
+                (_Client, _Error, _Refused) = (detail, null, false);
+                _ClientVm = detail.Vms.FirstOrDefault(v => v.VmId == VmId);
+                if (_ClientVm is null)
+                    (_Error, _Refused) = (ErrorDetail.FromMessage(T("Cette VM n'est pas dans le pool du client.")), true);
+            }
+            else if (client.Error is { Code: ApiErrorCodes.Forbidden or ApiErrorCodes.NotFound })
+                (_Error, _Refused) = (ErrorDetail.FromMessage(T("Cette VM n'est pas dans votre périmètre.")), true);
+            else
+                (_Error, _Refused) = (client.Error, false);
+            StateHasChanged();
+            return;
+        }
+
+        var response = await _Api.GetGuestAsync(DatacenterId, VmId);
+        (_Guest, _Error) = response.Success && response.Data is not null ? (response.Data, null) : (_Guest, response.Error);
+        StateHasChanged();
+    }
+
+    /// <summary>
+    ///     VM running and console allowed: the console opens by itself, with no button nor arming; once, then on each
+    ///     start launched from here. Cut off: reloading the window reopens it.
+    /// </summary>
+    private async Task TryConnectAsync()
+    {
+        if (_ConnectWhenRunning && Loaded && Running && CanConsole && !_Access.IsViewingAs)
+        {
+            _ConnectWhenRunning = false;
+            // Reboot where the VNC session held: nothing to reopen.
+            if (_Console.State != ConsoleState.Connected)
+                await ConnectAsync();
+        }
+    }
+
+    private async Task ConnectAsync()
+    {
+        if (!Loaded)
+            return;
+        _Busy = true;
+        _Console.Prepare();
+        ApiResponse<ConsoleTicketDto> response;
+        try
+        {
+            // noVNC loaded before the Proxmox session (vncproxy), which waits only a few seconds for the connection.
+            await _Console.LoadAsync();
+            response = IsClient ? await _Api.OpenClientConsoleAsync(ClientCode, VmId) : await _Api.OpenConsoleAsync(DatacenterId, VmId);
+            // "Console in production: daily passkey": locked datacenter, the passkey signs the console until midnight, then a single new attempt.
+            if (!IsClient && response.Error?.Code == ApiErrorCodes.DatacenterLocked && DatacenterRef.Protection == DatacenterProtection.Production
+                && await PasskeyBrowser.SignConsoleAsync(_Api, _Js, DatacenterId))
+                response = await _Api.OpenConsoleAsync(DatacenterId, VmId);
+        }
+        catch (JSException)
+        {
+            // Browser module not imported, passkey prompt failed: the console is reported as failed, the buttons open up again.
+            _Toasts.ShowError((ErrorDetail?)null, Messages.Ui_Console_OpenFailed);
+            _Console.Fail();
+            return;
+        }
+        finally
+        {
+            _Busy = false;
+        }
+
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, Messages.Ui_Console_OpenFailed);
+            _Console.Fail();
+            StateHasChanged();
+            return;
+        }
+
+        await _Console.ConnectAsync(_Screen, response.Data.SessionId, response.Data.Password, StateHasChanged);
+    }
+
+    private async Task PowerAsync(PowerAction action)
+    {
+        _PowerOpen = false;
+        if (!Loaded)
+            return;
+        OperationResult? result;
+        _Busy = true;
+        try
+        {
+            result = IsClient
+                ? await Wilco.Pages.Clients.ClientVmPower.RunAsync(_Runner, _Api, _Client!, _ClientVm!, action)
+                : await VmDetail.RunPowerAsync(_Runner, _Api, DatacenterRef, _Guest!.Summary, action);
+        }
+        finally
+        {
+            _Busy = false;
+        }
+
+        // Start launched from "VM stopped": the console opens when the task is finished (OnTaskUpdated).
+        if (result is not null && action == PowerAction.Start)
+            _ConnectWhenRunning = true;
+        // Reboot launched from here (Support): "Restart in progress", then the console reopens when the task ends.
+        else if (result is not null && IsClient && action == PowerAction.Reboot)
+            (_Restarting, _ConnectWhenRunning) = (true, true);
+    }
+
+    /// <summary>Task of this VM finished (start, stop…): the VM is read again; once started, the console opens.</summary>
+    private void OnTaskUpdated(TaskDto task)
+    {
+        if (!task.IsFinished || task.DatacenterId != CurrentDatacenterId || task.TargetId != VmId.ToString(CultureInfo.InvariantCulture))
+            return;
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            _Restarting = false;
+            await TryConnectAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task CtrlAltDelAsync()
+    {
+        await _Console.CtrlAltDelAsync();
+        _Toasts.ShowSuccess(T("Ctrl+Alt+Suppr envoyé"));
+    }
+
+    /// <summary>"Capture": the VNC screen as a PNG, named VM-date-time.</summary>
+    private async Task CaptureAsync()
+    {
+        if (!await _Console.CaptureAsync(ConsoleCaptureRules.FileName(Name, DateTime.Now)))
+            _Toasts.ShowWarning(T("Rien à capturer : l'écran n'est pas encore affiché."));
+    }
+
+    /// <summary>"Type": the clipboard is sent as keystrokes to the VNC screen, without Enter.</summary>
+    private async Task TypeClipboardAsync()
+    {
+        if (!await _Console.TypeClipboardAsync())
+            _Toasts.ShowWarning(T("Presse-papiers vide ou illisible : autorisez sa lecture dans le navigateur."));
+    }
+
+    private bool _KeysOpen;
+
+    private async Task SendFnAsync(int n)
+    {
+        _KeysOpen = false;
+        await _Console.CtrlAltFnAsync(n);
+    }
+
+    private Task FullscreenAsync() => _Console.FullscreenAsync(_Frame);
+
+    public async ValueTask DisposeAsync()
+    {
+        _Hub.TaskUpdated -= OnTaskUpdated;
+        await _Console.DisposeAsync();
+    }
+}

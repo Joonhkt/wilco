@@ -1,0 +1,42 @@
+/* Error banner (ApiErrorAlert): pictogram, then the text in a column, then "Retry" if applicable. Colors of the theme's "danger"
+   state. The gap between two consecutive banners is in proxmox.css. */
+
+.api-error-alert {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.625rem;
+    padding: 0.75rem 1rem;
+    color: var(--danger-text);
+    background-color: var(--danger-bg);
+    border: 1px solid var(--danger);
+    border-radius: var(--radius-8);
+}
+
+.api-error-alert > .bi { flex-shrink: 0; margin-top: 0.125rem; color: var(--danger); }
+
+.aea-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.25rem;
+    min-width: 0;
+}
+
+.aea-what { word-wrap: break-word; }
+.aea-advice { color: var(--text-secondary); font-size: 0.875rem; }
+
+/* "Technical details": more a link than a button, barely faded as long as it is not hovered. */
+.aea-more {
+    padding: 0;
+    color: var(--danger-text);
+    background: none;
+    border: none;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    opacity: 0.85;
+    cursor: pointer;
+    transition: opacity var(--transition-fast);
+}
+
+.aea-more:hover { opacity: 1; }

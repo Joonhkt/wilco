@@ -1,0 +1,263 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    Operation on checked groups of a datastore's content (bulk bar, or "…" of a row): a single window. The groups, those
+    that do not qualify (left out), then the target: the armed PBS, and to delete, the group (or the number of groups) to retype. The API
+    reads the content again and checks each group again; one job, one step per group.
+*@
+<ArmedDialog @ref="_Dialog" HeaderClass="@(_Action == PbsGroupAction.Delete ? "dialog-header-danger" : "")" TitleIcon="@Icon(_Action)" Title="@Title" OnClose="() => _Open = false">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Open && ScheduleMode)
+        {
+            @* Scheduling (scheduler): the datastore, then the groups to verify; no arming. *@
+            <div class="vmx-chips" role="group" aria-label="@T("Datastore")">
+                @foreach (var store in Stores)
+                {
+                    var s = store;
+                    <button type="button" class="vmx-chip @(_ScheduleStore == s ? "on" : "")" aria-pressed="@(_ScheduleStore == s ? "true" : "false")" @onclick="() => PickStoreAsync(s)">
+                        <i class="bi @(_ScheduleStore == s ? "bi-check-square-fill" : "bi-square")" aria-hidden="true"></i> <strong>@s</strong>
+                    </button>
+                }
+            </div>
+            @if (_Loading)
+            {
+                <LoadingSpinner/>
+            }
+            else if (_ScheduleStore is not null)
+            {
+                <ul class="pbs-ops-list">
+                    @foreach (var group in Kept)
+                    {
+                        var g = group;
+                        <li>
+                            <label class="vmx-check">
+                                <input type="checkbox" class="form-check-input" checked="@_ScheduleChosen.Contains(RefOf(g))" @onchange="() => ToggleSchedule(g)"/>
+                                <strong>@Name(g)</strong>
+                                <span class="text-muted small">@PbsOperationRules.Label(g.BackupType, g.BackupId)@(g.Namespace.Length > 0 ? $" · {g.Namespace}" : "")</span>
+                            </label>
+                        </li>
+                    }
+                </ul>
+            }
+            <p class="text-muted small mb-2">@Hint(_Action)</p>
+        }
+        else if (_Open)
+        {
+            <ul class="pbs-ops-list">
+                @foreach (var group in Kept.Take(ShownGroups))
+                {
+                    <li>
+                        <strong>@Name(group)</strong>
+                        <span class="text-muted small">
+                            @PbsOperationRules.Label(group.BackupType, group.BackupId)@(group.Namespace.Length > 0 ? $" · {group.Namespace}" : "")
+                            · @Words.N(group.Count, T("sauvegarde"), T("sauvegardes"))
+                        </span>
+                    </li>
+                }
+                @if (Kept.Count > ShownGroups)
+                {
+                    <li class="text-muted small">@T("et {0}", Words.N(Kept.Count - ShownGroups, T("autre groupe"), T("autres groupes")))</li>
+                }
+            </ul>
+            @if (Skipped.Count > 0)
+            {
+                <p class="text-muted small mb-2" title="@string.Join("\n", Skipped.Select(s => s.Reason))">
+                    <i class="bi bi-dash-circle" aria-hidden="true"></i> @T("{0} : {1}", Words.N(Skipped.Count, T("groupe écarté"), T("groupes écartés")), Skipped[0].Reason)
+                </p>
+                @if (_Action == PbsGroupAction.Delete && PbsOperationRules.ProtectedGroups(Skipped.Select(s => s.Group)) is { Count: > 0 } protectedGroups && !_Access.IsViewingAs)
+                {
+                    @* A protected group is not deleted: "Unprotect" in the same window (same arming, same audit), then "Delete" again. *@
+                    <button type="button" class="btn btn-outline-primary btn-cmd mb-2" @onclick="() => ShowAsync(PbsGroupAction.Unprotect, protectedGroups)">
+                        <i class="bi bi-unlock" aria-hidden="true"></i> @T("Déprotéger")
+                    </button>
+                }
+            }
+            @if (_Action == PbsGroupAction.Delete && Kept.Count(g => g.Match.Kind is PbsMatchKind.Matched or PbsMatchKind.Probable) is > 0 and var alive)
+            {
+                <p class="pbs-ops-warn">
+                    <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                    @T("{0} : ses sauvegardes disparaissent.", (alive == 1 ? T("1 groupe a encore sa VM") : T("{0} groupes ont encore leur VM", alive)))
+                </p>
+            }
+            @if (_Action == PbsGroupAction.Delete && PbsOperationRules.TotalSize(Kept) is { } size)
+            {
+                <p class="mb-2" title="@T("PBS déduplique : la place vraiment rendue, plus petite, n'est connue qu'après le nettoyage (GC)")">
+                    <strong>@DisplayFormat.Bytes(size)</strong> @T("de sauvegardes supprimées") <span class="text-muted small">@T("(avant déduplication)")</span>
+                </p>
+            }
+            <p class="text-muted small mb-2">@Hint(_Action)</p>
+            @if (Kept.Count > 0)
+            {
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(new DatacenterRef(Server.Id, Server.Name, Server.Protection), Store, EndpointKind.Pbs, Passkey: PasskeyPlan.ForTool(ToolIds.PbsGroups, kind: EndpointKind.Pbs)))"
+                                     HeavyTargetName="@(_Action == PbsGroupAction.Delete ? PbsOperationRules.Expected(Refs) : null)"
+                                     ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (ScheduleMode)
+        {
+            <button type="button" class="btn btn-primary btn-cmd" disabled="@(_ScheduleStore is null || _ScheduleChosen.Count == 0)" @onclick="ScheduleAsync">
+                <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Valider l'action")
+            </button>
+        }
+        else
+        {
+        <button type="button" class="btn @(_Action switch { PbsGroupAction.Delete => "btn-danger", PbsGroupAction.Prune => "btn-warning", _ => "btn-primary" })"
+                disabled="@(_Busy || !_Ready || Kept.Count == 0 || _Access.IsViewingAs)" @onclick="RunAsync"><i class="bi @(_Action == PbsGroupAction.Delete ? "bi-trash" : Icon(_Action))" aria-hidden="true"></i> @Title</button>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private const int ShownGroups = 8;
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private PbsGroupAction _Action;
+    private IReadOnlyList<PbsGroupDto> _Groups = [];
+    private ErrorDetail? _Error;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterDto Server { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string Store { get; set; } = "";
+
+    /// <summary>PBS jobs (null: unreadable, the API decides): "Prune" leaves out a group that no active prune job covers.</summary>
+    [Parameter]
+    public IReadOnlyList<PbsJobDto>? Jobs { get; set; }
+
+    /// <summary>Job started, with the targeted groups: the list forgets the selection (and the deleted groups).</summary>
+    /// <summary>Scheduling mode (scheduler): same groups, datastore of your choice, no arming; "Confirm the action" returns the action instead of running it.</summary>
+    [Parameter]
+    public bool ScheduleMode { get; set; }
+
+    /// <summary>Scheduling: datastores of the server offered.</summary>
+    [Parameter]
+    public IReadOnlyList<string> Stores { get; set; } = [];
+
+    /// <summary>Scheduling: the action and its settings, returned by "Confirm the action".</summary>
+    [Parameter]
+    public EventCallback<ActionStepEdit> OnScheduled { get; set; }
+
+    private string? _ScheduleStore;
+    private bool _Loading;
+    private readonly HashSet<PbsGroupRef> _ScheduleChosen = [];
+
+    private static PbsGroupRef RefOf(PbsGroupDto g) => new() { Namespace = g.Namespace, BackupType = g.BackupType, BackupId = g.BackupId };
+
+    private void ToggleSchedule(PbsGroupDto group)
+    {
+        if (!_ScheduleChosen.Remove(RefOf(group)))
+            _ScheduleChosen.Add(RefOf(group));
+    }
+
+    /// <summary>Scheduling: opens the "Verify" window for a server, datastore to choose.</summary>
+    public async Task ShowScheduleAsync()
+    {
+        _Busy = false;
+        (_Action, _Groups, _Error, _ScheduleStore, _Loading, _Open) = (PbsGroupAction.Verify, [], null, null, false, true);
+        _ScheduleChosen.Clear();
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+    }
+
+    private async Task PickStoreAsync(string store)
+    {
+        (_ScheduleStore, _Loading, _Groups, _Error) = (store, true, [], null);
+        _ScheduleChosen.Clear();
+        var content = await _Api.GetPbsContentAsync(Server.Id, store);
+        if (_ScheduleStore != store)
+            return;
+        _Loading = false;
+        _Groups = content.Data?.Groups ?? [];
+        if (!content.Success)
+            _Error = content.Error;
+    }
+
+    private async Task ScheduleAsync()
+    {
+        if (_ScheduleStore is null || _ScheduleChosen.Count == 0)
+            return;
+        await OnScheduled.InvokeAsync(new ActionStepEdit { Kind = ActionStepKind.PbsVerifyGroups, Storage = _ScheduleStore, Groups = [.. _ScheduleChosen] });
+        await CloseAsync();
+    }
+
+    [Parameter]
+    public EventCallback<(PbsGroupAction Action, IReadOnlyList<PbsGroupDto> Groups)> OnLaunched { get; set; }
+
+    private IReadOnlyList<PbsGroupDto> Kept => [.. _Groups.Where(g => Refusal(g) is null)];
+
+    private IReadOnlyList<(PbsGroupDto Group, string Reason)> Skipped =>
+        [.. _Groups.Select(g => (Group: g, Reason: Refusal(g))).Where(x => x.Reason is not null).Select(x => (x.Group, x.Reason!))];
+
+    private string? Refusal(PbsGroupDto group) =>
+        PbsOperationRules.Refusal(_Action, group) ?? (_Action == PbsGroupAction.Prune ? PbsOperationRules.PruneRefusal(group, Store, Jobs) : null);
+
+    private IReadOnlyList<PbsGroupRef> Refs =>
+        [.. Kept.Select(g => new PbsGroupRef { Namespace = g.Namespace, BackupType = g.BackupType, BackupId = g.BackupId })];
+
+    private string Title => Kept.Count == 0 ? PbsOperationRules.Title(_Action, [.. _Groups.Select(g => new PbsGroupRef { BackupType = g.BackupType, BackupId = g.BackupId })])
+        : PbsOperationRules.Title(_Action, Refs);
+
+    /// <summary>The VM name first (if found, otherwise the PBS comment), the group failing that.</summary>
+    private static string Name(PbsGroupDto group) => group.Match.Name ?? group.Comment ?? PbsOperationRules.Label(group.BackupType, group.BackupId);
+
+    private static string Icon(PbsGroupAction action) => action switch
+    {
+        PbsGroupAction.Delete => "bi-exclamation-triangle",
+        PbsGroupAction.Verify => "bi-patch-check",
+        PbsGroupAction.ChangeOwner => "bi-person-check",
+        PbsGroupAction.Protect => "bi-lock",
+        PbsGroupAction.Prune => "bi-scissors",
+        _ => "bi-unlock"
+    };
+
+    private static string Hint(PbsGroupAction action) => action switch
+    {
+        PbsGroupAction.Delete => T("Toutes les sauvegardes des groupes sont supprimées ; rien ne se récupère. La place revient après le prochain nettoyage (GC)."),
+        PbsGroupAction.Verify => T("PBS relit chaque sauvegarde des groupes ; rien n'est modifié."),
+        PbsGroupAction.ChangeOwner => T("Chaque groupe est donné au propriétaire du stockage qui y écrit : ses prochaines sauvegardes passeront."),
+        PbsGroupAction.Protect => T("Les sauvegardes protégées ne sont plus ni purgées ni supprimées."),
+        PbsGroupAction.Prune => T("Les sauvegardes en trop sont retirées tout de suite, avec la rétention du job de purge du datastore ; les protégées restent. ")
+                                + T("La place revient au prochain nettoyage (GC)."),
+        _ => T("La purge pourra de nouveau retirer ces sauvegardes.")
+    };
+
+    public async Task ShowAsync(PbsGroupAction action, IReadOnlyList<PbsGroupDto> groups)
+    {
+        _Busy = false;
+        (_Action, _Groups, _Error, _Ready, _Busy, _Open) = (action, groups, null, false, false, true);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        var kept = Kept;
+        if (kept.Count == 0)
+            return;
+        _Busy = true;
+        var request = new PbsGroupsRequest { Action = _Action, Groups = Refs, Confirm = _TargetCard?.Typed ?? "" };
+        var job = await _Runner.RunClientInFormAsync(() => _Api.RunPbsGroupsAsync(Server.Id, Store, request), Title, null, error => _Error = error);
+        _Busy = false;
+        if (job is null)
+            return;
+        await CloseAsync();
+        await OnLaunched.InvokeAsync((_Action, kept));
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+}

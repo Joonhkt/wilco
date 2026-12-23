@@ -1,0 +1,2 @@
+.pf-grid { display: grid; grid-template-columns: 12rem minmax(0, 1fr); align-items: center; gap: 0.5rem 0.75rem; }
+.pf-grid .form-label { margin: 0; }

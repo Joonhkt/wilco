@@ -1,0 +1,700 @@
+﻿@page "/jobs/{Id}"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@implements IDisposable
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject AccessState _Access
+@inject GuestActionRunner _Runner
+@inject PublicSettingsState _PublicSettings
+
+@*
+    Page of an operation (job) at a stable address: you come back to it from the task banner, a toast, the jobs panel, the history,
+    the audit, the lab environment page or the Tasks tab of a VM. At the top: title, state, subtasks, "Origin", copy,
+    stopping; four key figures (progress, duration, failures, datacenter and requester); the monitored wait if there is one; the
+    subtasks and steps as a tree (manual actions included, target and log of each step); the correlation in the audit and
+    the history. Followed live while the job is running. A bulk action on several VMs (BulkJobRules) is shown as counters
+    (BulkJobProgress) instead of the tree.
+*@
+<PageTitle>@(_Job?.Title ?? T("Opération")) - @AppIdentity.Name</PageTitle>
+
+@* Unknown operation or outside the user's rights: the same "not found" as any address. *@
+@if (_Job is null && _Error is { Code: ApiErrorCodes.NotFound })
+{
+    <NotFoundScreen/>
+}
+else
+{
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+@if (_Job is null)
+{
+    @* Page opened right away: the header first, the operation loads below it with its spinner. *@
+    <SheetShellHeader Name="@T("Opération")" Icon="bi-gear-wide-connected" Label="@T("Opération")"/>
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    var job = _Job;
+    var now = DateTimeOffset.UtcNow;
+    var (done, total) = JobPhases.Progress(job);
+    var current = JobPhases.Current(job);
+    var waiting = JobPhases.WaitingStep(job);
+    var decision = JobPhases.AwaitingDecision(job);
+    var watchStep = job.Steps.FirstOrDefault(s => s is { State: JobState.Running, Watch: not null });
+    // Bulk action on several VMs (inventory): counters and VMs to look at, like a maintenance in progress, the rest collapsed.
+    if (BulkJobRules.IsBulk(job))
+    {
+        <BulkJobProgress Job="job" CanCancel="@(!job.IsFinished && _Access.CanInterrupt(job))" OnCancel="CancelAsync">
+            <AfterCounters>
+                @if (job.Tool == ToolIds.BulkGuestPackages)
+                {
+                    <GuestPackagesJobSummary Job="job"/>
+                }
+            </AfterCounters>
+        </BulkJobProgress>
+    }
+    else
+    {
+    <section class="op-head" aria-label="@T("Opération")">
+        <span class="op-head-icon"><i class="bi bi-gear-wide-connected" aria-hidden="true"></i></span>
+        <div class="op-head-text">
+            <div class="op-head-title">
+                <h1>@job.Title<span class="title-dot" aria-hidden="true">.</span></h1>
+                <span class="op-state"><JobStateBadge State="job.State" Failed="job.Failed" Outcome="true"/></span>
+                <OperationNo Number="@job.OperationNumber"/>
+            </div>
+            @* What the operation touched: datacenter, node, VM, each linking to its page; "and N more" expands the list. *@
+            <OperationPath View="OperationPaths.OfJob(job)" CssClass="op-head-path"/>
+            @if (JobPhases.Groups(job) is { Count: > 0 } servers)
+            {
+                <span class="op-head-sub" title="@T("Serveurs, dans l'ordre")">@ObjectList.Values(servers.Select(g => g.Group))</span>
+            }
+            else if (job.Phases.Count > 0)
+            {
+                <span class="op-head-sub" title="@T("Sous-tâches, dans l'ordre")">@ObjectList.Values(job.Phases.Select(p => p.Label.ToLower(CultureInfo.CurrentCulture)))</span>
+            }
+        </div>
+        <span class="op-head-spacer"></span>
+        <div class="op-head-actions">
+            @if (job.Origin is { } origin)
+            {
+                <a class="btn btn-outline-secondary" href="@origin" title="@T("Page qui a lancé cette opération (outil et ses paramètres, assistant sur le nœud, fiche d'environnement…)")">
+                    <i class="bi bi-box-arrow-up-left" aria-hidden="true"></i> @T("Origine")
+                </a>
+            }
+            <button type="button" class="btn btn-outline-secondary btn-cmd" title="@T("Journal de l'opération : chaque sous-tâche et étape, horodatées, en direct")"
+                    @onclick="() => _LogDialog!.ShowJournalAsync(job)">
+                <i class="bi bi-journal-text" aria-hidden="true"></i> @T("Journal")
+            </button>
+            <span class="op-copy">
+                <CopyButton @key="job.Id" GetText="CopyText" Label="@T("Copier le détail")" Compact
+                            Title="@T("Copier le détail : l'opération, chaque sous-tâche, puis ses étapes numérotées (état, message, UPID), pour un ticket")"/>
+            </span>
+            @* Maintenance stopped before the end (stopped, restart, failure): "Resume" restarts the rest, same job, same number. *@
+            @if (CanResume(job))
+            {
+                @* A newer one on the same node, or too old: grayed out with its reason (the API refuses too). *@
+                <button class="btn btn-primary btn-cmd" @onclick="ResumeAsync" disabled="@(_Resuming || job.ResumeRefused is not null)"
+                        title="@(job.ResumeRefused is { } refused ? ResumeRefusedText(refused) : T("Reprendre à « {0} » : les sous-tâches abouties restent ; vous serez noté à côté de {1}", ResumePhase(job), job.RequestedBy))">
+                    <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Reprendre")
+                </button>
+            }
+            @* Maintenance stopped before its return, VMs shut down by it: power them back on from here. *@
+            @* Only while a VM recorded as shut down still is (powered back on by a "Bring back", by hand: no more button); their number in the label. *@
+            @if (MaintenanceResume.ShutDownLeft(job, _StillStopped) is { Count: > 0 } left && _Access.CanInterrupt(job))
+            {
+                @* Powering shut down VMs back on: color of "Start" (the label starts with "Restart", yellow, which reboots a running VM). *@
+                <button class="btn btn-cmd @ActionTones.Css(ActionTone.Green)" @onclick="() => RestartShutDownAsync(job, left)" disabled="@_Restarting"
+                        title="@T("Allumer les VM éteintes par cette maintenance : {0}", ObjectList.Lines(left.Select(v => $"{v.Value} ({v.Key})")))">
+                    <i class="bi @CommandIcons.Start" aria-hidden="true"></i> @T("Redémarrer les VM éteintes ({0})", left.Count)
+                </button>
+            }
+            @* "Stop" on the job's datacenter, or by whoever started it: as the API checks it. *@
+            @if (!job.IsFinished && _Access.CanInterrupt(job))
+            {
+                <button disabled="@(_Sending || job.CancelRequested)" class="btn btn-outline-danger btn-cmd" @onclick="CancelAsync"
+                        title="@T("Ne plus lancer d'étape (celles en cours vont à leur terme ; une attente s'arrête aussitôt)")">
+                    <i class="bi bi-stop-circle" aria-hidden="true"></i> @(job.CancelRequested ? T("Interruption demandée") : T("Interrompre"))
+                </button>
+            }
+        </div>
+    </section>
+
+    @* Maintenance: the steps checked in the wizard (green ✓ once done), then the main bar of bulk actions and the estimated end. *@
+    @if (job.Tool == ToolIds.Maintenance && job.Phases.Count > 0)
+    {
+        <section class="op-chosen" aria-label="@T("Avancement")">
+            <JobChosenSteps Job="job"/>
+            <JobMainBar Job="job" FractionOf="s => _Fractions.FractionOf(job, s)" Floor="_Fractions.Overall(job)" Eta="@EtaOf(job, now)"/>
+        </section>
+    }
+
+    <section class="op-tiles" data-row-fit="kpi" aria-label="@T("En bref")">
+        @{
+            var fraction = total == 0 ? 1 : (double)done / total;
+            var progressTitle = job.Phases.Count > 0
+                ? T("{0} sur {1}", Words.N(done, T("sous-tâche terminée"), T("sous-tâches terminées")), total) + (current is null ? "" : T(" ; en cours : {0}", current.Label))
+                : T("{0} sur {1}", Words.N(done, T("étape terminée"), T("étapes terminées")), total);
+        }
+        <div class="op-tile" title="@progressTitle">
+            <span class="op-ring">
+                <svg viewBox="0 0 64 64" aria-hidden="true">
+                    <circle class="op-ring-track" cx="32" cy="32" r="@RingRadius"/>
+                    <circle class="op-ring-fill @(job.Failed > 0 ? "op-ring-warning" : "")" cx="32" cy="32" r="@RingRadius"
+                            stroke-dasharray="@Dash(fraction)" transform="rotate(-90 32 32)"/>
+                </svg>
+                <span class="op-ring-text">@done/@total</span>
+            </span>
+            <span class="op-tile-text">
+                @if (current is not null)
+                {
+                    <b class="op-tile-label">@current.Label</b>
+                    <span>@(current.State == JobState.Waiting ? T("sous-tâche en attente") : T("sous-tâche en cours"))</span>
+                }
+                else if (job.IsFinished)
+                {
+                    <b class="op-tile-label">@JobStateBadge.OutcomeOf(job)</b>
+                    <span>@(JobRules.StepsOutcome(job) ?? (job.Phases.Count > 0 ? T("sous-tâches terminées") : T("étapes terminées")))</span>
+                }
+                else
+                {
+                    <b class="op-tile-label">@T("Étapes")</b>
+                    <span>@T("terminées")</span>
+                }
+            </span>
+        </div>
+        <div class="op-tile" title="@TimeTitle(job)">
+            <span class="op-tile-icon op-tile-icon-primary"><i class="bi bi-stopwatch" aria-hidden="true"></i></span>
+            <span class="op-tile-text">
+                <b class="op-tile-big">@JobRules.Elapsed(job.StartedAt, job.EndedAt, now)</b>
+                <span>@(job.EndedAt is { } end ? T("de {0} à {1}", ClockText.Minutes(job.StartedAt), ClockText.Minutes(end)) : T("depuis {0}", ClockText.Minutes(job.StartedAt)))</span>
+            </span>
+        </div>
+        @* Progress is in the first tile; this one only talks about failures, if there are any. *@
+        @if (job.Failed > 0)
+        {
+            <div class="op-tile" title="@T("{0} en échec sur {1}", job.Failed, job.StepTotal)">
+                <span class="op-tile-icon op-tile-icon-danger"><i class="bi bi-clipboard2-x-fill" aria-hidden="true"></i></span>
+                <span class="op-tile-text">
+                    <b class="op-tile-big">@job.Failed</b>
+                    <span>@Words.Of(job.Failed, T("échec"), T("échecs"))</span>
+                </span>
+            </div>
+        }
+        <div class="op-tile" title="@(T("Outil : {0} · demandeur : {1}", JobDetailDialog.ToolName(job.Tool), JobDetailDialog.Requester(job.RequestedBy)) + (job.ResumedBy is { } by ? T(" · reprise par {0} le {1}", by, DisplayFormat.DateTime(job.ResumedAt ?? job.StartedAt)) : ""))">
+            <span class="op-tile-icon op-tile-icon-primary"><i class="bi bi-buildings" aria-hidden="true"></i></span>
+            <span class="op-tile-text">
+                @if (JobRules.IsAllDatacenters(job))
+                {
+                    <span class="op-tile-label">@job.DatacenterName</span>
+                }
+                else
+                {
+                    <a class="op-tile-label op-tile-link" href="@AppLinks.Datacenter(job.DatacenterId)" title="@T("Fiche du datacenter {0}", job.DatacenterName)">@job.DatacenterName</a>
+                }
+                <span>
+                    @(JobRules.IsSystem(job.RequestedBy) ? T("Système") : Sidebar.DisplayName(job.RequestedBy))@(job.ResumedBy is { } resumedBy ? T(", reprise par {0}", Sidebar.DisplayName(resumedBy)) : "") · @JobDetailDialog.ToolName(job.Tool)
+                </span>
+            </span>
+        </div>
+    </section>
+
+    @* Last time: the previous run of the same operation on the same target, to judge whether this one is normal. *@
+    @if (_Previous is { } previous)
+    {
+        <p class="op-previous">
+            <span>@T("Dernière fois :")</span>
+            <JobStateBadge State="previous.State" Failed="previous.FailedCount" Outcome="true"/>
+            <span>@JobRules.Elapsed(previous.StartedAt, previous.EndedAt, now) · @DisplayFormat.DateTime(previous.StartedAt)</span>
+            <a href="@JobRules.PagePath(previous.Id)" title="@T("Ouvrir l'opération précédente")">@T("Ouvrir") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        </p>
+    }
+
+    @if (watchStep is { Watch: { } watch })
+    {
+        <section class="op-watch" aria-label="@T("Attente surveillée")">
+            <div class="op-watch-main">
+                <span class="op-tile-icon op-tile-icon-warning"><i class="bi bi-hourglass-split" aria-hidden="true"></i></span>
+                <span class="op-tile-text">
+                    <b class="op-tile-label">@watchStep.Label</b>
+                    <span>@watch.Reason</span>
+                </span>
+            </div>
+            <div class="op-watch-fact" title="@T("Dernière mesure à {0}, prochaine dans {1}", DisplayFormat.DateTime(watch.MeasuredAt), JobRules.Elapsed(now, watch.NextCheckAt, now))">
+                <span class="op-k">@T("Mesure")</span>
+                <b class="op-watch-measure">@watch.Measure</b>
+                <span class="op-s">@T("à {0}", ClockText.Seconds(watch.MeasuredAt))</span>
+            </div>
+            <div class="op-watch-fact">
+                <span class="op-k">@T("Tendance")</span>
+                <b class="op-trend op-trend-@TrendCss(watch.Trend)"><i class="bi @TrendIcon(watch.Trend)" aria-hidden="true"></i> @GuardWatch.TrendLabel(watch.Trend)</b>
+                <span class="op-s">@T("prochaine mesure dans {0}", JobRules.Elapsed(now, watch.NextCheckAt, now))</span>
+            </div>
+            <div class="op-watch-fact" title="@T("À {0} aggravations : notification aux administrateurs, sur Teams et au demandeur, et décision demandée", watch.MaxWorsened)">
+                <span class="op-k">@T("Aggravations")</span>
+                <b class="op-tile-big @(watch.Worsened > 0 ? "op-danger" : "")">@watch.Worsened <small>/ @watch.MaxWorsened</small></b>
+            </div>
+            <div class="op-watch-fact" title="@T("Échéance le {0} ; attente depuis {1}", DisplayFormat.DateTime(watch.Deadline), JobRules.Elapsed(watch.StartedAt, now, now))">
+                <span class="op-k">@T("Échéance")</span>
+                <b class="op-tile-big">@JobRules.Elapsed(now, watch.Deadline, now)</b>
+                <span class="op-s">@ClockText.Minutes(watch.Deadline)</span>
+            </div>
+            @* Leftover lock: removed from here as from the VM page (confirmation, arming, audit); the step starts again on its own. *@
+            @if (watch.StaleLock is { } stale && _Access.CanOnDatacenter(Capabilities.VmConfig, stale.DatacenterId) && !_Access.IsViewingAs)
+            {
+                <div class="op-watch-fact">
+                    <button type="button" class="btn btn-sm btn-cmd btn-outline-primary" @onclick="() => UnlockAsync(stale)" disabled="@_Unlocking">
+                        <i class="bi @CommandIcons.Arm" aria-hidden="true"></i> @T("Retirer le verrou")
+                    </button>
+                </div>
+            }
+        </section>
+    }
+
+    @if (waiting is not null)
+    {
+        <div class="job-page-alert op-alert">
+            <i class="bi bi-person-raised-hand"></i>
+            <span>
+                @if (JobQuestionRules.Waiting(job) is not null)
+                {
+                    @* Multiple-choice question: the buttons right here, not only in the step any more. *@
+                    @Strong(T("**Une réponse est attendue** : « {0} ». L'opération reprend dès la réponse.", waiting.Label))
+                    <JobAnswer @key="job.Id" Job="job" ShowInstruction="true"/>
+                }
+                else
+                {
+                    @Strong(T("**Une action manuelle est attendue** : « {0} ». La consigne et les boutons sont dans l'étape ci-dessous ; l'opération reprend dès la réponse.", waiting.Label))
+                }
+            </span>
+        </div>
+    }
+    else if (decision is not null)
+    {
+        <div class="job-page-alert op-alert">
+            <i class="bi bi-sign-stop"></i>
+            <span>@Strong(T("**La sous-tâche « {0} » a échoué** : la suite est suspendue jusqu'à une décision (voir ci-dessous).", decision.Label))</span>
+        </div>
+    }
+    @* "With warnings": the reason of each step with a warning, without expanding the steps. *@
+    @if (JobRules.Warnings(job) is { Count: > 0 } warnings)
+    {
+        <div class="job-page-alert op-alert">
+            <i class="bi bi-exclamation-triangle"></i>
+            @if (warnings is [var only])
+            {
+                <span><strong>@only.Label</strong>@T(" : ")@only.Message</span>
+            }
+            else
+            {
+                <div>
+                    <strong>@T("Avertissements")</strong>
+                    <ul class="job-cleanup-list">
+                        @foreach (var warning in warnings)
+                        {
+                            <li><strong>@warning.Label</strong>@T(" : ")@warning.Message</li>
+                        }
+                    </ul>
+                </div>
+            }
+        </div>
+    }
+    @if (MaintenanceCleanup.Pending(job) is { Count: > 0 } leftovers)
+    {
+        @* Maintenance stopped before "Check": what it set up stays in place, to be undone by hand. *@
+        <div class="job-page-alert job-cleanup op-alert">
+            <i class="bi bi-eraser"></i>
+            <div>
+                <strong>@T("Nettoyage à faire à la main")</strong> @T(": la maintenance s'est arrêtée (ou a arrêté le nœud) avant de retirer ce qu'elle avait posé.")
+                <ul class="job-cleanup-list">
+                    @foreach (var leftover in leftovers)
+                    {
+                        <li>
+                            @leftover.Instruction
+                            @if (leftover.Command is { } command)
+                            {
+                                <div class="copy-block"><pre>@command</pre><CopyButton Text="@command" Compact Title="@T("Copier la commande")"/></div>
+                            }
+                        </li>
+                    }
+                </ul>
+            </div>
+        </div>
+    }
+    @if (job.State == JobState.Interrupted)
+    {
+        <div class="job-detail-note op-alert">
+            <i class="bi bi-power"></i>
+            <span>
+                @T("L'API a redémarré pendant cette opération : l'étape en cours est notée en échec (son journal Proxmox dit si elle a abouti), les suivantes n'ont pas été lancées.")
+                @if (CanResume(job) && job.ResumeRefused is null)
+                {
+                    <span>@T("« Reprendre » relance la suite.")</span>
+                }
+            </span>
+        </div>
+    }
+
+    @if (job.Tool == ToolIds.GuestPackages)
+    {
+        @* Package update finished: restart needed, snapshot kept. *@
+        <GuestPackagesJobSummary Job="job"/>
+    }
+
+    @* End of a creation or a relocation: the VM is in no scheduled backup, "Add to". *@
+    @if (BackupCoverageRules.CreatedBy(job) is { } created)
+    {
+        <BackupJobOffer DatacenterId="@created.DatacenterId" VmIds="@([created.VmId])"/>
+    }
+    else if (NewVmSeriesRules.Created(job) is { } series)
+    {
+        @* Batch of VMs finished: the created VMs are added to a backup in one click, in its window (separate arming). *@
+        <BackupJobOffer DatacenterId="@series.DatacenterId" VmIds="@series.VmIds"/>
+    }
+    else if (job.Tool == ToolIds.Relocation && job.IsFinished)
+    {
+        @foreach (var arrived in _Arrived.GroupBy(r => r.DestinationId))
+        {
+            <BackupJobOffer DatacenterId="@arrived.Key" VmIds="@([.. arrived.Select(r => r.TargetVmId)])"/>
+        }
+        @* VMs kept stopped: "Delete" or "Keep N more days" (the bell reminder leads here). *@
+        <RelocationKeptLine JobId="@job.Id"/>
+    }
+
+    <section class="op-tree" aria-label="@T("Sous-tâches et étapes")">
+        <div class="op-tree-head">
+            <h2>@(job.Phases.Count > 0 ? T("Sous-tâches") : T("Étapes"))<span class="title-dot" aria-hidden="true">.</span></h2>
+            @if (job.Phases.Count > 0)
+            {
+                <button type="button" class="btn btn-link btn-sm ms-auto" @onclick="() => _ExpandAll = !_ExpandAll">
+                    @(_ExpandAll ? T("Replier") : T("Tout déplier"))
+                </button>
+            }
+        </div>
+        <JobTree @key="job.Id" Job="job" ExpandAll="_ExpandAll" WatchApart/>
+    </section>
+    }
+
+    <div class="op-foot">
+        @if (job.CorrelationId is { } correlation)
+        {
+            <span>@T("Corrélation")</span>
+            <code>@correlation</code>
+            <AuthorizeView Roles="@UserRoles.ReadAudit">
+                <a href="/audit?correlation=@Uri.EscapeDataString(correlation)" title="@T("Lancement, opérations et fin de l'opération dans le journal d'audit")">@T("toute la chaîne dans l'audit")</a>
+            </AuthorizeView>
+        }
+        <span class="op-head-spacer"></span>
+        <a href="/tasks?tab=jobs" title="@T("Historique des opérations")">@T("Historique") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+    </div>
+}
+}
+
+<TaskLogDialog @ref="_LogDialog"/>
+
+@code {
+    /// <summary>Progress read from the running steps (migrations, apt, Ceph), the same as the row bars of the tree; never going backwards.</summary>
+    private JobFractionReader _Fractions = null!;
+
+    private Timer? _FractionTimer;
+
+    /// <summary>"ends around 17:40" or "~12 min left"; nothing while progress is too low to estimate.</summary>
+    private string? EtaOf(JobDto job, DateTimeOffset now)
+    {
+        if (JobEta.Remaining(job, now, _Fractions.Overall(job)) is not { } remaining)
+        {
+            _ShownEnd = null;
+            return null;
+        }
+
+        // An increase of less than a minute in the end time is not visible.
+        var (steady, end) = JobEta.Steady(_ShownEnd, now, remaining);
+        _ShownEnd = end;
+        return JobEta.Text(steady, now);
+    }
+
+    /// <summary>Estimated end time already shown, so that the estimate does not jump from one minute to the next.</summary>
+    private DateTimeOffset? _ShownEnd;
+
+    private TaskLogDialog? _LogDialog;
+
+    // Progress ring: radius and circumference (viewBox of 64).
+    private const double RingRadius = 27;
+    private static readonly double _RingLength = 2 * Math.PI * RingRadius;
+
+    private JobDto? _Job;
+    private ErrorDetail? _Error;
+
+    /// <summary>Relocation finished: the VMs that arrived (offered to a scheduled backup of the destination).</summary>
+    private IReadOnlyList<RelocationDto> _Arrived = [];
+    private JobSummaryDto? _Previous;
+    private string? _PreviousFor;
+    private bool _Resuming;
+    private bool _Restarting;
+
+    /// <summary>VMs recorded as shut down by a maintenance (open rows) and still stopped, across all nodes of the job's datacenter.</summary>
+    private IReadOnlySet<int> _StillStopped = new HashSet<int>();
+
+    /// <summary>Maintenance finished before the end, VMs shut down by it: which VMs still are (actual state, not the job alone).</summary>
+    private async Task LoadStillStoppedAsync()
+    {
+        if (_Job is not { Tool: ToolIds.Maintenance, IsFinished: true } job || MaintenanceResume.ShutDown(job).Count == 0)
+        {
+            _StillStopped = new HashSet<int>();
+            return;
+        }
+
+        var status = await _Api.GetMaintenanceStatusAsync(job.DatacenterId);
+        _StillStopped = status.Data is { } nodes ? nodes.SelectMany(n => n.ShutDownStopped).ToHashSet() : new HashSet<int>();
+    }
+
+    /// <summary>"Restart the VMs shut down": bulk start (confirmation with the targeted datacenter and arming), followed in its job.</summary>
+    private async Task RestartShutDownAsync(JobDto job, IReadOnlyDictionary<int, string> left)
+    {
+        if (_Restarting)
+            return;
+
+        _Restarting = true;
+        var datacenter = (await _Api.GetDatacenterAsync(job.DatacenterId)).Data;
+        if (datacenter is null)
+        {
+            _Restarting = false;
+            _Toasts.ShowError(T("Datacenter introuvable."), T("Redémarrer les VM éteintes"));
+            return;
+        }
+
+        var label = T("Redémarrer les VM éteintes");
+        var names = left.Select(v => $"{v.Value} ({v.Key})").ToList();
+        var confirm = new ConfirmDialogRequest(label, T("Démarrer les VM éteintes par cette maintenance : {0}", ObjectList.Below(names)), label,
+            Target: new OperationTarget(new DatacenterRef(datacenter.Id, datacenter.Name, datacenter.Protection), ObjectList.Lines(names), Passkey: PasskeyPlan.ForTool(ToolIds.BulkPower)),
+            Icon: CommandIcons.Start, Tone: ActionTone.Green);
+        var targets = left.Select(v => new GuestTarget { DatacenterId = job.DatacenterId, VmId = v.Key, Name = v.Value }).ToList();
+        // Start launched: the button goes away (read again at the next reading of the job).
+        if (await _Runner.RunJobAsync(confirm, () => _Api.BulkPowerJobAsync(new BulkPowerRequest { Targets = targets, Action = PowerAction.Start }), label) is not null)
+            _StillStopped = _StillStopped.Except(left.Keys).ToHashSet();
+        _Restarting = false;
+    }
+    private bool _ExpandAll;
+    private Timer? _Timer;
+
+    [Parameter]
+    public string Id { get; set; } = "";
+
+    protected override void OnInitialized()
+    {
+        _Fractions = new JobFractionReader(_Api);
+        // Logs of the running steps (migrations, apt) read again every 3 s for the main bar of a maintenance.
+        _FractionTimer = new Timer(_ => _ = InvokeAsync(ReadFractionsAsync), null, 0, 3000);
+        _Hub.JobUpdated += OnJobUpdated;
+        // Real time back after an interruption: the states pushed in the meantime are lost, the page is read again.
+        _Hub.Reconnected += OnReconnected;
+        // Durations of the running steps.
+        _Timer = new Timer(_ => { if (_Job is { IsFinished: false }) _ = InvokeAsync(StateHasChanged); }, null, 1000, 1000);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        // Prerender (F5, typed address): the page and its spinner right away, the read once the page is interactive.
+        if (!RendererInfo.IsInteractive || _Job?.Id == Id)
+            return;
+        // Another operation (page reused): the VMs that arrived in the previous one are not offered to this one's backups.
+        _Arrived = [];
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var response = await _Api.GetJobAsync(Id);
+        _Job = response.Success ? response.Data : null;
+        _Error = response.Success ? null : response.Error;
+        await LoadArrivedAsync();
+        await LoadPreviousAsync();
+        await LoadStillStoppedAsync();
+    }
+
+    // A single reading per job: the history of the same tool and the same target, from which the previous run is kept.
+    private async Task LoadPreviousAsync()
+    {
+        if (_Job is not { } job || _PreviousFor == job.Id)
+            return;
+        _PreviousFor = job.Id;
+        var page = await _Api.GetJobHistoryAsync(new JobQuery { Tool = job.Tool, DatacenterId = job.DatacenterId, Search = JobRules.PreviousSearch(job), PageSize = JobQuery.MaxPageSize });
+        _Previous = page.Data is { } read ? JobRules.PreviousRun(job, read.Items) : null;
+    }
+
+    private async Task LoadArrivedAsync()
+    {
+        if (_Job is not { Tool: ToolIds.Relocation, IsFinished: true } job || _Arrived.Count > 0)
+            return;
+        var rows = await _Api.GetRelocationsOfJobAsync(job.Id);
+        _Arrived = rows.Data is { } read ? [.. read.Where(r => r.State == RelocationState.Done)] : [];
+    }
+
+    // Computed on click: the job advances through SignalR.
+    private string CopyText() => _Job is null ? "" : ClipboardText.Job(_Job, JobDetailDialog.ToolName(_Job.Tool), JobStateBadge.Text, DateTimeOffset.UtcNow);
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task CancelAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (_Job is not { } job)
+                return;
+            // A single window per action: the target (datacenter, TEST) in the confirmation; stopping does not write to Proxmox: no arming.
+            await JobCancelGesture.RunAsync(_Api, _Dialogs, _Toasts, job, toastOnSuccess: true);
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>
+    ///     Maintenance stopped before the end, or addition of a node stopped after it joined the cluster, that the user can resume
+    ///     (node maintenance on this datacenter, as the API checks it).
+    /// </summary>
+    private bool CanResume(JobDto job) =>
+        (job.Tool == ToolIds.Maintenance || (job.Tool == ToolIds.NodeAdd && JobResume.FirstToRedo(job) is > 0)) && JobResume.CanResume(job)
+        && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, job.DatacenterId) && !_Access.IsViewingAs;
+
+    private string ResumeRefusedText(string refusal) => refusal == MaintenanceResume.RefusedNewer
+        ? T("Reprise impossible : une maintenance plus récente a touché ce nœud, ses vérifications d'origine ne valent plus. Lancez une nouvelle maintenance.")
+        : T("Reprise impossible : l'opération est finie depuis trop longtemps (réglage « Maintenance : âge maximal d'une reprise »). Lancez une nouvelle maintenance.");
+
+    private static string ResumePhase(JobDto job) => JobResume.FirstToRedo(job) is { } index ? job.Phases[index].Label : "";
+
+    /// <summary>"Resume": confirmation with the targeted datacenter and arming, then the rest of the same job (same number).</summary>
+    private async Task ResumeAsync()
+    {
+        if (_Resuming)
+            return;
+
+        if (_Job is not { } job)
+            return;
+        _Resuming = true;
+        var datacenter = (await _Api.GetDatacenterAsync(job.DatacenterId)).Data;
+        if (datacenter is null)
+        {
+            _Resuming = false;
+            _Toasts.ShowError(T("Datacenter introuvable."), T("Reprendre"));
+            return;
+        }
+
+        var nodeAdd = job.Tool == ToolIds.NodeAdd;
+        // Stopped by an API restart, resumed by the same user: the job's arming is still valid, the API checks it again.
+        var keepsArming = JobArmingRules.ResumeKeepsArming(job, _Access.Current?.PrincipalId, viaToken: false, DateTimeOffset.UtcNow,
+            TimeSpan.FromHours(Math.Max(1, await _PublicSettings.GetIntegerAsync(SecuritySettings.JobArmingMaxHours))));
+        var resumed = await _Runner.RunJobAsync(new ConfirmDialogRequest(T("Reprendre : {0}", job.Title),
+                nodeAdd
+                    ? T("L'ajout reprend à « {0} », sans refaire l'entrée au cluster. Vous serez noté à côté de {1}.", ResumePhase(job), job.RequestedBy)
+                    : T("La maintenance reprend à « {0} » ; les sous-tâches abouties restent. Vous serez noté à côté de {1}.", ResumePhase(job), job.RequestedBy),
+                T("Reprendre"), Target: new OperationTarget(new DatacenterRef(datacenter.Id, datacenter.Name, datacenter.Protection), job.Title,
+                    ArmingRequired: !keepsArming, Passkey: PasskeyPlan.ForTool(job.Tool)),
+                Icon: "bi-play-fill"),
+            () => nodeAdd ? _Api.ResumeNodeJoinAsync(job.DatacenterId, job.Id) : _Api.ResumeMaintenanceAsync(job.DatacenterId, job.Id), T("Reprendre"));
+        _Resuming = false;
+        if (resumed is not null)
+            _Job = resumed;
+    }
+
+    private bool _Unlocking;
+
+    /// <summary>"Remove the lock" of the wait card: qm or pct unlock (confirmation, targeted datacenter, arming), refused if a task holds it.</summary>
+    private async Task UnlockAsync(JobWatchLockDto stale)
+    {
+        if (_Unlocking)
+            return;
+
+        _Unlocking = true;
+        var datacenter = (await _Api.GetDatacenterAsync(stale.DatacenterId)).Data;
+        if (datacenter is null)
+        {
+            _Unlocking = false;
+            _Toasts.ShowError(T("Datacenter introuvable."), T("Retirer le verrou"));
+            return;
+        }
+
+        var label = T("Retirer le verrou");
+        await _Runner.RunAsync(new ConfirmDialogRequest(T("{0} — {1}", label, stale.Name),
+                T("Le verrou resté sur {0} est retiré ; refusé si une tâche le tient encore.", stale.Name), label,
+                Target: new OperationTarget(new DatacenterRef(datacenter.Id, datacenter.Name, datacenter.Protection), $"VM {stale.VmId} « {stale.Name} »", Passkey: PasskeyPlan.ForAudits([AuditActions.GuestUnlock], count: 1)),
+                Icon: CommandIcons.Arm),
+            () => _Api.UnlockGuestAsync(stale.DatacenterId, stale.VmId), $"{label} — {stale.Name}");
+        _Unlocking = false;
+    }
+
+    /// <summary>Stroke of the ring: the done part, then the rest empty (the rail stays visible underneath).</summary>
+    private static string Dash(double fraction) =>
+        string.Create(CultureInfo.InvariantCulture, $"{Math.Clamp(fraction, 0, 1) * _RingLength:0.##} {_RingLength:0.##}");
+
+    private static string TimeTitle(JobDto job) =>
+        T("Lancé le {0}", DisplayFormat.DateTime(job.StartedAt)) + (job.EndedAt is { } ended ? T(", fini le {0}", DisplayFormat.DateTime(ended)) : "");
+
+    private static string TrendCss(WatchTrend trend) => trend switch
+    {
+        WatchTrend.Better => "better",
+        WatchTrend.Worse => "worse",
+        WatchTrend.Stable => "stable",
+        _ => "first"
+    };
+
+    private static string TrendIcon(WatchTrend trend) => trend switch
+    {
+        WatchTrend.Better => "bi-graph-up-arrow",
+        WatchTrend.Worse => "bi-graph-down-arrow",
+        WatchTrend.Stable => "bi-dash-lg",
+        _ => "bi-dot"
+    };
+
+    private void OnJobUpdated(JobDto job) => _ = InvokeAsync(() =>
+    {
+        if (job.Id != Id)
+            return;
+        _Job = job;
+        StateHasChanged();
+        if (job.IsFinished)
+            _ = InvokeAsync(async () =>
+            {
+                await LoadArrivedAsync();
+                // Maintenance stopped: "Resume" is judged when the job is read (a newer one on the same node, too old), not on push.
+                if (job is { Tool: ToolIds.Maintenance, Resumable: true } && (await _Api.GetJobAsync(Id)) is { Success: true, Data: { } again })
+                    _Job = again;
+                await LoadStillStoppedAsync();
+                StateHasChanged();
+            });
+    });
+
+    private void OnReconnected() => _ = InvokeAsync(async () =>
+    {
+        await LoadAsync();
+        StateHasChanged();
+    });
+
+    private async Task ReadFractionsAsync()
+    {
+        if (_Job is { Tool: ToolIds.Maintenance, IsFinished: false } job && await _Fractions.ReadAsync(job))
+            StateHasChanged();
+    }
+
+    public void Dispose()
+    {
+        _FractionTimer?.Dispose();
+        _Hub.JobUpdated -= OnJobUpdated;
+        _Hub.Reconnected -= OnReconnected;
+        _Timer?.Dispose();
+    }
+}

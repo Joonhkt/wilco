@@ -1,0 +1,16 @@
+/* Datacenter bar next to the title of a page: without bottom margin or rule, number in bold without a badge. */
+.dc-tabs-head { margin: 0; }
+
+.dc-tabs-head .dc-tab .dc-tab-count {
+    margin-left: 0.15rem;
+    padding: 0;
+    background: none;
+    color: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+/* Narrow phone: the bar never overflows the screen. */
+@media (max-width: 479px) {
+    .dc-tabs-head { max-width: 100%; min-width: 0; }
+}

@@ -1,0 +1,232 @@
+@*
+    IPsec VPN tunnels: declared by hand (recognized ends, linked networks, datacenters), with their state matched with what the
+    firewalls (accesses entered on the card of their gateway) and UniFi say about them; then the tunnels read on them but not declared, and
+    the state of the reading of each firewall.
+*@
+@{
+    var tunnels = Report.Tunnels.Where(t => Dc is null || t.DatacenterA == Dc || t.DatacenterB == Dc).ToList();
+    var observed = Report.ObservedTunnels.Where(t => t.DeclaredId is null && (Dc is null || t.DatacenterA == Dc || t.DatacenterB == Dc || (t.DatacenterA is null && t.DatacenterB is null))).ToList();
+}
+<section class="net-card" id="net-tunnels" aria-label="@T("Tunnels VPN")">
+    <div class="net-card-head">
+        <h2><i class="bi bi-shield-lock" aria-hidden="true"></i> @T("Tunnels VPN IPsec")</h2>
+        <span class="text-muted">@T("déclarés à la main ; état lu sur les pare-feu (accès saisi sur la carte de leur passerelle) et par UniFi")</span>
+        <span class="net-spacer"></span>
+        @if (tunnels.Count + observed.Count > 0)
+        {
+            <CsvExportButton FileName="reseau-tunnels-vpn" Build="() => TunnelsCsv(tunnels, observed)"/>
+        }
+        @if (CanEdit)
+        {
+            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => OnEdit.InvokeAsync(null)"><i class="bi bi-shield-lock" aria-hidden="true"></i> @T("Déclarer un tunnel")</button>
+        }
+    </div>
+    @if (tunnels.Count == 0)
+    {
+        <p class="text-muted mb-0">@T("Aucun tunnel déclaré. Un tunnel déclaré relie deux datacenters sur le schéma, d'après les réseaux de chaque côté.")</p>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-sm net-table">
+                <thead>
+                <tr><th>@T("Tunnel")</th><th>@T("Extrémités")</th><th>@T("Réseaux reliés")</th><th>@T("Datacenters")</th><th>@T("État")</th><th>@T("Notes")</th>@if (CanEdit)
+                    {
+                        <th><span class="visually-hidden">@T("Actions")</span></th>
+                    }</tr>
+                </thead>
+                <tbody>
+                @foreach (var tunnel in tunnels)
+                {
+                    <tr class="@(tunnel.Status is NetworkTunnelStatus.Down or NetworkTunnelStatus.Absent ? "net-row-warning" : "") @Match(tunnel.Record.Name)">
+                        <td class="fw-semibold">@tunnel.Record.Name</td>
+                        <td>@tunnel.EndpointALabel ⇄ @tunnel.EndpointBLabel</td>
+                        <td class="font-mono">@ObjectList.Values(tunnel.Record.NetworksA) ⇄ @ObjectList.Values(tunnel.Record.NetworksB)</td>
+                        <td>@SiteName(tunnel.DatacenterA) ⇄ @SiteName(tunnel.DatacenterB)</td>
+                        <td>
+                            <span class="badge @StatusBadge(tunnel.Status)" title="@(tunnel.StatusDetail ?? T("Aucun pare-feu lu ne porte ce tunnel : saisissez l'accès de son pare-feu sur la carte de sa passerelle"))">@StatusText(tunnel.Status)</span>
+                            @if (Traffic(tunnel.Sightings) is { } traffic)
+                            {
+                                <span class="net-tunnel-traffic">@traffic</span>
+                            }
+                            @if (tunnel.StatusDetail is { } detail)
+                            {
+                                <div class="net-tunnel-detail">@detail</div>
+                            }
+                        </td>
+                        <td class="text-muted">@tunnel.Record.Notes</td>
+                        @if (CanEdit)
+                        {
+                            <td class="text-end">
+                                <button type="button" class="btn btn-outline-secondary btn-sm btn-icon" title="@T("Modifier le tunnel")" aria-label="@T("Modifier le tunnel {0}", tunnel.Record.Name)"
+                                        @onclick="() => OnEdit.InvokeAsync(tunnel.Record)"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+                            </td>
+                        }
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    @if (observed.Count > 0)
+    {
+        <h3 class="net-subtitle">@T("Lus sur les pare-feu, non déclarés")</h3>
+        <div class="table-responsive">
+            <table class="table table-sm net-table">
+                <thead>
+                <tr><th>@T("Tunnel")</th><th>@T("Lu sur")</th><th>@T("Réseaux reliés")</th><th>@T("Datacenters")</th><th>@T("État")</th></tr>
+                </thead>
+                <tbody>
+                @foreach (var tunnel in observed)
+                {
+                    <tr class="@(tunnel.State == TunnelState.Down ? "net-row-warning" : "") @Match(tunnel.Name)">
+                        <td class="fw-semibold">@tunnel.Name</td>
+                        <td title="@ObjectList.Values(tunnel.Sightings.Where(s => s.Method is not null).Select(s => T("{0} : {1}", s.SourceName, s.Method)).Distinct())">@ObjectList.Values(tunnel.Sightings.Select(s => s.SourceName).Distinct())</td>
+                        <td class="font-mono">@Networks(tunnel.LocalNetworks) ⇄ @Networks(tunnel.RemoteNetworks)</td>
+                        <td>@SiteName(tunnel.DatacenterA) ⇄ @SiteName(tunnel.DatacenterB)</td>
+                        <td>
+                            <span class="badge @StateBadge(tunnel.State)">@NetworkReport.TunnelStateText(tunnel.State)</span>
+                            @if (Traffic(tunnel.Sightings) is { } traffic)
+                            {
+                                <span class="net-tunnel-traffic">@traffic</span>
+                            }
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    @if (Report.Firewalls.Count > 0)
+    {
+        <h3 class="net-subtitle">@T("Pare-feu lus")</h3>
+        <ul class="net-fw-list">
+            @foreach (var firewall in Report.Firewalls)
+            {
+                <li class="net-fw-row">
+                    <i class="bi @(firewall.Error is null ? "bi-shield-check" : "bi-shield-exclamation") @(firewall.Error is null ? "" : "net-text-warning")" aria-hidden="true"></i>
+                    <strong>@firewall.Access.Name</strong>
+                    <span>@NetworkReport.FirewallKindText(firewall.Access.Kind)</span>
+                    <span class="font-mono">@T("passerelle {0}", firewall.Access.GatewayIp)</span>
+                    <span class="text-muted" title="@firewall.Method">@(firewall.Access.Mode == FirewallAccessMode.Api ? "API" : "SSH")</span>
+                    <span class="text-muted net-fw-state">
+                        @if (firewall.Error is { } error)
+                        {
+                            @error
+                        }
+                        else if (firewall.ReadAt is { } at)
+                        {
+                            @T("{0}, dont {1} · lu le {2}", Words.N(firewall.Tunnels, T("tunnel"), T("tunnels")), Words.N(firewall.TunnelsUp, T("établi"), T("établis")), DisplayFormat.DayAt(at))
+                        }
+                        else
+                        {
+                            <text>@T("pas encore lu")</text>
+                        }
+                    </span>
+                    @if (CanEdit)
+                    {
+                        <button type="button" class="btn btn-outline-secondary btn-sm btn-icon" title="@T("Modifier l'accès au pare-feu")" aria-label="@T("Modifier l'accès au pare-feu {0}", firewall.Access.Name)"
+                                @onclick="() => OnFirewall.InvokeAsync(firewall.Access)"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public NetworkReportDto Report { get; set; } = null!;
+
+    [Parameter]
+    public string? Dc { get; set; }
+
+    /// <summary>Results of the report search: the rows found are highlighted ("Show on the page").</summary>
+    [Parameter]
+    public IReadOnlyList<NetworkSearchHit> Found { get; set; } = [];
+
+    private string Match(string name) =>
+        Found.Any(h => h.Kind == NetworkSearchKind.Tunnel && string.Equals(h.Name, name, StringComparison.Ordinal)) ? "net-row-match" : "";
+
+    [Parameter]
+    public bool CanEdit { get; set; }
+
+    /// <summary>Declare (null) or edit a tunnel.</summary>
+    [Parameter]
+    public EventCallback<NetworkTunnelRecordDto?> OnEdit { get; set; }
+
+    /// <summary>Edit the access of a firewall.</summary>
+    [Parameter]
+    public EventCallback<NetworkFirewallDto> OnFirewall { get; set; }
+
+    /// <summary>A tunnel of the CSV: declared by hand or read on a firewall without being declared.</summary>
+    private sealed record TunnelCsvRow(bool Declared, string Name, string Ends, string Networks, string Datacenters, string State, string Notes);
+
+    /// <summary>CSV of the displayed tunnels (declared then read undeclared, "Declared" column).</summary>
+    private string TunnelsCsv(IReadOnlyList<NetworkTunnelDto> tunnels, IReadOnlyList<NetworkObservedTunnelDto> observed)
+    {
+        var rows = tunnels.Select(t => new TunnelCsvRow(true, t.Record.Name, $"{t.EndpointALabel} ⇄ {t.EndpointBLabel}",
+                $"{ObjectList.Values(t.Record.NetworksA)} ⇄ {ObjectList.Values(t.Record.NetworksB)}", $"{SiteName(t.DatacenterA)} ⇄ {SiteName(t.DatacenterB)}",
+                StatusText(t.Status), t.Record.Notes ?? ""))
+            .Concat(observed.Select(t => new TunnelCsvRow(false, t.Name, ObjectList.Values(t.Sightings.Select(s => s.SourceName).Distinct()),
+                $"{Networks(t.LocalNetworks)} ⇄ {Networks(t.RemoteNetworks)}", $"{SiteName(t.DatacenterA)} ⇄ {SiteName(t.DatacenterB)}",
+                NetworkReport.TunnelStateText(t.State), "")));
+        return CsvExport.Build(rows,
+        [
+            new CsvColumn<TunnelCsvRow>(T("Tunnel"), r => r.Name),
+            new CsvColumn<TunnelCsvRow>(T("Déclaré"), r => r.Declared),
+            new CsvColumn<TunnelCsvRow>(T("Extrémités"), r => r.Ends),
+            new CsvColumn<TunnelCsvRow>(T("Réseaux reliés"), r => r.Networks),
+            new CsvColumn<TunnelCsvRow>(T("Datacenters"), r => r.Datacenters),
+            new CsvColumn<TunnelCsvRow>(T("État"), r => r.State),
+            new CsvColumn<TunnelCsvRow>(T("Notes"), r => r.Notes)
+        ]);
+    }
+
+    private string SiteName(string? id) => id is null ? "?" : Report.Sites.FirstOrDefault(s => s.Id == id)?.Name ?? "?";
+
+    private static string Networks(IReadOnlyList<string> networks) => networks.Count == 0 ? "?" : ObjectList.Values(networks);
+
+    internal static string StatusText(NetworkTunnelStatus status) => status switch
+    {
+        NetworkTunnelStatus.Up => T("établi"),
+        NetworkTunnelStatus.Connecting => T("en négociation"),
+        NetworkTunnelStatus.Down => T("non établi"),
+        NetworkTunnelStatus.Absent => T("absent du pare-feu"),
+        _ => T("non lu")
+    };
+
+    private static string StatusBadge(NetworkTunnelStatus status) => status switch
+    {
+        NetworkTunnelStatus.Up => "badge-success",
+        NetworkTunnelStatus.Connecting => "badge-info",
+        NetworkTunnelStatus.Down or NetworkTunnelStatus.Absent => "badge-danger",
+        _ => "badge-secondary"
+    };
+
+    private static string StateBadge(TunnelState state) => state switch
+    {
+        TunnelState.Up => "badge-success",
+        TunnelState.Connecting => "badge-info",
+        TunnelState.Down => "badge-danger",
+        _ => "badge-secondary"
+    };
+
+    /// <summary>"1,2 GB received · 830 MB sent · active 2 s ago" from the first reading that gives them.</summary>
+    private static string? Traffic(IReadOnlyList<NetworkTunnelSightingDto> sightings)
+    {
+        var tunnel = sightings.Select(s => s.Tunnel).FirstOrDefault(t => t.BytesIn is not null || t.BytesOut is not null);
+        if (tunnel is null)
+            return null;
+        var parts = new List<string>();
+        if (tunnel.BytesIn is { } bytesIn)
+            parts.Add(T("{0} reçus", DisplayFormat.Bytes(bytesIn)));
+        if (tunnel.BytesOut is { } bytesOut)
+            parts.Add(T("{0} envoyés", DisplayFormat.Bytes(bytesOut)));
+        if (tunnel.IdleSeconds is { } idle)
+            parts.Add(idle < 120 ? T("actif il y a {0} s", idle) : T("actif il y a {0} min", idle / 60));
+        return string.Join(" · ", parts);
+    }
+}

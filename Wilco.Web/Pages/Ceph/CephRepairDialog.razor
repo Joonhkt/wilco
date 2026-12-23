@@ -1,0 +1,111 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    Repair a Ceph consistency discrepancy (no. 32·71), a single window: the discrepancy, what will be done step by step (depending on
+    the repair), then the target and the arming at the bottom (OperationTargetCard). The API rereads the discrepancy before launching,
+    backs up ceph.conf on the node before rewriting it, never deletes a folder (it is set aside) and checks the quorum before removing
+    a monitor.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="crd" Title="@Title" TitleIcon="bi-wrench-adjustable" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Issue is { } issue)
+        {
+            <p class="crd-lead"><strong>@issue.Text</strong></p>
+            @if (issue.Detail is not null)
+            {
+                <p class="text-muted small">@issue.Detail</p>
+            }
+            <ol class="crd-steps">
+                @foreach (var step in Steps(issue))
+                {
+                    <li>
+                        @step.Text
+                        @if (step.Note is not null)
+                        {
+                            <small>@step.Note</small>
+                        }</li>
+                }
+            </ol>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, issue.Service ?? "ceph.conf", Passkey: PasskeyPlan.ForAudits([AuditActions.CephSetup, AuditActions.CephOsd], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Issue is null)" OnClick="RunAsync">
+            <i class="bi bi-wrench-adjustable" aria-hidden="true"></i> @_Issue?.RepairText
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CephConsistencyIssue? _Issue;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Job launched: the page follows it, then rereads the check.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private string Title => _Issue is { } issue ? Words.Labeled(issue.RepairText, issue.Node ?? "ceph.conf") : "";
+
+    public async Task ShowAsync(CephConsistencyIssue issue)
+    {
+        _Busy = false;
+        (_Issue, _Busy, _Ready) = (issue, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Issue is not { } issue)
+            return;
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.RepairCephConsistencyAsync(Datacenter.Id, new CephRepairRequest { IssueId = issue.Id }), Title);
+        _Busy = false;
+        if (job is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private void OnClosed() => _Issue = null;
+
+    private static IEnumerable<(string Text, string? Note)> Steps(CephConsistencyIssue issue) => issue.Repair switch
+    {
+        CephRepairKind.ConfWrite =>
+        [
+            (T("Sauvegarder ceph.conf sur le nœud"), T("l'ancien reste sur le nœud, rien n'est perdu")),
+            (T("Le réécrire sans ce qui est en trop"), T("clé SSH de maintenance, armé et audité")),
+            (T("Relire ceph.conf pour vérifier"), null)
+        ],
+        CephRepairKind.CleanDir =>
+        [
+            (T("Vérifier que le moniteur n'est toujours pas dans la monmap"), null),
+            (T("Mettre le dossier de côté"), T("jamais supprimé, et seulement si le service ne tourne pas"))
+        ],
+        CephRepairKind.RecreateMonitor =>
+        [
+            (T("Contrôler le quorum"), T("plus de la moitié des moniteurs répondent, deux au moins restent")),
+            (T("Retirer le moniteur de la monmap"), null),
+            (T("Mettre de côté son dossier s'il reste, et nettoyer ceph.conf"), T("clé SSH de maintenance, ceph.conf sauvegardé avant")),
+            (T("Recréer le moniteur"), null),
+            (T("Attendre son retour dans le quorum"), null)
+        ],
+        _ =>
+        [
+            (T("Relancer le service"), T("clé SSH de maintenance, armé et audité")),
+            (T("Attendre qu'il soit inscrit à Ceph"), null)
+        ]
+    };
+}

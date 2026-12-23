@@ -1,0 +1,38 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
+    <NeutralLanguage>fr</NeutralLanguage>
+    <!-- Version of the application (shown at the top of the sidebar, followed by the build time), tagged vX.Y.Z in git. -->
+    <Version>1.0.0-beta.3</Version>
+
+    <!-- Concurrent "workstation" garbage collector: wilco's containers are small, so contained memory is preferred there to
+         the maximum throughput of the server mode. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+
+    <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
+
+    <!-- Code analysis: 0 warnings allowed (see CLAUDE.md) -->
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- CS1591: missing XML comment (controllers are documented, internal helpers are not). -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <!-- Build time (UTC), read by the interface for the build number "1.0.0.HHmmyyMMdd": in Release only (Docker images),
+       so that a development build does not recompile everything. -->
+  <ItemGroup Condition="'$(Configuration)' == 'Release'">
+    <AssemblyMetadata Include="BuildTimeUtc" Value="$([System.DateTime]::UtcNow.ToString('o'))" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Wilco.Api.Tests" />
+  </ItemGroup>
+</Project>

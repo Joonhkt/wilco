@@ -1,0 +1,687 @@
+@page "/docker"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+@inject DockerActionRunner _Docker
+@inject GuestActionRunner _Runner
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+@inject ContextMenuService _Menu
+@inject DockerReturnState _Return
+
+<PageTitle>@T("Docker - {app}")</PageTitle>
+
+@*
+    Docker: the containers of all connected hosts, presented like the VM inventory — datacenter
+    tabs, key figures, search, bulk bar (BulkBar), filters, "Containers | By stack | By host" views, round "…" of the
+    lines. The host list is displayed first, then each host is read over SSH, a few at a time; the VMs where reading the
+    services saw Docker are offered for connection, under the list.
+*@
+<div class="dk-page">
+    @* Header on one line: title, datacenter tabs, then the commands ("⋯" then icons only). *@
+    <div class="page-header dk-head" data-row-fit="actions">
+        <h1>@T("Docker")<span class="dk-dot" aria-hidden="true">.</span></h1>
+        @if (Datacenters.Count > 0)
+        {
+            <div class="dc-tabs dkp-tabs" role="tablist" aria-label="@T("Datacenters")" data-rf-keep>
+                @if (Datacenters.Count > 1)
+                {
+                    <button role="tab" aria-selected="@(IsAll ? "true" : "false")" class="dc-tab @(IsAll ? "active" : "")" title="@T("Les conteneurs de tous les datacenters")"
+                            @onclick="() => SelectDatacenter(InventoryViewRules.All)">
+                        @T("Tout") <span class="dc-tab-count">@Rows.Count()</span>
+                    </button>
+                }
+                @foreach (var (id, name) in Datacenters)
+                {
+                    var active = Datacenters.Count == 1 || (!IsAll && id == _DatacenterId);
+                    @* One tab per datacenter of the scope, 0 included. *@
+                    <button role="tab" aria-selected="@(active ? "true" : "false")" class="dc-tab @(active ? "active" : "")" @onclick="() => SelectDatacenter(id)">
+                        @name <span class="dc-tab-count">@Rows.Count(r => r.Host.DatacenterId == id)</span>
+                    </button>
+                }
+            </div>
+        }
+        <span class="dk-head-end" data-row-fit="actions">
+            @if (ArmingDatacenter is { } armingDatacenter)
+            {
+                @* The TEST / Armed pill of the tab's datacenter, like the Inventory (one datacenter at a time). *@
+                <ArmingControl Datacenter="armingDatacenter"/>
+            }
+            <SyncStamp ReadAt="_ReadAt" Loading="@(_Reading > 0)" OnRefresh="() => LoadAsync(true)" Title="@T("Lu par SSH sur chaque hôte")"/>
+            @if (CanConfigure && CanCommand)
+            {
+                @* Like "Create" of the Inventory: solid button at the end of the header, greyed out with its reason. *@
+                <DisabledReason Reason="@NewStackWhy">
+                    <button type="button" class="btn btn-primary btn-cmd" disabled="@(NewStackDatacenter is null)"
+                            @onclick="() => _NewStack!.ShowAsync()"><i class="bi @CommandIcons.Create" aria-hidden="true"></i> @T("Nouvelle pile")</button>
+                </DisabledReason>
+            }
+        </span>
+    </div>
+
+    @if (_Error is not null)
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync(true)"/>
+    }
+    else if (_Overview is null)
+    {
+        <LoadingSpinner/>
+    }
+    else
+    {
+        var overview = _Overview;
+        var body = DockerDatacenterRules.Body(overview.Hosts.Count(InTabHost), TabCandidates.Count);
+        @if (body == DockerTabBody.Candidates)
+        {
+            @* Tab without a connected host: the VMs where Docker runs, to connect. *@
+            <section class="card-section dk-candidates" aria-label="@T("Hôtes Docker à connecter")">
+                <h2 class="dk-section-title">@(TabName is { } dcName ? T("À connecter dans {0}", dcName) : T("Hôtes Docker à connecter")) <span class="dk-count">@TabCandidates.Count</span></h2>
+                <p class="dkc-intro">@(TabName is { } dcIntro ? T("Aucun hôte Docker connecté dans {0}. Docker tourne sur ces VM ou CT, vu par la lecture des services.", dcIntro)
+                                         : T("Aucun hôte Docker connecté. Docker tourne sur ces VM ou CT, vu par la lecture des services."))</p>
+                @CandidateList(TabCandidates)
+            </section>
+        }
+        else if (body == DockerTabBody.Empty)
+        {
+            @* Neither host nor VM where Docker was seen: the empty screen, and a Docker-ready VM in this datacenter. *@
+            @* Shared empty state. *@
+            <section class="card-section" aria-label="@T("Docker")">
+                <EmptyState Icon="@DockerRules.ContainerIcon" Title="@(TabName is { } emptyName ? T("Aucun Docker dans {0}", emptyName) : T("Aucun Docker"))"
+                            Reason="@T("Les VM et CT où tourne Docker apparaissent ici après la lecture des services, prêtes à connecter.")">
+                    @if (EmptyDatacenter is { } target && !_Access.IsViewingAs && _Access.CanOnDatacenter(Capabilities.VmCreate, target))
+                    {
+                        <a class="btn btn-outline-secondary btn-sm" href="@($"/inventory?dc={Uri.EscapeDataString(target)}&new=1&docker=1")">
+                            <i class="bi bi-box-seam" aria-hidden="true"></i> @T("Nouvelle VM prête pour Docker")
+                        </a>
+                    }
+                </EmptyState>
+            </section>
+        }
+        else
+        {
+            var all = InTab.ToList();
+            var (hostsValue, hostsFailed) = DockerDatacenterRules.HostsTile(overview.Hosts.Count(InTabHost), Failed.Count());
+            @* Bulk action bar placed at the top (My account): over the tiles, without pushing anything. *@
+            <BulkBarTopSlot/>
+            <section class="dk-tiles" aria-label="@T("Chiffres clés, cliquables comme filtres")" data-row-fit="kpi">
+                @* "hosts" tile at the top: the By host view; red if a host is unreadable. *@
+                <StatCard Icon="bi-display" Value="@Number(hostsValue)"
+                          Label="@(hostsFailed ? Words.Of(hostsValue, T("hôte en échec"), T("hôtes en échec")) : Words.Of(hostsValue, T("hôte"), T("hôtes")))"
+                          Title="@T("Voir par hôte")" OnClick="() => SetViewAsync(DockerViewRules.ByHost)" Pressed="@(_View == DockerViewRules.ByHost)"
+                          CssClass="@(hostsFailed ? "dk-tile dk-tile-failed" : "dk-tile")"/>
+                <StatCard Icon="@DockerRules.ContainerIcon" Value="@Number(all.Count)" Label="@Words.Of(all.Count, T("conteneur"), T("conteneurs"))" Title="@T("Tous les conteneurs")" OnClick="ShowAll" CssClass="dk-tile"/>
+                <StatCard Icon="bi-circle-fill" Value="@Number(all.Count(r => r.Container.IsRunning))" Label="@T("en marche")"
+                          Title="@T("Filtrer : en marche")" OnClick="() => ToggleState(Running)" Pressed="@InventoryFigures.IsOnly(_States, Running)"
+                          CssClass="dk-tile dk-tile-running"/>
+                <StatCard Icon="bi-square-fill" Value="@Number(all.Count(r => !r.Container.IsRunning))" Label="@Words.Of(all.Count(r => !r.Container.IsRunning), T("arrêté"), T("arrêtés"))"
+                          Title="@T("Filtrer : arrêtés")" OnClick="() => ToggleState(Stopped)" Pressed="@InventoryFigures.IsOnly(_States, Stopped)"
+                          CssClass="dk-tile dk-tile-stopped"/>
+                <StatCard Icon="@DockerRules.StackIcon" Value="@Number(StackCount)" Label="@Words.Of(StackCount, T("pile"), T("piles"))" Title="@T("Voir par pile")" OnClick="() => SetViewAsync(DockerViewRules.ByStack)"
+                          Pressed="@(_View == DockerViewRules.ByStack)" CssClass="dk-tile"/>
+            </section>
+
+            <div class="dk-search">
+                <div class="search-wrapper">
+                    <i class="bi bi-search" aria-hidden="true"></i>
+                    <input type="search" class="form-control form-control-sm search-input" placeholder="@T("Nom, pile, image, port, hôte")" aria-label="@T("Rechercher")"
+                           @bind="_Search" @bind:event="oninput" autocomplete="off"/>
+                </div>
+            </div>
+
+
+            @* A single line: excess filters behind "Filters ▾", tools as "⋯" then icons only. *@
+            <div class="filters-bar dk-filters" data-row-fit="filters">
+                <MultiSelect TValue="string" Label="@T("Statut")" Icon="bi-activity" Options="StateOptions" @bind-Selected="_States"/>
+                <MultiSelect TValue="string" Label="@T("Pile")" Icon="@DockerRules.StackIcon" Options="StackOptions" @bind-Selected="_StackNames"/>
+                <MultiSelect TValue="string" Label="@T("Hôte")" Icon="bi-display" Options="HostOptions" @bind-Selected="_Hosts"/>
+                <MultiSelect TValue="string" Label="@T("Image")" Icon="bi-layers" Options="ImageOptions" @bind-Selected="_Images"/>
+                <span class="dkp-tools" data-row-fit="actions">
+                    <span class="dk-view" role="group" aria-label="@T("Vue")" data-rf-keep>
+                        @foreach (var (view, label, title, icon) in _Views)
+                        {
+                            <button type="button" class="dk-pill @(_View == view ? "active" : "")" aria-pressed="@(_View == view ? "true" : "false")" title="@T(title)"
+                                    aria-label="@T(label)" @onclick="() => SetViewAsync(view)"><i class="bi @icon" aria-hidden="true"></i> <span class="rf-label">@T(label)</span></button>
+                        }
+                    </span>
+                    @if (_View == DockerViewRules.ByHost)
+                    {
+                        <button type="button" class="dk-pill @(_HostStacks ? "active" : "")" aria-pressed="@(_HostStacks ? "true" : "false")" title="@T("Ranger les conteneurs de chaque hôte par pile")"
+                                @onclick="ToggleHostStacksAsync">
+                            <i class="bi @DockerRules.StackIcon" aria-hidden="true"></i> @T("Par pile")
+                        </button>
+                    }
+                    @* Updates: search on demand, read-only; the filter keeps only the concerned stacks, bulk Update does the rest. *@
+                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_Checking || _Reading > 0)" @onclick="CheckUpdatesAsync"
+                            title="@T("Compare les images de chaque hôte à leur registre, sans rien tirer ni redémarrer")">
+                        <i class="bi @(_Checking ? "bi-hourglass-split" : "bi-cloud-arrow-down")" aria-hidden="true"></i> @T("Chercher les mises à jour")
+                    </button>
+                    @if (_CheckFailed > 0)
+                    {
+                        <span class="dkc-hint-muted" title="@T("Le registre n'a pas répondu ou l'hôte est illisible")">@Words.N(_CheckFailed, T("hôte sans réponse"), T("hôtes sans réponse"))</span>
+                    }
+                    @if (UpdatableStackCount > 0 || _OnlyUpdates)
+                    {
+                        <button type="button" class="dk-pill @(_OnlyUpdates ? "active" : "")" aria-pressed="@(_OnlyUpdates ? "true" : "false")"
+                                title="@T("Ne montrer que les piles dont une image a une mise à jour")" @onclick="ToggleOnlyUpdates">
+                            <i class="bi bi-arrow-up-circle" aria-hidden="true"></i> @T("MAJ disponible") (@UpdatableStackCount)
+                        </button>
+                    }
+                    @if (_View.Length > 0)
+                    {
+                        var groupKeys = GroupKeys;
+                        var allCollapsed = groupKeys.Count > 0 && (_View == DockerViewRules.ByStack ? !AnyOpened : groupKeys.All(_Collapsed.Contains));
+                        <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(groupKeys.Count == 0)" @onclick="() => CollapseAll(!allCollapsed)">
+                            <i class="bi @(allCollapsed ? "bi-arrows-expand" : "bi-arrows-collapse")" aria-hidden="true"></i> @(allCollapsed ? T("Tout déplier") : T("Tout replier"))
+                        </button>
+                    }
+                    <span class="dkp-keep" data-rf-keep>
+                        <CsvExportButton FileName="docker-conteneurs" Build="BuildCsv"/>
+                        <PageMoreMenu Commands="_Commands" CliTitle="@T("Commandes Docker équivalentes")" CliIntro="@T("Ce que cette vue fait sous le capot, reproductible dans un shell sur la VM hôte Docker (par SSH).")"/>
+                    </span>
+                </span>
+            </div>
+
+            @* Unreadable host: said on its line in the By host view when its past containers are shown, otherwise above the list. *@
+            @* Host VM stopped: not a failure, "Start" instead of a connection error (alert = direct action). *@
+            @foreach (var host in StoppedHosts.Where(h => _View != DockerViewRules.ByHost || !DockerDatacenterRules.IsStale(ReadOf(h))))
+            {
+                <div class="alert alert-warning dk-host-error dk-host-stopped">
+                    <a href="@HostUrl(host)"><strong>@host.VmName</strong></a> : @ReadOf(host)?.Error
+                    @if (CanPowerOn(host))
+                    {
+                        <button type="button" class="btn btn-sm btn-cmd act-green" disabled="@_StartBusy" @onclick="() => StartHostAsync(host)">
+                            <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Démarrer")
+                        </button>
+                    }
+                </div>
+            }
+            @foreach (var (host, read) in Failed.Where(f => _View != DockerViewRules.ByHost || !DockerDatacenterRules.IsStale(f.Read)))
+            {
+                <div class="alert alert-warning dk-host-error">
+                    <a href="@HostUrl(host)"><strong>@host.VmName</strong></a> : @read.Error
+                </div>
+            }
+
+            <section class="dk-list @(_View == DockerViewRules.ByStack ? "dk-by-stack" : "")" aria-label="@T("Conteneurs")"style="--dk-table-min: @(DockerColumns.TableMinWidth.ToString(CultureInfo.InvariantCulture))px; --dk-w-image: @(DockerColumns.Image)px; --dk-w-ports: @(DockerColumns.Ports)px; --dk-w-cpu: @(DockerColumns.Cpu)px; --dk-w-ram: @(DockerColumns.Memory)px; --dk-w-actions: @(DockerColumns.Actions)px">
+                <SortableTable @ref="_Table" TItem="DockerRow" Items="Filtered" DefaultSortColumn="Nom_0" ColumnCount="8" CssClass="dkp-table" RefreshKey="_RefreshKey"
+                               Grouping="_Grouping" RowCssClass="RowCss" OnRowClick="@(r => _Navigation.NavigateTo(HostUrl(r.Host)))"
+                               OnRowContextMenu="@(r => ShowRowMenu(r.Item, r.Mouse))">
+                    <HeaderTemplate Context="sort">
+                        <th style="@DockerColumns.Width(DockerColumns.Check)">
+                            @* Read-only: no checkboxes, no actions. *@
+                            @if (CanAct)
+                            {
+                                <input type="checkbox" class="form-check-input" checked="@AllSelected" @onchange="ToggleAll" @onclick:stopPropagation="true"
+                                       aria-label="@T("Tout sélectionner")"/>
+                            }
+                        </th>
+                        @sort.Header("Nom", r => r.Container.Name)
+                        @sort.Header("Pile", r => r.Container.Stack ?? "\uffff", DockerColumns.Width(DockerColumns.Stack), r => r.Container.Stack ?? "")
+                        @if (_View == DockerViewRules.ByStack)
+                        {
+                            @* Stacks view: the Image column stays empty on stack lines, a sort by date would say nothing there (feedback from profiles). *@
+                            @sort.Header("État ou image", null, DockerColumns.Width(DockerColumns.Image), r => r.Container.Image)
+                        }
+                        else
+                        {
+                            @sort.ModesHeader("Image", ImageModes, DockerColumns.Width(DockerColumns.Image), r => r.Container.Image)
+                        }
+                        @sort.Header("Ports", r => r.Container.Ports.FirstOrDefault()?.HostPort ?? 0, DockerColumns.Width(DockerColumns.Ports),
+                            r => ObjectList.Values(r.Container.Ports.Select(DockerRules.PortLabel)))
+                        @sort.Header("CPU", r => r.Container.CpuPercent ?? -1, DockerColumns.Width(DockerColumns.Cpu), r => DockerViewRules.Cpu(r.Container.CpuPercent))
+                        @sort.Header("RAM", r => r.Container.MemoryBytes ?? -1, DockerColumns.Width(DockerColumns.Memory), r => DockerViewRules.Memory(r.Container.MemoryBytes))
+                        @sort.ExportOnly("Hôte", r => r.Host.VmName)
+                        @sort.ExportOnly("Statut", r => DockerRules.StatusLabel(r.Container.Status))
+                        @sort.ExportOnly("Installée le", r => r.Container.CreatedAt?.ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture))
+                        @sort.ExportOnly("Version de l'image", r => r.Container.ImageCreatedAt?.ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture))
+                        <th style="@DockerColumns.Width(DockerColumns.Actions)"><span class="visually-hidden">@T("Journaux, terminal et actions")</span></th>
+                    </HeaderTemplate>
+                    <GroupLeadTemplate Context="group">
+                        @if (CanAct && group.Items.Any(r => !IsStale(r) && CanActOn(r.Host)))
+                        {
+                            <input type="checkbox" class="form-check-input" checked="@GroupSelected(group)" @onchange="() => ToggleGroup(group)" @onclick:stopPropagation="true"
+                                   aria-label="@(T("Sélectionner les conteneurs de {0}", group.Label))"/>
+                        }
+                    </GroupLeadTemplate>
+                    <GroupHeaderTemplate Context="group">
+                        @{
+                            // Host and stack of the group (a stack without a container has no line to read them from).
+                            var first = _GroupInfo[group.Value];
+                            var groupStackName = first.Stack?.Name ?? first.Items.FirstOrDefault()?.Container.Stack;
+                            var withStacks = _View == DockerViewRules.ByHost && _HostStacks;
+                            var showHost = _View == DockerViewRules.ByHost && (!withStacks || first.FirstOfHost);
+                            var hostLabel = first.HostLabel ?? group.Label;
+                            // With stacks, the group only counts its stack: the host line counts all its containers.
+                            var hostItems = withStacks
+                                ? _GroupInfo.Values.Where(g => DockerViewRules.HostKey(g.Host) == DockerViewRules.HostKey(first.Host)).SelectMany(g => g.Items).ToList()
+                                : group.Items.ToList();
+                            var running = hostItems.Count(r => r.Container.IsRunning);
+                        }
+                        @if (showHost)
+                        {
+                        <span class="dkp-group">
+                                <i class="bi @(first.Host.GuestType == GuestType.Lxc ? "bi-box" : "bi-display") dkp-group-icon" role="img" aria-label="@(first.Host.GuestType == GuestType.Lxc ? T("CT hôte") : T("VM hôte"))" title="@(first.Host.GuestType == GuestType.Lxc ? T("CT hôte") : T("VM hôte"))"></i>
+                                <a class="dkp-group-name" href="@HostUrl(first.Host)" @onclick:stopPropagation="true">@hostLabel</a>
+                                @if (ReadOf(first.Host) is { Stopped: true } stoppedRead)
+                                {
+                                    <span class="dkp-stack-state dkp-stack-error"><i class="bi bi-power" aria-hidden="true"></i> @stoppedRead.Error</span>
+                                    @if (CanPowerOn(first.Host))
+                                    {
+                                        <span class="dkc-end" @onclick:stopPropagation="true">
+                                            <button type="button" class="btn btn-sm btn-cmd act-green" disabled="@_StartBusy" @onclick="() => StartHostAsync(first.Host)">
+                                                <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Démarrer")
+                                            </button>
+                                        </span>
+                                    }
+                                }
+                                else if (ReadOf(first.Host) is { Error: { } hostError } failedRead)
+                                {
+                                    @* Unreadable host: the reason and time of the last reading on its line, Read again and Connection; its containers stay greyed out. *@
+                                    <span class="dkp-stack-state dkp-stack-error"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("lecture impossible")</span>
+                                    <span class="dkc-where" title="@hostError">@hostError@(failedRead.Last is { } last ? $" · {T("dernière lecture à {0:HH:mm}", last.ReadAt.ToLocalTime())}" : "")</span>
+                                    <span class="dkc-end" @onclick:stopPropagation="true">
+                                        <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Reading > 0)" @onclick="() => ReadAsync(first.Host, _Generation, true)">
+                                            <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Relire")
+                                        </button>
+                                        @if (CanConnectOn(first.Host))
+                                        {
+                                            <a class="btn btn-secondary btn-sm" href="@HostUrl(first.Host)"><i class="bi bi-plug" aria-hidden="true"></i> @T("Connexion")</a>
+                                        }
+                                    </span>
+                                }
+                                else
+                                {
+                                <span class="dkp-group-count" title="@T("{0} en marche sur {1}", running, hostItems.Count)">
+                                    <i class="bi bi-circle-fill @(running > 0 ? "dk-tone-running" : "dk-tone-stopped")" aria-hidden="true"></i>@running/@hostItems.Count
+                                </span>
+                                }
+                                @if (ReadOf(first.Host) is { Error: null } && first.Host.CpuUsage is { } cpu)
+                                {
+                                    var mem = DisplayFormat.Ratio(first.Host.MemUsed, first.Host.MemTotal);
+                                    <span class="dkp-load">
+                                        <span class="dkp-load-item">
+                                            <span class="dkp-load-label">@T("CPU")</span>
+                                            <PeakBar CssClass="dkp-peak" Fraction="cpu" Peak="first.Host.CpuPeak"/>
+                                            <strong>@DisplayFormat.CompactPercent(cpu)</strong>
+                                        </span>
+                                        <span class="dkp-load-item" title="@($"{DisplayFormat.Bytes(first.Host.MemUsed)} / {DisplayFormat.Bytes(first.Host.MemTotal)}")">
+                                            <span class="dkp-load-label">@T("RAM")</span>
+                                            <PeakBar CssClass="dkp-peak" Fraction="mem" Peak="first.Host.MemPeak"/>
+                                            <strong>@DisplayFormat.CompactPercent(mem)</strong>
+                                        </span>
+                                    </span>
+                                }
+                        </span>
+                        }
+                        @if (_View == DockerViewRules.ByStack && !DockerViewRules.IsPile(first))
+                        {
+                            @* Lone containers: grey flat block, always visible, without chevron. *@
+                            <span class="dkp-group dkp-alone">
+                                <i class="bi @DockerRules.ContainerIcon dkp-group-icon" aria-hidden="true"></i>
+                                <span class="dkp-group-name">@T("Conteneurs seuls")</span>
+                                <span class="dkc-hint-muted">@(T("{0}, hors de toute pile", group.Items.Count()))@(IsMultiHost ? $" · {HostName(first.Host)}" : "")</span>
+                            </span>
+                        }
+                        else if (_View == DockerViewRules.ByStack)
+                        {
+                            @* Stack: strong tinted line, stack icon, state, cumulated CPU and RAM in % of the host. *@
+                            var pileContainers = InTab
+                                .Where(r => DockerViewRules.HostKey(r.Host) == DockerViewRules.HostKey(first.Host) && r.Container.Stack == groupStackName)
+                                .Select(r => r.Container).ToList();
+                            var (pileText, pileTone) = DockerViewRules.StackState(pileContainers);
+                            var (pileCpu, pileMem) = DockerViewRules.StackLoad(first.Host, pileContainers);
+                            <span class="dkp-pile dkp-pile-@pileTone">
+                                <span class="dkp-pile-icon"><i class="bi @DockerRules.StackIcon" aria-hidden="true"></i></span>
+                                <span class="dkp-pile-title">
+                                    <a class="dkp-pile-name" href="@DockerRules.StackUrl(first.Host.DatacenterId, first.Host.VmId, groupStackName ?? "")"
+                                       @onclick:stopPropagation="true" title="@groupStackName">@groupStackName</a>
+                                    <span class="dkc-where" title="@($"{HostName(first.Host)} · {first.Host.DatacenterName}")">@HostName(first.Host)<span class="dkc-where-dc"> · @first.Host.DatacenterName</span></span>
+                                </span>
+                                <span class="dkp-pile-info">
+                                <span class="dkp-stack-state dkp-stack-@pileTone">@pileText</span>
+                                @if (first.Stack is { ComposeChanged: true })
+                                {
+                                    <span class="dk-mod" title="@T("Le fichier de l'hôte diffère de celui appliqué")"><i class="bi bi-pencil-square" aria-hidden="true"></i> @T("compose modifié")</span>
+                                }
+                                @if (groupStackName is not null && ReadOf(first.Host) is { } updateRead && updateRead.UpdatableStacks.Contains(groupStackName))
+                                {
+                                    <span class="dk-mod dk-upd" title="@T("Une image de cette pile a une mise à jour au registre")"><i class="bi bi-arrow-up-circle" aria-hidden="true"></i> @T("MAJ")</span>
+                                }
+                                </span>
+                                <span class="dkp-pile-load" title="@T("CPU et RAM de la pile, en % de l'hôte")">
+                                    <span class="dkp-pile-gauge"><span><strong>@DisplayFormat.CompactPercent(pileCpu)</strong></span><span class="dkp-pile-bar"><i style="width: @PileWidth(pileCpu)"></i></span></span>
+                                    <span class="dkp-pile-gauge"><span><strong>@DisplayFormat.CompactPercent(pileMem)</strong></span><span class="dkp-pile-bar"><i style="width: @PileWidth(pileMem)"></i></span></span>
+                                </span>
+                                <span class="dkp-group-menu" @onclick:stopPropagation="true">
+                                @if (first.Stack is { } pile)
+                                {
+                                        <DockerRowMenu Host="first.Host" Kind="DockerTargetKind.Stack" Name="@pile.Name" EmptyStack="@(pile.Total == 0)" Allowed="@(a => DockerRules.IsAllowed(pile, a))"
+                                                       Editable="pile.Editable" Running="@(pile.Running > 0)"
+                                                       OnLogs="() => _Console!.OpenAsync(first.Host, DockerTargetKind.Stack, pile.Name, false)"
+                                                       OnTerminal="() => GoStack(first.Host, pile.Name, DockerRules.TabTerminal)"
+                                                       OnEdit="() => GoStack(first.Host, pile.Name, DockerRules.TabCompose)" OnStarted="OnStarted"
+                                                       OnCopy="() => _Copy!.ShowAsync(first.Host, pile.Name)"
+                                                       CopyBlocked="@(DockerCopyRules.OtherHostRefusal(_Overview?.Hosts ?? [], first.Host))"/>
+                                }
+                                </span>
+                            </span>
+                        }
+                        else if (!showHost || withStacks)
+                        {
+                        <span class="dkp-group @(withStacks ? "dkp-group-sub" : "")">
+                                <i class="bi @(groupStackName is null ? DockerRules.ContainerIcon : DockerRules.StackIcon) dkp-group-icon" role="img"
+                                   aria-label="@T("Pile")" title="@T("Pile")"></i>
+                                @if (groupStackName is { } groupStack)
+                                {
+                                    <a class="dkp-group-name" href="@DockerRules.StackUrl(first.Host.DatacenterId, first.Host.VmId, groupStack)"
+                                       @onclick:stopPropagation="true">@group.Label</a>
+                                }
+                                else
+                                {
+                                    <span class="dkp-group-name">@group.Label</span>
+                                }
+                                @* State of the whole stack, not only of the containers that the search or a filter leaves visible. *@
+                                @{
+                                    var (stateText, stateTone) = DockerViewRules.StackState(InTab
+                                    .Where(r => DockerViewRules.HostKey(r.Host) == DockerViewRules.HostKey(first.Host) && r.Container.Stack == groupStackName)
+                                    .Select(r => r.Container).ToList());
+                                }
+                                <span class="dkp-stack-state dkp-stack-@stateTone">@stateText</span>
+                                @if (first.Stack is { ComposeChanged: true })
+                                {
+                                    @* "compose changed": the host's file differs from the applied one; the detail on the stack page. *@
+                                    <span class="dk-mod" title="@T("Le fichier de l'hôte diffère de celui appliqué")"><i class="bi bi-pencil-square" aria-hidden="true"></i> @T("compose modifié")</span>
+                                }
+                                @if (first.Stack is { } stack)
+                                {
+                                    <span class="dkp-group-menu" @onclick:stopPropagation="true">
+                                        <DockerRowMenu Host="first.Host" Kind="DockerTargetKind.Stack" Name="@stack.Name" EmptyStack="@(stack.Total == 0)" Allowed="@(a => DockerRules.IsAllowed(stack, a))"
+                                                       Editable="stack.Editable" Running="@(stack.Running > 0)"
+                                                       OnLogs="() => _Console!.OpenAsync(first.Host, DockerTargetKind.Stack, stack.Name, false)"
+                                                       OnTerminal="() => GoStack(first.Host, stack.Name, DockerRules.TabTerminal)"
+                                                       OnEdit="() => GoStack(first.Host, stack.Name, DockerRules.TabCompose)" OnStarted="OnStarted"
+                                                       OnCopy="() => _Copy!.ShowAsync(first.Host, stack.Name)"
+                                                       CopyBlocked="@(DockerCopyRules.OtherHostRefusal(_Overview?.Hosts ?? [], first.Host))"/>
+                                    </span>
+                                }
+                        </span>
+                        }
+                    </GroupHeaderTemplate>
+                    <RowTemplate Context="row">
+                        @{
+                            var c = row.Container;
+                            var published = DockerViewRules.Published(c.Ports);
+                        }
+                        <td @onclick:stopPropagation="true">
+                            @if (CanActOn(row.Host) && !IsStale(row))
+                            {
+                                <input type="checkbox" class="form-check-input" checked="@_Selected.Contains(DockerViewRules.RowKey(row))" @onchange="() => Toggle(row)"
+                                       aria-label="@(T("Sélectionner {0}", c.Name))"/>
+                            }
+                        </td>
+                        <td>
+                            <span class="dkp-name-cell">
+                                <i class="bi bi-circle-fill dkp-state dk-tone-@DockerRules.Tone(c.State)" role="img" aria-label="@DockerRules.StateLabel(c.State)"
+                                   title="@DockerRules.StateLabel(c.State)"></i>
+                                <i class="bi @DockerRules.ContainerIcon dkp-kind" aria-hidden="true"></i>
+                                <span class="dk-name-stack">
+                                    <strong class="dk-name" title="@c.Name">@c.Name</strong>
+                                    <span class="dk-where" title="@c.Status">@(_View == DockerViewRules.ByHost ? "" : $"{HostName(row.Host)} · ")@DockerRules.StatusLabel(c.Status)</span>
+                                </span>
+                            </span>
+                        </td>
+                        <td>
+                            @if (c.Stack is { } stackName)
+                            {
+                                <a class="dkp-chip" href="@DockerRules.StackUrl(row.Host.DatacenterId, row.Host.VmId, stackName)" title="@(T("Pile {0}", stackName))"
+                                   @onclick:stopPropagation="true">@stackName</a>
+                            }
+                        </td>
+                        <td class="dkp-image" title="@DockerPageRules.ImageTitle(c.Image)">
+                            @DockerPageRules.ImageLabel(c.Image)
+                            @if (ImageDates(c) is { Length: > 0 } dates)
+                            {
+                                <span class="dk-where" title="@ImageDatesTitle(c)">@dates</span>
+                            }
+                        </td>
+                        <td @onclick:stopPropagation="true">
+                            @if (published.Count > 0)
+                            {
+                                <span class="dkp-ports">
+                                    @foreach (var port in published.Take(2))
+                                    {
+                                        @if (DockerViewRules.PortUrl(row.Host.Address, port) is { } web)
+                                        {
+                                            <a class="dkp-port" href="@web" target="_blank" rel="noopener" title="@(T("{0} · interface web, ouvrir", DockerRules.PortLabel(port)))">@port.HostPort</a>
+                                        }
+                                        else
+                                        {
+                                            <span class="dkp-muted" title="@(T("{0} · pas d'interface web", DockerRules.PortLabel(port)))">@port.HostPort</span>
+                                        }
+                                    }
+                                    @if (published.Count > 2)
+                                    {
+                                        <MoreChip Items="@published.Skip(2).Select(DockerRules.PortLabel).ToList()" Label="@T("Autres ports")"/>
+                                    }
+                                </span>
+                            }
+                            else if (c.Ports.Count > 0)
+                            {
+                                <span class="dkp-muted" title="@ObjectList.Values(c.Ports.Select(DockerRules.PortLabel))">@T("interne")</span>
+                            }
+                            else
+                            {
+                                <span class="dkp-muted">—</span>
+                            }
+                        </td>
+                        <td>@DockerViewRules.Cpu(c.CpuPercent)</td>
+                        <td>@DockerViewRules.Memory(c.MemoryBytes)</td>
+                        @* Logs and terminal as icons (like the inventory console), then the round "…" which unfolds as in the inventory (hover-menus.js). *@
+                        <td class="dk-row-actions" @onclick:stopPropagation="true">
+                            <span class="inv-actions-in">
+                                @if (CanConsoleOn(row.Host))
+                                {
+                                    <button type="button" class="inv-console" aria-label="@(T("Journaux de {0}", c.Name))" title="@T("Journaux")"
+                                            @onclick="() => _Console!.OpenAsync(row.Host, DockerTargetKind.Container, c.Name, false)">
+                                        <i class="bi @DockerRules.LogsIcon" aria-hidden="true"></i>
+                                    </button>
+                                    @if (CanCommandOn(row.Host))
+                                    {
+                                        <DisabledReason Reason="@(c.IsRunning ? null : T("Conteneur arrêté"))">
+                                            <button type="button" class="inv-console" aria-label="@(T("Terminal de {0}", c.Name))" title="@T("Terminal")"
+                                                    disabled="@(!c.IsRunning)" @onclick="() => _Console!.OpenAsync(row.Host, DockerTargetKind.Container, c.Name, true)">
+                                                <i class="bi @DockerRules.TerminalIcon" aria-hidden="true"></i>
+                                            </button>
+                                        </DisabledReason>
+                                    }
+                                }
+                                @if (CanActOn(row.Host) && !IsStale(row))
+                                {
+                                    <span class="inv-act">
+                                        <span class="inv-act-bar" role="toolbar" aria-label="@(T("Actions de {0}", c.Name))">
+                                            @if (CanPowerOn(row.Host))
+                                            {
+                                                @* Same colors as the inventory lines and the bulk bar: Start green, Stop red, Restart blue. *@
+                                                @foreach (var (action, _) in _PowerActions)
+                                                {
+                                                    var allowed = !_Busy && DockerRules.IsAllowed(c, action, row.Stack);
+                                                    var label = DockerRules.ActionLabel(action);
+                                                    <button type="button" class="inv-act-btn @ActionTones.Css(action)" disabled="@(!allowed)" aria-label="@label"
+                                                            title="@(allowed ? T("{0} le conteneur", label) : DockerRules.Refusal(c, action, row.Stack))" @onclick="() => RowAsync(row, action)">
+                                                        <i class="bi @DockerRules.ActionIcon(action)" aria-hidden="true"></i>
+                                                    </button>
+                                                }
+                                            }
+                                            @if (CanConfigureOn(row.Host))
+                                            {
+                                                @if (CanPowerOn(row.Host))
+                                                {
+                                                    <span class="inv-act-sep" aria-hidden="true"></span>
+                                                }
+                                                var canUpdate = !_Busy && DockerRules.IsAllowed(c, DockerAction.Update, row.Stack);
+                                                <button type="button" class="inv-act-btn act-blue" disabled="@(!canUpdate)" aria-label="@T("Mettre à jour")"
+                                                        title="@(canUpdate ? DockerRules.UpdateTitle : DockerRules.Refusal(c, DockerAction.Update, row.Stack))"
+                                                        @onclick="() => RowAsync(row, DockerAction.Update)">
+                                                    <i class="bi @DockerRules.UpdateIcon" aria-hidden="true"></i>
+                                                </button>
+                                                <button type="button" class="inv-act-btn act-red" disabled="@_Busy" aria-label="@T("Supprimer")" title="@T("Supprimer le conteneur")"
+                                                        @onclick="() => RowAsync(row, DockerAction.Remove)">
+                                                    <i class="bi @DockerRules.ActionIcon(DockerAction.Remove)" aria-hidden="true"></i>
+                                                </button>
+                                            }
+                                        </span>
+                                        <button type="button" class="inv-act-dots" aria-label="@(T("Actions de {0}", c.Name))" aria-expanded="false"
+                                                title="@T("Démarrer, arrêter, redémarrer, mettre à jour, supprimer")"><i class="bi bi-three-dots" aria-hidden="true"></i></button>
+                                    </span>
+                                }
+                            </span>
+                        </td>
+                    </RowTemplate>
+                    <EmptyTemplate>@(_Reading > 0 && !Rows.Any() ? T("Lecture des hôtes") : HasFilters ? T("Aucun conteneur ne correspond.") : T("Aucun conteneur."))</EmptyTemplate>
+                </SortableTable>
+                @if (_View == DockerViewRules.ByHost && TabCandidates.Count > 0)
+                {
+                    @* By host view: the VMs to connect of the tab, as "to connect" lines under the connected hosts. *@
+                    <div class="dkc-cands" role="list" aria-label="@T("Hôtes Docker à connecter")">
+                        @foreach (var candidate in TabCandidates)
+                        {
+                            <div class="dkc-cand" role="listitem">
+                                <i class="bi @(candidate.GuestType == GuestType.Lxc ? "bi-box" : "bi-display") dkp-group-icon dkc-dim" aria-hidden="true"></i>
+                                <span class="dkp-group-name dkc-dim">@candidate.VmName</span>
+                                <span class="dkp-stack-state dkp-stack-off">@T("à connecter")</span>
+                                <span class="dkc-where">@T("Docker vu par la lecture des services")<span class="title-count">@Words.N(candidate.Containers, T("conteneur"), T("conteneurs"))</span>@(CandidateStacks(candidate) is { Length: > 0 } cs ? $" · {cs}" : "")@(IsAll ? $" · {candidate.DatacenterName}" : "")</span>
+                                <span class="dkc-end">@ConnectButton(candidate)</span>
+                            </div>
+                        }
+                    </div>
+                }
+            </section>
+
+            @* Bulk actions: floating bar at the bottom of the screen, over the list, only when containers are checked
+               (BulkBar, like the inventory); one window, one job per container (DockerActionRunner). *@
+            @if (CanPower || CanConfigure)
+            {
+                var selected = SelectedRows;
+                var hosts = selected.Select(r => DockerViewRules.HostKey(r.Host)).Distinct().Count();
+                // Checked then hidden by the search or a filter: still targeted, the bar says so (like the inventory).
+                var hidden = InventoryBulkRules.Hidden(selected, IsShown).Count;
+                <div class="dkp-bulk">
+                <BulkBar Count="selected.Count" Noun="@T("conteneurs")" Where="@(selected.Count == 0 ? null : hosts == 1 ? HostName(selected[0].Host) : T("{0} hôtes", hosts))"
+                         Note="@DockerViewRules.HiddenNote(hidden)" NoteShort="@(hidden > 0 ? hidden.ToString(CultureInfo.CurrentCulture) : null)" OnClear="ClearSelection">
+                    <Actions>
+                        @if (CanPower)
+                        {
+                            @foreach (var (action, wide) in _PowerActions)
+                            {
+                                var forced = Forced(action);
+                                @if (forced is { } force)
+                                {
+                                    @* Stop ▾ and Restart ▾: the forced variant in the chevron menu. *@
+                                    <span class="dkp-split @(wide ? "gbar-wide" : "")">
+                                        <BulkButton Icon="@DockerRules.ActionIcon(action)" Label="@DockerRules.ActionLabel(action)" Tone="@ActionTones.Of(action)"
+                                                    Disabled="@(_Busy || !DockerViewRules.IsAllowed(action, selected))" Title="@BulkTitle(action, selected)"
+                                                    OnClick="() => BulkAsync(action)"/>
+                                        <button type="button" class="dkp-arrow @ActionTones.Css(action)" aria-label="@(T("Autres choix : {0}", DockerRules.ActionLabel(action)))"
+                                                title="@DockerRules.ActionLabel(force)" aria-haspopup="menu" aria-expanded="@(_Split == action ? "true" : "false")"
+                                                disabled="@(_Busy || !DockerViewRules.IsAllowed(force, selected))" @onclick="() => _Split = _Split == action ? null : action">
+                                            <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                                        </button>
+                                        @if (_Split == action)
+                                        {
+                                            <span class="vm-more-backdrop" @onclick="() => _Split = null"></span>
+                                            <span class="vm-more-menu dkp-split-menu" role="menu">
+                                                <button type="button" class="vm-more-item @ActionTones.MenuCss(force)" role="menuitem" @onclick="() => SplitAsync(force)">
+                                                    <i class="bi @DockerRules.ActionIcon(force)" aria-hidden="true"></i>@DockerRules.ActionLabel(force)
+                                                </button>
+                                            </span>
+                                        }
+                                    </span>
+                                }
+                                else
+                                {
+                                    <BulkButton Icon="@DockerRules.ActionIcon(action)" Label="@DockerRules.ActionLabel(action)" Tone="@ActionTones.Of(action)" CssClass="@(wide ? "gbar-wide" : null)"
+                                                Disabled="@(_Busy || !DockerViewRules.IsAllowed(action, selected))" Title="@BulkTitle(action, selected)"
+                                                OnClick="() => BulkAsync(action)"/>
+                                }
+                            }
+                        }
+                        @if (CanConfigure)
+                        {
+                            <span class="gbar-gap" aria-hidden="true"></span>
+                            <BulkButton Icon="@DockerRules.UpdateIcon" Label="@DockerRules.ActionLabel(DockerAction.Update)" Tone="@ActionTones.Of(DockerAction.Update)" CssClass="gbar-wide"
+                                        Disabled="@(_Busy || !DockerViewRules.IsAllowed(DockerAction.Update, selected))" Title="@BulkTitle(DockerAction.Update, selected)"
+                                        OnClick="() => BulkAsync(DockerAction.Update)"/>
+                            <BulkButton Icon="@DockerRules.ActionIcon(DockerAction.Remove)" Label="@T("Supprimer")" Tone="@ActionTones.Of(DockerAction.Remove)" CssClass="gbar-wide" Disabled="_Busy"
+                                        OnClick="() => BulkAsync(DockerAction.Remove)"/>
+                        }
+                    </Actions>
+                    <Menu>
+                        @foreach (var action in MenuActions)
+                        {
+                            <button type="button" role="menuitem" class="btn-cmd gbar-menu-item @ActionTones.MenuCss(action)"
+                                    disabled="@(_Busy || (action != DockerAction.Remove && !DockerViewRules.IsAllowed(action, selected)))"
+                                    @onclick="() => BulkAsync(action)"><i class="bi @DockerRules.ActionIcon(action)" aria-hidden="true"></i> @MenuLabel(action)</button>
+                        }
+                    </Menu>
+                </BulkBar>
+                </div>
+            }
+        }
+
+        @if (body == DockerTabBody.List && _View != DockerViewRules.ByHost && TabCandidates.Count > 0)
+        {
+            @* Other views: the VMs to connect of the tab only, under the list. *@
+            <section class="card-section dk-candidates" aria-label="@T("Hôtes Docker à connecter")">
+                <h2 class="dk-section-title">@(TabName is { } dcName ? T("À connecter dans {0}", dcName) : T("Hôtes Docker à connecter")) <span class="dk-count">@TabCandidates.Count</span></h2>
+                @CandidateList(TabCandidates)
+            </section>
+        }
+    }
+</div>
+
+<NewStackDialog @ref="_NewStack" Datacenter="NewStackDatacenter" ReadOf="ReadOf" OnCreated="() => LoadAsync(true)"/>
+<DockerConnectDialog @ref="_Connect" PublicKey="@(_Overview?.PublicKey ?? "")" OnSaved="_ => LoadAsync(true)"/>
+<DockerConsoleWindow @ref="_Console"/>
+<DockerCopyDialog @ref="_Copy" Hosts="@(_Overview?.Hosts ?? [])" Datacenters="TabRefs" ReadOf="ReadOf" CanConfigureOn="CanConfigureOn" OnCopied="OnStarted"/>
+
+@code {
+    private RenderFragment CandidateList(IReadOnlyList<DockerCandidateDto> candidates) => __builder =>
+    {
+        <ul class="dk-cand-list">
+            @foreach (var candidate in candidates.Take(_AllCandidates ? int.MaxValue : 5))
+            {
+                <li class="dk-cand">
+                    <i class="bi @(candidate.GuestType == GuestType.Lxc ? "bi-box" : "bi-box-seam") dk-cand-icon" aria-hidden="true"></i>
+                    <span class="dk-name-stack">
+                        <strong>@candidate.VmName</strong>
+                        <span class="dk-where">@(IsAll ? $"{candidate.DatacenterName} · " : "")@Words.N(candidate.Containers, T("conteneur"), T("conteneurs"))@(CandidateStacks(candidate) is { Length: > 0 } stacks ? $" · {stacks}" : "")</span>
+                    </span>
+                    <span class="dkc-end">@ConnectButton(candidate)</span>
+                </li>
+            }
+        </ul>
+        @if (candidates.Count > 5)
+        {
+            <button type="button" class="btn btn-link btn-sm" @onclick="() => _AllCandidates = !_AllCandidates">
+                @(_AllCandidates ? T("Moins") : T("Voir les {0}", candidates.Count))
+            </button>
+        }
+    };
+
+    /// <summary>"Connect" with the Configuration function; otherwise "to be connected by an administrator".</summary>
+    private RenderFragment ConnectButton(DockerCandidateDto candidate) => __builder =>
+    {
+        @if (CanConnect)
+        {
+            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => ConnectAsync(candidate)"><i class="bi bi-plug" aria-hidden="true"></i> @T("Connecter")</button>
+        }
+        else
+        {
+            <span class="dkc-hint-muted">@T("à connecter par un administrateur")</span>
+        }
+    };
+}

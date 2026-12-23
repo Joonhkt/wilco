@@ -1,0 +1,923 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+@inject IJSRuntime _Js
+@inject NavigationManager _Nav
+@inject VulnerabilitySortState _Sort
+
+@*
+    "Software" tab of the VM page, on a single page: at the top the reading (time, Read again, Update packages),
+    then the summary (system, main software, packages and pending updates, approaching end of support), the detected
+    vulnerabilities (software and packages combined, from the most to the least severe, expandable with What to do and "Update"), what
+    runs, the pending updates of a Windows VM (KB, title, category, size, MSRC vulnerabilities) and Installed
+    (packages, those with a vulnerability first, search and "With vulnerability"). Read with the services, every 24 h.
+    Sorting of the detected vulnerabilities: "Severity" (by default) or "Real risk", the same choice as the Vulnerabilities report;
+    "Exploitation" column (exploited according to CISA, EPSS, exposed on an open port).
+    Vulnerabilities without a published fix: at the top "No update available: N vulnerabilities are waiting for a fix from Debian" when the
+    VM has everything that can be fixed; minor ones according to Debian and muted vulnerabilities collapsed under the list; "Mute" (window) and "Re-enable".
+*@
+<div class="gsw">
+    <div class="gsw-head">
+        <h2 class="gsw-title">@T("Logiciels")</h2>
+        <span class="gsw-spacer"></span>
+        @if (Software?.ReadAt is { } readAt)
+        {
+            <span class="gsw-read">@T("Lu le {0}", DisplayFormat.DayAt(readAt))</span>
+        }
+        @if (IsRunning && !IsHost)
+        {
+            @* Nothing read, the reason is said once, by the empty block. *@
+            @if (!IsEmpty && ReadCause is { } cause)
+            {
+                <span class="gsw-read gsw-read-cause">@cause</span>
+            }
+            <button type="button" class="btn btn-outline-secondary btn-sm btn-cmd" disabled="@_Busy" @onclick="RefreshAsync">
+                @if (_Busy) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> } @T("Relire")
+            </button>
+        }
+        @if (OnUpdatePackages.HasDelegate)
+        {
+            @* The same action as the ⋯ menu, next to Read again; greyed out with its reason. *@
+            <DisabledReason Reason="@UpdateReason">
+                <button type="button" class="btn btn-sm btn-cmd act-blue" disabled="@(UpdateReason is not null)" @onclick="() => OnUpdatePackages.InvokeAsync()">
+                    <i class="bi @CommandIcons.UpdatePackages" aria-hidden="true"></i> @(Packages?.Windows == true ? T("Mettre à jour Windows") : T("Mettre à jour les paquets"))
+                </button>
+            </DisabledReason>
+        }
+    </div>
+
+    @if (Software is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (Software.Software.Count == 0 && Software.Packages.Count == 0)
+    {
+        <div class="svc-empty">
+            <span class="svc-empty-icon" aria-hidden="true"><i class="bi bi-box-seam"></i></span>
+            <strong>@(ReadCause ?? Software.Error ?? T("Aucun logiciel reconnu"))</strong>
+            <span>@(IsHost ? T("Lus sur le nœud avec les services, toutes les 24 h : le nœud doit être en ligne.") : IsRunning ? T("Lus dans la VM avec ses services (agent QEMU ou pct exec), toutes les 24 h.") : T("VM arrêtée : les VM en marche seules sont lues."))</span>
+        </div>
+    }
+    else
+    {
+        @if (Software.Error is { } error)
+        {
+            <p class="gsw-note gsw-note-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Dernière lecture réussie montrée ; la suivante a échoué : {0}", error)</p>
+        }
+        @if (VulnerabilityRules.PendingNote(Software) is { } pending)
+        {
+            <p class="gsw-note"><i class="bi bi-info-circle" aria-hidden="true"></i> @pending</p>
+        }
+        @Summary(Software)
+        @Findings(Software)
+        @if (!IsHost)
+        {
+            <section class="gsw-section" aria-labelledby="gsw-running-title">
+                <div class="gsw-section-head">
+                    <h3 id="gsw-running-title" class="gsw-section-title">@T("Ce qui tourne")<span class="gsw-dot">.</span></h3>
+                    @if (Software.Software.Count > 0)
+                    {
+                        <CsvExportButton FileName="vm-logiciels-en-cours" Build="() => RunningCsv(Software)"/>
+                    }
+                </div>
+                @Running(Software)
+            </section>
+        }
+        @if (Packages?.Windows == true)
+        {
+            @Pending(Software, Packages)
+        }
+        <section class="gsw-section" id="gsw-installed" aria-labelledby="gsw-installed-title">
+            <div class="gsw-section-head">
+                <h3 id="gsw-installed-title" class="gsw-section-title">@T("Installé · {0}", Software.Packages.Count)<span class="gsw-dot">.</span></h3>
+                @if (Software.Packages.Count > 0)
+                {
+                    <input type="search" class="form-control gsw-search" @bind="_Query" @bind:event="oninput" placeholder="@T("Paquet ou version")" aria-label="@T("Paquet ou version")"/>
+                    <label class="gsw-check"><input type="checkbox" @bind="_OnlyVulnerable"/> @T("Avec faille")</label>
+                    <CsvExportButton FileName="vm-logiciels-installes" Build="() => InstalledCsv(Software)"/>
+                }
+            </div>
+            @Installed(Software)
+        </section>
+    }
+    <VulnerabilityTableDialog @ref="_Table" OnResolve="OnUpdatePackage" ResolveBlockedBy="@UpdateBlocked"/>
+    <VulnerabilityMuteDialog @ref="_MuteDialog" OnChanged="ReloadAsync"/>
+</div>
+
+@code {
+    [Parameter]
+    public GuestDetailDto? Guest { get; set; }
+
+    /// <summary>Vulnerabilities of a node: its name, in place of <see cref="Guest" />; its packages are filed under a negative no., without re-reading nor update here.</summary>
+    [Parameter]
+    public string? HostNode { get; set; }
+
+    /// <summary>Tab left (the page recreates it for another VM): a re-reading still in flight is no longer reported.</summary>
+    private bool _Disposed;
+
+    public void Dispose() => _Disposed = true;
+
+    private bool IsHost => HostNode is not null;
+
+    /// <summary>Nothing read: the empty block says why, the header does not repeat it.</summary>
+    private bool IsEmpty => Software is { Software.Count: 0, Packages.Count: 0 };
+
+    /// <summary>Why nothing can be read in this running VM (agent disabled, reading error); null for a node or a stopped VM.</summary>
+    private string? ReadCause => IsHost || !IsRunning ? null : VmDetailLabelRules.ReadCause(Guest!.Summary.Type, true, Guest.Agent, Software?.Error);
+
+    /// <summary>Why "Update the packages" is greyed out: the given refusal, otherwise packages not read (and why).</summary>
+    private string? UpdateReason => UpdateBlocked ?? (Packages is not null ? null : ReadCause ?? T("Paquets pas encore lus."));
+    private bool IsRunning => IsHost || Guest!.Summary.IsRunning;
+    private int VmId => HostNode is { } node ? HostSoftwareRules.NodeKey(node) : Guest!.Summary.VmId;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Last reading (null: not loaded yet).</summary>
+    [Parameter]
+    public GuestSoftwareDto? Software { get; set; }
+
+    /// <summary>Read again (Read again): the page updates its pill.</summary>
+    [Parameter]
+    public EventCallback<GuestSoftwareDto> OnRefreshed { get; set; }
+
+    /// <summary>Updates of the VM (pending, Windows Update), read by the page; null: not read yet.</summary>
+    [Parameter]
+    public GuestPackagesStateDto? Packages { get; set; }
+
+    /// <summary>Pending packages of a node (node page), null if not read or for a VM: without them, "up to date" is not said.</summary>
+    [Parameter]
+    public int? PendingPackages { get; set; }
+
+    /// <summary>Known pending packages: the node's ones, or the VM's ones read without error; null: unknown, "up to date" is not said.</summary>
+    private int? PendingCount => PendingPackages ?? (Packages is { PendingFailed: false, PendingAt: not null } ? Packages.Pending : null);
+
+    /// <summary>"Update the packages": the window on this VM; not passed (no right): no button.</summary>
+    [Parameter]
+    public EventCallback OnUpdatePackages { get; set; }
+
+    /// <summary>"Update openssl", "Install KB5068861" of the detail of a vulnerability: the window on this package.</summary>
+    [Parameter]
+    public EventCallback<FixDto> OnUpdatePackage { get; set; }
+
+    /// <summary>The action is impossible (VM set aside, SSH key script, lock, view as): the reason, buttons greyed out; null: enabled.</summary>
+    [Parameter]
+    public string? UpdateBlocked { get; set; }
+
+    private bool _Busy;
+    private VulnerabilityTableDialog? _Table;
+    private VulnerabilityMuteDialog? _MuteDialog;
+    private bool _AsideOpen;
+    private string _Query = "";
+    private bool _OnlyVulnerable;
+    private int _SoonDays = 90;
+
+    /// <summary>Open lines (vulnerabilities, what runs, Installed, KB): several at once, a new click closes.</summary>
+    private readonly HashSet<string> _Open = new(StringComparer.Ordinal);
+
+    /// <summary>"Real risk" sorting of the detected vulnerabilities (otherwise "Severity"): the one of the address, otherwise of the session.</summary>
+    private bool _RealRisk;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _RealRisk = _Sort.Read(_Nav);
+        _SoonDays = (int)await _Settings.GetIntegerAsync(Entities.Settings.FaillesSettings.OsWarnDays);
+    }
+
+    private void SortBy(bool realRisk)
+    {
+        _RealRisk = realRisk;
+        _Sort.Set(realRisk, _Nav);
+    }
+
+    private static string Key(SoftwareDto software) => $"run|{software.Key}|{software.Path}";
+
+    private void Toggle(string key)
+    {
+        if (!_Open.Remove(key))
+            _Open.Add(key);
+    }
+
+    /// <summary>Mute set or lifted: the VM read again (count, pill).</summary>
+    private async Task ReloadAsync()
+    {
+        if ((await _Api.GetGuestSoftwareAsync(Datacenter.Id, VmId)).Data is { } software && !_Disposed)
+            await OnRefreshed.InvokeAsync(software);
+    }
+
+    private async Task MuteAsync((VulnerabilityDto Vulnerability, string? Package) target)
+    {
+        if (_MuteDialog is not null)
+            await _MuteDialog.ShowAsync(target.Vulnerability, target.Package);
+    }
+
+    private async Task UnmuteAsync(VulnerabilityMuteDto mute)
+    {
+        var response = await _Api.UnmuteVulnerabilityAsync(mute.Id);
+        if (response.Success)
+        {
+            await ReloadAsync();
+        }
+        else
+            _Toasts.ShowWarning(response.Error?.Message ?? T("Sourdine non levée"));
+    }
+
+    /// <summary>"Mute" and "Re-enable": with the right to update packages (the same set of roles on the API side).</summary>
+    private EventCallback<(VulnerabilityDto Vulnerability, string? Package)> MuteCallback =>
+        OnUpdatePackages.HasDelegate ? EventCallback.Factory.Create<(VulnerabilityDto, string?)>(this, MuteAsync) : default;
+
+    private EventCallback<VulnerabilityMuteDto> UnmuteCallback =>
+        OnUpdatePackages.HasDelegate ? EventCallback.Factory.Create<VulnerabilityMuteDto>(this, UnmuteAsync) : default;
+
+    private async Task RefreshAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var services = await _Api.RefreshGuestServicesAsync(Datacenter.Id, VmId);
+        var read = await _Api.GetGuestSoftwareAsync(Datacenter.Id, VmId);
+        _Busy = false;
+        // Tab left (other VM) during the reading: neither result nor warning under the next VM.
+        if (_Disposed)
+            return;
+        if (read.Data is { } software)
+            await OnRefreshed.InvokeAsync(software);
+        if (services.Data is null || read.Data is null)
+            _Toasts.ShowWarning(services.Error?.Message ?? read.Error?.Message ?? Messages.Software_Unreadable);
+    }
+
+    /// <summary>Chevron of an expandable line.</summary>
+    private RenderFragment Chevron(string key, string label) => __builder =>
+    {
+        var open = _Open.Contains(key);
+        <button type="button" class="gsw-chev" aria-expanded="@(open ? "true" : "false")" aria-label="@label" @onclick="() => Toggle(key)" @onclick:stopPropagation="true">
+            <i class="bi @(open ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
+        </button>
+    };
+
+    private static RenderFragment Vulns(VulnerabilitySeverity severity, int count) => __builder =>
+    {
+        <span class="gsw-vulns">
+            <span class="@VulnerabilityDisplay.Css(VulnerabilityDisplay.Risk(severity))">@VulnerabilityDisplay.Label(severity)</span>
+            <span class="gsw-count">@count</span>
+        </span>
+    };
+
+    // ------------------------------------------------------------------ summary
+
+    /// <summary>Summary: the system (and its past or approaching end of support), the main software, the packages and the pending updates.</summary>
+    private RenderFragment Summary(GuestSoftwareDto read) => __builder =>
+    {
+        var system = SoftwareSheetRules.System(read);
+        var apps = SoftwareSheetRules.Apps(read);
+        var support = system is null ? null : SoftwareSheetRules.Support(system.Support, DateOnly.FromDateTime(DateTime.Today), _SoonDays);
+        var windows = read.Manager == "windows" || Packages?.Windows == true;
+        var osFull = SoftwareSheetRules.FullOs(system is null ? null : $"{system.Name} {system.Version}".Trim(), read.OsFull);
+        <div class="gsw-summary">
+            @* The system as the title, readable; the update state as a large pill on the right. *@
+            <div class="gsw-sum-top">
+                <div class="gsw-sum-head">
+                    <p class="gsw-sum-line gsw-sum-system">
+                        <i class="bi @(windows ? "bi-windows" : "bi-hdd-rack") gsw-sum-icon" aria-hidden="true"></i>
+                        <strong class="gsw-sum-title">@(system is null ? T("Système pas encore lu") : $"{system.Name} {system.Version}".Trim())</strong>
+                        @if (support is { Ended: true } ended)
+                        {
+                            <span class="@VulnerabilityDisplay.Css(SoftwareRisk.EndOfLife)">@T("fin de support")</span>
+                            <span class="gsw-sum-muted">@T("depuis {0}", VulnerabilityDisplay.MonthYear(ended.Date))</span>
+                        }
+                        else if (support is { } soon)
+                        {
+                            <span class="gsw-sum-soon">@T("fin de support le {0}", soon.Date.ToString("dd/MM/yyyy", CultureInfo.CurrentCulture))</span>
+                        }
+                    </p>
+                    @* Full version of the system and the kernel, in small print under the title. *@
+                    @if (osFull is not null || read.Kernel is not null)
+                    {
+                        <p class="gsw-sum-line gsw-sum-os">
+                            @if (osFull is not null)
+                            {
+                                <span>@osFull</span>
+                            }
+                            @if (osFull is not null && read.Kernel is not null)
+                            {
+                                <span aria-hidden="true">·</span>
+                            }
+                            @if (read.Kernel is not null)
+                            {
+                                @KernelText(read.Kernel)
+                            }
+                        </p>
+                    }
+                </div>
+                @UpdatesPill()
+            </div>
+            @if (apps.Count > 0)
+            {
+                <p class="gsw-sum-line gsw-sum-apps">@string.Join(" · ", apps)</p>
+            }
+            <p class="gsw-sum-line gsw-sum-muted">@PackagesLine(read, windows)</p>
+        </div>
+    };
+
+    /// <summary>"kernel 6.12.48+deb13-amd64": only the number is in a mono font (the sentence comes from the translation).</summary>
+    private RenderFragment KernelText(string kernel) => __builder =>
+    {
+        var phrase = T("noyau {0}", "{0}");
+        var at = phrase.IndexOf("{0}", StringComparison.Ordinal);
+        <span>@(at < 0 ? phrase : phrase[..at])<span class="gsw-sum-kernel">@kernel</span>@(at < 0 ? "" : phrase[(at + 3)..])</span>
+    };
+
+    /// <summary>"412 packages"; none read: "packages not read", never "0 packages". Pending updates are said by the large pill.</summary>
+    private string PackagesLine(GuestSoftwareDto read, bool windows) =>
+        read.Packages.Count == 0 ? (windows ? T("programmes non lus") : T("paquets non lus"))
+        : windows ? Words.N(read.Packages.Count, T("programme"), T("programmes")) : Words.N(read.Packages.Count, T("paquet"), T("paquets"));
+
+    /// <summary>
+    ///     Update state as a large pill: green "Up to date", yellow "N updates" (a click opens the update, greyed out
+    ///     with its reason if it is impossible), grey "not read".
+    /// </summary>
+    private RenderFragment UpdatesPill() => __builder =>
+    {
+        var updates = SoftwareSheetRules.Updates(Packages);
+        switch (updates.State)
+        {
+            case PackageUpdateState.UpToDate:
+                <span class="gsw-upd gsw-upd-ok" title="@T("Aucune mise à jour en attente")"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("À jour")</span>
+                break;
+            case PackageUpdateState.Pending:
+                var label = updates.Count == 1 ? T("1 mise à jour") : T("{0} mises à jour", updates.Count);
+                var security = updates.Security > 0 ? T("dont {0} de sécurité", updates.Security) : null;
+                var open = OnUpdatePackages.HasDelegate;
+                var title = security is null ? label : $"{label}, {security}";
+                if (open)
+                {
+                    <DisabledReason Reason="@UpdateBlocked">
+                        <button type="button" class="gsw-upd gsw-upd-pending" disabled="@(UpdateBlocked is not null || Packages is null)" @onclick="() => OnUpdatePackages.InvokeAsync()"
+                                title="@(UpdateBlocked ?? T("{0} : ouvrir la mise à jour", title))">
+                            <i class="bi bi-arrow-up-circle-fill" aria-hidden="true"></i> @label@(security is null ? "" : " · " + security)
+                        </button>
+                    </DisabledReason>
+                }
+                else
+                {
+                    <span class="gsw-upd gsw-upd-pending" title="@title"><i class="bi bi-arrow-up-circle-fill" aria-hidden="true"></i> @label@(security is null ? "" : " · " + security)</span>
+                }
+                break;
+            case PackageUpdateState.ReadFailed:
+                <span class="gsw-upd gsw-upd-unread" title="@T("Lecture impossible : la VM n'a pas pu lister ses mises à jour, {app} relit après la prochaine mise à jour")"><i class="bi bi-exclamation-circle" aria-hidden="true"></i> @T("lecture impossible")</span>
+                break;
+            default:
+                <span class="gsw-upd gsw-upd-unread" title="@T("Mises à jour pas encore lues")"><i class="bi bi-question-circle" aria-hidden="true"></i> @T("non lu")</span>
+                break;
+        }
+    };
+
+    // ------------------------------------------------------------------ detected vulnerabilities
+
+    /// <summary>"30 software and packages affected · 142 vulnerabilities": what the title counts (the lines) and the total of vulnerabilities.</summary>
+    private static string FindingsCountText(IReadOnlyList<SoftwareFinding> findings) =>
+        $"{Words.N(findings.Count, T("logiciel ou paquet concerné"), T("logiciels et paquets concernés"))} · {VulnerabilityDisplay.Count(findings.Sum(f => f.Count))}";
+
+    /// <summary>Detected vulnerabilities: software and packages combined, from the most to the least severe; a click opens the detail (What to do, Update).</summary>
+    private RenderFragment Findings(GuestSoftwareDto read) => __builder =>
+    {
+        var findings = _RealRisk ? ExploitRules.ByRealRisk(SoftwareSheetRules.Findings(read)) : SoftwareSheetRules.Findings(read);
+        <section class="gsw-section" aria-labelledby="gsw-findings-title">
+            <div class="gsw-section-head">
+                <h3 id="gsw-findings-title" class="gsw-section-title">@(findings.Count == 0 && SoftwareSheetRules.NoFinding(read) != NoFindingState.Checked ? T("Failles") : T("Failles détectées"))@(findings.Count > 0 ? $" · {findings.Count}" : "")<span class="gsw-dot">.</span></h3>
+                @if (findings.Count > 0)
+                {
+                    @* The title figure counts the lines (software and packages); the total of vulnerabilities is said next to it, so as not to contradict the banners that count vulnerabilities. *@
+                    <span class="gsw-sum-muted" id="gsw-findings-count">@FindingsCountText(findings)</span>
+                }
+                @if (findings.Count > 1)
+                {
+                    <span class="gsw-spacer"></span>
+                    <div class="gsw-seg" role="group" aria-label="@T("Tri")">
+                        <button type="button" class="gsw-seg-btn @(!_RealRisk ? "active" : "")" aria-pressed="@(!_RealRisk ? "true" : "false")" @onclick="() => SortBy(false)">@T("Gravité")</button>
+                        <button type="button" class="gsw-seg-btn @(_RealRisk ? "active" : "")" aria-pressed="@(_RealRisk ? "true" : "false")" @onclick="() => SortBy(true)">@T("Risque réel")</button>
+                    </div>
+                }
+                @if (findings.Count > 0)
+                {
+                    <CsvExportButton FileName="vm-failles" Build="() => FindingsCsv(findings)"/>
+                }
+            </div>
+            @if (read.Notice is { } notice)
+            {
+                <p class="gsw-unchecked"><i class="bi bi-info-circle" aria-hidden="true"></i> @notice</p>
+            }
+            @if (read.Tally.AwaitingFix)
+            {
+                <p class="gsw-awaiting">
+                    <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                    <span>
+                        @if (VulnerabilityWaitRules.NothingToInstall(read, PendingCount))
+                        {
+                            <strong>@T("Aucune mise à jour disponible :")</strong>
+                        }
+                        @(" " + (read.Tally.Waiting == 1 ? T("1 faille attend un correctif de {0}.", Distribution(read)) : T("{0} failles attendent un correctif de {1}.", read.Tally.Waiting, Distribution(read))))
+                        @if (VulnerabilityWaitRules.NothingToInstall(read, PendingCount))
+                        {
+                            <span class="gsw-sum-muted">@(IsHost ? T("Rien à installer pour l'instant ; le nœud est à jour.") : T("Rien à installer pour l'instant ; la VM est à jour."))</span>
+                        }
+                    </span>
+                </p>
+            }
+            @if (findings.Count == 0)
+            {
+                @if (VulnerabilityRules.PendingNote(read) is null)
+                {
+                    var state = SoftwareSheetRules.NoFinding(read);
+                    <p class="@(state == NoFindingState.Checked ? "gsw-none" : "gsw-unchecked")">
+                        @if (state == NoFindingState.Checked)
+                        {
+                            <i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Aucune faille connue")
+                        }
+                        else
+                        {
+                            <i class="bi bi-info-circle" aria-hidden="true"></i>
+                            @(state == NoFindingState.PackagesNotRead
+                                ? T("Aucune faille connue dans les logiciels qui tournent ; paquets pas encore lus")
+                                : T("Aucune faille connue dans les logiciels qui tournent ; paquets non vérifiés"))
+                        }
+                        @if (read.ReadAt is { } at)
+                        {
+                            <span class="gsw-sum-muted">@T("lu le {0}", DisplayFormat.DayAt(at))</span>
+                        }
+                    </p>
+                }
+            }
+            else
+            {
+                <div class="gsw-table-wrap">
+                    <table class="gsw-table">
+                        <thead>
+                        <tr>
+                            <th scope="col" class="gsw-chev-col"><span class="visually-hidden">@T("Ouvrir")</span></th>
+                            <th scope="col">@T("Logiciel")</th>
+                            <th scope="col">@T("Version")</th>
+                            <th scope="col">@T("Exploitation")</th>
+                            <th scope="col">@T("Failles")</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var finding in findings)
+                        {
+                            var key = "find|" + finding.Key;
+                            var open = _Open.Contains(key);
+                            <tr class="gsw-clickable @(open ? "gsw-open" : "")" @key="key" @onclick="() => Toggle(key)">
+                                <td class="gsw-chev-col">@Chevron(key, T("Failles de {0}", finding.Name))</td>
+                                <td>
+                                    <span class="gsw-cat">@VulnerabilityDisplay.Category(finding.Category)</span>
+                                    <strong class="gsw-name">@finding.Name</strong>
+                                </td>
+                                <td><span class="@(finding.Software is null ? "gsw-mono" : "")">@finding.Version</span></td>
+                                <td class="gsw-nowrap"><ExploitCell Vulnerabilities="finding.Vulnerabilities" Ports="@(finding.Software?.Ports ?? [])"/></td>
+                                <td>@Vulns(finding.Severity, finding.Count)</td>
+                            </tr>
+                            @if (open)
+                            {
+                                <tr class="gsw-detail">
+                                    <td></td>
+                                    <td colspan="4">
+                                        @if (finding.Software is { } software)
+                                        {
+                                            @SoftwareDetail(software)
+                                        }
+                                        else
+                                        {
+                                            <VulnerabilityDetail Name="@finding.Name" Version="@finding.Version" Category="SoftwareCategory.Package" Vulnerabilities="finding.Vulnerabilities"
+                                                                 Fix="finding.Fix" Advice="@Messages.Software_AdviceUpdatePackage" InSheet OnUpdate="OnUpdatePackage" UpdateBlocked="@UpdateBlocked"
+                                                                 Total="finding.Count" OnMore="OpenTableAsync" Aside="SoftwareSheetRules.Aside(read, finding)"
+                                                                 Package="@(finding.Fix?.Package ?? finding.Name)" OnMute="MuteCallback" OnUnmute="UnmuteCallback"/>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            @AsideOnly(read)
+        </section>
+    };
+
+    /// <summary>Distribution named in "are waiting for a fix from Debian" (the system read), otherwise "the distribution".</summary>
+    private static string Distribution(GuestSoftwareDto read) =>
+        SoftwareSheetRules.System(read) is { } system && system.Name.Length > 0 ? system.Name.Split(' ')[0] : T("la distribution");
+
+    /// <summary>Packages whose vulnerabilities are all left out of the count (minor according to Debian, muted): collapsed, a click shows them.</summary>
+    private RenderFragment AsideOnly(GuestSoftwareDto read) => __builder =>
+    {
+        var aside = SoftwareSheetRules.AsideOnly(read);
+        if (aside.Count == 0)
+            return;
+        var count = aside.Sum(a => a.Aside.Count);
+        <div class="gsw-aside">
+            <button type="button" class="gsw-link" aria-expanded="@(_AsideOpen ? "true" : "false")" @onclick="() => _AsideOpen = !_AsideOpen">
+                <i class="bi @(_AsideOpen ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
+                @T("Hors compte : {0} sur {1}", Words.N(count, T("faille mineure ou en sourdine"), T("failles mineures ou en sourdine")), Words.N(aside.Count, T("paquet"), T("paquets")))
+            </button>
+            @if (_AsideOpen)
+            {
+                @foreach (var (name, version, list) in aside)
+                {
+                    <div class="gsw-aside-item">
+                        <strong class="gsw-name">@name</strong> <span class="gsw-mono">@version</span>
+                        <VulnerabilityDetail Name="@name" Version="@version" Category="SoftwareCategory.Package" Aside="list" AsideExpanded InSheet Package="@name"
+                                             OnMute="MuteCallback" OnUnmute="UnmuteCallback"/>
+                    </div>
+                }
+            }
+        </div>
+    };
+
+    private RenderFragment SoftwareDetail(SoftwareDto software) => __builder =>
+    {
+        <VulnerabilityDetail Name="@software.Name" Version="@software.Version" Category="software.Category" Vulnerabilities="software.Vulnerabilities"
+                             Fix="software.Fix" Support="software.Support" Advice="@software.Advice" Target="@software.Target"
+                             AdviceUntil="software.AdviceUntil" Branch="@software.Branch" EndOfLifeLink="@software.EndOfLifeLink" InSheet
+                             OnUpdate="OnUpdatePackage" UpdateBlocked="@UpdateBlocked" Ports="software.Ports" Total="software.Count" OnMore="OpenTableAsync"
+                             Aside="software.Aside" Package="@(software.Fix?.Package ?? software.Package)" OnMute="MuteCallback" OnUnmute="UnmuteCallback"/>
+    };
+
+    // ------------------------------------------------------------------ what runs
+
+    /// <summary>"What runs": one line per software; a click opens its most severe vulnerabilities and what to do.</summary>
+    private RenderFragment Running(GuestSoftwareDto read) => __builder =>
+    {
+        <div class="gsw-table-wrap">
+            <table class="gsw-table">
+                <thead>
+                <tr>
+                    <th scope="col" class="gsw-chev-col"><span class="visually-hidden">@T("Ouvrir")</span></th>
+                    <th scope="col">@T("Logiciel")</th>
+                    <th scope="col">@T("Version")</th>
+                    <th scope="col">@T("Version exposée")</th>
+                    <th scope="col">@T("Support")</th>
+                    <th scope="col">@T("Failles")</th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var software in read.Software)
+                {
+                    var key = Key(software);
+                    var open = _Open.Contains(key);
+                    var canOpen = software.Count > 0 || software.Advice is not null;
+                    <tr class="@(open ? "gsw-open" : "") @(canOpen ? "gsw-clickable" : "")" @onclick="() => { if (canOpen) Toggle(key); }">
+                        <td class="gsw-chev-col">
+                            @if (canOpen)
+                            {
+                                @Chevron(key, T("Failles de {0}", software.Name))
+                            }
+                        </td>
+                        <td>
+                            <span class="gsw-cat">@VulnerabilityDisplay.Category(software.Category)</span>
+                            <strong class="gsw-name">@software.Name</strong>
+                        </td>
+                        <td>
+                            <span class="gsw-version">@software.Version</span>
+                            @if (software.Package is { } package)
+                            {
+                                <span class="gsw-sub">@T("paquet {0}", software.PackageVersion ?? package)</span>
+                            }
+                            else if (software.Path is { } path)
+                            {
+                                <span class="gsw-sub">@T("lu dans {0}", path)</span>
+                            }
+                        </td>
+                        <td>@Exposed(software.Exposed)</td>
+                        <td>@Support(software.Support)</td>
+                        <td>
+                            @if (software.Category == SoftwareCategory.System && software.Count == 0 && read.Packages.Count > 0)
+                            {
+                                <button type="button" class="gsw-link" @onclick="ShowInstalledAsync" @onclick:stopPropagation="true">@T("voir Installé")</button>
+                            }
+                            else if (software.Count > 0)
+                            {
+                                @Vulns(software.Severity, software.Count)
+                            }
+                            else
+                            {
+                                @NoVulns(read, software.Lookup)
+                            }
+                        </td>
+                    </tr>
+                    @if (open)
+                    {
+                        <tr class="gsw-detail">
+                            <td></td>
+                            <td colspan="5">@SoftwareDetail(software)</td>
+                        </tr>
+                    }
+                }
+                </tbody>
+            </table>
+        </div>
+    };
+
+    /// <summary>CSV of the detected vulnerabilities (software, version, severity, count), in the order chosen on screen.</summary>
+    private static string FindingsCsv(IReadOnlyList<SoftwareFinding> findings) => CsvExport.Build(findings,
+    [
+        new CsvColumn<SoftwareFinding>(T("Logiciel"), f => f.Name),
+        new CsvColumn<SoftwareFinding>(T("Famille"), f => VulnerabilityDisplay.Category(f.Category)),
+        new CsvColumn<SoftwareFinding>(T("Version"), f => f.Version),
+        new CsvColumn<SoftwareFinding>(T("Gravité"), f => VulnerabilityDisplay.Label(f.Severity)),
+        new CsvColumn<SoftwareFinding>(T("Failles"), f => f.Count)
+    ]);
+
+    /// <summary>CSV of "What runs": one software per line.</summary>
+    private static string RunningCsv(GuestSoftwareDto read) => CsvExport.Build(read.Software,
+    [
+        new CsvColumn<SoftwareDto>(T("Logiciel"), s => s.Name),
+        new CsvColumn<SoftwareDto>(T("Famille"), s => VulnerabilityDisplay.Category(s.Category)),
+        new CsvColumn<SoftwareDto>(T("Version"), s => s.Version),
+        new CsvColumn<SoftwareDto>(T("Paquet"), s => s.Package),
+        new CsvColumn<SoftwareDto>(T("Version exposée"), s => s.Exposed),
+        new CsvColumn<SoftwareDto>(T("Support"), s => SupportText(s.Support)),
+        new CsvColumn<SoftwareDto>(T("Gravité"), s => s.Count > 0 ? VulnerabilityDisplay.Label(s.Severity) : ""),
+        new CsvColumn<SoftwareDto>(T("Failles"), s => s.Count)
+    ]);
+
+    private static string SupportText(SupportDto? support) =>
+        support is null ? "" : VulnerabilityDisplay.Support(support) is var (text, date, _) && !string.IsNullOrEmpty(date) ? $"{text} {date}" : VulnerabilityDisplay.Support(support).Text;
+
+    /// <summary>CSV of "Installed" with the current filter: those with a vulnerability first, as on screen.</summary>
+    private string InstalledCsv(GuestSoftwareDto read)
+    {
+        var query = _Query.Trim();
+        var shown = read.Packages.Where(p => (!_OnlyVulnerable || p.Count > 0)
+                                            && (query.Length == 0 || p.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || p.Version.Contains(query, StringComparison.OrdinalIgnoreCase)));
+        return CsvExport.Build(shown.Where(p => p.Count > 0).Concat(shown.Where(p => p.Count == 0)),
+        [
+            new CsvColumn<PackageDto>(T("Paquet"), p => p.Name),
+            new CsvColumn<PackageDto>(T("Version"), p => p.Version),
+            new CsvColumn<PackageDto>(T("Gravité"), p => p.Count > 0 ? VulnerabilityDisplay.Label(p.Severity) : ""),
+            new CsvColumn<PackageDto>(T("Failles"), p => p.Count)
+        ]);
+    }
+
+    /// <summary>"More detail": the table of all the VM's vulnerabilities.</summary>
+    private async Task OpenTableAsync()
+    {
+        if (_Table is not null)
+            await _Table.OpenAsync(Datacenter.Id, VmId, HostNode ?? Guest!.Summary.Name);
+    }
+
+    /// <summary>"see Installed": the page scrolls down to the Installed section.</summary>
+    private async Task ShowInstalledAsync() => await _Js.TryVoidAsync("scrollHelper.scrollToElement", "gsw-installed");
+
+    // ------------------------------------------------------------------ pending updates (Windows)
+
+    /// <summary>
+    ///     Pending updates of a Windows VM: each KB (title, category, size) and the MSRC vulnerabilities it
+    ///     fixes (a click opens their detail and "Install KB…"); then the programs winget would update.
+    /// </summary>
+    private RenderFragment Pending(GuestSoftwareDto read, GuestPackagesStateDto state) => __builder =>
+    {
+        var kbs = SoftwareSheetRules.PendingKbs(state.Updates, read);
+        var system = SoftwareSheetRules.System(read);
+        var missing = SoftwareSheetRules.KbsWithVulnerabilities(kbs);
+        <section class="gsw-section" aria-labelledby="gsw-pending-title">
+            <h3 id="gsw-pending-title" class="gsw-section-title">@T("Mises à jour en attente")@(state.Updates.Count > 0 ? $" · {state.Updates.Count}" : "")<span class="gsw-dot">.</span></h3>
+            <p class="gsw-pending-sys">
+                <span>@T("Windows Update par l'agent QEMU")</span>
+                @if (state.Winget is { } winget)
+                {
+                    <span>@(winget ? T("winget présent") : T("winget absent"))</span>
+                }
+                @if (missing > 0)
+                {
+                    <span>@(missing == 1 ? T("1 KB manquante avec faille, d'après MSRC") : T("{0} KB manquantes avec faille, d'après MSRC", missing))</span>
+                }
+                @if (state.PendingAt is { } at)
+                {
+                    <span>@T("lues le {0}", DisplayFormat.DayAt(at))</span>
+                }
+            </p>
+            @if (state.PendingAt is null)
+            {
+                <p class="gsw-empty text-muted">@T("Pas encore lues : elles le sont avec les logiciels.")</p>
+            }
+            else if (kbs.Count == 0 && state.WingetApps.Count == 0)
+            {
+                <p class="gsw-none"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Aucune mise à jour en attente")</p>
+            }
+            else
+            {
+                <div class="gsw-table-wrap">
+                    <table class="gsw-table">
+                        <thead>
+                        <tr>
+                            <th scope="col" class="gsw-chev-col"><span class="visually-hidden">@T("Ouvrir")</span></th>
+                            <th scope="col">@T("KB")</th>
+                            <th scope="col">@T("Mise à jour")</th>
+                            <th scope="col">@T("Catégorie")</th>
+                            <th scope="col">@T("Taille")</th>
+                            <th scope="col">@T("Failles")</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var kb in kbs)
+                        {
+                            var u = kb.Update;
+                            var key = "kb|" + u.Id;
+                            var canOpen = kb.Vulnerabilities.Count > 0;
+                            var cves = KbCount(system, kb);
+                            var open = canOpen && _Open.Contains(key);
+                            <tr class="@(canOpen ? "gsw-clickable" : "") @(open ? "gsw-open" : "")" @key="key" @onclick="() => { if (canOpen) Toggle(key); }">
+                                <td class="gsw-chev-col">
+                                    @if (canOpen)
+                                    {
+                                        @Chevron(key, T("Failles corrigées par {0}", u.Kb ?? u.Title))
+                                    }
+                                </td>
+                                <td><span class="gsw-mono">@(u.Kb ?? T("sans KB"))</span></td>
+                                <td>
+                                    <strong class="gsw-name">@(kb.Offered ? u.Title : T("Pas proposée par Windows Update"))</strong>
+                                    @if (!kb.Offered)
+                                    {
+                                        <span class="gsw-sub">@T("manquante d'après MSRC ; peut-être remplacée par une KB plus récente, ou bloquée (WSUS, stratégie)")</span>
+                                    }
+                                    else if (u.Kind != WindowsUpdateKind.Normal)
+                                    {
+                                        <span class="gsw-sub">@(u.Kind == WindowsUpdateKind.Driver ? T("écartée de « Tout » : pilote") : T("écartée de « Tout » : passage à une version majeure"))</span>
+                                    }
+                                </td>
+                                <td>
+                                    @if (kb.Offered)
+                                    {
+                                        <span class="pk-kb-cat @GuestPackagesDialog.CategoryClass(u)">@PackageUpdateRules.CategoryText(u)</span>
+                                    }
+                                </td>
+                                <td class="gsw-nowrap">@(kb.Offered ? Size(u.SizeMb) : "")</td>
+                                <td>
+                                    @if (kb.Vulnerabilities.Count > 0)
+                                    {
+                                        <span class="gsw-vulns">
+                                            <span class="@VulnerabilityDisplay.Css(VulnerabilityDisplay.Risk(kb.Vulnerabilities.Max(v => v.Severity)))">@VulnerabilityDisplay.Label(kb.Vulnerabilities.Max(v => v.Severity))</span>
+                                            <span class="gsw-count">@T("{0} CVE", cves)</span>
+                                        </span>
+                                        <span class="gsw-sub">@T("KB manquante (MSRC)")</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="risk-muted">@T("aucune")</span>
+                                    }
+                                </td>
+                            </tr>
+                            @if (open)
+                            {
+                                <tr class="gsw-detail">
+                                    <td></td>
+                                    <td colspan="5">
+                                        <VulnerabilityDetail Name="@(u.Kb ?? u.Title)" Category="SoftwareCategory.System" Vulnerabilities="kb.Vulnerabilities"
+                                                             Fix="@(MsrcRules.Fix(kb.Vulnerabilities, u.Kb is { } id ? [id] : [], system?.Name) with { Fixed = cves, Total = cves })" InSheet
+                                                             OnUpdate="OnUpdatePackage" UpdateBlocked="@UpdateBlocked" Total="cves" OnMore="OpenTableAsync"/>
+                                    </td>
+                                </tr>
+                            }
+                        }
+                        @foreach (var app in state.WingetApps)
+                        {
+                            <tr @key="@("wg|" + app.Name)">
+                                <td class="gsw-chev-col"></td>
+                                <td><span class="gsw-mono">winget</span></td>
+                                <td><strong class="gsw-name">@app.Name</strong></td>
+                                <td><span class="pk-kb-cat">@T("Programme")</span></td>
+                                <td class="gsw-nowrap"><span class="gsw-mono">@app.From → @app.To</span></td>
+                                <td><span class="risk-muted">@T("non lues")</span></td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>
+    };
+
+    private static string Size(int megabytes) => DisplayFormat.Bytes(megabytes * 1024L * 1024L);
+
+    /// <summary>Vulnerabilities a KB fixes: counted by the API before the short list, otherwise those of the list.</summary>
+    private static int KbCount(SoftwareDto? system, PendingKb kb) =>
+        kb.Update.Kb is { } id && system?.KbCounts.TryGetValue(id, out var count) == true ? count : kb.Vulnerabilities.Count;
+
+    // ------------------------------------------------------------------ installed
+
+    /// <summary>"Installed": packages (vulnerable ones first), search and "With vulnerability".</summary>
+    private RenderFragment Installed(GuestSoftwareDto read) => __builder =>
+    {
+        var query = _Query.Trim();
+        var shown = read.Packages.Where(p => (!_OnlyVulnerable || p.Count > 0)
+                                            && (query.Length == 0 || p.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || p.Version.Contains(query, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        @if (shown.Count == 0)
+        {
+            <p class="text-muted gsw-empty">@(read.Packages.Count == 0 ? T("Aucun paquet lu.") : T("Aucun paquet pour ce filtre."))</p>
+        }
+        else
+        {
+            <div class="gsw-table-wrap">
+                <table class="gsw-table">
+                    <thead>
+                    <tr>
+                        <th scope="col" class="gsw-chev-col"><span class="visually-hidden">@T("Ouvrir")</span></th>
+                        <th scope="col">@T("Paquet")</th>
+                        <th scope="col">@T("Version")</th>
+                        <th scope="col">@T("Failles")</th>
+                    </tr>
+                    </thead>
+                    @* Vulnerable packages (first, few in number): without Virtualize, their open detail changes the height of the lines. *@
+                    <tbody>
+                    @foreach (var package in shown.Where(p => p.Count > 0))
+                    {
+                        var key = "pkg|" + package.Name;
+                        var open = _Open.Contains(key);
+                        <tr class="gsw-clickable @(open ? "gsw-open" : "")" @onclick="() => Toggle(key)">
+                            <td class="gsw-chev-col">@Chevron(key, T("Failles de {0}", package.Name))</td>
+                            <td><strong class="gsw-name">@package.Name</strong></td>
+                            <td><span class="gsw-mono">@package.Version</span></td>
+                            <td>@Vulns(package.Severity, package.Count)</td>
+                        </tr>
+                        @if (open)
+                        {
+                            <tr class="gsw-detail">
+                                <td></td>
+                                <td colspan="3">
+                                    <VulnerabilityDetail Name="@package.Name" Version="@package.Version" Category="SoftwareCategory.Package" Vulnerabilities="package.Vulnerabilities"
+                                                         Fix="package.Fix" Advice="@Messages.Software_AdviceUpdatePackage" InSheet OnUpdate="OnUpdatePackage" UpdateBlocked="@UpdateBlocked"
+                                                         Total="package.Count" OnMore="OpenTableAsync"/>
+                                </td>
+                            </tr>
+                        }
+                    }
+                    </tbody>
+                    <tbody>
+                    <Virtualize Items="@shown.Where(p => p.Count == 0).ToList()" Context="package" ItemSize="41" SpacerElement="tr">
+                        <tr>
+                            <td class="gsw-chev-col"></td>
+                            <td><strong class="gsw-name">@package.Name</strong></td>
+                            <td><span class="gsw-mono">@package.Version</span></td>
+                            <td>@NoVulns(read, package.Lookup)</td>
+                        </tr>
+                    </Virtualize>
+                    </tbody>
+                </table>
+            </div>
+        }
+        <p class="gsw-foot">
+            @(query.Length > 0 || _OnlyVulnerable ? T("{0} sur {1}", Words.N(shown.Count, T("paquet"), T("paquets")), read.Packages.Count) : T("{0} ({1}) · ceux qui ont une faille en tête, puis par nom", Words.N(read.Packages.Count, T("paquet"), T("paquets")), ManagerName(read.Manager)))
+        </p>
+    };
+
+    private static string ManagerName(string? manager) => manager switch
+    {
+        "windows" => T("programmes du registre"),
+        null => "-",
+        _ => manager
+    };
+
+    /// <summary>Line with no vulnerability found: none, not searched yet, search in progress, database unreachable, ignored or not checked, and why.</summary>
+    private static RenderFragment NoVulns(GuestSoftwareDto read, VulnerabilityLookup lookup) => __builder =>
+    {
+        var status = VulnerabilityRules.Status(lookup, read.Search, read.Notice);
+        <span class="risk-muted" title="@status.Detail">@status.Label</span>
+    };
+
+    private static RenderFragment Exposed(string? exposed) => __builder =>
+    {
+        @if (exposed is null)
+        {
+            <span class="risk-muted">@T("non web")</span>
+        }
+        else if (exposed.Length == 0)
+        {
+            <span class="risk-muted" title="@T("Le site répond sans numéro de version")">@T("masquée")</span>
+        }
+        else
+        {
+            <span class="risk-exposed">@exposed</span>
+        }
+    };
+
+    private static RenderFragment Support(SupportDto support) => __builder =>
+    {
+        var (text, date, ended) = VulnerabilityDisplay.Support(support);
+        @if (ended)
+        {
+            <span class="@VulnerabilityDisplay.Css(SoftwareRisk.EndOfLife)">@text</span>
+            @if (date is not null)
+            {
+                <span class="gsw-sub">@date</span>
+            }
+        }
+        else
+        {
+            <span class="gsw-support">@text</span>
+        }
+    };
+}

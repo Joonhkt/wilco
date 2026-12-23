@@ -1,0 +1,260 @@
+@inject IProxmoxApiClient _Api
+@implements IDisposable
+@inject GuestActionRunner _Runner
+@*
+    PBS not answering: the classified cause (DNS, port 8007, fingerprint, timeout, token), then "Power on" through the management card
+    declared on the PBS page (otherwise the "Management card" window, once) or "Restart the service" with the maintenance SSH key.
+    A single window with target and arming; the card password goes to the vault, it is never displayed again.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="vm-dialog" Title="@Title" CloseLabel="@T("Annuler")" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Loading)
+        {
+            <p class="text-muted"><LoadingSpinner Inline="true"/> @T("Lecture du serveur")</p>
+        }
+        else if (_Error is not null && _State is null)
+        {
+            <div class="alert alert-danger"><i class="bi bi-x-octagon" aria-hidden="true"></i> @_Error</div>
+        }
+        else if (_State is { } state)
+        {
+            <div class="hp-alert">
+                <span class="hp-cat">@T("PBS · {0}", state.Name)</span>
+                <strong>@Title</strong>
+            </div>
+            <div class="hp-causes">
+                @foreach (var cause in PbsMuteCauses.All)
+                {
+                    <div class="@(state.Cause == cause ? "hp-on" : "")"><b>@CauseName(cause)</b><span>@CauseText(cause)</span></div>
+                }
+            </div>
+            @* Error saving or reading the power supply: shown above the form, which remains editable. *@
+            @if (_Error is not null)
+            {
+                <div class="alert alert-danger hp-save-error"><i class="bi bi-x-octagon" aria-hidden="true"></i> @_Error</div>
+            }
+            @if (CardForm(state))
+            {
+                <div class="alert alert-info"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("« Allumer » demande l'adresse de la carte de gestion du serveur. Elle se règle une fois, sur la fiche du PBS.")</div>
+                <div class="hp-form">
+                    <label for="hp-kind">@T("Type")</label>
+                    <SingleSelect TValue="string" Icon="bi-tag" Id="hp-kind" Options="KindOptions" Value="@_Kind" ValueChanged="v => _Kind = v" Disabled="_Busy"/>
+                    <label for="hp-addr">@T("Adresse")</label>
+                    <input id="hp-addr" class="form-control" @bind="_Address" disabled="@_Busy" autocomplete="off"/>
+                    <label for="hp-user">@T("Compte")</label>
+                    <input id="hp-user" class="form-control" @bind="_User" disabled="@_Busy" autocomplete="off"/>
+                    <label for="hp-pass">@T("Mot de passe")</label>
+                    <input id="hp-pass" type="password" class="form-control" @bind="_Password" disabled="@_Busy" autocomplete="new-password"/>
+                </div>
+                <small class="text-muted">@T("Le mot de passe va dans le coffre de {app}, il n'est jamais réaffiché.")</small>
+            }
+            else if (_Mode == "power")
+            {
+                <div class="hp-power">
+                    <span class="hp-led @(state.Power == HostPowerState.Off ? "hp-led-off" : state.Power == HostPowerState.On ? "hp-led-on" : "")"></span>
+                    <b>@PowerName(state)</b>
+                    <span class="text-muted">@(state.CardError is null ? T("lu sur la carte de gestion, à l'instant") : state.CardError)</span>
+                </div>
+                @if (state.Card is { } card)
+                {
+                    <div class="hp-fl"><span>@T("Carte de gestion")</span><span>@card.Kind · @card.Address</span><span>@T("Compte")</span><span>@card.Username <span class="text-muted">@(card.HasPassword ? "••••••••" : "")</span></span></div>
+                }
+                <small class="text-muted">@T("{app} envoie « power on », puis revérifie le point tout seul.")</small>
+            }
+            else
+            {
+                <pre class="hp-cmd">systemctl restart proxmox-backup proxmox-backup-proxy</pre>
+                <small class="text-muted">@T("Lancé par SSH avec la clé de maintenance. Le service revient en quelques secondes ; les jobs en cours reprendront à leur prochain horaire.")</small>
+            }
+            @if (_Datacenter is not null)
+            {
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(_Datacenter, T("serveur PBS {0}", state.Name), EndpointKind.Pbs, Passkey: PasskeyPlan.ForAudits([_Mode == "service" ? AuditActions.PbsServiceRestart : CardForm(state) ? AuditActions.PbsManagementCard : AuditActions.PbsPowerOn], AuditEntityTypes.PbsServer, count: 1)))"
+                                     ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_State is { } go && _Datacenter is not null)
+        {
+            @if (CardForm(go))
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(string.IsNullOrWhiteSpace(_Address) || string.IsNullOrWhiteSpace(_User))" OnClick="SaveAsync">
+                    <i class="bi bi-check2" aria-hidden="true"></i> @T("Enregistrer")
+                </ArmedSubmit>
+            }
+            else if (_Mode == "power")
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!go.CanPowerOn)" Tone="ActionTone.Green" OnClick="PowerAsync">
+                    <i class="bi bi-power" aria-hidden="true"></i> @T("Allumer {0}", go.Name)
+                </ArmedSubmit>
+            }
+            else
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!go.CanRestartService)" Tone="ActionTone.Yellow" OnClick="RestartAsync">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Relancer le service")
+                </ArmedSubmit>
+            }
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    /// <summary>Reading of the current opening: a window reopened on another target abandons the earlier reading.</summary>
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    // Closed without saving: the management card password that was typed does not stay in the window.
+    private void OnClosed()
+    {
+        _Reads.Cancel();
+        _Password = "";
+    }
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private PbsMuteDto? _State;
+    private DatacenterRef? _Datacenter;
+    private string _Id = "";
+    private string _Mode = "power";
+    private string _Kind = nameof(ManagementCardKind.Ipmi);
+    private string _Address = "";
+    private string _User = "";
+    private string _Password = "";
+    private string? _Error;
+    private bool _Loading;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    /// <summary>Management card form: requested ("card"), or "Power on" on a PBS whose card is not declared yet.</summary>
+    private bool CardForm(PbsMuteDto state) => _Mode == "card" || (_Mode == "power" && state.Card is null);
+
+    private string Title => _Mode == "service" ? T("Relancer le service") : _Mode == "card" || _State?.Card is null ? T("Carte de gestion de {0}", _State?.Name ?? "") : T("Allumer");
+
+    private IReadOnlyList<SelectOption<string>> KindOptions => [.. Enum.GetValues<ManagementCardKind>().Select(k => new SelectOption<string>(k.ToString(), k == ManagementCardKind.Ipmi ? "IPMI" : k.ToString()))];
+
+    private string CauseName(string cause) => cause switch
+    {
+        PbsMuteCauses.Dns => "DNS", PbsMuteCauses.Port => T("Port 8007"), PbsMuteCauses.Fingerprint => T("Empreinte"), PbsMuteCauses.Delay => T("Délai"), _ => T("Jeton")
+    };
+
+    private string CauseText(string cause) => cause switch
+    {
+        PbsMuteCauses.Dns => T("Le nom ne se résout pas"), PbsMuteCauses.Port => T("Le port ne répond pas"), PbsMuteCauses.Fingerprint => T("Le certificat a changé"),
+        PbsMuteCauses.Delay => T("Répond trop lentement"), _ => T("Le jeton est refusé")
+    };
+
+    private string PowerName(PbsMuteDto state) => state.Power switch { HostPowerState.Off => T("Éteint"), HostPowerState.On => T("Allumé"), _ => T("État inconnu") };
+
+    /// <summary>Opens the window: <paramref name="mode" /> "power" (Power on) or "service" (Restart the service).</summary>
+    public async Task ShowAsync(string pbsId, string mode)
+    {
+        _Busy = false;
+        _Sending = false;
+        var ct = _Reads.Renew();
+        (_Id, _Mode, _State, _Datacenter, _Error, _Loading, _Busy, _Ready) = (pbsId, mode, null, null, null, true, false, false);
+        (_Address, _User, _Password, _Kind) = ("", "", "", nameof(ManagementCardKind.Ipmi));
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await ReadAsync(ct);
+        if (ct.IsCancellationRequested)
+            return;
+        _Loading = false;
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task ReadAsync(CancellationToken ct)
+    {
+        var read = await _Api.GetPbsMuteAsync(_Id);
+        if (ct.IsCancellationRequested)
+            return;
+        if (read is { Success: true, Data: { } state })
+        {
+            _State = state;
+            if ((await _Api.GetPbsServerAsync(_Id)).Data is { } server && !ct.IsCancellationRequested)
+                _Datacenter = new DatacenterRef(server.Id, server.Name, server.Protection);
+        }
+        else
+        {
+            _Error = read.Error?.Message ?? T("Lecture impossible");
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var request = new ManagementCardRequest { Kind = Enum.Parse<ManagementCardKind>(_Kind), Address = _Address, Username = _User, Password = _Password };
+        var saved = await _Api.SavePbsCardAsync(_Id, request);
+        _Busy = false;
+        if (saved is { Success: true, Data: { } state })
+        {
+            (_State, _Password, _Mode, _Error) = (state, "", "power", null);
+            if (_TargetCard is not null)
+                await _TargetCard.ResetAsync();
+        }
+        else
+        {
+            _Error = saved.Error?.Message ?? T("Enregistrement impossible");
+        }
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task PowerAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            _Busy = true;
+            var done = await _Runner.RunInFormAsync(async () =>
+            {
+                var result = await _Api.PbsPowerOnAsync(_Id);
+                return result.Success ? ApiResponse<OperationResult>.Ok(new OperationResult()) : ApiResponse<OperationResult>.Fail(result.Error?.Code ?? "error", result.Error?.Message ?? "");
+            }, T("allumage {0}", _State?.Name ?? ""));
+            await FinishAsync(done is not null);
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task RestartAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            _Busy = true;
+            var done = await _Runner.RunInFormAsync(() => _Api.PbsRestartServiceAsync(_Id), T("relance du service de {0}", _State?.Name ?? ""));
+            await FinishAsync(done is not null);
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task FinishAsync(bool ok)
+    {
+        _Busy = false;
+        if (!ok)
+            return;
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+}

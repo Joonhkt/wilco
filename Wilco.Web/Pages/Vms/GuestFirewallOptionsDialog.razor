@@ -1,0 +1,104 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Firewall options" of a VM: a single window, enabled, inbound and outbound policies, MAC
+    and IP filters, log levels, then the target and arming at the bottom (OperationTargetCard). Validated here as in the API (FirewallValidator).
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Options du pare-feu")" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="gfw-form">
+            <label class="form-check"><input type="checkbox" class="form-check-input" @bind="_Enabled"/> @T("Pare-feu activé")</label>
+            <span></span>
+            <label class="form-label" for="gfo-in">@T("Entrée par défaut")</label>
+            <SingleSelect TValue="string" Id="gfo-in" Icon="bi-box-arrow-in-right" Options="Policies" @bind-Value="_PolicyIn"/>
+            <label class="form-label" for="gfo-out">@T("Sortie par défaut")</label>
+            <SingleSelect TValue="string" Id="gfo-out" Icon="bi-box-arrow-right" Options="Policies" @bind-Value="_PolicyOut"/>
+            <label class="form-check"><input type="checkbox" class="form-check-input" @bind="_MacFilter"/> @T("Filtre MAC")</label>
+            <span class="text-muted small">@T("Refuse les paquets dont la MAC n'est pas celle de la VM.")</span>
+            <label class="form-check"><input type="checkbox" class="form-check-input" @bind="_IpFilter"/> @T("Filtre IP")</label>
+            <span class="text-muted small">@T("Refuse les paquets dont l'IP n'est pas dans l'IPSet « ipfilter ».")</span>
+            <label class="form-label" for="gfo-log-in">@T("Journal d'entrée")</label>
+            <SingleSelect TValue="string" Id="gfo-log-in" Icon="bi-journal-text" Options="Levels" @bind-Value="_LogIn"/>
+            <label class="form-label" for="gfo-log-out">@T("Journal de sortie")</label>
+            <SingleSelect TValue="string" Id="gfo-log-out" Icon="bi-journal-text" Options="Levels" @bind-Value="_LogOut"/>
+        </div>
+        @if (_Enabled && _PolicyIn != "ACCEPT" && !_HasInbound)
+        {
+            <p class="text-warning small mb-0">@T("Aucune règle n'accepte d'entrée : tout ce qui entre sera refusé.")</p>
+        }
+        <FormError Message="@_Invalid"/>
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Firewall))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" CssClass="vm-dialog-primary" OnClick="SaveAsync">
+            <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+        </ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private ErrorDetail? _ActionError;
+    private string? _Invalid;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _Enabled;
+    private string _PolicyIn = "DROP";
+    private string _PolicyOut = "ACCEPT";
+    private bool _MacFilter = true;
+    private bool _IpFilter;
+    private string _LogIn = "nolog";
+    private string _LogOut = "nolog";
+    private bool _HasInbound;
+
+    private static IReadOnlyList<SelectOption<string>> Policies => [new("ACCEPT", T("accepter")), new("DROP", T("refuser")), new("REJECT", T("rejeter"))];
+
+    private static IReadOnlyList<SelectOption<string>> Levels => [.. FirewallValidator.LogLevels.Select(l => new SelectOption<string>(l, l == "nolog" ? T("Aucun") : l))];
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Options saved: the tab is read again.</summary>
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    public async Task ShowAsync(GuestFirewallDto fw)
+    {
+        (_Enabled, _PolicyIn, _PolicyOut, _MacFilter, _IpFilter, _LogIn, _LogOut) = (fw.Enabled, fw.PolicyIn, fw.PolicyOut, fw.MacFilter, fw.IpFilter, fw.LogLevelIn, fw.LogLevelOut);
+        (_HasInbound, _Invalid, _ActionError, _Busy) = (!GuestFirewallRules.AcceptsNoInbound(fw.Rules), null, null, false);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = new GuestFirewallOptionsRequest
+        {
+            Enabled = _Enabled, PolicyIn = _PolicyIn, PolicyOut = _PolicyOut, MacFilter = _MacFilter, IpFilter = _IpFilter, LogLevelIn = _LogIn, LogLevelOut = _LogOut
+        };
+        _Invalid = FirewallValidator.GuestOptions(request);
+        if (_Invalid is not null)
+            return;
+        (_Busy, _ActionError) = (true, null);
+        var result = await _Runner.RunInFormAsync(() => _Api.SetGuestFirewallOptionsAsync(Datacenter.Id, Guest.Summary.VmId, request),
+            T("Options du pare-feu — {0}", Guest.Summary.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+}

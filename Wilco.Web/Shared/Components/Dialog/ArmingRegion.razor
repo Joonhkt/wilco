@@ -1,0 +1,15 @@
+@*
+    Form window with its own footer (<dialog>: Ceph, SDN, PBS, VM deletion…): its targets (OperationTargetCard) and its close
+    button (ArmingCloseButton) share an arming scope, like DetailDialog: "Close" in read-only, "Cancel" once
+    armed. No element added to the page.
+*@
+<CascadingValue Value="_Scope" IsFixed="true">
+    @ChildContent
+</CascadingValue>
+
+@code {
+    private readonly ArmingScope _Scope = new();
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

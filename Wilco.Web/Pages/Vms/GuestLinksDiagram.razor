@@ -1,0 +1,196 @@
+@*
+    Small diagram of a VM's links: on the left who uses it, in the middle the VM (its Docker containers inside,
+    linked to each other), on the right what it uses. A click on a box opens its page.
+*@
+<svg role="img" aria-label="@Description" width="1100" height="@Height" viewBox="@($"0 0 1100 {Height}")" class="gld-svg">
+    <defs>
+        <marker id="gld-a-vm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="gld-head-vm"></path></marker>
+        <marker id="gld-a-docker" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="gld-head-docker"></path></marker>
+        <marker id="gld-a-fw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="gld-head-fw"></path></marker>
+    </defs>
+    <g>
+        @if (_Left.Count > 0)
+        {
+            <g><text x="110" y="14" text-anchor="middle" class="gld-col">@T("Utilisé par")</text></g>
+        }
+        @if (_Right.Count > 0)
+        {
+            <g><text x="980" y="14" text-anchor="middle" class="gld-col">@T("Utilise")</text></g>
+        }
+    </g>
+
+    @* VM frame only when its containers are drawn inside it; otherwise the VM is a box like the others. *@
+    @if (_Containers)
+    {
+        <rect x="330" y="20" width="420" height="@(Height - 30)" rx="16" class="gld-frame"></rect>
+        <g>
+            <text x="350" y="46" class="gld-frame-name">@Name</text>
+            @if (DockerProject is { } project)
+            {
+                <g><text x="@(356 + Name.Length * 8)" y="46" class="gld-frame-sub">@T("Docker · projet {0}", project)</text></g>
+            }
+        </g>
+    }
+
+    @foreach (var link in Links)
+    {
+        if (Point(link.From, true) is not { } a || Point(link.To, false) is not { } b)
+        {
+            continue;
+        }
+        var kind = Css(link.Source);
+        var marker = $"url(#gld-a-{kind[4..]})";
+        var path = Math.Abs(a.Y - b.Y) < 1 || a.X < b.X
+            ? $"M{a.X} {a.Y} C{(a.X + b.X) / 2} {a.Y} {(a.X + b.X) / 2} {b.Y} {b.X - 2} {b.Y}"
+            : $"M{a.X - 90} {a.Y + 25} V{b.Y} H{b.X - 2}";
+        <g>
+            <path d="@path" class="gld-path @kind" marker-end="@marker"><title>@(T("{0} {1} · vu par {2}", link.Service, link.Port, ObjectList.Values(link.SeenBy)))</title></path>
+            @if (!Inside(link.From) || !Inside(link.To))
+            {
+                <g><text x="@((a.X + b.X) / 2)" y="@((a.Y + b.Y) / 2 - 6)" text-anchor="middle" class="gld-port">@(link.NatPort is not null ? T("{0} · NAT", link.Port) : link.Port.ToString(CultureInfo.InvariantCulture))</text></g>
+            }
+        </g>
+    }
+
+    @foreach (var (end, index) in _Left.Select((e, i) => (e, i)))
+    {
+        @Box(end, 10, Row(index, _Left.Count), 200, false)
+    }
+    @foreach (var (end, index) in _Right.Select((e, i) => (e, i)))
+    {
+        @Box(end, 880, Row(index, _Right.Count), 200, false)
+    }
+    @foreach (var (key, (x, y)) in _Inner)
+    {
+        @Box(_InnerEnds[key], x, y, 180, true)
+    }
+</svg>
+<p class="gld-legend">
+    <span><span class="gld-line" aria-hidden="true"></span>@T("vu dans la VM")</span>
+    <span><span class="gld-line gld-docker" aria-hidden="true"></span>@T("Docker")</span>
+    <span><span class="gld-line gld-fw" aria-hidden="true"></span>@T("pare-feu")</span>
+    <span>@T("Un clic sur une boîte ouvre sa fiche.")</span>
+</p>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<GuestLinkDto> Links { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public int VmId { get; set; }
+
+    [Parameter]
+    public string Name { get; set; } = "";
+
+    [Parameter]
+    public string? DockerProject { get; set; }
+
+    [Inject]
+    private NavigationManager Nav { get; set; } = null!;
+
+    private List<LinkEndDto> _Left = [];
+    private List<LinkEndDto> _Right = [];
+    private Dictionary<string, (int X, int Y)> _Inner = new(StringComparer.Ordinal);
+    private Dictionary<string, LinkEndDto> _InnerEnds = new(StringComparer.Ordinal);
+    private bool _Containers;
+
+    private int Height => Math.Max(Math.Max(_Left.Count, _Right.Count) * 70 + 40, (_Inner.Values.Select(p => p.Y).DefaultIfEmpty(64).Max() + 80));
+
+    private string Description => T("Liens de {0} : utilisée par {1} ; utilise {2}", Name, ObjectList.Values(_Left.Select(e => e.Name)), ObjectList.Values(_Right.Select(e => e.Name)));
+
+    protected override void OnParametersSet()
+    {
+        _Left = [.. Links.Where(l => Inside(l.To) && !Inside(l.From)).Select(l => l.From).DistinctBy(e => e.Key)];
+        _Right = [.. Links.Where(l => Inside(l.From) && !Inside(l.To)).Select(l => l.To).DistinctBy(e => e.Key)];
+        // In the VM: the containers reached from outside or that call, on the left; those they only depend on, on the right.
+        var inner = Links.SelectMany(l => new[] { l.From, l.To }).Where(Inside).DistinctBy(e => e.Key).ToList();
+        if (inner.Count == 0)
+            inner = [new LinkEndDto { Kind = LinkEndKind.Vm, DatacenterId = DatacenterId, VmId = VmId, Name = Name }];
+        var targets = Links.Where(l => Inside(l.From) && Inside(l.To)).Select(l => l.To.Key).ToHashSet(StringComparer.Ordinal);
+        var first = inner.Where(e => !targets.Contains(e.Key)).ToList();
+        var second = inner.Where(e => targets.Contains(e.Key)).ToList();
+        _Inner = new Dictionary<string, (int X, int Y)>(StringComparer.Ordinal);
+        foreach (var (end, index) in first.Select((e, i) => (e, i)))
+            _Inner[end.Key] = (350, 64 + index * 76);
+        foreach (var (end, index) in second.Select((e, i) => (e, i)))
+            _Inner[end.Key] = (550, 64 + index * 76);
+        _InnerEnds = inner.ToDictionary(e => e.Key, StringComparer.Ordinal);
+        _Containers = inner.Any(e => e.Container is not null);
+    }
+
+    private bool Inside(LinkEndDto end) => ServicesReportLinkRules.IsVm(end, DatacenterId, VmId);
+
+    private int Row(int index, int count) => 34 + index * 70 + (Height - 40 - count * 70) / 2;
+
+    /// <summary>Anchor point of one end: right edge if it leaves, left edge if it arrives.</summary>
+    private (int X, int Y)? Point(LinkEndDto end, bool leaving)
+    {
+        if (Inside(end))
+        {
+            var key = _Inner.ContainsKey(end.Key) ? end.Key : _Inner.Keys.FirstOrDefault();
+            return key is null ? null : (_Inner[key].X + (leaving ? 180 : 0), _Inner[key].Y + 25);
+        }
+
+        var left = _Left.FindIndex(e => e.Key == end.Key);
+        if (left >= 0 && leaving)
+            return (210, Row(left, _Left.Count) + 27);
+        var right = _Right.FindIndex(e => e.Key == end.Key);
+        return right >= 0 && !leaving ? (880, Row(right, _Right.Count) + 27) : null;
+    }
+
+    private static string Css(LinkSource source) => source switch
+    {
+        LinkSource.Docker => "gld-docker",
+        LinkSource.Firewall => "gld-fw",
+        _ => "gld-vm"
+    };
+
+    /// <summary>Line under the name: service and port received or given, database, firewall Internet goes through.</summary>
+    private string Sub(LinkEndDto end, bool inner)
+    {
+        var incoming = Links.FirstOrDefault(l => l.To.Key == end.Key);
+        if (end.Kind == LinkEndKind.Internet)
+        {
+            var link = Links.FirstOrDefault(l => l.To.Key == end.Key || l.From.Key == end.Key);
+            return link?.SourceName is { } firewall ? T("{0} · par {1}", link.Service, firewall) : link?.Service ?? "";
+        }
+
+        // On the left, who uses the VM: its address (what it offers itself does not count here).
+        if (!inner && _Left.Any(e => e.Key == end.Key))
+            return end.Address is { } address && address != end.Name ? address : "";
+        if (incoming is not null)
+            return incoming.Database is { } database ? $"{database} · {incoming.Port}" : $"{incoming.Service} · {incoming.Port}";
+        return inner ? "" : end.Address ?? "";
+    }
+
+    private string BoxCss(LinkEndDto end)
+    {
+        if (end.Kind == LinkEndKind.Internet)
+            return "gld-box-internet";
+        var family = Links.FirstOrDefault(l => l.To.Key == end.Key)?.Family ?? GuestServiceFamily.Other;
+        return end.Kind == LinkEndKind.Vm ? "gld-box-" + family.ToString().ToLowerInvariant() : "gld-box-other";
+    }
+
+    private void Open(LinkEndDto end)
+    {
+        if (end is { Kind: LinkEndKind.Vm, DatacenterId: { } dc, VmId: { } vmId } && !(dc == DatacenterId && vmId == VmId))
+            Nav.NavigateTo(AppLinks.Guest(dc, vmId));
+    }
+
+    private RenderFragment Box(LinkEndDto end, int x, int y, int width, bool inner) => __builder =>
+    {
+        var name = inner ? end.Container ?? end.Name : end.Container is { } c ? $"{end.Name} · {c}" : end.Name;
+        var clickable = end.Kind == LinkEndKind.Vm && !Inside(end);
+        <g class="gld-box @BoxCss(end) @(clickable ? "gld-box-link" : "")" @onclick="() => Open(end)" role="@(clickable ? "link" : null)" tabindex="@(clickable ? "0" : null)"
+           data-own-enter @onkeydown="@(e => { if (e.Key == "Enter") Open(end); })">
+            <rect x="@x" y="@y" width="@width" height="@(inner ? 50 : 54)" rx="@(inner ? 10 : 12)"></rect>
+            <text x="@(x + 14)" y="@(y + 21)" class="gld-box-name">@Cut(name, inner ? 22 : 25)</text>
+            <text x="@(x + 14)" y="@(y + 38)" class="gld-box-sub">@Cut(Sub(end, inner), inner ? 28 : 30)</text>
+        </g>
+    };
+
+    private static string Cut(string text, int max) => text.Length > max ? text[..(max - 1)] + "…" : text;
+}

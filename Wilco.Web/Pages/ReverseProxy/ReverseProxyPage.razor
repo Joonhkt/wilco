@@ -1,0 +1,214 @@
+@page "/reverse-proxy"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject AuthenticationStateProvider _Auth
+@inject AccessState _AccessState
+@inject IJSRuntime _Js
+@inject NavigationManager _Navigation
+
+@*
+    Reverse proxy page (graphical and list views): each proxy declared in Integrations, read by
+    wilco itself in read-only mode (Traefik through its API, HAProxy over SSH). Graphical view (default): one flow per proxy, entry → proxy →
+    sites → server; list view: one row per site, filters and sort. View remembered per browser. An unreadable proxy says so;
+    "Connect" puts in place read-only access, or read and write, through the QEMU agent (or a command to paste).
+*@
+<PageTitle>@T("Reverse proxy - {app}")</PageTitle>
+
+<div class="page-header rp-header">
+    <h1>Reverse proxy<span class="rp-dot" aria-hidden="true">.</span></h1>
+    @if (ReadAt is { } readAt)
+    {
+        <span class="rp-lead">@T("Lus par {app} {0} · qui renvoie quoi, et où", Ago(readAt))</span>
+    }
+    @* Nothing to re-read without a declared proxy: the toggle and the button are removed, like the "Read by wilco" line. *@
+    @if (_Page is not { Proxies.Count: 0 })
+    {
+        @* A single bar: toggle, export and re-read stay together at all widths. *@
+        <div class="rp-tools">
+            <div class="rp-views" role="group" aria-label="@T("Vue")">
+                <button type="button" class="rp-view @(_List ? "" : "active")" aria-pressed="@(_List ? "false" : "true")" @onclick="() => SetViewAsync(false)">
+                    <i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Graphique@@schéma")
+                </button>
+                <button type="button" class="rp-view @(_List ? "active" : "")" aria-pressed="@(_List ? "true" : "false")" @onclick="() => SetViewAsync(true)">
+                    <i class="bi bi-list-ul" aria-hidden="true"></i> @T("Liste")
+                </button>
+            </div>
+            @if (!_List)
+            {
+                @* The list has its export in its own bar (filtered sites); the graphical view exports all sites. *@
+                <CsvExportButton FileName="reverse-proxy" Build="BuildCsv"/>
+            }
+            <RefreshButton OnClick="() => LoadAsync(true)" Loading="_Loading" Title="@T("Relire tous les proxys maintenant")"/>
+        </div>
+    }
+</div>
+
+<ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync(false)"/>
+@if (_Page is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else if (_Page.Proxies.Count == 0)
+{
+    var all = _AccessState.ReadsAllInfrastructure;
+    <section class="px-section rp-empty">
+        <i class="bi bi-diagram-3 rp-empty-icon" aria-hidden="true"></i>
+        <strong>@(all ? T("Aucun proxy déclaré.") : T("Aucun site ne mène à vos VM."))</strong>
+        <span class="text-muted">@(all ? T("{app} lit Traefik par son API et HAProxy par SSH, en lecture seule.") : T("Vous voyez ici les sites dont le serveur de destination est une de vos VM (page Droits)."))</span>
+        @if (all && _CanManage)
+        {
+            <a class="btn btn-soft-primary btn-sm" href="/integrations"><i class="bi bi-plug" aria-hidden="true"></i> @T("Déclarer Traefik ou HAProxy dans Intégrations")</a>
+        }
+    </section>
+}
+else if (_List)
+{
+    <ReverseProxyList Page="_Page" CanManage="_CanManage" CanEdit="_CanEdit" OnSite="OpenSiteAsync" OnBatch="OpenBatchAsync" OnConnect="OpenConnectAsync"/>
+}
+else
+{
+    @if (_Page.Proxies.Any(p => ReverseProxyView.IsLarge(p, _Page.CollapseAbove)))
+    {
+        var rows = ReverseProxyView.Rows(_Page);
+        <div class="rp-flow-bar">
+            <div class="search-wrapper rp-flow-search">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input type="search" class="form-control form-control-sm search-input" placeholder="@T("Chercher un site ou une IP")" aria-label="@T("Rechercher")"
+                       @bind="_Search" @bind:event="oninput" autocomplete="off"/>
+            </div>
+            <button type="button" class="btn btn-outline-secondary btn-sm ms-auto" @onclick="() => _ExpandAll = !_ExpandAll" aria-pressed="@(_ExpandAll ? "true" : "false")">
+                <i class="bi @(_ExpandAll ? "bi-chevron-up" : "bi-chevron-down")" aria-hidden="true"></i> @(_ExpandAll ? T("Tout replier") : T("Tout déplier"))
+            </button>
+            <span class="rp-flow-count"><strong>@rows.Count</strong> @T("sites,") <strong>@ReverseProxyView.ApplicationCount(rows)</strong> @T("applications")</span>
+        </div>
+    }
+    @foreach (var reading in ReverseProxyView.Groups(_Page, []).Select(g => g.Reading))
+    {
+        <ReverseProxyFlow @key="reading.Proxy.Id" Reading="reading" CollapseAbove="_Page.CollapseAbove" Search="@_Search" ExpandAll="_ExpandAll" CanManage="_CanManage" CanEdit="_CanEdit" OnSite="OpenSiteAsync"
+                          OnConnect="OpenConnectAsync"/>
+    }
+    <div class="rp-legend">
+        <span><i class="bi bi-eye" aria-hidden="true"></i> @T("Survoler un site suit son chemin, cliquer ouvre le détail")</span>
+        <span><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Groupe d'une application : un clic sur « + n sites » le déplie")</span>
+    </div>
+}
+
+<ReverseProxySiteDialog @ref="_Site" OnChanged="ReloadProxyAsync"/>
+<ReverseProxyConnectDialog @ref="_Connect" CanRead="_CanManage" CanWrite="_CanEdit" OnChanged="ReloadProxyAsync"/>
+
+@code {
+    private ReverseProxyPageDto? _Page;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private bool _CanManage;
+    private bool _CanEdit;
+    private ReverseProxySiteDialog? _Site;
+    private ReverseProxyConnectDialog? _Connect;
+    private bool _List;
+    private bool _ExpandAll;
+    private string? _Search;
+
+    /// <summary>View in the address: "?vue=liste" or "?vue=graphique"; without it, the view remembered by the browser.</summary>
+    [SupplyParameterFromQuery(Name = "vue")]
+    public string? Vue { get; set; }
+    private const string ViewPreference = "reverse-proxy-view";
+    private const string ListView = "list";
+    private const string QueryList = "liste";
+    private const string QueryGraph = "graphique";
+
+    /// <summary>Oldest reading on the page (what "Read … ago" announces).</summary>
+    private DateTimeOffset? ReadAt => _Page?.Proxies.Select(p => p.ReadAt).Where(r => r is not null).Min();
+
+    protected override void OnParametersSet()
+    {
+        if (Vue is QueryList or QueryGraph)
+            _List = Vue == QueryList;
+    }
+
+    private string BuildCsv() => ReverseProxyList.CsvOf(_Page is null ? [] : ReverseProxyView.Groups(_Page, ReverseProxyView.Rows(_Page)));
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await _Auth.GetAuthenticationStateAsync()).User;
+        _CanManage = !_AccessState.IsViewingAs && UserRoles.AnyOf(user, UserRoles.ManageIntegrations);
+        _CanEdit = !_AccessState.IsViewingAs && UserRoles.AnyOf(user, UserRoles.ManageReverseProxy);
+        await _AccessState.EnsureLoadedAsync();
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync(false);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Remembered view (storage unavailable: uiPrefs.get returns null, the graphical view stays).
+        if (firstRender && Vue is not (QueryList or QueryGraph) && await _Js.InvokeAsync<string?>("uiPrefs.get", ViewPreference) == ListView)
+        {
+            _List = true;
+            StateHasChanged();
+        }
+    }
+
+    private async Task SetViewAsync(bool list)
+    {
+        _List = list;
+        _Navigation.NavigateTo(_Navigation.GetUriWithQueryParameter("vue", list ? QueryList : QueryGraph), replace: true);
+        await _Js.TryVoidAsync("uiPrefs.set", ViewPreference, list ? ListView : "graph");
+    }
+
+    private async Task LoadAsync(bool refresh)
+    {
+        _Loading = true;
+        var response = await _Api.GetReverseProxiesAsync(refresh);
+        _Loading = false;
+        _Error = response.Error;
+        if (response.Data is { } page)
+            _Page = page;
+    }
+
+    /// <summary>"Add a site", "Edit", "Remove": a single window.</summary>
+    private async Task OpenSiteAsync((string ProxyId, ReverseProxySiteChange Change, ReverseProxyLine? Line) ask)
+    {
+        if (_Site is not null && _Page?.Proxies.FirstOrDefault(p => p.Proxy.Id == ask.ProxyId) is { } reading)
+            await _Site.ShowAsync(reading.Proxy, ask.Change, ask.Line);
+    }
+
+    /// <summary>"Connect" a proxy: its level, the choice between read-only and read and write, and the action, a single window.</summary>
+    private async Task OpenConnectAsync(ReverseProxyReadingDto reading)
+    {
+        if (_Connect is not null)
+            await _Connect.ShowAsync(reading);
+    }
+
+    /// <summary>Grouped action on the checked sites: remove, or change the target.</summary>
+    private async Task OpenBatchAsync((string ProxyId, ReverseProxySiteChange Change, IReadOnlyList<ReverseProxyLine> Lines) ask)
+    {
+        if (_Site is not null && _Page?.Proxies.FirstOrDefault(p => p.Proxy.Id == ask.ProxyId) is { } reading)
+            await _Site.ShowBatchAsync(reading.Proxy, ask.Change, ask.Lines);
+    }
+
+    /// <summary>
+    ///     A site written or undone (<paramref name="proxyId" />: the proxy affected): the whole page is re-read through its route (reading of
+    ///     the inventory), which any account that writes can call; re-reading a single proxy (Integrations) requires one more right.
+    /// </summary>
+    private async Task ReloadProxyAsync(string proxyId)
+    {
+        if ((await _Api.GetReverseProxiesAsync(true)).Data is { } page)
+            _Page = page;
+    }
+
+    private static string Ago(DateTimeOffset at)
+    {
+        var minutes = (int)Math.Floor((DateTimeOffset.UtcNow - at).TotalMinutes);
+        return minutes switch
+        {
+            < 1 => T("à l'instant"),
+            < 60 => T("il y a {0} min", minutes),
+            < 1440 => T("il y a {0} h", minutes / 60),
+            _ => T("le {0:dd/MM à HH:mm}", at.ToLocalTime())
+        };
+    }
+}

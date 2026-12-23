@@ -1,0 +1,68 @@
+@* What a gateway is, in one line: VM (link to its page, warning), node, PBS, added device, or unknown ("add the device"). *@
+@if (Gateway is null)
+{
+    <span class="text-muted">—</span>
+}
+else
+{
+    switch (Gateway.Kind)
+    {
+        case NetworkGatewayKind.Vm:
+            <span class="net-nature net-nature-vm">
+                <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> <strong>@T("VM")</strong>
+                @if (Gateway is { DatacenterId: { } dc, VmId: { } vmId })
+                {
+                    <a href="@AppLinks.Guest(dc, vmId)">@Gateway.Name (@vmId)</a>
+                }
+                @T("sur {0}", Gateway.Node)
+            </span>
+            break;
+        case NetworkGatewayKind.Unknown:
+            <span class="net-nature text-muted">
+                <i class="bi bi-question-circle" aria-hidden="true"></i> @T("inconnue")
+                @if (CanEdit)
+                {
+                    <text> · </text><button type="button" class="btn btn-link btn-sm p-0 align-baseline" @onclick="() => OnAddDevice.InvokeAsync(Gateway.Ip)">@T("ajouter l'appareil")</button>
+                }
+            </span>
+            break;
+        default:
+            <span class="net-nature">
+                <i class="bi @Icon(Gateway.Kind)" aria-hidden="true"></i> @Text(Gateway)
+            </span>
+            break;
+    }
+}
+
+@code {
+    [Parameter]
+    public NetworkGatewayDto? Gateway { get; set; }
+
+    [Parameter]
+    public bool CanEdit { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnAddDevice { get; set; }
+
+    /// <summary>Text of the nature (CSV export and cases without a link).</summary>
+    public static string Text(NetworkGatewayDto? gateway) => gateway?.Kind switch
+    {
+        null => "",
+        NetworkGatewayKind.Vm => T("VM {0} ({1}) sur {2}", gateway.Name, gateway.VmId, gateway.Node),
+        NetworkGatewayKind.Node => T("{0} (nœud)", gateway.Name),
+        NetworkGatewayKind.Pbs => $"{gateway.Name} (PBS)",
+        NetworkGatewayKind.Device => gateway.DeviceId is null ? T("{0} (pare-feu)", gateway.Name) : T("{0} (appareil ajouté)", gateway.Name),
+        NetworkGatewayKind.Unifi => $"{gateway.Name} ({gateway.Detail})",
+        _ => T("inconnue")
+    };
+
+    public static string Icon(NetworkGatewayKind kind) => kind switch
+    {
+        NetworkGatewayKind.Vm => "bi-pc-display",
+        NetworkGatewayKind.Node => "bi-hdd-rack",
+        NetworkGatewayKind.Pbs => "bi-archive",
+        NetworkGatewayKind.Device => "bi-shield-lock",
+        NetworkGatewayKind.Unifi => "bi-router",
+        _ => "bi-question-circle"
+    };
+}

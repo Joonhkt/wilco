@@ -1,0 +1,86 @@
+@using Wilco.Pages.Pbs
+@inject AccessState _Access
+
+@*
+    "Restore" a deleted VM ("VM deleted" page and its greyed out inventory row): the PBS restore window on its
+    latest restorable backup, prefilled, to a new VM; target and arming in this single window.
+*@
+@if (_Group is { ServerId: { } server, Datastore: { } store })
+{
+    <PbsRestoreDialog @ref="_Dialog" @key="@($"{server}|{store}")" ServerId="@server" Store="@store"/>
+}
+
+@* Archive of a file storage (directory, NAS): the same window, without a PBS server. *@
+<PbsRestoreDialog @ref="_FileDialog" ServerId="" Store=""/>
+
+@code {
+    private PbsRestoreDialog? _Dialog;
+    private PbsRestoreDialog? _FileDialog;
+    private GuestRemainsBackupsDto? _Group;
+
+    /// <summary>The profile can restore (create a VM or manage backups), outside "view as".</summary>
+    public bool CanRestore => !_Access.IsViewingAs && (_Access.Has(Capabilities.VmCreate) || _Access.Has(Capabilities.VmBackups));
+
+    /// <summary>Why "Restore" is greyed out; null: restorable.</summary>
+    /// <param name="backups">Remaining backups.</param>
+    /// <param name="latest">Latest one restorable from here (<c>GuestRemainsRules.LatestRestorable</c>).</param>
+    public string? Blocker(int backups, GuestRemainsBackupsDto? latest) =>
+        backups == 0 ? T("Aucune sauvegarde ne reste d'elle")
+        : latest is null ? T("Sauvegardes hors PBS : à restaurer depuis Proxmox")
+        : !CanRestore ? T("Il faut la fonction « {0} » ou « {1} »", Messages.Function_VmCreate, Messages.Function_VmBackups)
+        : null;
+
+    /// <summary>Opens the PBS restore window on the latest copy of <paramref name="group" />, to a new VM.</summary>
+    public async Task ShowAsync(GuestRemainsBackupsDto group, string datacenterId, string? datacenterName, int vmId, string? name)
+    {
+        if (group.Writer is null && PbsRestoreRules.FileArchive(group.Storage, group.LastVolId) is { } file)
+        {
+            await ShowFileAsync(group, file, datacenterId, datacenterName, name);
+            return;
+        }
+
+        if (group.Writer is not { } writer || GuestRemainsRules.PbsSnapshot(group.LastVolId) is not { } snapshot)
+            return;
+        _Group = group;
+        StateHasChanged();
+        await Task.Yield();
+        if (_Dialog is null)
+            return;
+        var dto = new PbsSnapshotDto
+        {
+            BackupType = snapshot.BackupType, BackupId = snapshot.BackupId, Time = snapshot.Time, Size = group.LastSize ?? 0, Namespace = group.Namespace
+        };
+        var pbsGroup = new PbsGroupDto
+        {
+            BackupType = snapshot.BackupType, BackupId = snapshot.BackupId, Namespace = group.Namespace, Count = group.Count, LastBackup = group.Last,
+            LastSize = group.LastSize,
+            Match = new PbsGuestMatchDto
+            {
+                Kind = PbsMatchKind.Orphan, DatacenterId = datacenterId, DatacenterName = datacenterName, VmId = vmId, Name = name,
+                Type = snapshot.BackupType == "ct" ? GuestType.Lxc : GuestType.Qemu
+            }
+        };
+        await _Dialog.ShowAsync(dto, pbsGroup, [writer]);
+    }
+
+    /// <summary>Restores the latest archive of a file storage: the restore window, prefilled, to a new VM.</summary>
+    private async Task ShowFileAsync(GuestRemainsBackupsDto group, (GuestType Type, string BackupId) file, string datacenterId, string? datacenterName, string? name)
+    {
+        // No. of an archive renamed by hand (too long for a VM no.): nothing to restore from here, never a page error.
+        if (_FileDialog is null || !int.TryParse(file.BackupId, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var vmIdOfFile))
+            return;
+        var type = file.Type == GuestType.Lxc ? "ct" : "vm";
+        var dto = new PbsSnapshotDto { BackupType = type, BackupId = file.BackupId, Time = group.Last, Size = group.LastSize ?? 0, Namespace = "" };
+        var pbsGroup = new PbsGroupDto
+        {
+            BackupType = type, BackupId = file.BackupId, Namespace = "", Count = group.Count, LastBackup = group.Last, LastSize = group.LastSize,
+            Match = new PbsGuestMatchDto
+            {
+                Kind = PbsMatchKind.Orphan, DatacenterId = datacenterId, DatacenterName = datacenterName, VmId = vmIdOfFile,
+                Name = name, Type = file.Type
+            }
+        };
+        var writer = new PbsWriterDto { DatacenterId = datacenterId, DatacenterName = datacenterName ?? datacenterId, Storage = group.Storage, Datastore = "" };
+        await _FileDialog.ShowFileAsync(dto, pbsGroup, writer, group.LastVolId);
+    }
+}

@@ -1,0 +1,86 @@
+@*
+    Step-by-step wizard (Integrations page): the steps as pills (StepPills: done, current, upcoming), the content of the step, then Back and
+    Next, or the final button at the last step, in the dialog footer. The parent holds the current step and decides whether to advance:
+    Next runs the check of the step, which may hold back the wizard.
+*@
+<div class="setup-wizard">
+    <StepPills Steps="@Steps.Select(step => T(step)).ToList()" Current="Current"/>
+
+    <div class="setup-body">@ChildContent</div>
+
+    <DialogFooterContent InlineClass="setup-nav">
+        @if (Current > 0)
+        {
+            <button type="button" class="btn btn-secondary dialog-footer-start" disabled="@Busy" @onclick="OnPrevious"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Précédent")</button>
+        }
+        <span class="setup-spacer"></span>
+        @if (Current < Steps.Count - 1)
+        {
+            <button type="button" class="btn btn-primary dialog-footer-primary" disabled="@(Busy || !CanNext)" @onclick="OnNext">
+                @if (Busy)
+                {
+                    <LoadingSpinner Inline/>
+                }
+                else
+                {
+                    <i class="bi bi-arrow-right-circle" aria-hidden="true"></i>
+                }
+                @(NextLabel ?? T("Suivant"))
+            </button>
+        }
+        else
+        {
+            <button type="button" class="btn btn-primary dialog-footer-primary" disabled="@(Busy || !CanFinish)" @onclick="OnFinish">
+                @if (Busy)
+                {
+                    <LoadingSpinner Inline/>
+                }
+                else
+                {
+                    <i class="bi bi-check-lg" aria-hidden="true"></i>
+                }
+                @FinishLabel
+            </button>
+        }
+    </DialogFooterContent>
+</div>
+
+@code {
+    /// <summary>Short name of each step ("Address", "Token"…).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<string> Steps { get; set; } = [];
+
+    /// <summary>Current step (0: the first).</summary>
+    [Parameter]
+    public int Current { get; set; }
+
+    /// <summary>A check is running: buttons greyed out, spinner on Next (or on the final button).</summary>
+    [Parameter]
+    public bool Busy { get; set; }
+
+    [Parameter]
+    public bool CanNext { get; set; } = true;
+
+    [Parameter]
+    public bool CanFinish { get; set; } = true;
+
+    /// <summary>Button of the last step ("Save and enable").</summary>
+    [Parameter]
+    public string FinishLabel { get; set; } = T("Terminer");
+
+    /// <summary>Next button of a step that runs a check ("Test"); null: "Next".</summary>
+    [Parameter]
+    public string? NextLabel { get; set; }
+
+    [Parameter]
+    public EventCallback OnPrevious { get; set; }
+
+    [Parameter]
+    public EventCallback OnNext { get; set; }
+
+    [Parameter]
+    public EventCallback OnFinish { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

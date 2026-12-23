@@ -1,0 +1,25 @@
+/* "Edit / Remove link" windows: red alert, addresses per node, quorum, steps. Theme tokens only. */
+.cld-danger { margin-bottom: 0.75rem; padding: 0.75rem 1rem; border-radius: var(--radius-8); background: var(--danger-bg); color: var(--danger-text); }
+.cld-danger p { margin: 0 0 0.25rem; font-size: 0.875rem; }
+.cld-danger p:last-child { margin-bottom: 0; }
+.cld-blocked { color: var(--danger-text); font-size: 0.875rem; }
+.cld-intro { font-size: 0.875rem; }
+.cld-hint { margin: 0.25rem 0 0.75rem; color: var(--text-muted); font-size: 0.8125rem; }
+.cld-table { width: 100%; margin-bottom: 0.75rem; font-size: 0.875rem; border-collapse: collapse; }
+.cld-table th { color: var(--text-muted); font-weight: 600; text-align: left; }
+.cld-table th, .cld-table td { padding: 0.25rem 0.5rem; vertical-align: top; }
+.cld-priority { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+.cld-priority .form-label { margin: 0; }
+.cld-priority .cld-hint { margin: 0; }
+.cld-priority-value { min-width: 3rem; text-align: center; font-weight: 600; }
+.cld-quorum { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem; }
+.cld-quorum div { display: flex; flex-direction: column; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: var(--radius-12); font-size: 0.875rem; }
+.cld-quorum span, .cld-quorum small { color: var(--text-muted); }
+.cld-steps-title { margin: 0 0 0.25rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.cld-steps { margin: 0 0 0.75rem; padding-left: 1.25rem; font-size: 0.875rem; }
+.cld-run { margin: 0; padding: 0; list-style: none; font-size: 0.875rem; }
+.cld-run-step { display: grid; grid-template-columns: 1.25rem 1fr; column-gap: 0.5rem; padding: 0.375rem 0; }
+.cld-run-step small { grid-column: 2; color: var(--text-muted); }
+.cld-run-ok i { color: var(--success-text); }
+.cld-run-error i, .cld-run-error small { color: var(--danger-text); }
+.cld-run-running i { color: var(--primary); }

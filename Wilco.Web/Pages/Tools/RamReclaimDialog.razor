@@ -1,0 +1,40 @@
+@*
+    "Free host RAM" as a window (Tools › Bulk VMs): the content is that of the RamReclaimPanel panel, shared with the
+    dedicated page (RamReclaimPage). The arrow to the right of the title
+    opens this page (same tab), with the datacenter, nodes and threshold already chosen; it disappears as soon as the freeing is started (the
+    follow-up stays in the window).
+*@
+<RamReclaimPanel @ref="_Panel" Datacenters="Datacenters" MissingRight="MissingRight">
+    <DetailDialog @ref="_Dialog" Title="@context.Title" TitleExtra="@(context.Analysing ? OpenPageLink(context) : null)" CssClass="vm-dialog vm-dialog-wide" CloseLabel="@context.CloseLabel">
+        <ChildContent>@context.Body</ChildContent>
+        <Footer>@context.Footer</Footer>
+    </DetailDialog>
+</RamReclaimPanel>
+
+@code {
+    private DetailDialog? _Dialog;
+    private RamReclaimPanel? _Panel;
+
+    /// <summary>Offered datacenters (those of the Tools page).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DatacenterDto> Datacenters { get; set; } = [];
+
+    /// <summary>Missing right for a datacenter (null: on one of them), given by the Tools page; the API refuses too.</summary>
+    [Parameter]
+    public Func<string?, string?>? MissingRight { get; set; }
+
+    private RenderFragment OpenPageLink(RamReclaimPanel panel) => @<a class="ramr-open-page" href="@panel.PageHref" title="@T("Ouvrir en page")" aria-label="@T("Ouvrir en page")">
+        <i class="bi bi-arrow-up-right" aria-hidden="true"></i>
+    </a>;
+
+    /// <summary>Opens the window on the page's datacenter (otherwise the only one), and on a single node if a node's RAM tile asked for it.</summary>
+    public Task OpenAsync(string? datacenterId, string? node = null) =>
+        _Panel is null
+            ? Task.CompletedTask
+            : _Panel.StartAsync(datacenterId, string.IsNullOrEmpty(node) ? new HashSet<string>() : new HashSet<string> { node },
+                beforeAnalysis: async () =>
+                {
+                    if (_Dialog is not null)
+                        await _Dialog.ShowAsync();
+                });
+}

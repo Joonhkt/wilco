@@ -1,0 +1,119 @@
+@inherits ClientRunFollower
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IJSRuntime _Js
+@inject PublicSettingsState _PublicSettings
+
+@*
+    Live follow-up of a task launched for a client: status, duration, person, parameters, scrolling log, reread as long as it runs
+    ("Refresh of a Semaphore task log" setting); the page can be left, the task resumes its follow-up on return
+    (and the application records its end even if nobody follows it). Stop (required function, confirmation); Copy for a ticket.
+*@
+<div class="client-run @(Compact ? "client-run-compact" : "")">
+    @if (Detail is { Run: var run })
+    {
+        <div class="client-run-head">
+            <SemaphoreTaskBadge Status="run.Status" Title="@run.Message"/>
+            <strong>@run.Label</strong>
+            <span class="text-muted small" title="@T("Lancée le {0}", DisplayFormat.DateTime(run.StartedAt))"><i class="bi bi-clock"></i> @run.StartedAt.ToLocalTime().ToString("dd/MM HH:mm:ss", CultureInfo.CurrentCulture)</span>
+            <span class="text-muted small" title="@T("Durée")"><i class="bi bi-hourglass-split"></i> @JobRules.Elapsed(run.StartedAt, run.EndedAt, DateTimeOffset.UtcNow)</span>
+            <span class="text-muted small" title="@T("Lancée par")"><i class="bi bi-person"></i> @run.User</span>
+            <span class="text-muted small" title="@T("Tâche Semaphore")">@T("n° {0}", run.TaskId)</span>
+            <span class="client-run-actions">
+                @if (run.CanStop && !run.IsFinished)
+                {
+                    <button class="btn btn-sm btn-cmd act-red" @onclick="StopAsync" disabled="@(_Stopping || _Access.IsViewingAs)"
+                            title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : T("Demander l'arrêt de la tâche dans Semaphore"))">
+                        <i class="bi bi-stop-fill" aria-hidden="true"></i> @T("Arrêter")
+                    </button>
+                }
+                @if (Detail.Output.Count > 0)
+                {
+                    <CopyButton @key="run.Id" GetText="CopyText" Label="@T("Copier")" Compact Title="@T("Copier la tâche et son journal, pour un ticket")"/>
+                }
+            </span>
+        </div>
+        @if (run.Values.Count > 0 || run.Reason is not null)
+        {
+            <div class="client-run-values small">
+                @foreach (var value in run.Values)
+                {
+                    <span><span class="text-muted">@value.Label :</span> <code>@value.Value</code></span>
+                }
+                @if (run.Reason is { } reason)
+                {
+                    <span><span class="text-muted">@T("Motif :")</span> @reason</span>
+                }
+            </div>
+        }
+        @if (run.Message is { } message)
+        {
+            <div class="small @(run.Status == SemaphoreTaskStatus.Success ? "text-muted" : "text-danger")"><i class="bi bi-info-circle"></i> @message</div>
+        }
+        @if (Detail.Error is { } error)
+        {
+            <div class="small text-warning"><i class="bi bi-plug"></i> @T("Journal illisible pour le moment : {0} (nouvel essai au prochain tour)", error)</div>
+        }
+
+        @* Ansible summary on one line: the raw log unfolds in one click. *@
+        var recap = run.IsFinished ? ClientSayRules.Recap(Detail.Output.Select(l => l.Output)) : null;
+        @if (recap is { } summary)
+        {
+            <div class="client-run-recap small @(summary.Failed > 0 ? "text-danger" : "")">
+                <i class="bi @(summary.Failed > 0 ? "bi-x-circle" : "bi-check2-circle")" aria-hidden="true"></i>
+                @T("Ansible : {0}", Words.N(summary.Hosts - summary.Failed, T("hôte OK"), T("hôtes OK")))@(summary.Failed > 0 ? T(", {0} en échec", summary.Failed) : "")@(summary.Changed > 0 ? $" ({Words.N(summary.Changed, T("modifié"), T("modifiés"))})" : "")
+            </div>
+        }
+        @if (Detail.Output.Count > 0 || !run.IsFinished)
+        {
+            <details class="client-run-log" open="@(recap is null)">
+                <summary class="small">@T("Journal ({0})", Words.N(Detail.Output.Count, T("ligne"), T("lignes")))</summary>
+                <pre class="detail-content task-log follow-output">@(Detail.Output.Count == 0 ? T("Journal vide pour l'instant.") : ClipboardText.SemaphoreOutput(Detail.Output))</pre>
+            </details>
+        }
+        @if (run.IsFinished && Detail.Output.Count > 0)
+        {
+            @* "Explain": the last lines of the log, client names masked. *@
+            <AiExplainButton @key="run.Id" Request="@AiSolutionRules.ForLog(Detail.Output.Select(l => l.Output), "semaphore", "Opération d'un client", [run.Label, Code])"/>
+        }
+    }
+    else if (Error is not null)
+    {
+        <ApiErrorAlert Error="Error" OnRetry="ReloadAsync"/>
+    }
+    else
+    {
+        <LoadingSpinner Inline/>
+    }
+</div>
+
+@code {
+    // Live log: the last line stays in view, unless the person scrolls up to read.
+    protected override Task OnAfterRenderAsync(bool firstRender) => FollowOutput.StickAsync(_Js);
+
+    private bool _Stopping;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Compact { get; set; }
+
+    // Follow-up (read, reread, end notified once): that of ClientRunFollower, another task displayed during a read included.
+    private async Task StopAsync()
+    {
+        if (Detail?.Run is not { } run)
+            return;
+        _Stopping = true;
+        var confirm = new ConfirmDialogRequest(T("Arrêter « {0} »", run.Label), T("Demander à Semaphore d'arrêter la tâche n° {0} de {1}, lancée par {2}. Ce qui est déjà fait n'est pas défait.", run.TaskId, run.ClientName, run.User), T("Arrêter"), Danger: true,
+            Target: new OperationTarget(Datacenter, $"{run.ClientName} ({run.ClientCode})", Client: run.ClientCode,
+                ArmingRequired: ClientOperationRules.StopRequiresArming(run.Kind)),
+            Icon: CommandIcons.Shutdown);
+        await _Runner.RunClientAsync(confirm, () => ApiClient.StopClientRunAsync(Code, run.Id), T("Arrêt de {0}", run.Label));
+        _Stopping = false;
+        await ReloadAsync();
+    }
+
+    // Computed on click: the log of a running task grows on every reread.
+    private string CopyText() => Detail is null ? "" : ClipboardText.ClientRun(Detail.Run, Detail.Output, DateTimeOffset.UtcNow);
+}

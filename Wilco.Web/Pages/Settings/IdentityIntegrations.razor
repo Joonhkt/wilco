@@ -1,0 +1,46 @@
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+@inject IJSRuntime _Js
+@*
+    Integrations › Identities: the team's sign-in (Entra ID in one button, OpenID providers,
+    Active Directory) and the portal's client directory, moved from Settings › Security (a link remains there). Security settings: only for
+    those who can change the settings (the API checks again). The anchors #int-connexion and #int-annuaire-clients lead there.
+*@
+@* Section and title placed by IntegrationsPage (its style), which only shows it to those who can change the settings. *@
+<SignInProvidersCard/>
+<div id="@ClientDirectoryAnchor">
+    @if (_Settings is not null)
+    {
+        <ClientDirectoryCard Settings="_Settings" OnSettingChanged="Replace"/>
+    }
+</div>
+
+@code {
+    /// <summary>Anchor of the client directory card: the link in Settings › Security › Client portal leads there.</summary>
+    public const string ClientDirectoryAnchor = "int-annuaire-clients";
+
+    private bool _Scrolled;
+    private List<SettingDto>? _Settings;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Settings = (await _Api.GetSettingsAsync()).Data?.Select(SettingText.Translate).ToList() ?? [];
+    }
+
+    private void Replace(SettingDto updated)
+    {
+        if (_Settings?.FindIndex(s => s.Key == updated.Key) is { } index and >= 0)
+            _Settings[index] = updated;
+    }
+
+    /// <summary>Link with an anchor (from Settings): the card is scrolled into view once loaded.</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_Scrolled || _Settings is null)
+            return;
+        _Scrolled = true;
+        var fragment = new Uri(_Navigation.Uri).Fragment.TrimStart('#');
+        if (fragment is SignInProvidersCard.Anchor or ClientDirectoryAnchor)
+            await _Js.TryVoidAsync("scrollHelper.scrollToElement", fragment);
+    }
+}

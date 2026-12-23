@@ -1,0 +1,743 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    Window for changes to the datacenter firewall (Firewall tab), a single window per action: settings (enabled, policies),
+    rule (add, edit, move, delete), wilco's access rules, address list (create, entries, delete), alias. The target
+    and arming at the bottom (OperationTargetCard); each button acts through GuestActionRunner.RunClientInFormAsync, a refusal (wilco's
+    access
+    cut, validation) is displayed in the window.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="dfd" Title="@Title" CloseButton="false" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Open && _Firewall is { } fw)
+        {
+            @if (Blocked is { } blocked)
+            {
+                <div class="alert alert-warning"><i class="bi bi-lock" aria-hidden="true"></i><div>@blocked</div></div>
+            }
+            @switch (_Mode)
+            {
+                case Mode.Options when fw.Node is not null:
+                    @* Node: Proxmox has no policy specific to a node, they remain those of the datacenter. *@
+                    <div class="form-grid">
+                        <label class="dfd-check full-width"><input type="checkbox" class="form-check-input" @bind="_Enabled"/> @T("Pare-feu activé sur ce nœud")</label>
+                        <label class="dfd-check full-width"><input type="checkbox" class="form-check-input" @bind="_Nftables"/> @T("Protection nftables (nouvelle implémentation)")</label>
+                        <div>
+                            <label class="form-label" for="dfd-log-in">@T("Journal d'entrée")</label>
+                            <SingleSelect TValue="string" Icon="bi-journal-text" Id="dfd-log-in" Options="LogOptions" @bind-Value="_LogIn"/>
+                        </div>
+                        <div>
+                            <label class="form-label" for="dfd-log-out">@T("Journal de sortie")</label>
+                            <SingleSelect TValue="string" Icon="bi-journal-text" Id="dfd-log-out" Options="LogOptions" @bind-Value="_LogOut"/>
+                        </div>
+                    </div>
+                    <p class="text-muted small mb-0">@T("Politiques réglées au datacenter, pour tous les nœuds : entrée {0}, sortie {1}.", fw.PolicyIn, fw.PolicyOut)</p>
+                    break;
+
+                case Mode.Vnet:
+                    @* VNet: options and forwarding rules in the same window; a rule opens right here. *@
+                    <div class="form-grid">
+                        <label class="dfd-check full-width"><input type="checkbox" class="form-check-input" @bind="_Enabled"/> @T("Pare-feu du VNet activé")</label>
+                        <div>
+                            <label class="form-label" for="dfd-fwd">@T("Politique de transfert")</label>
+                            <SingleSelect TValue="string" Icon="bi-arrow-left-right" Id="dfd-fwd" Options="Opts(FirewallValidator.ForwardPolicies)" @bind-Value="_PolicyIn"/>
+                        </div>
+                        <div>
+                            <label class="form-label" for="dfd-log-fwd">@T("Journal du transfert")</label>
+                            <SingleSelect TValue="string" Icon="bi-journal-text" Id="dfd-log-fwd" Options="LogOptions" @bind-Value="_LogIn"/>
+                        </div>
+                    </div>
+                    <FirewallRuleList Rules="fw.Rules" OnOpen="r => SwitchToRule(r)" Enabled="CanAct"/>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(!CanAct)" @onclick="() => SwitchToRule(null)"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Ajouter une règle")</button>
+                    <p class="text-muted small mb-0">@T("Une règle de VNet touche toutes ses VM d'un coup ; aucune ne touche l'accès de {app}.")</p>
+                    break;
+
+                case Mode.Group:
+                    @* Security group: name fixed once created, comment, rules of the group right here. *@
+                    <div class="form-grid">
+                        <div>
+                            <label class="form-label" for="dfd-group">@T("Nom")</label>
+                            <input id="dfd-group" class="form-control" @bind="_Name" @bind:event="oninput" disabled="@(_Group is not null)" placeholder="@T("web-public")"/>
+                            @if (_Group is not null)
+                            {
+                                <span class="form-text">@T("Le nom ne change plus.")</span>
+                            }
+                            <FormError Message="@NameError"/>
+                        </div>
+                        <div>
+                            <label class="form-label" for="dfd-group-comment">@T("Commentaire")</label>
+                            <input id="dfd-group-comment" class="form-control" @bind="_Comment"/>
+                        </div>
+                    </div>
+                    @if (_Group is { } group && fw.Groups.FirstOrDefault(g => g.Name == group) is { } existing)
+                    {
+                        <FirewallRuleList Rules="existing.Rules" OnOpen="r => SwitchToRule(r)" Enabled="CanAct"/>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(!CanAct)" @onclick="() => SwitchToRule(null)"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Ajouter une règle")</button>
+                        @if (_Usage is { Used: true } usage)
+                        {
+                            <p class="small mb-0"><b>@T("Utilisé par {0} VM", usage.Guests.Count)</b>@T(" : la modification touche toutes ces VM tout de suite.")</p>
+                            @if (_ConfirmDelete)
+                            {
+                                <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                                    <div>@T("Le groupe {0} est cité par {1}. Proxmox refuse de le supprimer tant qu'il est référencé : retirer le groupe de ces règles, puis supprimer.", group, UsageText(usage))</div>
+                                </div>
+                            }
+                        }
+                    }
+                    break;
+
+                case Mode.Options:
+                    <div class="form-grid">
+                        <label class="dfd-check full-width"><input type="checkbox" class="form-check-input" @bind="_Enabled"/> @T("Pare-feu activé sur tous les nœuds")</label>
+                        <div>
+                            <label class="form-label" for="dfd-in">@T("Entrée")</label>
+                            <SingleSelect TValue="string" Icon="bi-box-arrow-in-right" Id="dfd-in" Options="Opts(ClusterFirewallRules.Policies)" @bind-Value="_PolicyIn"/>
+                        </div>
+                        <div>
+                            <label class="form-label" for="dfd-out">@T("Sortie")</label>
+                            <SingleSelect TValue="string" Icon="bi-box-arrow-right" Id="dfd-out" Options="Opts(ClusterFirewallRules.Policies)" @bind-Value="_PolicyOut"/>
+                        </div>
+                    </div>
+                    @if (fw is { Node: null, Vnet: null, CephRuleMissing: true } && _Enabled && _PolicyIn != "ACCEPT")
+                    {
+                        <div class="alert alert-warning dfd-ceph">
+                            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                            <div>@T("Ceph sera bloqué entre les nœuds : ajoutez d'abord sa règle.")</div>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => SwitchAsync(Mode.Ceph)"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Règle Ceph")</button>
+                        </div>
+                    }
+                    break;
+
+                case Mode.Ceph:
+                    <p class="dfd-intro">@T("Ajoutée en tête : Ceph reste ouvert entre les nœuds, depuis le réseau du cluster.")</p>
+                    <ul class="dfd-list">
+                        <li><span class="np-chip np-chip-ok">@T("ACCEPT")</span> <code>@fw.LocalNetwork</code> @T("→ Ceph") <span class="text-muted">@T("ports 3300, 6789, 6800-7300")</span></li>
+                    </ul>
+                    break;
+
+                case Mode.Access:
+                    <p class="dfd-intro">@T("Ajoutées en tête : {app} (")<b>@fw.Access.WilcoAddress</b>@(fw.Node is null ? T(") garde l'accès aux nœuds.") : T(") garde l'accès à ce nœud."))</p>
+                    <ul class="dfd-list">
+                        @foreach (var rule in ClusterFirewallRules.AccessRules(fw.Access))
+                        {
+                            <li><span class="np-chip np-chip-ok">@T("ACCEPT")</span> <code>@rule.Source</code> → @(rule.Macro ?? $"{rule.Proto} {rule.Dport}") <span class="text-muted">@rule.Comment</span></li>
+                        }
+                    </ul>
+                    break;
+
+                case Mode.Rule:
+                    @if (IsLocked)
+                    {
+                        <div class="alert alert-info"><i class="bi bi-lock" aria-hidden="true"></i><div>@T("Règle verrouillée : elle garde l'accès de {app} à ce nœud (8006, 22). Elle ne se supprime pas et ne se coupe pas.")</div></div>
+                    }
+                    <div class="form-grid">
+                        <div>
+                            <label class="form-label" for="dfd-type">@T("Sens")</label>
+                            @if (fw.Vnet is not null)
+                            {
+                                <input id="dfd-type" class="form-control" value="@T("transfert")" disabled/>
+                            }
+                            else
+                            {
+                                <SingleSelect TValue="string" Icon="bi-list-ul" Id="dfd-type" Options="RuleTypeOptions(fw)"
+                                              Value="_Rule.Type" ValueChanged="t => { _Rule.Type = t; TypeChanged(); }"/>
+                            }
+                        </div>
+                        <div>
+                            <label class="form-label" for="dfd-action">@(_Rule.Type == "group" ? T("Groupe") : T("Action"))</label>
+                            <SingleSelect TValue="string" Icon="bi-lightning" Id="dfd-action" Options="ActionOptions(fw)" @bind-Value="_Rule.Action"/>
+                        </div>
+                        @if (_Rule.Type != "group")
+                        {
+                            <div>
+                                <label class="form-label" for="dfd-source">@T("Source")</label>
+                                <input id="dfd-source" class="form-control" @bind="_Rule.Source" @bind:event="oninput" placeholder="@T("tous, 10.0.0.0/24, +liste, alias")"/>
+                                <FormError Message="@SourceError"/>
+                            </div>
+                            <div>
+                                <label class="form-label" for="dfd-dest">@T("Destination")</label>
+                                <input id="dfd-dest" class="form-control" @bind="_Rule.Dest" @bind:event="oninput" placeholder="@T("tous")"/>
+                                <FormError Message="@DestError"/>
+                            </div>
+                            <div>
+                                <label class="form-label" for="dfd-macro">@T("Macro")</label>
+                                <input id="dfd-macro" class="form-control" @bind="_Rule.Macro" placeholder="@T("SSH, HTTPS")" list="dfd-macros"/>
+                                @* Macros read on this Proxmox: an unknown macro is refused (it used to be written as is). *@
+                                <datalist id="dfd-macros">
+                                    @foreach (var macro in fw.Macros)
+                                    {
+                                        <option value="@macro"></option>
+                                    }
+                                </datalist>
+                            </div>
+                            <div class="dfd-pair">
+                                <div>
+                                    <label class="form-label" for="dfd-proto">@T("Protocole")</label>
+                                    <SingleSelect TValue="string" Icon="bi-ethernet" Id="dfd-proto" Options="_ProtoOptions" @bind-Value="_Rule.Proto"/>
+                                </div>
+                                <div>
+                                    <label class="form-label" for="dfd-port">@T("Ports")</label>
+                                    <input id="dfd-port" class="form-control" @bind="_Rule.Dport" @bind:event="oninput" placeholder="@T("8006 ou 80,443")"/>
+                                    <FormError Message="@PortError"/>
+                                </div>
+                            </div>
+                        }
+                        <div>
+                            <label class="form-label" for="dfd-iface">@T("Interface")</label>
+                            <input id="dfd-iface" class="form-control" @bind="_Rule.Iface" placeholder="@T("toutes")"/>
+                        </div>
+                        <div>
+                            <label class="form-label" for="dfd-pos">@T("Position")</label>
+                            <input id="dfd-pos" type="number" min="0" max="@(RuleList.Count - (_Pos is null ? 0 : 1))" class="form-control" @bind="_MoveTo" @bind:event="oninput"/>
+                            <FormError Message="@(_MoveTo < 0 ? Messages.Validation_FirewallPosition : null)"/>
+                        </div>
+                        <div class="full-width">
+                            <label class="form-label" for="dfd-comment">@T("Commentaire")</label>
+                            <input id="dfd-comment" class="form-control" @bind="_Rule.Comment"/>
+                        </div>
+                        <label class="dfd-check full-width"><input type="checkbox" class="form-check-input" @bind="_Rule.Enabled" disabled="@IsLocked"/> @T("Règle active")</label>
+                    </div>
+                    break;
+
+                case Mode.NewIpSet:
+                    <div class="form-grid">
+                        <div>
+                            <label class="form-label" for="dfd-set">@T("Nom")</label>
+                            <input id="dfd-set" class="form-control" @bind="_Name" @bind:event="oninput" placeholder="@T("admins")"/>
+                            <FormError Message="@NameError"/>
+                        </div>
+                        <div>
+                            <label class="form-label" for="dfd-set-comment">@T("Commentaire")</label>
+                            <input id="dfd-set-comment" class="form-control" @bind="_Comment"/>
+                        </div>
+                    </div>
+                    break;
+
+                case Mode.IpSet when fw.IpSets.FirstOrDefault(s => s.Name == _Name) is { } set:
+                    <ul class="dfd-list">
+                        @foreach (var entry in set.Entries)
+                        {
+                            <li>
+                                <code>@entry.Cidr</code>
+                                @if (entry.NoMatch)
+                                {
+                                    <span class="np-chip np-chip-warning">@T("exclue")</span>
+                                }
+                                <span class="text-muted">@entry.Comment</span>
+                                <button type="button" class="btn btn-icon dfd-remove" disabled="@(!CanAct)" @onclick="() => RemoveEntryAsync(entry.Cidr)"
+                                        title="@T("Retirer de la liste")" aria-label="@(T("Retirer {0}", entry.Cidr))">
+                                    <i class="bi bi-x-lg" aria-hidden="true"></i>
+                                </button>
+                            </li>
+                        }
+                        @if (set.Entries.Count == 0)
+                        {
+                            <li class="text-muted">@T("Liste vide.")</li>
+                        }
+                    </ul>
+                    <div class="dfd-add">
+                        <label class="dfd-field"><span class="form-label">@T("Adresse ou réseau")</span>
+                            <input class="form-control" @bind="_Cidr" placeholder="@T("10.0.0.5 ou 10.0.0.0/24")"/></label>
+                        <label class="dfd-field"><span class="form-label">@T("Commentaire")</span>
+                            <input class="form-control" @bind="_Comment" placeholder="@T("commentaire")"/></label>
+                        <label class="dfd-check" title="@T("Adresse exclue de la liste")"><input type="checkbox" class="form-check-input" @bind="_NoMatch"/> @T("exclue")</label>
+                        <button type="button" class="btn btn-outline-secondary" disabled="@(_Sending || !CanAct)" @onclick="AddEntryAsync"><i class="bi bi-list-ul" aria-hidden="true"></i> @T("Ajouter")</button>
+                    </div>
+                    break;
+
+                case Mode.Alias:
+                    <div class="form-grid">
+                        <div>
+                            <label class="form-label" for="dfd-alias">@T("Nom")</label>
+                            <input id="dfd-alias" class="form-control" @bind="_Name" @bind:event="oninput" disabled="@(_Existing is not null)" placeholder="@T("bastion")"/>
+                            <FormError Message="@NameError"/>
+                        </div>
+                        <div>
+                            <label class="form-label" for="dfd-alias-cidr">@T("Adresse ou réseau")</label>
+                            <input id="dfd-alias-cidr" class="form-control" @bind="_Cidr" @bind:event="oninput" placeholder="10.0.0.5"/>
+                            <FormError Message="@CidrError"/>
+                        </div>
+                        <div class="full-width">
+                            <label class="form-label" for="dfd-alias-comment">@T("Commentaire")</label>
+                            <input id="dfd-alias-comment" class="form-control" @bind="_Comment"/>
+                        </div>
+                    </div>
+                    break;
+            }
+
+            @if (_Invalid is not null)
+            {
+                <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><div>@_Invalid</div></div>
+            }
+            <ApiErrorAlert Error="_Error"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, ScopeText(fw), Passkey: PasskeyPlan.ForAudits([AuditActions.Firewall], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (CanDelete)
+        {
+            @* A single window: the first click asks to confirm right here, the second deletes. *@
+            <button type="button" class="btn @(_ConfirmDelete ? "btn-danger" : "btn-outline-danger") dfd-delete" disabled="@(!CanAct)" @onclick="DeleteAsync">
+                <i class="bi bi-trash" aria-hidden="true"></i> @(_ConfirmDelete ? T("Confirmer la suppression") : T("Supprimer"))
+            </button>
+        }
+        <ArmingCloseButton OnClick="CloseAsync" Label="@(_Mode == Mode.IpSet ? T("Fermer") : T("Annuler"))"/>
+        @if (_Mode != Mode.IpSet)
+        {
+            <button type="button" class="btn btn-primary" disabled="@(_Sending || !CanAct || FormInvalid)" @onclick="SaveAsync"><i class="bi @(Adds ? "bi-shield-plus" : "bi-check-lg")" aria-hidden="true"></i> @SaveText</button>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private IReadOnlyList<SelectOption<string>> ActionOptions(ClusterFirewallDto fw) => Opts(_Rule.Type == "group" ? fw.Groups.Select(g => g.Name) : ClusterFirewallRules.Policies);
+
+    // A group does not reference another group; a VNet only has forwarding rules.
+    private IReadOnlyList<SelectOption<string>> RuleTypeOptions(ClusterFirewallDto fw) =>
+        [new("in", T("entrée")), new("out", T("sortie")), .. fw.Groups.Count > 0 && _Group is null ? new[] { new SelectOption<string>("group", T("groupe de sécurité")) } : []];
+
+    private static IReadOnlyList<SelectOption<string>> LogOptions => [.. FirewallValidator.LogLevels.Select(l => new SelectOption<string>(l, l == "nolog" ? T("Aucun") : l))];
+
+    /// <summary>Rules targeted by the window: those of the open group, otherwise those of the datacenter, node or VNet.</summary>
+    private IReadOnlyList<FirewallRuleDto> RuleList =>
+        _Group is { } g && _Firewall?.Groups.FirstOrDefault(x => x.Name == g) is { } group ? group.Rules : _Firewall?.Rules ?? [];
+
+    /// <summary>Rule of a node that keeps wilco's access: neither deleted nor disabled (the server refuses too).</summary>
+    private bool IsLocked => _Mode == Mode.Rule && _Group is null && _Pos is { } pos && _Firewall?.ProtectedRules.Contains(pos) == true;
+
+    private string ScopeText(ClusterFirewallDto fw) => fw.Node is { } node ? T("{0} · pare-feu", node)
+        : fw.Vnet is { } vnet ? T("{0} · pare-feu", vnet)
+        : _Group is { } group ? T("datacenter · groupe {0}", group) : T("Pare-feu du datacenter");
+
+    private static string UsageText(FirewallGroupUsageDto usage) => ObjectList.Values(new[]
+    {
+        usage.Guests.Count > 0 ? T("{0} VM", usage.Guests.Count) : null,
+        usage.DatacenterRules.Count > 0 ? T("{0} règles du datacenter", usage.DatacenterRules.Count) : null,
+        usage.Nodes.Count > 0 ? T("nœuds {0}", ObjectList.Values(usage.Nodes)) : null
+    }.Where(t => t is not null));
+
+    private static IReadOnlyList<SelectOption<string>> _ProtoOptions =>
+        [new("", T("tous")), new("tcp", T("tcp")), new("udp", T("udp")), new("icmp", T("icmp"))];
+
+    private static IReadOnlyList<SelectOption<string>> Opts(IEnumerable<string> values) => [.. values.Select(v => new SelectOption<string>(v, v))];
+
+    private enum Mode
+    {
+        Options,
+        Access,
+        Ceph,
+        Rule,
+        NewIpSet,
+        IpSet,
+        Alias,
+        Group,
+        Vnet
+    }
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private ClusterFirewallDto? _Firewall;
+    private Mode _Mode;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+    private string? _Invalid;
+
+    // The list changed since it was read: the tab reads it again, the rule targeted by its position is no longer certain (no more action here).
+    private bool _Stale;
+
+    // Settings.
+    private bool _Enabled;
+    private string _PolicyIn = "DROP";
+    private string _PolicyOut = "ACCEPT";
+
+    // Node and VNet: nftables, log levels (VNet: _LogIn = forwarding log, _PolicyIn = forwarding policy).
+    private bool _Nftables;
+    private string _LogIn = "nolog";
+    private string _LogOut = "nolog";
+
+    // Open security group (null: new, or not a group) and where it is referenced.
+    private string? _Group;
+    private FirewallGroupUsageDto? _Usage;
+
+    // Rule (position null: new, inserted at _MoveTo).
+    private RuleForm _Rule = new();
+    private int? _Pos;
+    private int _MoveTo;
+
+    // Address list, aliases.
+    private string _Name = "";
+    private string _Cidr = "";
+    private string? _Comment;
+    private bool _NoMatch;
+    private FirewallAliasDto? _Existing;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Firewall read again after a change.</summary>
+    [Parameter]
+    public EventCallback<ClusterFirewallDto> OnChanged { get; set; }
+
+    /// <summary>"The list has changed" refusal: the tab reads the firewall again.</summary>
+    [Parameter]
+    public EventCallback OnStale { get; set; }
+
+    private bool CanAct => !_Busy && _Ready && !_Stale && !_Access.IsViewingAs && Blocked is null;
+
+    /// <summary>
+    ///     Change impossible (automatic firewall rollback cannot be set, or group read-only because a node firewall
+    ///     is unreadable); a VNet is not concerned (it only filters the forwarding of its VMs).
+    /// </summary>
+    private string? Blocked => _Firewall?.Vnet is not null ? null : (_Group is not null ? _Usage?.ReadOnly : null) ?? _Firewall?.WriteBlocked;
+
+    // Address list and alias: each field is checked as you type (like the HA window), "Add" stays greyed out as long as the form is refused.
+    private string? NameError => _Mode is Mode.NewIpSet || _Mode == Mode.Alias && _Existing is null
+        ? _Name.Length > 0 ? FirewallValidator.Name(_Name.Trim()) : null
+        : _Mode == Mode.Group && _Group is null && _Name.Length > 0 ? FirewallValidator.Group(new FirewallGroupRequest { Name = _Name.Trim() }) : null;
+
+    private string? CidrError => _Mode == Mode.Alias && _Cidr.Trim().Length > 0 ? FirewallValidator.Cidr(_Cidr) : null;
+
+    // Rule: source and destination checked as you type (10.0.102.300 refused), as in the API.
+    private string? SourceError => _Mode == Mode.Rule && _Rule.Type != "group" ? FirewallValidator.Endpoint(_Rule.Source, source: true, KnownAliases, KnownIpSets) : null;
+
+    private string? DestError => _Mode == Mode.Rule && _Rule.Type != "group" ? FirewallValidator.Endpoint(_Rule.Dest, source: false, KnownAliases, KnownIpSets) : null;
+
+    // Ports checked as you type: "99999" went to Proxmox, which answered in English.
+    private string? PortError => _Mode == Mode.Rule && _Rule.Type != "group" && string.IsNullOrWhiteSpace(_Rule.Macro) ? FirewallValidator.Ports(_Rule.Dport, _Rule.Proto) : null;
+
+    private List<string>? KnownAliases => _Firewall?.Aliases.Select(a => a.Name).ToList();
+
+    private List<string>? KnownIpSets => _Firewall?.IpSets.Select(s => s.Name).ToList();
+
+    private bool FormInvalid => _Mode switch
+    {
+        Mode.Rule => SourceError is not null || DestError is not null || PortError is not null || _MoveTo < 0,
+        Mode.NewIpSet => FirewallValidator.IpSet(new FirewallIpSetRequest { Name = _Name.Trim(), Comment = _Comment }) is not null,
+        Mode.Alias => FirewallValidator.Alias(new FirewallAliasRequest { Name = _Name.Trim(), Cidr = _Cidr.Trim(), Comment = _Comment }) is not null,
+        Mode.Group => FirewallValidator.Group(new FirewallGroupRequest { Name = _Name.Trim(), Comment = _Comment }) is not null,
+        _ => false
+    };
+
+    private bool CanDelete => _Mode == Mode.Rule && _Pos is not null && !IsLocked || _Mode == Mode.IpSet || _Mode == Mode.Alias && _Existing is not null
+                              || _Mode == Mode.Group && _Group is not null;
+
+    private string Title => _Mode switch
+    {
+        Mode.Options when _Firewall?.Node is { } node => T("Pare-feu du nœud {0}", node),
+        Mode.Options => T("Réglages du pare-feu"),
+        Mode.Vnet => T("Pare-feu du VNet {0}", _Firewall?.Vnet ?? ""),
+        Mode.Group => _Group is null ? T("Nouveau groupe de sécurité") : T("Groupe de sécurité {0}", _Group),
+        Mode.Access => T("Règles d'accès de {app}"),
+        Mode.Ceph => T("Règle Ceph"),
+        Mode.Rule => _Pos is { } pos ? T("Règle {0}", pos) : T("Nouvelle règle"),
+        Mode.NewIpSet => T("Nouvelle liste d'adresses"),
+        Mode.IpSet => T("Liste {0}", _Name),
+        _ => _Existing is null ? T("Nouvel alias") : T("Alias {0}", _Name)
+    };
+
+    private bool Adds => _Mode switch
+    {
+        Mode.Access or Mode.Ceph or Mode.NewIpSet => true,
+        Mode.Group => _Group is null,
+        Mode.Rule => _Pos is null,
+        Mode.Alias => _Existing is null,
+        _ => false
+    };
+
+    private string SaveText => Adds ? T("Ajouter") : T("Enregistrer");
+
+    public Task ShowOptionsAsync(ClusterFirewallDto fw)
+    {
+        (_Enabled, _PolicyIn, _PolicyOut, _Nftables, _LogIn, _LogOut, _Group) = (fw.Enabled, fw.PolicyIn, fw.PolicyOut, fw.Nftables, fw.LogLevelIn, fw.LogLevelOut, null);
+        return OpenAsync(fw, Mode.Options);
+    }
+
+    /// <summary>Firewall of a VNet: options and forwarding rules (a rule opens in the same window).</summary>
+    public Task ShowVnetAsync(ClusterFirewallDto fw)
+    {
+        (_Enabled, _PolicyIn, _LogIn, _Group) = (fw.Enabled, fw.PolicyForward, fw.LogLevelForward, null);
+        return OpenAsync(fw, Mode.Vnet);
+    }
+
+    /// <summary>Security group to edit (with where it is referenced), or null for a new one.</summary>
+    public Task ShowGroupAsync(ClusterFirewallDto fw, FirewallGroupDto? group, FirewallGroupUsageDto? usage)
+    {
+        (_Group, _Usage, _Name, _Comment) = (group?.Name, usage, group?.Name ?? "", group?.Comment);
+        return OpenAsync(fw, Mode.Group);
+    }
+
+    /// <summary>Group or VNet: a rule opened in the same window (null: new), back to the group or VNet afterwards.</summary>
+    private void SwitchToRule(FirewallRuleDto? rule)
+    {
+        FillRule(rule);
+        (_Mode, _Error, _Invalid, _ConfirmDelete) = (Mode.Rule, null, null, false);
+        if (_Firewall?.Vnet is not null)
+            _Rule.Type = "forward";
+    }
+
+    /// <summary>Window the rule comes from: the open group or VNet, otherwise none (the window closes).</summary>
+    private Mode? Panel => _Group is not null ? Mode.Group : _Firewall?.Vnet is not null ? Mode.Vnet : null;
+
+    public Task ShowAccessAsync(ClusterFirewallDto fw) => OpenAsync(fw, Mode.Access);
+
+    public Task ShowCephAsync(ClusterFirewallDto fw) => OpenAsync(fw, Mode.Ceph);
+
+    /// <summary>Same window, other action (Settings → Ceph rule first): the target and arming stay at the bottom.</summary>
+    private Task SwitchAsync(Mode mode)
+    {
+        (_Mode, _Error, _Invalid) = (mode, null, null);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Rule to edit, or null for a new one (at the top).</summary>
+    public Task ShowRuleAsync(ClusterFirewallDto fw, FirewallRuleDto? rule)
+    {
+        _Group = null;
+        FillRule(rule);
+        return OpenAsync(fw, Mode.Rule);
+    }
+
+    private void FillRule(FirewallRuleDto? rule)
+    {
+        _Pos = rule?.Pos;
+        _MoveTo = rule?.Pos ?? 0;
+        _Rule = rule is null
+            ? new RuleForm()
+            : new RuleForm
+            {
+                Type = rule.Type, Action = rule.Action, Enabled = rule.Enabled, Macro = rule.Macro, Source = rule.Source, Dest = rule.Dest, Proto = rule.Proto ?? "",
+                Dport = rule.Dport, Iface = rule.Iface, Comment = rule.Comment
+            };
+    }
+
+    public Task ShowNewIpSetAsync(ClusterFirewallDto fw)
+    {
+        (_Name, _Comment) = ("", null);
+        return OpenAsync(fw, Mode.NewIpSet);
+    }
+
+    public Task ShowIpSetAsync(ClusterFirewallDto fw, string name)
+    {
+        (_Name, _Cidr, _Comment, _NoMatch) = (name, "", null, false);
+        return OpenAsync(fw, Mode.IpSet);
+    }
+
+    /// <summary>Alias to edit, or null for a new one.</summary>
+    public Task ShowAliasAsync(ClusterFirewallDto fw, FirewallAliasDto? alias)
+    {
+        _Existing = alias;
+        (_Name, _Cidr, _Comment) = (alias?.Name ?? "", alias?.Cidr ?? "", alias?.Comment);
+        return OpenAsync(fw, Mode.Alias);
+    }
+
+    private async Task OpenAsync(ClusterFirewallDto fw, Mode mode)
+    {
+        (_Firewall, _Mode, _Open, _Busy, _Error, _Invalid, _Stale, _ConfirmDelete) = (fw, mode, true, false, null, null, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void TypeChanged() => _Rule.Action = _Rule.Type == "group" ? _Firewall?.Groups.FirstOrDefault()?.Name ?? "" : "ACCEPT";
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task SaveAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            switch (_Mode)
+            {
+                case Mode.Options when _Firewall?.Node is { } node:
+                    var nodeOptions = new NodeFirewallOptionsRequest { Enabled = _Enabled, Nftables = _Nftables, LogLevelIn = _LogIn, LogLevelOut = _LogOut };
+                    await RunAsync(FirewallValidator.NodeOptions(nodeOptions), () => _Api.SetNodeFirewallOptionsAsync(Datacenter.Id, node, nodeOptions), close: true);
+                    break;
+                case Mode.Options:
+                    var options = new FirewallOptionsRequest { Enabled = _Enabled, PolicyIn = _PolicyIn, PolicyOut = _PolicyOut };
+                    await RunAsync(FirewallValidator.Options(options), () => _Api.SetFirewallOptionsAsync(Datacenter.Id, options), close: true);
+                    break;
+                case Mode.Vnet when _Firewall?.Vnet is { } vnet:
+                    var vnetOptions = new VnetFirewallOptionsRequest { Enabled = _Enabled, PolicyForward = _PolicyIn, LogLevelForward = _LogIn };
+                    await RunAsync(FirewallValidator.VnetOptions(vnetOptions), () => _Api.SetVnetFirewallOptionsAsync(Datacenter.Id, vnet, vnetOptions), close: true);
+                    break;
+                case Mode.Group:
+                    var groupRequest = new FirewallGroupRequest { Name = _Name.Trim(), Comment = _Comment };
+                    await RunAsync(FirewallValidator.Group(groupRequest), () => _Group is { } existingGroup
+                        ? _Api.UpdateFirewallGroupAsync(Datacenter.Id, existingGroup, groupRequest)
+                        : _Api.AddFirewallGroupAsync(Datacenter.Id, groupRequest), close: true);
+                    break;
+                case Mode.Access when _Firewall?.Node is { } accessNode:
+                    await RunAsync(null, () => _Api.AddNodeFirewallAccessRulesAsync(Datacenter.Id, accessNode), close: true);
+                    break;
+                case Mode.Access:
+                    await RunAsync(null, () => _Api.AddFirewallAccessRulesAsync(Datacenter.Id), close: true);
+                    break;
+                case Mode.Ceph:
+                    await RunAsync(null, () => _Api.AddFirewallCephRuleAsync(Datacenter.Id), close: true);
+                    break;
+                case Mode.Rule:
+                    int? moveTo = _Pos is null && _MoveTo <= 0 ? null : _MoveTo;
+                    var request = _Rule.ToRequest(moveTo) with { Digest = _Pos is null ? null : _Firewall?.Digest };
+                    var back = Panel;
+                    if (await RunAsync(FirewallValidator.Rule(request, _Firewall?.Macros, KnownAliases, KnownIpSets),
+                            () => RuleCall(request), close: back is null) && back is { } panel)
+                        await SwitchAsync(panel);
+                    break;
+                case Mode.NewIpSet:
+                    var set = new FirewallIpSetRequest { Name = _Name.Trim(), Comment = _Comment };
+                    await RunAsync(FirewallValidator.IpSet(set), () => _Api.AddFirewallIpSetAsync(Datacenter.Id, set), close: true);
+                    break;
+                case Mode.Alias:
+                    var alias = new FirewallAliasRequest { Name = _Name.Trim(), Cidr = _Cidr.Trim(), Comment = _Comment };
+                    await RunAsync(FirewallValidator.Alias(alias), () => _Api.SaveFirewallAliasAsync(Datacenter.Id, _Existing?.Name, alias), close: true);
+                    break;
+            }
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private bool _ConfirmDelete;
+
+    private async Task DeleteAsync()
+    {
+        if (!_ConfirmDelete)
+        {
+            _ConfirmDelete = true;
+            return;
+        }
+
+        _ConfirmDelete = false;
+        switch (_Mode)
+        {
+            case Mode.Rule when _Pos is { } pos:
+                var digest = _Firewall?.Digest;
+                var back = Panel;
+                if (await RunAsync(null, () => DeleteRuleCall(pos, digest), close: back is null) && back is { } panel)
+                    await SwitchAsync(panel);
+                break;
+            case Mode.Group when _Group is { } group:
+                if (_Usage is { Used: true })
+                {
+                    // Refusal announced in the window: the server refuses too.
+                    _ConfirmDelete = true;
+                    return;
+                }
+
+                await RunAsync(null, () => _Api.DeleteFirewallGroupAsync(Datacenter.Id, group), close: true);
+                break;
+            case Mode.IpSet:
+                await RunAsync(null, () => _Api.DeleteFirewallIpSetAsync(Datacenter.Id, _Name), close: true);
+                break;
+            case Mode.Alias when _Existing is { } existing:
+                await RunAsync(null, () => _Api.DeleteFirewallAliasAsync(Datacenter.Id, existing.Name), close: true);
+                break;
+        }
+    }
+
+    private async Task AddEntryAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var entry = new FirewallIpSetEntryRequest { Cidr = _Cidr.Trim(), Comment = _Comment, NoMatch = _NoMatch };
+            if (await RunAsync(FirewallValidator.IpSetEntry(entry), () => _Api.AddFirewallIpSetEntryAsync(Datacenter.Id, _Name, entry), close: false))
+                (_Cidr, _Comment, _NoMatch) = ("", null, false);
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>Rule added or edited where the window is open: group, node, VNet or datacenter.</summary>
+    private Task<ApiResponse<ClusterFirewallDto>> RuleCall(FirewallRuleRequest request) => (_Group, _Firewall?.Node, _Firewall?.Vnet, _Pos) switch
+    {
+        ({ } g, _, _, { } p) => _Api.UpdateFirewallGroupRuleAsync(Datacenter.Id, g, p, request),
+        ({ } g, _, _, null) => _Api.AddFirewallGroupRuleAsync(Datacenter.Id, g, request),
+        (null, { } n, _, { } p) => _Api.UpdateNodeFirewallRuleAsync(Datacenter.Id, n, p, request),
+        (null, { } n, _, null) => _Api.AddNodeFirewallRuleAsync(Datacenter.Id, n, request),
+        (null, null, { } v, { } p) => _Api.UpdateVnetFirewallRuleAsync(Datacenter.Id, v, p, request),
+        (null, null, { } v, null) => _Api.AddVnetFirewallRuleAsync(Datacenter.Id, v, request),
+        (_, _, _, { } p) => _Api.UpdateFirewallRuleAsync(Datacenter.Id, p, request),
+        _ => _Api.AddFirewallRuleAsync(Datacenter.Id, request)
+    };
+
+    private Task<ApiResponse<ClusterFirewallDto>> DeleteRuleCall(int pos, string? digest) => (_Group, _Firewall?.Node, _Firewall?.Vnet) switch
+    {
+        ({ } g, _, _) => _Api.DeleteFirewallGroupRuleAsync(Datacenter.Id, g, pos, digest),
+        (null, { } n, _) => _Api.DeleteNodeFirewallRuleAsync(Datacenter.Id, n, pos, digest),
+        (null, null, { } v) => _Api.DeleteVnetFirewallRuleAsync(Datacenter.Id, v, pos, digest),
+        _ => _Api.DeleteFirewallRuleAsync(Datacenter.Id, pos, digest)
+    };
+
+    private Task<bool> RemoveEntryAsync(string cidr) => RunAsync(null, () => _Api.DeleteFirewallIpSetEntryAsync(Datacenter.Id, _Name, cidr), close: false);
+
+    /// <summary>Form check, then the call; the firewall read again goes up to the tab. A refusal stays displayed in the window.</summary>
+    private async Task<bool> RunAsync(string? invalid, Func<Task<ApiResponse<ClusterFirewallDto>>> call, bool close)
+    {
+        (_Invalid, _Error) = (invalid, null);
+        if (invalid is not null)
+            return false;
+        _Busy = true;
+        var firewall = await _Runner.RunClientInFormAsync(call, Title, T("Pare-feu modifié."), error => _Error = error);
+        _Busy = false;
+        if (firewall is null)
+        {
+            // List changed since it was read: the tab reads it again; this window, opened on the old one, no longer acts.
+            if (_Error?.Code == ApiErrorCodes.Conflict)
+            {
+                _Stale = true;
+                await OnStale.InvokeAsync();
+            }
+
+            return false;
+        }
+        _Firewall = firewall;
+        await OnChanged.InvokeAsync(firewall);
+        if (close)
+            await CloseAsync();
+        return true;
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed() => (_Open, _Firewall, _Group, _Usage) = (false, null, null, null);
+
+    /// <summary>Fields of a rule being typed (empty protocol: all).</summary>
+    private sealed class RuleForm
+    {
+        public string Type { get; set; } = "in";
+        public string Action { get; set; } = "ACCEPT";
+        public bool Enabled { get; set; } = true;
+        public string? Macro { get; set; }
+        public string? Source { get; set; }
+        public string? Dest { get; set; }
+        public string Proto { get; set; } = "";
+        public string? Dport { get; set; }
+        public string? Iface { get; set; }
+        public string? Comment { get; set; }
+
+        public FirewallRuleRequest ToRequest(int? moveTo) => new()
+        {
+            Type = Type, Action = Action, Enabled = Enabled, Macro = Type == "group" ? null : TextRules.NullIfBlank(Macro), Source = Type == "group" ? null : TextRules.NullIfBlank(Source),
+            Dest = Type == "group" ? null : TextRules.NullIfBlank(Dest), Proto = Type == "group" ? null : TextRules.NullIfBlank(Proto), Dport = Type == "group" ? null : TextRules.NullIfBlank(Dport),
+            Iface = TextRules.NullIfBlank(Iface), Comment = TextRules.NullIfBlank(Comment), MoveTo = moveTo
+        };
+    }
+}

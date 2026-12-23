@@ -1,0 +1,20 @@
+.ld { width: 25rem; max-width: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 0.875rem; padding: 1.875rem 1.75rem 1.625rem; text-align: center; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-16); }
+.ld-rings { position: relative; width: 15rem; height: 15rem; }
+.ld-rings svg { display: block; width: 100%; height: 100%; transform: rotate(-90deg); }
+.ld-track { fill: none; stroke: var(--bar-track); }
+.ld-outer { fill: none; stroke: var(--primary-fill); stroke-width: 14; stroke-linecap: round; transition: stroke-dasharray 0.3s ease; }
+.ld-inner { fill: none; stroke: var(--primary-text); stroke-width: 9; stroke-linecap: round; transition: stroke-dasharray 0.3s ease; }
+.ld-inner.ld-ko { stroke: var(--danger); }
+.ld-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.ld-center b { font-size: 2.75rem; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.ld-center span { margin-top: 0.25rem; font-size: 0.75rem; color: var(--text-muted); }
+.ld-step { font-size: 1.0625rem; font-weight: 600; line-height: 1.25; }
+.ld-sub { font-size: 0.8125rem; color: var(--text-muted); }
+.ld-fail { display: flex; flex-direction: column; align-items: center; gap: 0.375rem; }
+.ld-retry { margin-top: 0.125rem; }
+.ld-pill { display: inline-flex; padding: 0.125rem 0.625rem; border-radius: var(--radius-pill); background: var(--danger-bg); color: var(--danger-text); font-size: 0.75rem; font-weight: 600; }
+.ld-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.25rem 0.875rem; font-size: 0.75rem; color: var(--text-muted); }
+.ld-legend i { display: inline-block; width: 0.75rem; margin-right: 0.375rem; vertical-align: middle; border-radius: var(--radius-pill); }
+.ld-key-outer { height: 0.375rem; background: var(--primary-fill); }
+.ld-key-inner { height: 0.25rem; background: var(--primary-text); }
+.ld-legend i.ld-ko { background: var(--danger); }

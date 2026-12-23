@@ -1,0 +1,49 @@
+/* "Ceph sites": one node per line with its site and zone, choice of copies as two cards, what may move. Theme tokens only. */
+.csd-lead { margin: 0 0 0.75rem; color: var(--text-muted); }
+
+.csd-row {
+    display: grid;
+    grid-template-columns: 130px 1fr 1fr;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.csd-row strong { overflow-wrap: anywhere; }
+.csd-row strong > i { color: var(--text-muted); }
+.csd-copies { display: block; margin: 1rem 0 0.5rem; }
+
+.csd-opt {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    width: 100%;
+    margin-bottom: 0.5rem;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+}
+
+.csd-opt > span:last-child { display: flex; flex-direction: column; }
+.csd-opt > span:last-child > span { color: var(--text-muted); font-size: 0.75rem; }
+.csd-opt.active { border-color: var(--primary-fill); background: var(--selected-bg); }
+.csd-opt-icon { flex: none; margin-top: 1px; font-size: 1.1rem; color: var(--text-muted); }
+.csd-opt.active .csd-opt-icon { color: var(--primary-text); }
+.csd-opt:disabled { opacity: 0.5; cursor: not-allowed; }
+.csd-zone-note { color: var(--text-muted); font-size: 0.8125rem; }
+.csd-warn { margin: 0.75rem 0; color: var(--warning-text); font-weight: 600; }
+.csd-invalid { margin: 0.75rem 0; color: var(--danger-text); }
+
+@media (max-width: 479px) {
+    .csd-row { grid-template-columns: 1fr 1fr; gap: 0.25rem 0.5rem; }
+    .csd-row strong { grid-column: 1 / -1; }
+}
+
+/* Form / Diagram toggle, like that of the Infrastructure page. */
+.csd-views { display: inline-flex; gap: 0.25rem; margin: 0 0 0.75rem; padding: 0.2rem; border-radius: var(--radius-12); background: var(--bg-secondary); }
+.csd-view { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.25rem 0.75rem; border: 0; border-radius: var(--radius-10); background: transparent; color: var(--text-muted); font-weight: 600; cursor: pointer; }
+.csd-view.active { background: var(--bg-card); color: var(--text-primary); }

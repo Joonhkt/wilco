@@ -1,0 +1,135 @@
+@*
+    Bulk action bar (VM inventory, Docker), under the list: nothing without a selection; as soon as a line is checked, it floats at
+    the bottom of the screen (or at the top, over the page's key figure tiles, as each person chooses in My account), over the list, without shifting anything
+    (without getting in the way of the search or filters). Light blue frame, big buttons (Actions), optional panel above the bar (Panel). Phone: one line; the "gbar-wide" buttons
+    move into the "⋯" menu (Menu). Note: what is checked but hidden ("1 of them hidden"), always visible, phone included.
+*@
+@inject BulkBarPlacement _Placement
+@if (Count > 0)
+{
+    @* At the top (My account, Settings › Interface): rendered in the page's anchor (BulkBarTopSlot), over its tiles, stuck to the top when scrolling. *@
+    @if (_Top)
+    {
+        <SectionContent SectionName="@PageSections.BulkBarTop">@Bar</SectionContent>
+    }
+    else
+    {
+        @Bar
+    }
+}
+
+@code {
+    private RenderFragment Bar => __builder =>
+    {
+<section class="gbar@(_Top ? " gbar-top" : " bottom-bar")" aria-label="@T("Actions groupées")" data-own-enter @onkeydown="OnPanelKey">
+    <div class="gbar-bar" role="toolbar" aria-label="@T("Actions sur {0} {1}", Count, Noun)">
+        <strong class="gbar-count">@Count</strong>
+        <span class="gbar-scope">
+            <span class="gbar-noun">@Noun</span>
+            @if (!string.IsNullOrEmpty(Where))
+            {
+                <span class="gbar-where" title="@Where">@Where</span>
+            }
+            @if (!string.IsNullOrEmpty(Note))
+            {
+                @* Phone: icon and count only (NoteShort), the sentence as a tooltip and for screen readers. *@
+                <span class="gbar-note" role="img" aria-label="@Note" title="@Note">
+                    <i class="bi bi-eye-slash" aria-hidden="true"></i> <span class="gbar-note-long" aria-hidden="true">@Note</span><span class="gbar-note-short" aria-hidden="true">@NoteShort</span>
+                </span>
+            }
+        </span>
+        <div class="gbar-actions">@Actions</div>
+        @if (Menu is not null)
+        {
+            <span class="gbar-dots@(MenuOnDesktop ? " gbar-dots-desktop" : "")" data-own-enter @onkeydown="OnMenuKey">
+                <button type="button" class="btn-icon gbar-dots-btn" aria-label="@T("Autres actions")" title="@T("Autres actions")" aria-haspopup="menu"
+                        aria-expanded="@(_Menu ? "true" : "false")" @onclick="() => _Menu = !_Menu">
+                    <i class="bi bi-three-dots" aria-hidden="true"></i>
+                </button>
+                @if (_Menu)
+                {
+                    <span class="menu-backdrop" @onclick="() => _Menu = false"></span>
+                    <span class="gbar-menu" role="menu" @onclick="() => _Menu = false">@Menu</span>
+                }
+            </span>
+        }
+        <button type="button" class="btn btn-sm btn-link btn-icon gbar-clear" @onclick="ClearAsync" title="@T("Désélectionner")" aria-label="@T("Désélectionner")">
+            <i class="bi bi-x-lg" aria-hidden="true"></i>
+        </button>
+    </div>
+    @if (Panel is not null)
+    {
+        @* Above the bar, over the list (nothing moves); empty when no panel is open (hidden in CSS). *@
+        <div class="gbar-panel">@Panel</div>
+    }
+</section>
+    };
+}
+
+@code {
+    private bool _Menu;
+    private bool _Top;
+
+    protected override async Task OnInitializedAsync() => _Top = await _Placement.IsTopAsync();
+
+    /// <summary>Checked lines.</summary>
+    [Parameter]
+    public int Count { get; set; }
+
+    /// <summary>What is checked, after the count ("VMs", "containers").</summary>
+    [Parameter, EditorRequired]
+    public string Noun { get; set; } = "";
+
+    /// <summary>Where ("pve-node-01", "2 datacenters"), hidden on a phone.</summary>
+    [Parameter]
+    public string? Where { get; set; }
+
+    /// <summary>Lines checked but hidden by the search or a filter ("1 of them hidden"): always shown, phone included.</summary>
+    [Parameter]
+    public string? Note { get; set; }
+
+    /// <summary>The note, very short, on a phone ("1").</summary>
+    [Parameter]
+    public string? NoteShort { get; set; }
+
+
+    [Parameter]
+    public RenderFragment? Actions { get; set; }
+
+    /// <summary>"⋯" on a computer too: there it only shows the items without the class gbar-phone-only.</summary>
+    [Parameter]
+    public bool MenuOnDesktop { get; set; }
+
+    /// <summary>Items of a phone's "⋯" menu (class gbar-menu-item).</summary>
+    [Parameter]
+    public RenderFragment? Menu { get; set; }
+
+    /// <summary>Panel under the bar (Back up… choice).</summary>
+    [Parameter]
+    public RenderFragment? Panel { get; set; }
+
+    [Parameter]
+    public EventCallback OnClear { get; set; }
+
+    /// <summary>Escape in the bar or its panel: the page closes the open panel.</summary>
+    [Parameter]
+    public EventCallback OnPanelClose { get; set; }
+
+    private void OnMenuKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            _Menu = false;
+    }
+
+    private async Task OnPanelKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            await OnPanelClose.InvokeAsync();
+    }
+
+    private async Task ClearAsync()
+    {
+        _Menu = false;
+        await OnClear.InvokeAsync();
+    }
+}

@@ -1,0 +1,97 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _Settings
+@inject AuthenticationStateProvider _AuthState
+@inject IToastService _Toasts
+@*
+    "Getting started" card of the dashboard (first installation wizard): the administrator's first
+    steps, one line = one button that opens the screen that settles the matter ("alert = direct action" rule). Adding a datacenter is
+    optional. Shown to whoever configures the application, as long as it is not closed (public setting "interface.pour-commencer.ferme",
+    uncheckable).
+*@
+@if (_Visible)
+{
+  <AuthorizeView Roles="@UserRoles.ManageSettings" Context="settingsAccess">
+    <section class="gs-card dash-no-print" aria-label="@T("Pour commencer")">
+        <header class="gs-head">
+            <h2>@T("Pour commencer")</h2>
+            <button disabled="@_Sending" type="button" class="btn btn-icon" @onclick="CloseAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+        </header>
+        <ul class="tile-grid gs-list">
+            <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                <li>
+                    <i class="bi @(DatacenterCount > 0 ? "bi-check-circle-fill" : "bi-hdd-network")" aria-hidden="true"></i>
+                    <span><strong>@T("Ajouter un datacenter")</strong><small>@T("Facultatif : sans lui, {app} reste vide.")</small></span>
+                    <a href="/infrastructure" class="btn btn-secondary btn-sm"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Ouvrir")</a>
+                </li>
+            </AuthorizeView>
+            <AuthorizeView Roles="@UserRoles.ManageRights">
+                <li>
+                    <i class="bi bi-people" aria-hidden="true"></i>
+                    <span><strong>@T("Inviter l'équipe")</strong><small>@T("Donner un rôle à des personnes ou à des groupes.")</small></span>
+                    <a href="/rights" class="btn btn-secondary btn-sm"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Ouvrir")</a>
+                </li>
+            </AuthorizeView>
+            <li>
+                <i class="bi bi-envelope" aria-hidden="true"></i>
+                <span><strong>@T("Brancher la messagerie")</strong><small>@T("Pour les alertes et les rapports par mail.")</small></span>
+                <a href="/settings/notifications" class="btn btn-secondary btn-sm"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Ouvrir")</a>
+            </li>
+            <li>
+                <i class="bi bi-safe" aria-hidden="true"></i>
+                <span><strong>@T("Sauvegarder les volumes")</strong><small>@T("Tous les volumes, le volume des clés à part, hors ligne.")</small></span>
+                <a href="/help/installation#donnees-et-sauvegarde" class="btn btn-secondary btn-sm"><i class="bi bi-book" aria-hidden="true"></i> @T("Lire")</a>
+            </li>
+        </ul>
+    </section>
+  </AuthorizeView>
+}
+
+@code {
+    private bool _Visible;
+
+    /// <summary>Datacenters already added (checks the first line).</summary>
+    [Parameter]
+    public int DatacenterCount { get; set; }
+
+    /// <summary>Tells the dashboard whether the card is open, so that it hides the "no datacenter" reminder it replaces.</summary>
+    [Parameter]
+    public EventCallback<bool> VisibleChanged { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Visible = await _Settings.GetTextAsync(InstallationSettings.GettingStartedClosed) != "true";
+        // Reported open only to those who see it (configure the settings): the others keep the "no datacenter" reminder.
+        var user = (await _AuthState.GetAuthenticationStateAsync()).User;
+        var canManage = UserRoles.ManageSettings.Split(',').Any(user.IsInRole);
+        await VisibleChanged.InvokeAsync(_Visible && canManage);
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task CloseAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            _Visible = false;
+            await VisibleChanged.InvokeAsync(false);
+            var response = await _Api.SaveSettingAsync(InstallationSettings.GettingStartedClosed.Key, "true");
+            if (!response.Success)
+            {
+                // Write refused: the card stays there (it would come back at the next load) and the error is said.
+                _Visible = true;
+                await VisibleChanged.InvokeAsync(true);
+                _Toasts.ShowError(response.Error, T("Carte non fermée."));
+            }
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+}

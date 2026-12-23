@@ -1,0 +1,518 @@
+@page "/datacenters/{Id}/sdn"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject UiState _Ui
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject RouteResolver _Routes
+@implements IDisposable
+
+@*
+    SDN page of a datacenter (sub-page of its page, "SDN" button in the header): an "N pending changes" banner with
+    "Apply…", three simple lists (zones, VNets, subnets) as badges, the state of each node. Create, edit, delete:
+    SdnObjectDialog; Apply: SdnApplyDialog; New VNet (zone, VNet, subnet): SdnNewVnetDialog (jobs). Rules: SdnRules,
+    SdnValidator.
+*@
+@* A single access: the SDN tab of the datacenter page (Embedded); the old address redirects to it. *@
+
+<div class="sdn">
+    <section class="sdn-head">
+        <div class="sdn-head-id">
+            @* Tab of the datacenter page: a single header (that of the page), like Ceph. *@
+            @if (!Embedded)
+            {
+                <h1 class="sdn-title">@T("SDN")<span class="ceph-title-dot">.</span></h1>
+            }
+            <span class="sdn-meta">
+                @if (_Page is { } meta)
+                {
+                    <span title="@T("Heure de la dernière lecture")">@T("lu à {0}", DisplayFormat.Time(meta.CheckedAt))</span>
+                }
+            </span>
+        </div>
+        <div class="sdn-actions">
+            @if (CanManage && _Page is { Error: null })
+            {
+                <button type="button" class="btn btn-primary btn-sm" disabled="@(_Access.IsViewingAs || _Page.AllocateMissing || _Page.AuditMissing)" @onclick="() => OpenNewVnetAsync()"
+                        title="@T("Zone, VNet et sous-réseau, appliqués à tous les nœuds")">
+                    <i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Nouveau VNet")
+                </button>
+            }
+            <RefreshButton OnClick="RefreshAsync" Loading="@(_Loading)" />
+            <a class="btn btn-secondary" href="/reports/network?dc=@AppLinks.Dc(Id)" title="@T("Rapport Réseau du datacenter")">@T("Réseau") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        </div>
+    </section>
+
+    <ApiErrorAlert Error="_Error" OnRetry="RefreshAsync"/>
+
+    @if (_Page is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else if (_Page.Error is { } unread)
+    {
+        <div class="alert alert-danger">
+            <i class="bi bi-x-octagon" aria-hidden="true"></i>
+            <div>@T("SDN illisible : {0}", unread)</div>
+        </div>
+    }
+    else
+    {
+        var sdn = _Page;
+        var pending = SdnRules.PendingCount(sdn);
+        var behind = SdnRules.NodesBehind(sdn);
+        @if (sdn.RunningJobId is { } jobId)
+        {
+            <div class="sdn-banner sdn-banner-busy">
+                <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                <span>@sdn.RunningJobTitle</span>
+                <a class="btn btn-secondary btn-sm" href="@JobRules.PagePath(jobId)"><i class="bi bi-journal-text" aria-hidden="true"></i> @T("Suivre")</a>
+            </div>
+        }
+        else if (pending > 0 || behind.Count > 0)
+        {
+            <div class="sdn-banner">
+                <i class="bi bi-diagram-3" aria-hidden="true"></i>
+                <span>
+                    @if (pending > 0)
+                    {
+                        <strong>@Words.N(pending, T("changement en attente"), T("changements en attente"))</strong>
+                    }
+                    @if (behind.Count > 0)
+                    {
+                        <span class="sdn-banner-sub"><ObjectLines Text="@T("SDN à appliquer sur : {0}", ObjectList.Below(behind))"/></span>
+                    }
+                </span>
+                @if (CanManage)
+                {
+                    <button type="button" class="btn act-blue btn-sm" disabled="@_Access.IsViewingAs" title="@T("Applique la configuration SDN à tous les nœuds du datacenter : Proxmox recharge le réseau de chacun, puis chacun est contrôlé.")" @onclick="OpenApplyAsync"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Appliquer")</button>
+                }
+            </div>
+        }
+
+        @* Without SDN.Audit, Proxmox returns empty lists without an error; said rather than "No zone". *@
+        @if (sdn.AuditMissing)
+        {
+            <div class="sdn-banner" role="status">
+                <i class="bi bi-shield-exclamation" aria-hidden="true"></i>
+                <span>
+                    <strong>@T("Droit SDN.Audit manquant")</strong>
+                    <span class="sdn-banner-sub">@T("Le jeton ne voit ni zone ni VNet : ajoutez SDN.Audit à son rôle.")</span>
+                </span>
+                <a class="btn btn-secondary btn-sm" href="/help/premiers-pas"><i class="bi bi-question-circle" aria-hidden="true"></i> @T("Comment faire")</a>
+            </div>
+        }
+        else if (sdn.AllocateMissing && CanManage)
+        {
+            @* The token reads the SDN but cannot create anything there; "New VNet" and the row menus are greyed out. *@
+            <div class="sdn-banner" role="status">
+                <i class="bi bi-shield-exclamation" aria-hidden="true"></i>
+                <span>
+                    <strong>@T("Droit SDN.Allocate manquant")</strong>
+                    <span class="sdn-banner-sub">@T("Le jeton lit le SDN mais ne peut rien y créer : ajoutez SDN.Allocate à son rôle.")</span>
+                </span>
+                <a class="btn btn-secondary btn-sm" href="/help/premiers-pas"><i class="bi bi-question-circle" aria-hidden="true"></i> @T("Comment faire")</a>
+            </div>
+        }
+
+        <div class="sdn-nodes" aria-label="@T("Nœuds")">
+            @foreach (var node in sdn.Nodes)
+            {
+                var (css, text) = NodeState(node);
+                <span class="sdn-node sdn-node-@css" title="@(node.Error ?? (node.Bridges.Count > 0 ? T("Ponts : {0}", ObjectList.Values(node.Bridges)) : ""))">
+                    <span class="sdn-dot" aria-hidden="true"></span>@node.Name <small>@text</small>
+                </span>
+            }
+        </div>
+
+        @* Never on two lines: "⋯" then icons only (TabFitMore, tab-fit.js). *@
+        <div class="sdn-tabs" role="tablist" data-tab-fit>
+            @foreach (var (tab, label, icon, count) in Tabs(sdn))
+            {
+                <button type="button" role="tab" class="sdn-tab @(_Tab == tab ? "active" : "")" aria-selected="@(_Tab == tab ? "true" : "false")"
+                        title="@label" aria-label="@label" @onclick="() => _Tab = tab" data-fit-item>
+                    <i class="bi @icon" aria-hidden="true"></i> <span class="tab-fit-label">@label</span> <span class="sdn-tab-count">@count</span>
+                </button>
+            }
+            <TabFitMore Items="@([.. Tabs(sdn).Select(t => new SheetTab(t.Tab.ToString(), t.Label, t.Icon, t.Count.ToString(CultureInfo.InvariantCulture)))])" Current="@_Tab.ToString()"
+                        OnSelect="@((string k) => _Tab = Enum.Parse<SdnKind>(k))"/>
+            <CsvExportButton FileName="@TabFileName()" Build="() => TabCsv(sdn)"/>
+        </div>
+
+        <div class="card sdn-list">
+            @switch (_Tab)
+            {
+                case SdnKind.Zone:
+                    @if (sdn.Zones.Count == 0)
+                    {
+                        <EmptyState Icon="bi-inbox" Title="@T("Aucune zone. « Nouveau VNet » en crée une sur un pont présent sur tous les nœuds.")" AdditionalClass="empty-state-compact"/>
+                    }
+                    else
+                    {
+                        <table class="table sdn-table">
+                            <thead><tr><th>@T("Zone")</th><th>@T("Type")</th><th>@T("Pont / pairs")</th><th>@T("VNets")</th><th></th><th></th></tr></thead>
+                            <tbody>
+                            @foreach (var zone in sdn.Zones)
+                            {
+                                <tr class="@RowCss(zone.Change)">
+                                    <td><strong>@zone.Name</strong></td>
+                                    <td>@ZoneType(zone.Type)</td>
+                                    <td class="text-muted">@(zone.Bridge ?? zone.Peers ?? "—")@(zone.Mtu is { } mtu ? T(" · MTU {0}", mtu) : "")</td>
+                                    <td>@sdn.Vnets.Count(v => v.Zone == zone.Name)</td>
+                                    <td>@ChangeBadge(zone.Change, true)</td>
+                                    <td class="text-end">@RowMenu(SdnKind.Zone, zone.Name, zone.Change, SdnValidator.CreatableZoneTypes.Contains(zone.Type))</td>
+                                </tr>
+                            }
+                            </tbody>
+                        </table>
+                    }
+                    break;
+                case SdnKind.Vnet:
+                    @if (sdn.Vnets.Count == 0)
+                    {
+                        <EmptyState Icon="bi-inbox" Title="@T("Aucun VNet.")" AdditionalClass="empty-state-compact"/>
+                    }
+                    else
+                    {
+                        <table class="table sdn-table">
+                            <thead><tr><th>@T("VNet")</th><th>@T("Alias")</th><th>@T("Zone")</th><th>@T("VLAN")</th><th>@T("Sous-réseaux")</th><th>@T("VM")</th><th></th><th></th></tr></thead>
+                            <tbody>
+                            @foreach (var vnet in sdn.Vnets)
+                            {
+                                <tr class="@RowCss(vnet.Change)">
+                                    <td><strong>@vnet.Name</strong></td>
+                                    <td>@(vnet.Alias ?? "—")</td>
+                                    <td class="text-muted">@vnet.Zone</td>
+                                    <td>@(vnet.Tag?.ToString(CultureInfo.InvariantCulture) ?? "—")</td>
+                                    <td class="text-muted">@SubnetsOf(sdn, vnet.Name)</td>
+                                    <td>
+                                        @if (_VmCounts is null)
+                                        {
+                                            <span class="text-muted" title="@T("Nombre inconnu : le rapport Réseau n'a pas encore été lu")">—</span>
+                                        }
+                                        else if (_VmCounts.GetValueOrDefault(vnet.Name) is > 0 and var vms)
+                                        {
+                                            @* A click opens the Inventory filtered on this VNet. *@
+                                            <a href="@($"/inventory?dc={Uri.EscapeDataString(sdn.Datacenter.Id)}&vnet={Uri.EscapeDataString(vnet.Name)}")" title="@T("Voir ces VM dans l'Inventaire")">@vms</a>
+                                        }
+                                        else
+                                        {
+                                            <span class="text-muted">0</span>
+                                        }
+                                    </td>
+                                    <td>@ChangeBadge(vnet.Change)</td>
+                                    <td class="text-end">@RowMenu(SdnKind.Vnet, vnet.Name, vnet.Change, true)</td>
+                                </tr>
+                            }
+                            </tbody>
+                        </table>
+                    }
+                    break;
+                default:
+                    @if (sdn.Subnets.Count == 0)
+                    {
+                        <EmptyState Icon="bi-inbox" Title="@T("Aucun sous-réseau.")" AdditionalClass="empty-state-compact"/>
+                    }
+                    else
+                    {
+                        <table class="table sdn-table">
+                            <thead><tr><th>@T("Réseau")</th><th>@T("VNet")</th><th>@T("Passerelle")</th><th>@T("SNAT")</th><th>@T("DHCP")</th><th>@T("Libres")</th><th></th><th></th></tr></thead>
+                            <tbody>
+                            @foreach (var subnet in sdn.Subnets)
+                            {
+                                <tr class="@RowCss(subnet.Change)">
+                                    <td><strong>@subnet.Cidr</strong></td>
+                                    <td class="text-muted">@subnet.Vnet</td>
+                                    <td>@(subnet.Gateway ?? "—")</td>
+                                    <td>@(subnet.Snat ? T("Oui") : "—")</td>
+                                    <td class="text-muted">@(subnet.DhcpRanges.Count == 0 ? "—" : ObjectList.Values(subnet.DhcpRanges.Select(r => $"{r.Start} - {r.End}")))</td>
+                                    <td class="@(subnet.FreeLow ? "sdn-free-low" : "text-muted")" title="@T("Adresses libres sur les utilisables ; passerelle et plage DHCP comptées comme prises")">@(subnet is { FreeIps: { } free, TotalIps: { } totalIps } ? SdnSubnetRules.Text(free, totalIps) : "—")</td>
+                                    <td>@ChangeBadge(subnet.Change)</td>
+                                    <td class="text-end">@RowMenu(SdnKind.Subnet, subnet.Id, subnet.Change, true, subnet.Vnet)</td>
+                                </tr>
+                            }
+                            </tbody>
+                        </table>
+                    }
+                    break;
+            }
+        </div>
+
+        @if (CanManage)
+        {
+            <SdnObjectDialog VnetVmCounts="_VmCounts" @ref="_ObjectDialog" Page="sdn" OnDone="RefreshAsync"/>
+            <SdnApplyDialog @ref="_ApplyDialog" Page="sdn" OnLaunched="OnLaunched" OnRolledBack="RefreshAsync"/>
+            <SdnNewVnetDialog @ref="_NewVnetDialog" Page="sdn" OnLaunched="OnLaunched"/>
+            <SdnVnetIpsDialog @ref="_IpsDialog" Datacenter="sdn.Datacenter" CanManage="CanManage"/>
+            <Wilco.Pages.Datacenters.DatacenterFirewallDialog @ref="_FirewallDialog" Datacenter="sdn.Datacenter" OnStale="() => Task.CompletedTask"/>
+        }
+    }
+</div>
+
+@code {
+    private SdnObjectDialog? _ObjectDialog;
+    private SdnApplyDialog? _ApplyDialog;
+    private SdnNewVnetDialog? _NewVnetDialog;
+    private SdnVnetIpsDialog? _IpsDialog;
+    private Wilco.Pages.Datacenters.DatacenterFirewallDialog? _FirewallDialog;
+
+    private async Task OpenIpsAsync(string vnet)
+    {
+        _Menu = null;
+        if (_IpsDialog is not null)
+            await _IpsDialog.ShowAsync(vnet);
+    }
+
+    /// <summary>VNet firewall (PVE 8.3+): read first; an older Proxmox says so at the top of the page.</summary>
+    private async Task OpenVnetFirewallAsync(string vnet)
+    {
+        _Menu = null;
+        if (_Page is null || _FirewallDialog is null)
+            return;
+        var response = await _Api.GetVnetFirewallAsync(_Page.Datacenter.Id, vnet);
+        if (response is { Success: true, Data: { } fw })
+            await _FirewallDialog.ShowVnetAsync(fw);
+        else
+            _Error = response.Error;
+    }
+    private SdnPageDto? _Page;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private string? _LoadedId;
+    private SdnKind _Tab = SdnKind.Vnet;
+    /// <summary>VMs per VNet; null: Network report not read yet, number unknown.</summary>
+    private IReadOnlyDictionary<string, int>? _VmCounts;
+
+    /// <summary>Row whose "⋯" menu is open (type and name).</summary>
+    private (SdnKind Kind, string Name)? _Menu;
+
+    /// <summary>SDN jobs started from here: the page re-reads itself when they end.</summary>
+    private readonly HashSet<string> _Jobs = new(StringComparer.Ordinal);
+
+    /// <summary>Datacenter, taken from the address ("/datacenters/{Id}/sdn") or given by the datacenter page.</summary>
+    [Parameter]
+    public string Id { get; set; } = "";
+
+    /// <summary>Address by name ("/datacenters/dc-a"): the datacenter is found before any loading; the id always works.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        Id = await _Routes.DatacenterIdAsync(Id);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    /// <summary>In the SDN tab of the datacenter page; otherwise (old address), redirect to that tab.</summary>
+    [Parameter]
+    public bool Embedded { get; set; }
+
+    /// <summary>"?action=apply": opens the Apply window on arrival ("Set up" of the "Unapplied SDN changes" item of Health).</summary>
+    [Parameter]
+    public string? Action { get; set; }
+
+    private bool _ActionDone;
+
+    private bool CanManage => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Id);
+
+    protected override void OnInitialized() => _Hub.JobUpdated += OnJobUpdated;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Action == "apply" && !_ActionDone && _ApplyDialog is not null && _Page is { Error: null } && CanManage && !_Access.IsViewingAs)
+        {
+            _ActionDone = true;
+            await _ApplyDialog.ShowAsync();
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!Embedded)
+        {
+            _Navigation.NavigateTo(AppLinks.Sdn(Id), replace: true);
+            return;
+        }
+
+        // Pre-rendering (F5, typed address): the spinner only, the SDN is read once the page is interactive.
+        if (!RendererInfo.IsInteractive || Id == _LoadedId)
+            return;
+        _LoadedId = Id;
+        (_Page, _Error) = (null, null);
+        await _Access.EnsureLoadedAsync();
+        await RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        var id = Id;
+        _Loading = true;
+        var response = await _Api.GetSdnAsync(id);
+        if (id != Id)
+            return;
+        (_Page, _Error, _Loading) = (response.Data ?? _Page, response.Error, false);
+        // VMs and containers plugged into each VNet: reading of the Network report, without a Proxmox call.
+        if (response.Data is not null)
+            // Network report never read (or unreadable): number unknown, not "0".
+            _VmCounts = (await _Api.GetGuestVnetsAsync(id)) is { Success: true, Data: { } guests } ? GuestVnetRules.CountPerVnet(guests) : null;
+        if (_Page is not null)
+            _Ui.SetDatacenterName(_Page.Datacenter.Id, _Page.Datacenter.Name);
+        StateHasChanged();
+    }
+
+    private void OnLaunched(JobDto job)
+    {
+        _Jobs.Add(job.Id);
+        _ = InvokeAsync(RefreshAsync);
+    }
+
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.IsFinished && _Jobs.Remove(job.Id))
+            _ = InvokeAsync(RefreshAsync);
+    }
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+
+    private async Task OpenApplyAsync()
+    {
+        if (_ApplyDialog is not null)
+            await _ApplyDialog.ShowAsync();
+    }
+
+    /// <summary>"New VNet": Zone step; from a zone, VNet step in that zone; from a VNet without a subnet, Subnet step.</summary>
+    private async Task OpenNewVnetAsync(string? zone = null, string? vnet = null)
+    {
+        _Menu = null;
+        if (_NewVnetDialog is not null)
+            await _NewVnetDialog.ShowAsync(zone, vnet);
+    }
+
+    private async Task OpenObjectAsync(SdnKind kind, string? name, bool delete, string? vnet = null)
+    {
+        _Menu = null;
+        if (_ObjectDialog is not null)
+            await _ObjectDialog.ShowAsync(kind, name, delete, vnet);
+    }
+
+    private static IEnumerable<(SdnKind Tab, string Label, string Icon, int Count)> Tabs(SdnPageDto sdn) =>
+    [
+        (SdnKind.Zone, T("Zones"), "bi-bounding-box", sdn.Zones.Count), (SdnKind.Vnet, "VNets", "bi-diagram-3", sdn.Vnets.Count),
+        (SdnKind.Subnet, T("Sous-réseaux"), "bi-signpost-split", sdn.Subnets.Count)
+    ];
+
+    /// <summary>
+    ///     "⋯" menu of a row: "New VNet here" (zone), "Add a subnet" (VNet without a subnet), Edit (managed types
+    ///     only), Delete; nothing on an already deleted object (to be applied), nor without the SDN.Allocate right.
+    /// </summary>
+    private RenderFragment RowMenu(SdnKind kind, string name, SdnChange change, bool editable, string? vnet = null) => __builder =>
+    {
+        if (!CanManage || change == SdnChange.Deleted || _Page is null or { AllocateMissing: true })
+            return;
+        var open = _Menu is { } menu && menu.Kind == kind && menu.Name == name;
+        <span class="sdn-menu-wrap">
+            <button type="button" class="btn btn-icon btn-sm" aria-label="@(T("Actions sur {0}", name))" title="@T("Actions")" aria-haspopup="menu"
+                    aria-expanded="@(open ? "true" : "false")" disabled="@_Access.IsViewingAs" @onclick="() => _Menu = open ? null : (kind, name)">
+                <i class="bi bi-three-dots" aria-hidden="true"></i>
+            </button>
+            @if (open)
+            {
+                <span class="vm-more-backdrop" @onclick="() => _Menu = null"></span>
+                <span class="vm-more-menu sdn-menu" role="menu">
+                    @if (kind == SdnKind.Zone && _Page.Zones.FirstOrDefault(z => z.Name == name) is { } zone && SdnRules.ZoneUnusable(_Page, zone) is null)
+                    {
+                        <button type="button" class="vm-more-item" role="menuitem" @onclick="() => OpenNewVnetAsync(name)"><i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Nouveau VNet ici")</button>
+                    }
+                    @if (kind == SdnKind.Vnet && _Page.Subnets.All(s => s.Vnet != name || s.Change == SdnChange.Deleted))
+                    {
+                        <button type="button" class="vm-more-item" role="menuitem" @onclick="() => OpenNewVnetAsync(null, name)"><i class="bi bi-diagram-2" aria-hidden="true"></i> @T("Ajouter un sous-réseau")</button>
+                    }
+                    @if (kind == SdnKind.Vnet && change != SdnChange.New)
+                    {
+                        @* IPAM addresses and VNet firewall, each in its own window. *@
+                        <button type="button" class="vm-more-item" role="menuitem" @onclick="() => OpenIpsAsync(name)"><i class="bi bi-list-ol" aria-hidden="true"></i> @T("Adresses")</button>
+                        <button type="button" class="vm-more-item" role="menuitem" @onclick="() => OpenVnetFirewallAsync(name)"><i class="bi bi-bricks" aria-hidden="true"></i> @T("Pare-feu")</button>
+                    }
+                    @if (editable)
+                    {
+                        <button type="button" class="vm-more-item act-blue" role="menuitem" @onclick="() => OpenObjectAsync(kind, name, false, vnet)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                    }
+                    <button type="button" class="vm-more-item act-red" role="menuitem" @onclick="() => OpenObjectAsync(kind, name, true, vnet)"><i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")</button>
+                </span>
+            }
+        </span>
+    };
+
+    /// <summary>Badge of the pending change, agreeing with the object (zone: "new").</summary>
+    private static RenderFragment ChangeBadge(SdnChange change, bool feminine = false) => __builder =>
+    {
+        if (change == SdnChange.None)
+            return;
+        <span class="sdn-badge sdn-badge-@change.ToString().ToLowerInvariant()">@(change switch
+        {
+            SdnChange.New => feminine ? T("nouvelle") : T("nouveau"),
+            SdnChange.Changed => feminine ? T("modifiée") : T("modifié"),
+            _ => feminine ? T("supprimée") : T("supprimé")
+        })</span>
+    };
+
+    private string TabFileName() => _Tab switch { SdnKind.Zone => "sdn-zones", SdnKind.Vnet => "sdn-vnets", _ => "sdn-sous-reseaux" };
+
+    /// <summary>CSV of the list of the open tab (zones, VNets or subnets), as on screen.</summary>
+    private string TabCsv(SdnPageDto sdn) => _Tab switch
+    {
+        SdnKind.Zone => CsvExport.Build(sdn.Zones,
+        [
+            new CsvColumn<SdnZoneDto>(T("Zone"), z => z.Name),
+            new CsvColumn<SdnZoneDto>(T("Type"), z => ZoneType(z.Type)),
+            new CsvColumn<SdnZoneDto>(T("Pont / pairs"), z => z.Bridge ?? z.Peers),
+            new CsvColumn<SdnZoneDto>("MTU", z => z.Mtu),
+            new CsvColumn<SdnZoneDto>(T("VNets"), z => sdn.Vnets.Count(v => v.Zone == z.Name))
+        ]),
+        SdnKind.Vnet => CsvExport.Build(sdn.Vnets,
+        [
+            new CsvColumn<SdnVnetDto>(T("VNet"), v => v.Name),
+            new CsvColumn<SdnVnetDto>(T("Alias"), v => v.Alias),
+            new CsvColumn<SdnVnetDto>(T("Zone"), v => v.Zone),
+            new CsvColumn<SdnVnetDto>(T("VLAN"), v => v.Tag),
+            new CsvColumn<SdnVnetDto>(T("Sous-réseaux"), v => ObjectList.Values(sdn.Subnets.Where(x => x.Vnet == v.Name).Select(x => x.Cidr))),
+            new CsvColumn<SdnVnetDto>(T("VM"), v => _VmCounts?.GetValueOrDefault(v.Name))
+        ]),
+        _ => CsvExport.Build(sdn.Subnets,
+        [
+            new CsvColumn<SdnSubnetDto>(T("Réseau"), x => x.Cidr),
+            new CsvColumn<SdnSubnetDto>(T("VNet"), x => x.Vnet),
+            new CsvColumn<SdnSubnetDto>(T("Passerelle"), x => x.Gateway),
+            new CsvColumn<SdnSubnetDto>(T("SNAT"), x => x.Snat),
+            new CsvColumn<SdnSubnetDto>(T("DHCP"), x => ObjectList.Values(x.DhcpRanges.Select(r => $"{r.Start} - {r.End}"))),
+            new CsvColumn<SdnSubnetDto>(T("Libres"), x => x is { FreeIps: { } free, TotalIps: { } total } ? SdnSubnetRules.Text(free, total) : "")
+        ])
+    };
+
+    private static string RowCss(SdnChange change) => change == SdnChange.Deleted ? "sdn-row-deleted" : "";
+
+    internal static string ZoneType(string type) => type switch
+    {
+        "simple" => T("Simple"),
+        "vlan" => "VLAN",
+        "qinq" => "QinQ",
+        "vxlan" => "VXLAN",
+        "evpn" => "EVPN",
+        _ => type
+    };
+
+    private static string SubnetsOf(SdnPageDto sdn, string vnet) =>
+        sdn.Subnets.Where(s => s.Vnet == vnet).Select(s => s.Cidr).ToList() is { Count: > 0 } cidrs ? ObjectList.Values(cidrs) : "—";
+
+    /// <summary>Badge of a node: up to date, pending, in error, offline, unreadable.</summary>
+    private static (string Css, string Text) NodeState(SdnNodeDto node) => node switch
+    {
+        { Online: false } => ("off", T("hors ligne")),
+        { Error: not null } => ("bad", T("illisible")),
+        { ErrorZones.Count: > 0 } => ("bad", T("erreur")),
+        { PendingZones.Count: > 0 } => ("warn", T("SDN à appliquer")),
+        _ => ("ok", T("SDN à jour"))
+    };
+}

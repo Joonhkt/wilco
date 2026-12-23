@@ -1,0 +1,30 @@
+/* "More actions" menu of a datacenter or a PBS: square gray button (light blue when open), vm-more menu (proxmox.css). */
+
+.vm-more-menu {
+    min-width: 230px;
+    padding: 6px;
+    border-radius: var(--radius-14);
+}
+
+.vm-more-item {
+    min-height: 40px;
+    padding: 0 12px;
+    gap: 10px;
+    border-radius: var(--radius-8);
+    text-decoration: none;
+}
+
+.vm-more-item i {
+    color: var(--primary-text);
+}
+
+.endpoint-menu-separator {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--border-color);
+}
+
+/* Delete (act-red of proxmox.css): the icon takes the color of the action. */
+.vm-more-item.act-red i {
+    color: inherit;
+}

@@ -1,0 +1,33 @@
+.smart-head {
+    display: flex;
+    gap: .75rem;
+    align-items: center;
+    margin-bottom: .25rem;
+}
+
+.smart-verdict {
+    font-weight: 600;
+    padding: .1rem .6rem;
+    border-radius: var(--radius-pill);
+}
+
+.smart-ok {
+    background: var(--success-bg);
+    color: var(--success-text);
+}
+
+.smart-bad {
+    background: var(--danger-bg);
+    color: var(--danger-text);
+}
+
+.smart-watch td {
+    color: var(--warning-text);
+    font-weight: 600;
+}
+
+.smart-text {
+    max-height: 22rem;
+    overflow: auto;
+    font-size: .8rem;
+}

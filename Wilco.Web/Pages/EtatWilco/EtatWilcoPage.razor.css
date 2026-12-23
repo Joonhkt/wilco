@@ -1,0 +1,84 @@
+/* Administration › wilco status: alerts, flow diagram, part panel. Colors: theme.css tokens. */
+.etw-title { display: flex; flex-direction: column; align-items: flex-start; gap: .125rem; min-width: 0; text-align: left; }
+.etw-title h1 { margin: 0; }
+@media (max-width: 575px) { .etw-title h1 { overflow-wrap: anywhere; } }
+.etw-title .page-subtitle { color: var(--text-muted); font-size: .875rem; }
+
+.etw-alerts { display: flex; flex-direction: column; gap: .5rem; margin-bottom: 1rem; }
+.etw-alert { display: flex; align-items: center; gap: .75rem; padding: .75rem 1rem; border-radius: var(--radius-10); }
+.etw-alert > i { font-size: 1.15rem; flex: none; }
+.etw-alert-text { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: .125rem; }
+.etw-alert-text span { font-size: .85rem; opacity: .85; }
+.etw-alert-warn { background: var(--warning-bg); color: var(--warning-text); }
+.etw-alert-bad { background: var(--danger-bg); color: var(--danger-text); }
+.etw-alert-info { background: var(--info-bg); color: var(--info-text); }
+.etw-alert .btn { flex: none; white-space: nowrap; }
+.etw-breaks { display: flex; flex-direction: column; gap: .25rem; margin-bottom: 1rem; padding: .75rem 1rem; border-radius: var(--radius-10); background: var(--danger-bg); color: var(--danger-text); }
+.etw-breaks-list { margin: 0; padding-left: 1.25rem; font-size: .85rem; }
+.etw-breaks-more { font-size: .85rem; opacity: .85; }
+
+.etw-row { display: flex; gap: 1.25rem; align-items: flex-start; flex-wrap: wrap; }
+.etw-card { flex: 1 1 36rem; min-width: 0; background: var(--bg-card); border-radius: var(--radius-14); padding: .75rem; display: flex; flex-direction: column; gap: .625rem; }
+.etw-svg { width: 100%; height: auto; display: block; }
+.etw-panel { flex: 0 0 18rem; max-width: 100%; background: var(--bg-card); border-radius: var(--radius-14); padding: 1rem 1.125rem; display: flex; flex-direction: column; gap: .75rem; }
+.etw-panel-head { display: flex; align-items: center; gap: .5rem; }
+.etw-panel-head strong { flex: 1; min-width: 0; }
+.etw-close { padding: 0 .25rem; color: var(--text-muted); }
+.etw-facts { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: .5rem .5rem; margin: 0; font-size: .85rem; }
+.etw-facts dt { font-size: .75rem; font-weight: 600; color: var(--text-muted); }
+.etw-facts dd { margin: 0; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.etw-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: .75rem; }
+.etw-bad { color: var(--danger-text); }
+.etw-warn { color: var(--warning-text); }
+.etw-retry { align-self: stretch; }
+
+.etw-legend { display: flex; align-items: center; gap: 1.1rem; flex-wrap: wrap; font-size: .75rem; color: var(--text-muted); padding: 0 .5rem .25rem; }
+.etw-legend span { display: inline-flex; align-items: center; gap: .4rem; }
+.etw-legend i { display: inline-block; width: 1.6rem; height: 0; border-top: 3px dotted var(--primary); }
+.etw-legend i.etw-leg-warn { border-top-color: var(--warning); }
+.etw-legend i.etw-leg-bad { border-top: 3px dashed var(--danger); }
+
+/* diagram (SVG) */
+.etw-piece { cursor: pointer; outline: none; }
+.etw-piece:focus-visible .etw-node { stroke: var(--border-focus); stroke-width: 3; }
+.etw-node { fill: var(--bg-card); stroke: var(--border-color); stroke-width: 1.5; }
+.etw-node.etw-cur { stroke: var(--primary); stroke-width: 3; }
+.etw-name { fill: var(--text-primary); font-size: 14px; font-weight: 600; }
+.etw-sub { fill: var(--text-muted); font-size: 0.75rem; }
+.etw-sub-bad { fill: var(--danger-text); font-size: 0.75rem; font-weight: 600; }
+.etw-dot { stroke: none; }
+.etw-dot-ok { fill: var(--health-healthy); }
+.etw-dot-warn { fill: var(--health-warning); }
+.etw-dot-bad { fill: var(--health-critical); }
+.etw-dmz { fill: none; stroke: var(--text-muted); stroke-width: 1.5; stroke-dasharray: 5 5; }
+.etw-zone { fill: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.etw-lk { fill: none; stroke-width: 2; stroke-linecap: round; opacity: .35; }
+.etw-lk.etw-ok { stroke: var(--primary); }
+.etw-lk.etw-warn { stroke: var(--warning); }
+.etw-lk.etw-bad { stroke: var(--danger); opacity: 1; stroke-dasharray: 6 7; }
+.etw-dots { fill: none; stroke-linecap: round; stroke-width: 5; stroke-dasharray: .1 14; animation: etw-flow 1.1s linear infinite; }
+.etw-dots.etw-ok { stroke: var(--primary); }
+.etw-dots.etw-warn { stroke: var(--warning); animation-duration: 3.4s; }
+@keyframes etw-flow { to { stroke-dashoffset: -14.1; } }
+@media (prefers-reduced-motion: reduce) { .etw-dots { animation: none; } }
+.etw-lb { fill: var(--bg-card); stroke: var(--border-color); stroke-width: 1; }
+.etw-lb.etw-warn { stroke: var(--warning); }
+.etw-lb.etw-bad { stroke: var(--danger); }
+.etw-lt { font-size: 0.75rem; font-weight: 600; }
+.etw-lt.etw-ok { fill: var(--info-text); }
+.etw-lt.etw-warn { fill: var(--warning-text); }
+.etw-lt.etw-bad { fill: var(--danger-text); }
+.etw-pill { fill: var(--bg-secondary); stroke: var(--border-color); stroke-width: 1; }
+.etw-pill-text { fill: var(--text-primary); font-size: 0.75rem; font-weight: 600; }
+.etw-cross { fill: none; stroke: var(--danger); stroke-width: 2.2; stroke-linecap: round; }
+.etw-cert { fill: var(--warning-bg); stroke: var(--warning-text); stroke-width: 1; }
+.etw-cert-text { fill: var(--warning-text); font-size: 0.75rem; font-weight: 600; }
+.etw-address { display: inline-flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.etw-address code { font-family: var(--font-mono); font-size: .8rem; overflow-wrap: anywhere; }
+
+/* Slowest routes: 10 lines, p50 and p95 since startup. */
+.etw-slow { margin-top: 1.25rem; background: var(--bg-card); border-radius: var(--radius-14); padding: .75rem 1rem; overflow-x: auto; }
+.etw-slow h2 { font-size: 1rem; }
+.etw-slow .etw-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.etw-slow-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: .5rem; }
+.etw-slow-head h2 { margin: 0; }

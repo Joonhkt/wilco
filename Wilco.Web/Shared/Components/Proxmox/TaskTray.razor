@@ -1,0 +1,791 @@
+﻿@implements IDisposable
+@inject HubService _Hub
+@inject IProxmoxApiClient _Api
+@inject AuthenticationStateProvider _AuthState
+@inject PublicSettingsState _Settings
+@inject OperationsState _Ops
+@inject HiddenOperationsState _Hidden
+@inject NavigationManager _Navigation
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject AccessState _Access
+@using Entities.Settings
+@using Microsoft.AspNetCore.SignalR.Client
+
+@*
+    Floating banner of the person's tasks: folded into a pill at the bottom right ("2 running · 1 failed",
+    red if there is a failure), a click unfolds it. Unfolded: "My tasks" first, one line per operation (a job and its Proxmox tasks
+    fit on its line: progress, current subtask, number). It unfolds for what is started in
+    this tab and folds on its own after the delay of the "taches.bandeau.repli" setting. Background readings are no longer in it. Publishes its
+    lines to the header's Operations menu and disappears when that menu is open.
+    No more operation toasts: folded, it just grows to show the single line that arrives (light blue, which fades back to the
+    normal background in 1 s), then returns to "N running"; at the end of the operation it reopens on that line, green (succeeded, brief), yellow
+    (warning, longer) or red (failure, until clicked), each with "Hide" (folds) and "Ignore" (removes it and does not show it
+    again). At most 3 lines, then "+ N"; unfolded by the person, nothing moves: only the colour of the line changes.
+*@
+@if (_Entries.Count > 0 && !_Ops.PanelOpen)
+{
+    var active = TaskTrayGroups.ActiveCount(_Entries);
+    var waiting = _Entries.Count(e => e.IsWaiting);
+    var failed = TaskTrayGroups.FailedCount(_Entries);
+    var pill = string.Join(" · ", TaskTrayGroups.PillParts(active, waiting, failed));
+    IReadOnlyList<TrayAlert> alerts = [];
+    var moreAlerts = 0;
+    if (_Collapsed)
+        (alerts, moreAlerts) = TaskTrayAlerts.Visible(_Alerts.Alerts, TaskTrayAlerts.MaxVisible);
+    // Folded and nothing is running, waiting or has failed: no end pill (no more operation mini-toast).
+    var showPill = TaskTrayGroups.ShowsPill(_Collapsed, active, waiting);
+    if (showPill || alerts.Count > 0)
+    {
+    <div class="task-tray @(_Collapsed ? "collapsed" : "") @(alerts.Count > 0 ? "task-tray-alerting" : "") @(_Closing ? "task-tray-closing" : "") @(failed > 0 ? "task-tray-failed" : "")">
+        @if (alerts.Count > 0)
+        {
+            @* Folded: the line arriving or finishing, above the pill (which stays "N running"). *@
+            <ul class="task-tray-list task-tray-alerts" aria-live="polite">
+                @foreach (var alert in alerts)
+                {
+                    if (_Entries.FirstOrDefault(e => TaskTrayGroups.Key(e) == alert.Key) is { } alerted)
+                    {
+                        @Line(alerted)
+                    }
+                }
+                @if (moreAlerts > 0)
+                {
+                    <li class="task-tray-item task-tray-more" @key="@("plus")">@T("+ {0}", moreAlerts)</li>
+                }
+            </ul>
+        }
+        @if (showPill)
+        {
+        <div class="task-tray-header">
+            @if (_Collapsed)
+            {
+            <button type="button" class="task-tray-toggle" @onclick="Toggle" aria-expanded="@(_Collapsed ? "false" : "true")"
+                    title="@(_Collapsed ? T("Déplier le bandeau des tâches") : T("Replier le bandeau des tâches"))">
+                <span class="task-tray-status">
+                    @if (failed > 0)
+                    {
+                        <i class="bi bi-x-circle-fill" aria-hidden="true"></i>
+                    }
+                    else if (waiting > 0)
+                    {
+                        <i class="bi bi-person-raised-hand text-warning" aria-hidden="true"></i>
+                    }
+                    else if (active > 0)
+                    {
+                        <RunningIcon />
+                    }
+                    else
+                    {
+                        <i class="bi bi-check2-all" aria-hidden="true"></i>
+                    }
+                    <strong>@(_Collapsed ? pill : T("Mes tâches · {0}", _Entries.Count))</strong>
+                </span>
+                <i class="bi @(_Collapsed ? "bi-chevron-up" : "bi-chevron-down") task-tray-chevron" aria-hidden="true"></i>
+            </button>
+            }
+            else
+            {
+                @* Unfolded: the title leads to the Tasks › My actions page, the arrow folds the banner. *@
+                <div class="task-tray-toggle task-tray-open">
+                <span class="task-tray-status">
+                    @if (failed > 0)
+                    {
+                        <i class="bi bi-x-circle-fill" aria-hidden="true"></i>
+                    }
+                    else if (waiting > 0)
+                    {
+                        <i class="bi bi-person-raised-hand text-warning" aria-hidden="true"></i>
+                    }
+                    else if (active > 0)
+                    {
+                        <RunningIcon />
+                    }
+                    else
+                    {
+                        <i class="bi bi-check2-all" aria-hidden="true"></i>
+                    }
+                    <a class="task-tray-title" href="@AppLinks.MyActions" title="@T("Ouvrir la page Mes actions")"><strong>@T("Mes tâches · {0}", _Entries.Count)</strong></a>
+                </span>
+                    <button type="button" class="btn-icon task-tray-fold" @onclick="Toggle" aria-expanded="true" title="@T("Replier le bandeau des tâches")" aria-label="@T("Replier le bandeau des tâches")">
+                        <i class="bi bi-chevron-down task-tray-chevron" aria-hidden="true"></i>
+                    </button>
+                </div>
+            }
+            @if (!_Collapsed && _Entries.Any(e => !e.IsActive))
+            {
+                <button class="btn btn-link btn-sm btn-icon task-tray-clear" @onclick="ClearFinished" title="@T("Effacer les tâches et opérations terminées")" aria-label="@T("Effacer les tâches et opérations terminées")">
+                    <i class="bi bi-trash3" aria-hidden="true"></i>
+                </button>
+            }
+        </div>
+        }
+        @if (!_Collapsed)
+        {
+            <ul class="task-tray-list">
+                @foreach (var entry in _Entries.Take(_MaxEntries))
+                {
+                    @Line(entry)
+                }
+                @if (_Entries.Count > _MaxEntries)
+                {
+                    <li class="task-tray-item task-tray-more" @key="@("autres")">
+                        <a href="@AppLinks.MyActions" title="@T("Ouvrir la page Mes actions")">@Words.Format(_Entries.Count - _MaxEntries, T("+ {0} autre"), T("+ {0} autres"))</a>
+                    </li>
+                }
+            </ul>
+        }
+    </div>
+    }
+}
+
+<TaskLogDialog @ref="_LogDialog"/>
+
+@code {
+    // Setting "taches.bandeau.lignes" (default until it is read).
+    private int _MaxEntries = (int)SettingRules.DefaultInteger(TasksSettings.TrayEntries);
+
+    // Setting "taches.bandeau.repli": delay before the unfolded banner (launch, end) folds on its own into a pill.
+    private TimeSpan _CollapseDelay = TimeSpan.FromSeconds(SettingRules.DefaultInteger(TasksSettings.TrayCollapseSeconds));
+    private Timer? _CollapseTimer;
+
+    private readonly Dictionary<string, JobDto> _Jobs = new(StringComparer.Ordinal);
+
+    /// <summary>Jobs already requested from the API (known through a task before their first progress): a single reading each.</summary>
+    private readonly HashSet<string> _Fetched = new(StringComparer.Ordinal);
+
+    private TaskLogDialog? _LogDialog;
+    private IReadOnlyList<TaskTrayEntry> _Entries = [];
+
+    /// <summary>
+    ///     Banner folded by default (it does not hide the page), even when a task is started (the pill and the toast are enough);
+    ///     unfolded by a click of the person or by a failure.
+    /// </summary>
+    private bool _Collapsed = true;
+    private int _Active = -1;
+
+    /// <summary>
+    ///     Lines that the folded menu shows at the arrival and end of an operation (core <see cref="TaskTrayAlerts" />), and their
+    ///     delays (settings "interface.mestaches.*"). A timer removes them when they expire.
+    /// </summary>
+    private readonly TaskTrayAlerts _Alerts = new();
+    private TrayAlertDelays _Delays = new(
+        TimeSpan.FromSeconds(SettingRules.DefaultInteger(InterfaceSettings.TrayEndOkSeconds)),
+        TimeSpan.FromSeconds(SettingRules.DefaultInteger(InterfaceSettings.TrayEndWarningSeconds)));
+    private Timer? _AlertTimer;
+
+    /// <summary>
+    ///     The person reads the inventory (operation page, job list, VM page): otherwise (Lab-only profiles), their tasks stay
+    ///     single tasks, without a link to a page they cannot open. Their log stays open: the API gives it to whoever started
+    ///     the task.
+    /// </summary>
+    private bool _ReadsJobs;
+    private string? _UserEmail;
+    private Timer? _Timer;
+
+    /// <summary>
+    ///     Progress of the running tasks shown (migration, disk move, backup, restore), read from their log at the
+    ///     pace of the "Refresh of a running task's log" setting, as long as the banner is unfolded.
+    /// </summary>
+    private readonly Dictionary<string, TaskProgress> _Progress = new(StringComparer.Ordinal);
+    private JobFractionReader? _FractionsField;
+    private JobFractionReader _Fractions => _FractionsField ??= new JobFractionReader(_Api);
+
+    private Timer? _ProgressTimer;
+    private bool _ReadingProgress;
+
+    /// <summary>Disposed during the initialisation readings: no subscription and no timer that would outlive the component.</summary>
+    private bool _Disposed;
+
+    // "Longer than usual" tasks: computed once per render, no longer once per running line.
+    private HashSet<string>? _Longer;
+
+    private HashSet<string> LongerNow() => _Longer ??= TaskDisplay.Longer(_Hub.Tasks, DateTimeOffset.UtcNow, _LongerPercent, _LongerMinSamples);
+
+    protected override void OnAfterRender(bool firstRender) => _Longer = null;
+
+    private int _LongerPercent = 150;
+    private int _LongerMinSamples = 3;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _LongerPercent = (int)await _Settings.GetIntegerAsync(TasksSettings.LongerPercent);
+        _LongerMinSamples = (int)await _Settings.GetIntegerAsync(TasksSettings.LongerMinSamples);
+        _MaxEntries = (int)Math.Max(1, await _Settings.GetIntegerAsync(TasksSettings.TrayEntries));
+        _CollapseDelay = TimeSpan.FromSeconds(Math.Max(0, await _Settings.GetIntegerAsync(TasksSettings.TrayCollapseSeconds)));
+        _Delays = new TrayAlertDelays(TimeSpan.FromSeconds(Math.Max(1, await _Settings.GetIntegerAsync(InterfaceSettings.TrayEndOkSeconds))),
+            TimeSpan.FromSeconds(Math.Max(1, await _Settings.GetIntegerAsync(InterfaceSettings.TrayEndWarningSeconds))));
+        var state = await _AuthState.GetAuthenticationStateAsync();
+        _UserEmail = state.User.FindFirst("preferred_username")?.Value ?? state.User.Identity?.Name;
+        if (_Disposed)
+            return;
+        _Hub.StateChanged += OnChanged;
+        _Hub.Reconnected += OnReconnected;
+        _Hub.JobUpdated += OnJobUpdated;
+        _Ops.Changed += OnOpsChanged;
+        _Hidden.Changed += OnChanged;
+        _ = _Hidden.EnsureAsync();
+        // Refreshes the displayed durations of the running tasks.
+        _Timer = new Timer(_ => { if (_Entries.Any(e => e.IsActive)) _ = InvokeAsync(StateHasChanged); }, null, 1000, 1000);
+        var period = TimeSpan.FromSeconds(Math.Max(1, await _Settings.GetIntegerAsync(TasksSettings.LogRefreshSeconds)));
+        if (_Disposed)
+            return;
+        _ProgressTimer = new Timer(_ => _ = InvokeAsync(ReadProgressAsync), null, TimeSpan.Zero, period);
+
+        // The person's running operations (started before this load, or from another tab): the job list is readable by
+        // the roles that read the inventory.
+        _ReadsJobs = UserRoles.ReadInventory.Split(',').Any(state.User.IsInRole);
+        if (_ReadsJobs)
+        {
+            // With those that an API restart has just interrupted (follow-up action included): never cut off silently.
+            var cutoff = DateTimeOffset.UtcNow.AddMinutes(-await _Settings.GetIntegerAsync(TasksSettings.TrayRecentMinutes));
+            foreach (var job in (await _Api.GetJobsAsync()).Data?.Where(j => TaskTrayGroups.ShownAtLoad(j, cutoff) && IsMine(j)) ?? [])
+                _Jobs[job.Id] = job;
+        }
+
+        Refresh();
+    }
+
+    private bool IsMine(TaskDto task) => OperationsPanel.IsMine(task, _UserEmail);
+
+    // Re-reading of a report: the Reports page shows its bar, the Tasks page keeps it; the banner does not follow it (no toast at its end either).
+    private bool IsMine(JobDto job) => job.Tool != ToolIds.ReportRead && OperationsPanel.IsMine(job, _UserEmail);
+
+    private void Refresh()
+    {
+        var mine = _Hub.Tasks.Where(IsMine).ToList();
+        var allTasks = _ReadsJobs ? mine : mine.Select(t => t with { JobId = null }).ToList();
+        // What the person has hidden (an operation, a kind such as PBS verifications) has no line while it is running; its end,
+        // for its part, is seen as before (a failure raises its red line).
+        var (tasks, jobs) = _Hidden.Hiding.Filter(allTasks, _Jobs.Values);
+        _Entries = TaskTrayGroups.Build(tasks, jobs);
+        // Lines arriving or finishing are computed on the tasks with their job: a job step raises no line (PopRules),
+        // even for a person who does not read jobs (their steps are shown there on their own, with no arrival or end line).
+        var alertEntries = TaskTrayGroups.Build(_ReadsJobs ? allTasks : mine, _Jobs.Values);
+        var shown = _Entries.Select(TaskTrayGroups.Key).ToHashSet(StringComparer.Ordinal);
+        var quiet = alertEntries.Where(e => e.IsActive && !shown.Contains(TaskTrayGroups.Key(e))).Select(TaskTrayGroups.Key).ToHashSet(StringComparer.Ordinal);
+        var active = TaskTrayGroups.ActiveCount(_Entries);
+        var previous = _Active;
+        _Collapsed = TaskTrayGroups.Collapsed(_Collapsed, previous);
+        _Active = active;
+        // Folded, the menu shows the line arriving and the one finishing (a failure: in red, until clicked); opened by the person, it does not
+        // move, only the colour of the line changes. Open, it folds into a pill after the delay of the last end.
+        if (_Alerts.Update(alertEntries, DateTimeOffset.UtcNow, _Delays, quiet) || _Alerts.NextExpiry is not null)
+            ScheduleAlertExpiry();
+        // Nothing running or waiting anymore: the open menu (by hand or not, failure in the list or not) folds after the delay.
+        var waiting = _Entries.Count(e => e.IsWaiting);
+        if (TaskTrayGroups.AutoCollapses(_Collapsed, active, waiting))
+            StartAutoCollapse();
+        else if (!_Collapsed)
+            StopAutoCollapse();
+        // The Operations menu is only notified (and redrawn) if something has changed.
+        _Ops.Publish(tasks, [.. jobs], active);
+        // Task of a job not yet known to this page: the job is read once (title, progress, current subtask).
+        foreach (var id in tasks.Select(t => t.JobId).OfType<string>().Distinct(StringComparer.Ordinal).Where(id => !_Jobs.ContainsKey(id) && _Fetched.Add(id)).ToList())
+            _ = FetchJobAsync(id);
+    }
+
+    /// <summary>Wakes the page when the next line that disappears on its own expires (arrival, successful or warning end).</summary>
+    private void ScheduleAlertExpiry()
+    {
+        _AlertTimer?.Dispose();
+        _AlertTimer = null;
+        // During the return into the pill, no new deadline: CloseThenAsync reschedules it when it ends (otherwise a 2nd closing
+        // cut off the running animation).
+        if (_Alerts.NextExpiry is not { } next || _Disposed || _Closing)
+            return;
+        var wait = next - DateTimeOffset.UtcNow;
+        _AlertTimer = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            if (_Disposed)
+                return;
+            // A line that disappears while others remain leaves alone: the bubble only returns into its pill if it empties.
+            var wholeBubble = _Alerts.EmptiesOnExpire(DateTimeOffset.UtcNow);
+            await CloseThenAsync(() => _Alerts.Expire(DateTimeOffset.UtcNow), wholeBubble);
+        }), null, wait > TimeSpan.Zero ? wait : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>
+    ///     Animated closing: the bubble returns into its pill (task-tray-closing), then the lines go. Only when the bubble
+    ///     empties (<paramref name="wholeBubble" />) and it is shown: a line leaving while others remain does not make it
+    ///     go out and come back in.
+    /// </summary>
+    private async Task CloseThenAsync(Action close, bool wholeBubble = true)
+    {
+        if (wholeBubble && _Collapsed && !_Closing && _Alerts.Alerts.Count > 0)
+        {
+            _Closing = true;
+            StateHasChanged();
+            await Task.Delay(ClosingTime);
+            _Closing = false;
+        }
+        if (_Disposed)
+            return;
+        close();
+        ScheduleAlertExpiry();
+        StateHasChanged();
+    }
+
+    /// <summary>
+    ///     Folds the open menu into a pill: it first returns into its pill with the same animation as the bubble, then
+    ///     folds.
+    /// </summary>
+    private async Task FoldAsync()
+    {
+        if (_Closing)
+            return;
+        _Closing = true;
+        StateHasChanged();
+        await Task.Delay(ClosingTime);
+        _Closing = false;
+        if (_Disposed)
+            return;
+        _Collapsed = true;
+        StateHasChanged();
+    }
+
+    /// <summary>Duration of the closing animation (task-tray-bubble-out in proxmox.css).</summary>
+    private static readonly TimeSpan ClosingTime = TimeSpan.FromMilliseconds(250);
+
+    private bool _Closing;
+
+    private TaskProgress? ProgressOf(TaskDto task) => task.IsFinished ? null : _Progress.GetValueOrDefault(task.Upid);
+
+    /// <summary>Progress read from the task of a running VM of a bulk action (for the overall "N %", like the operation page).</summary>
+    private TaskProgress? ProgressOfStep(JobDto job, JobStepDto step) =>
+        JobRules.StepProgressTask(job, step) is { } task ? _Progress.GetValueOrDefault(task.Upid) : null;
+
+    /// <summary>Proxmox tasks of the running VMs of a bulk action (20 at most per line): their log gives the overall progress.</summary>
+    private static IEnumerable<TaskDto> BulkStepTasks(TaskTrayEntry entry) =>
+        entry.Job is { IsFinished: false } job && BulkJobRules.IsBulk(job)
+            ? job.Steps.Where(s => s.State == JobState.Running).Select(s => JobRules.StepProgressTask(job, s)).OfType<TaskDto>()
+                .Where(t => TaskProgressParser.Reports(t.Type)).Take(20)
+            : [];
+
+    /// <summary>Reads again the log of the running tasks shown that write their progress (unfolded banner only).</summary>
+    private async Task ReadProgressAsync()
+    {
+        if (_ReadingProgress)
+            return;
+        // Running maintenances: logs of their steps (migrations, apt) for their "N %".
+        if (!_Collapsed)
+        {
+            var read = false;
+            foreach (var job in _Entries.Take(_MaxEntries).Select(e => e.Job).OfType<JobDto>().Where(j => j is { Tool: ToolIds.Maintenance, IsFinished: false }))
+                read |= await _Fractions.ReadAsync(job);
+            if (read)
+                StateHasChanged();
+        }
+
+        // One line per operation: the progress read is that of its most recent task.
+        var shown = _Collapsed
+            ? []
+            : _Entries.Take(_MaxEntries).SelectMany(e => e.Tasks.Take(1))
+                .Where(t => !t.IsFinished && TaskProgressParser.Reports(t.Type))
+                .Concat(_Collapsed ? [] : _Entries.Take(_MaxEntries).SelectMany(BulkStepTasks))
+                .DistinctBy(t => t.Upid).ToList();
+        foreach (var upid in _Progress.Keys.Where(k => shown.All(t => t.Upid != k)).ToList())
+            _Progress.Remove(upid);
+        if (shown.Count == 0)
+            return;
+        _ReadingProgress = true;
+        try
+        {
+            foreach (var task in shown)
+            {
+                if ((await _Api.GetTaskLogAsync(task.DatacenterId, task.Upid)).Data is { } log && TaskProgressParser.Read(log, DateTimeOffset.UtcNow - task.StartedAt) is { } read)
+                    _Progress[task.Upid] = read;
+            }
+        }
+        catch (HttpRequestException)
+        {
+            // Log unreadable for now: the progress will resume at the next reading.
+        }
+        finally
+        {
+            _ReadingProgress = false;
+        }
+
+        StateHasChanged();
+    }
+
+    private async Task FetchJobAsync(string id)
+    {
+        if ((await _Api.GetJobAsync(id)).Data is not { } job)
+            return;
+        await InvokeAsync(() =>
+        {
+            _Jobs.TryAdd(job.Id, job);
+            Refresh();
+            StateHasChanged();
+        });
+    }
+
+    private void OnOpsChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private void OnChanged() => _ = InvokeAsync(() =>
+    {
+        Refresh();
+        StateHasChanged();
+    });
+
+    /// <summary>Real time back after an outage: the job ends pushed in the meantime are read again (otherwise "in progress" forever).</summary>
+    private void OnReconnected() => _ = InvokeAsync(() => _ReadsJobs ? ReloadJobsAsync() : Task.CompletedTask);
+
+    private async Task ReloadJobsAsync()
+    {
+        if ((await _Api.GetJobsAsync()).Data is not { } jobs)
+            return;
+        foreach (var job in TaskTrayGroups.ReloadJobs(_Jobs, jobs.Where(IsMine)))
+            ApplyJob(job);
+        Refresh();
+        StateHasChanged();
+    }
+
+    private void OnJobUpdated(JobDto job) => _ = InvokeAsync(() =>
+    {
+        if (!_ReadsJobs || !IsMine(job))
+            return;
+        ApplyJob(job);
+        Refresh();
+        StateHasChanged();
+    });
+
+    /// <summary>State of a received job (SignalR, re-reading on reconnection): kept; its end and its wait are seen in My tasks, without a toast.</summary>
+    private void ApplyJob(JobDto job) => _Jobs[job.Id] = job;
+
+    private static void Nothing()
+    {
+        // Link or button of a line: the click does not bubble up to the line (opening the task).
+    }
+
+    /// <summary>Click on an alert line: the task (page and log), or the operation of a job.</summary>
+    private async Task OpenAlertAsync(TaskTrayEntry entry, bool alerting)
+    {
+        if (!alerting)
+            return;
+        if (entry.IsJob && _ReadsJobs)
+            _Navigation.NavigateTo(JobRules.PagePath(entry.JobId!));
+        else if (entry.Job is { } job)
+            await _LogDialog!.ShowJournalAsync(job);
+        else if (entry.Tasks.OrderByDescending(t => t.State == TaskState.Error).FirstOrDefault() is { } task)
+            await _LogDialog!.ShowAsync(task);
+    }
+
+    private Task HideAlerts() => CloseThenAsync(() => _Alerts.Hide());
+
+    private void IgnoreAlert(TaskTrayEntry entry)
+    {
+        _Alerts.Ignore(TaskTrayGroups.Key(entry));
+        ScheduleAlertExpiry();
+    }
+
+    /// <summary>Click on the header (or Enter): folds or unfolds.</summary>
+    private async Task Toggle()
+    {
+        StopAutoCollapse();
+        if (!_Collapsed)
+        {
+            await FoldAsync();
+            return;
+        }
+
+        // Opened by hand (it comes out of its pill, task-tray-bubble-in); if nothing is running or waiting, it folds after the delay.
+        _Collapsed = false;
+        if (TaskTrayGroups.AutoCollapses(_Collapsed, TaskTrayGroups.ActiveCount(_Entries), _Entries.Count(e => e.IsWaiting)))
+            StartAutoCollapse();
+    }
+
+    /// <summary>
+    ///     Nothing running or waiting anymore: the open menu folds on its own after the delay, unless a task starts again (the delay is then
+    ///     dropped) or the person clicks before. A deadline already started is not restarted on each change.
+    /// </summary>
+    private void StartAutoCollapse()
+    {
+        if (_CollapseTimer is not null)
+            return;
+        _CollapseTimer = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            _CollapseTimer?.Dispose();
+            _CollapseTimer = null;
+            if (_Disposed || !TaskTrayGroups.AutoCollapses(_Collapsed, TaskTrayGroups.ActiveCount(_Entries), _Entries.Count(e => e.IsWaiting)))
+                return;
+            await FoldAsync();
+        }), null, _CollapseDelay, Timeout.InfiniteTimeSpan);
+    }
+
+    private void StopAutoCollapse()
+    {
+        _CollapseTimer?.Dispose();
+        _CollapseTimer = null;
+    }
+
+    private void Dismiss(TaskTrayEntry entry)
+    {
+        foreach (var task in entry.Tasks)
+            _Hub.Dismiss(task.Upid);
+        if (entry.JobId is { } id && entry.Job is not { IsFinished: false })
+            _Jobs.Remove(id);
+        Refresh();
+    }
+
+    private void ClearFinished()
+    {
+        foreach (var id in _Jobs.Values.Where(j => j.IsFinished).Select(j => j.Id).ToList())
+            _Jobs.Remove(id);
+        _Hub.ClearFinished();
+        Refresh();
+    }
+
+    private static RenderFragment TaskIcon(TaskDto task) => task.State switch
+    {
+        TaskState.Running => @<RunningIcon AdditionalClass="text-primary" />,
+        TaskState.Ok => @<i class="bi bi-check-circle-fill text-success"></i>,
+        TaskState.Warning => @<i class="bi bi-exclamation-triangle-fill text-warning"></i>,
+        _ => @<i class="bi bi-x-circle-fill text-danger"></i>
+    };
+
+    private static RenderFragment BulkIcon(TaskTrayEntry entry) =>
+        entry.IsActive ? @<RunningIcon AdditionalClass="text-primary" />
+        : entry.Tasks.Any(t => t.State == TaskState.Error) ? @<i class="bi bi-x-circle-fill text-danger"></i>
+        : entry.Tasks.Any(t => t.State == TaskState.Warning) ? @<i class="bi bi-exclamation-triangle-fill text-warning"></i>
+        : @<i class="bi bi-check-circle-fill text-success"></i>;
+
+    private static RenderFragment JobIcon(TaskTrayEntry entry) => entry.Job?.State switch
+    {
+        JobState.Waiting => @<i class="bi bi-person-raised-hand text-warning"></i>,
+        JobState.Running when JobWaiting.Watch(entry.Job) is not null => @<i class="bi bi-hourglass-split text-warning"></i>,
+        JobState.Ok => @<i class="bi bi-check-circle-fill text-success"></i>,
+        JobState.Warning or JobState.Cancelled or JobState.Interrupted => @<i class="bi bi-exclamation-triangle-fill text-warning"></i>,
+        JobState.Error => @<i class="bi bi-x-circle-fill text-danger"></i>,
+        _ => entry.IsActive ? @<RunningIcon AdditionalClass="text-primary" /> : @<i class="bi bi-gear-wide-connected text-muted"></i>
+    };
+
+    // Distinct keys per line shape: a task first alone then attached to its job changes key, its line is recreated instead
+    // of being reused with the attributes of another shape.
+    private static string JobKey(TaskTrayEntry entry) => "job:" + entry.JobId;
+
+    private static string TaskKey(TaskDto task) => "tache:" + task.Upid;
+
+    /// <summary>Ceph's return to calm read by the job's running "Ceph healthy" step (null: no such step running).</summary>
+    private static CephRecoveryDto? RecoveryOf(JobDto job) =>
+        job.Steps.FirstOrDefault(s => s is { State: JobState.Running, Recovery: not null })?.Recovery;
+
+    /// <summary>Package update read by the job's running "Update" step (null: no such step running).</summary>
+    private static NodeUpgradeDto? NodeUpgradeOf(JobDto job) =>
+        job.Steps.FirstOrDefault(s => s is { State: JobState.Running, Upgrade: not null })?.Upgrade;
+
+    private static string Elapsed(TaskDto task) => TaskDisplay.ShortDuration(task, DateTimeOffset.UtcNow);
+
+    /// <summary>Number of the line: that of the job, otherwise that of its task.</summary>
+    private static string? NumberOf(TaskTrayEntry entry) => entry.Job?.OperationNumber ?? entry.Tasks.FirstOrDefault()?.OperationNumber;
+
+    /// <summary>
+    ///     Subtitle of a line: progress of a bulk action, subtasks and current step of a job, or datacenter, node and duration of a
+    ///     single task; "by Céline" for a line of others. Without the place (<paramref name="place" /> false) when the operation
+    ///     links give it.
+    /// </summary>
+    private string Sub(TaskTrayEntry entry, bool place = true)
+    {
+        var job = entry.Job;
+        var parts = new List<string?>();
+        if (job is not null && BulkJobRules.IsBulk(job))
+            parts.AddRange([$"{JobProgress.Percent(job, step => ProgressOfStep(job, step)?.Fraction)}{DisplayFormat.PercentSign}", BulkJobRules.Summary(job), place ? job.DatacenterName : null]);
+        else if (entry.IsJob)
+        {
+            // Running maintenance: the overall progress, the same as on the operation page (migrations, apt, Ceph; never going back).
+            if (job is { Tool: ToolIds.Maintenance, IsFinished: false })
+                parts.Add($"{_Fractions.Percent(job)}{DisplayFormat.PercentSign}");
+            if (TaskTrayGroups.Progress(entry) is { } progress)
+            {
+                // "0 / 1 step", "2 / 5 subtasks": agreeing with the total.
+                var many = JobPhases.Progress(job!).Total > 1;
+                parts.Add(progress + (job!.Phases.Count > 0 ? many ? T(" sous-tâches") : T(" sous-tâche") : many ? T(" étapes") : T(" étape")));
+            }
+            parts.Add(job is null ? null : JobPhases.Current(job)?.Label);
+            parts.Add(place ? job?.DatacenterName : null);
+        }
+        else if (entry.IsBulk)
+        {
+            // "9 / 12 VMs", failures included (a click on the line opens the first one): a single line for the action.
+            var failed = entry.Tasks.Count(t => t.State == TaskState.Error);
+            parts.AddRange([TaskTrayGroups.Progress(entry), failed > 0 ? T("{0} en échec", failed) : null, place ? entry.Tasks[0].DatacenterName : null]);
+        }
+        else
+        {
+            var task = entry.Tasks[0];
+            // Failure: the reason first ("the OS did not answer"), then where and how long.
+            if (task.State == TaskState.Error)
+                parts.Add(!GuestPowerRules.IsShutdownTask(task.Type) ? TaskDisplay.Problem(task)
+                    : GuestPowerRules.InterruptedByForceStop(task, _Hub.Tasks) ? T("interrompu par l'arrêt forcé") : T("l'OS n'a pas répondu"));
+            parts.AddRange([place ? task.DatacenterName : null, place ? task.Node : null, Elapsed(task)]);
+            if (task.State == TaskState.Running && LongerNow().Contains(task.Upid))
+                parts.Add(T("plus long que d'habitude"));
+        }
+
+        return string.Join(" · ", parts.Where(p => !string.IsNullOrEmpty(p)));
+    }
+
+    /// <summary>What a job is waiting for: a manual action, a decision after a failure, or the end of a wait (locked VM…).</summary>
+    private static RenderFragment? WaitingLine(TaskTrayEntry entry) =>
+        JobWaiting.Of(entry.Job) is { } waiting
+            ? @<span class="task-tray-waiting"><i class="bi @waiting.Icon" aria-hidden="true"></i> @waiting.Text</span>
+            : null;
+
+    /// <summary>
+    ///     One line per operation: state, short number, title (link to a job's page), subtitle, wait, progress of the
+    ///     current task; log of a single task; "Hide" once finished. A line of others only leads to the log.
+    /// </summary>
+    private RenderFragment Line(TaskTrayEntry entry)
+    {
+        // Bulk action (shut down 12 VMs): one line for all its tasks, without single-task actions (log, interruption, VM page).
+        var task = entry.IsBulk ? null : entry.Tasks.FirstOrDefault();
+        var bulk = entry.Job is { } j && BulkJobRules.IsBulk(j);
+        var link = entry.IsJob;
+        var vmId = !entry.IsJob && task is not null ? TaskTrayGroups.GuestId(task) : null;
+        var waiting = WaitingLine(entry);
+        // Links to the pages: for those who read the inventory, on their own lines.
+        var path = _ReadsJobs ? OperationPaths.Of(entry) : null;
+        // Alert line (arriving, finishing): its colour, folded as unfolded; "Hide" and "Ignore" and the click on the line only when folded.
+        var alert = _Alerts.Get(TaskTrayGroups.Key(entry));
+        var alerting = alert is not null && _Collapsed;
+        return @<li class="task-tray-item @(alert is null ? "" : "task-tray-tone-" + alert.Tone.ToString().ToLowerInvariant()) @(alerting ? "task-tray-alert" : "") @(entry.IsJob ? "task-tray-job" : "") @(waiting is not null ? "task-tray-job-waiting" : "")"
+                    @key="@(entry.IsJob ? JobKey(entry) : entry.IsBulk ? TaskTrayGroups.Key(entry) : TaskKey(task!))" @onclick="() => OpenAlertAsync(entry, alerting)">
+            <span class="task-tray-state">@(entry.IsJob ? JobIcon(entry) : entry.IsBulk ? BulkIcon(entry) : TaskIcon(task!))</span>
+            <span class="task-tray-text">
+                <span class="task-tray-head">
+                    <OperationNo Number="@NumberOf(entry)" Short="true"/>
+                    @if (link)
+                    {
+                        <a class="task-tray-title" href="@JobRules.PagePath(entry.JobId!)" @onclick="Nothing" @onclick:stopPropagation title="@T("Voir l'opération : sous-tâches, étapes, journaux")">@FrenchText.Elide(entry.Title)</a>
+                    }
+                    else if (task is { IsLocal: false })
+                    {
+                        @* A click on the line opens the Task window (page and Proxmox log): no separate "Log" button anymore. *@
+                        <button type="button" class="task-tray-title task-tray-title-button" title="@T("Voir la tâche : fiche et journal Proxmox")"
+                                @onclick="() => _LogDialog!.ShowAsync(task)" @onclick:stopPropagation>@FrenchText.Elide(entry.Title)</button>
+                    }
+                    else
+                    {
+                        <span class="task-tray-title">@FrenchText.Elide(entry.Title)</span>
+                    }
+                </span>
+                @if (path is not null)
+                {
+                    @* Links of the operation: the state, then datacenter, node and targets, each to its page, on the same line. *@
+                    var state = Sub(entry, place: false);
+                    <span class="task-tray-sub" @onclick="Nothing" @onclick:stopPropagation>
+                        @state
+                        <span class="@(string.IsNullOrEmpty(state) ? "" : "op-path-sep")"></span>
+                        <OperationPath View="path" MoreHref="@(link ? JobRules.PagePath(entry.JobId!) : null)"/>
+                    </span>
+                }
+                else
+                {
+                    <span class="task-tray-sub">@Sub(entry)</span>
+                }
+                @waiting
+                <JobAnswer Job="entry.Job"/>
+                @* Force stop: under the title, like the answer buttons, so as no longer to crush the title on the line. *@
+                @if (task is not null && vmId is { } stopId && GuestPowerRules.ForceStopStillUseful(task, _Hub.Tasks))
+                {
+                    <a class="btn btn-sm act-force task-tray-force" href="@AppLinks.Guest(task.DatacenterId, stopId, "stop")" @onclick="Nothing" @onclick:stopPropagation><i class="bi bi-x-octagon" aria-hidden="true"></i> @T("Forcer l'arrêt")</a>
+                }
+                @if (bulk)
+                {
+                    var figures = BulkJobRules.Figures(entry.Job!);
+                    <span class="task-progress-track" aria-hidden="true"><span class="task-progress-fill" style="width:@BulkJobRules.Width(figures.Done + figures.Failed, figures.Total)"></span></span>
+                }
+                else if (entry.Job is { IsFinished: false } recoveryJob && RecoveryOf(recoveryJob) is { } recovery)
+                {
+                    @* "Ceph healthy" step of a maintenance: its bar, its % and what Ceph is still waiting for. *@
+                    <CephRecoveryBar Recovery="recovery"/>
+                }
+                else if (entry.Job is { IsFinished: false } upgradeJob && NodeUpgradeOf(upgradeJob) is { } nodeUpgrade)
+                {
+                    @* "Update" step of a maintenance: its bar, its % and the current package. *@
+                    <NodeUpgradeBar Upgrade="nodeUpgrade"/>
+                }
+                else if (task is { IsFinished: false })
+                {
+                    <TaskProgressBar Progress="ProgressOf(task)" TaskType="@task.Type" CssClass="task-tray-progress"/>
+                }
+            </span>
+            @* Log of the line: that of the operation (wilco) for a job, that of the Proxmox task for a single task. *@
+            @if (entry.Job is { } journalJob)
+            {
+                <button type="button" class="btn btn-link btn-sm btn-icon journal-btn" title="@T("Journal de l'opération")" aria-label="@T("Journal de l'opération")"
+                        @onclick="() => _LogDialog!.ShowJournalAsync(journalJob)" @onclick:stopPropagation><i class="bi bi-journal-text" aria-hidden="true"></i></button>
+            }
+            else if (task is { IsLocal: false })
+            {
+                <button type="button" class="btn btn-link btn-sm btn-icon journal-btn" title="@T("Journal Proxmox de cette ligne")" aria-label="@T("Journal Proxmox de cette ligne")"
+                        @onclick="() => _LogDialog!.ShowAsync(task)" @onclick:stopPropagation><i class="bi bi-journal-text" aria-hidden="true"></i></button>
+            }
+            @* Stop: icon only on a running line, the action of the task log or the operation page (same confirmation, same rights, same audit). *@
+            @if (entry.Job is { IsFinished: false } runningJob)
+            {
+                @if (_Access.Current is { } jobAccess && JobAccessRules.CanInterrupt(jobAccess, runningJob.DatacenterId, runningJob.RequestedById))
+                {
+                    @StopButton(() => CancelJobAsync(runningJob))
+                }
+            }
+            else if (!entry.IsJob && task is { IsFinished: false } runningTask)
+            {
+                <AuthorizeView Roles="@TaskLogSession.StopRolesOf(runningTask)">
+                    @StopButton(() => StopTaskAsync(runningTask))
+                </AuthorizeView>
+            }
+            @if (link)
+            {
+                <a class="btn btn-link btn-sm btn-icon" href="@JobRules.PagePath(entry.JobId!)" @onclick="Nothing" @onclick:stopPropagation title="@T("Voir l'opération")" aria-label="@T("Voir l'opération")"><i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+            }
+            else if (task is not null)
+            {
+                @if (_ReadsJobs && vmId is { } id)
+                {
+                    <a class="btn btn-link btn-sm btn-icon" href="@AppLinks.Guest(task.DatacenterId, id)" @onclick="Nothing" @onclick:stopPropagation title="@T("Fiche de la VM {0}", id)" aria-label="@T("Fiche de la VM {0}", id)"><i class="bi bi-display" aria-hidden="true"></i></a>
+                }
+            }
+            @if (alerting)
+            {
+                @* Hide folds the menu; Ignore removes this line and does not show it again. *@
+                <button type="button" class="btn btn-link btn-sm btn-icon task-tray-alert-btn" @onclick="HideAlerts" @onclick:stopPropagation title="@T("Masquer")" aria-label="@T("Masquer")"><i class="bi bi-chevron-down" aria-hidden="true"></i></button>
+                <button type="button" class="btn btn-link btn-sm btn-icon task-tray-alert-btn" @onclick="() => IgnoreAlert(entry)" @onclick:stopPropagation title="@T("Ignorer : retirer cette ligne et ne plus la montrer")" aria-label="@T("Ignorer")"><i class="bi bi-bell-slash" aria-hidden="true"></i></button>
+            }
+            else if (!entry.IsActive)
+            {
+                <button class="btn btn-link btn-sm btn-icon" @onclick="() => Dismiss(entry)" @onclick:stopPropagation title="@T("Masquer")" aria-label="@T("Masquer")"><i class="bi bi-x" aria-hidden="true"></i></button>
+            }
+        </li>;
+    }
+
+    /// <summary>"Stop" button of a running line: icon only, red of the Stop action (ActionTone.Red: --danger-text); greyed out in "view as" (read-only).</summary>
+    private RenderFragment StopButton(Func<Task> stop) =>
+        @<button type="button" class="btn btn-link btn-sm btn-icon task-tray-stop" disabled="@_Access.IsViewingAs"
+                 title="@(_Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly : T("Interrompre"))" aria-label="@T("Interrompre")"
+                 @onclick="stop" @onclick:stopPropagation><i class="bi @CommandIcons.Interrupt" aria-hidden="true"></i></button>;
+
+    /// <summary>
+    ///     Stops the line's job (same confirmation and same call as the operation page). Success: the line shows it (no
+    ///     toast); refused: only the failure is said in a toast.
+    /// </summary>
+    private Task CancelJobAsync(JobDto job) => JobCancelGesture.RunAsync(_Api, _Dialogs, _Toasts, job, toastOnSuccess: false);
+
+    /// <summary>Stops the Proxmox task of the line (action of the task log).</summary>
+    private Task StopTaskAsync(TaskDto task) => TaskLogSession.StopTaskAsync(_Api, _Dialogs, _Toasts, task);
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Hub.StateChanged -= OnChanged;
+        _Hub.Reconnected -= OnReconnected;
+        _Hub.JobUpdated -= OnJobUpdated;
+        _Ops.Changed -= OnOpsChanged;
+        _Hidden.Changed -= OnChanged;
+        _Timer?.Dispose();
+        _ProgressTimer?.Dispose();
+        _CollapseTimer?.Dispose();
+        _AlertTimer?.Dispose();
+    }
+}

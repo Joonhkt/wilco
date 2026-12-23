@@ -1,0 +1,17 @@
+{
+  "Aucun stockage de vos groupes d'objets sur {0}.": "No storage of your object groups on {0}.",
+  "Aucun stockage de vos groupes d'objets sur ce nœud.": "No storage of your object groups on this node.",
+  "Aucune ISO de vos groupes d'objets visible depuis {0}.": "No ISO of your object groups visible from {0}.",
+  "Aucun réseau de vos groupes d'objets sur {0}.": "No network of your object groups on {0}.",
+  "Aucun réseau sur {0}.": "No network on {0}.",
+  "Aucun pool dans vos groupes d'objets : une VM naît dans un de vos pools.": "No pool in your object groups: a VM is created in one of your pools.",
+  "Aucun stockage dans vos groupes d'objets.": "No storage in your object groups.",
+  "Aucun réseau dans vos groupes d'objets.": "No network in your object groups.",
+  "aucune ISO de vos groupes": "no ISO in your groups",
+  "Rien à installer dans vos groupes d'objets.": "Nothing to install in your object groups.",
+  "Automatique : le plus libre.": "Automatic: the node with the most free RAM.",
+  "le nœud retenu": "the chosen node",
+  "Aucun nœud ne peut recevoir de VM : {0}": "No node can receive VMs: {0}",
+  "Choisissez un pool de vos groupes d'objets.": "Choose a pool of your object groups.",
+  "Aucun stockage de vos groupes d'objets pour un clone.": "No storage of your object groups for a clone."
+}

@@ -1,0 +1,632 @@
+@using Wilco.Pages.Datacenters
+@using Wilco.Pages.Pbs
+@using Entities.Settings
+@implements IDisposable
+@inject HubService _Hub
+@inject PublicSettingsState _Settings
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IToastService _Toasts
+
+@*
+    Page of a VM that no longer exists: tombstone screen, when and by whom (log), purpose of the page, "Restore the
+    latest backup" (PBS restore window, prefilled), "Go to the Inventory", operation no.; "Its life" timeline; "What is
+    left of it", read on opening: backups → Open, scheduled backup that lists it → Clean up, HA resource → Clean up, client page
+    → Open. Clean up: a window, target and arming, no name to type.
+*@
+@if (NeverExisted && !RestoreLaunched)
+{
+    @* No trace of deletion in the log and nothing left of it: this no. has probably never existed here, no tombstone.
+       Invariant: a VM outside the person's rights gives THIS box, identically (the API returns the same 404, neither deletion nor
+       timeline for a no. borne by a VM they do not see, leftovers and tasks reserved to whoever sees the whole datacenter); it only says
+       the no. and the datacenter of the address. *@
+    <section class="vgo-card vgo-missing" aria-label="@T("VM introuvable")">
+        <span>@string.Format(CultureInfo.CurrentCulture, Messages.Ui_GuestGone_None, VmId, _DatacenterName ?? DatacenterId)</span>
+        <a class="btn btn-secondary" href="@AppLinks.Inventory(DatacenterId)"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Aller à l'Inventaire")</a>
+    </section>
+}
+else if (Deletion is null && _Remains is null && _RemainsError is null)
+{
+    <LoadingSpinner/>
+}
+else
+{
+<div class="vgo">
+    <section class="vgo-card vgo-head" aria-label="@T("VM supprimée")">
+        <svg class="vgo-tomb" width="150" height="140" viewBox="0 0 150 140" aria-hidden="true">
+            <path d="M25 128 L25 52 Q25 12 75 12 Q125 12 125 52 L125 128 Z" class="vgo-stone" stroke-width="3" stroke-linejoin="round"/>
+            <rect x="44" y="44" width="62" height="40" rx="7" class="vgo-screen" stroke-width="2.5"/>
+            <path d="M66 98 L84 98 M75 84 L75 98" class="vgo-engrave" stroke-width="2.5" stroke-linecap="round"/>
+            <path d="M60 60 l7 7 M67 60 l-7 7 M83 60 l7 7 M90 60 l-7 7" class="vgo-engrave" stroke-width="2.5" stroke-linecap="round"/>
+            <text x="75" y="34" text-anchor="middle" class="vgo-tomb-text" font-size="11" font-weight="700" letter-spacing="2">@T("R.I.P.")</text>
+            <text x="75" y="116" text-anchor="middle" class="vgo-tomb-text" font-size="9">@Years</text>
+            <path d="M12 128 L138 128" class="vgo-ground" stroke-width="3" stroke-linecap="round"/>
+            <path d="M18 128 q3 -8 6 0 q3 -8 6 0 M112 128 q3 -8 6 0 q3 -8 6 0 q3 -8 6 0" class="vgo-grass" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <div class="vgo-identity">
+            <div class="vgo-title-row">
+                <h1 class="vgo-name">@Name<span class="vgo-dot" aria-hidden="true">.</span></h1>
+                <span class="vgo-pill">#@VmId@(_DatacenterName is { } dcName ? $" · {dcName}" : "")</span>
+                <span class="vgo-pill vgo-pill-bad">@T("supprimée")</span>
+            </div>
+            <span class="vgo-when">@WhenText</span>
+            <span class="vgo-muted">@T("Elle n'existe plus sur Proxmox. Cette page garde sa trace, montre ce qui reste d'elle et permet de la faire revenir.")</span>
+            @if (Restoring is { } restoring)
+            {
+                @* A restore of this no. is running (launched from here, from Backups or from another tab): no second "Restore" button, its progress instead;
+                   the page becomes the VM page again by itself when it finishes (OnRestored). *@
+                <section class="vgo-restoring" role="status" aria-label="@T("Restauration en cours")">
+                    <div class="vgo-restoring-head">
+                        <LoadingSpinner Inline="true" />
+                        <b>@T("Restauration en cours")</b>
+                        @if (!string.IsNullOrEmpty(restoring.OperationNumber))
+                        {
+                            <a class="vgo-restoring-no" href="@RestoreHref(restoring)" title="@T("Voir l'opération")">@OperationNumber.ShortOf(restoring.OperationNumber)</a>
+                        }
+                        <span class="vgo-spacer"></span>
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenLogAsync(restoring)"><i class="bi bi-journal-text" aria-hidden="true"></i> @T("Journal")</button>
+                    </div>
+                    @if (_Progress is { } progress && _ProgressUpid == restoring.Upid)
+                    {
+                        <TaskProgressBar Progress="progress" TaskType="@restoring.Type"/>
+                    }
+                    else
+                    {
+                        <span class="task-progress-track indeterminate" aria-hidden="true"><span class="task-progress-fill"></span></span>
+                    }
+                </section>
+            }
+            else if (QueuedJob is { } queued)
+            {
+                @* Another restore is writing to the same storage: ours waits its turn in a job ("rank 2 of 3"), the Proxmox task starts afterwards. *@
+                <section class="vgo-restoring" role="status" aria-label="@T("Restauration en cours")">
+                    <div class="vgo-restoring-head">
+                        <LoadingSpinner Inline="true" />
+                        <b>@T("Restauration en cours")</b>
+                        @if (!string.IsNullOrEmpty(queued.OperationNumber))
+                        {
+                            <a class="vgo-restoring-no" href="@JobRules.PagePath(queued.Id)" title="@T("Voir l'opération")">@OperationNumber.ShortOf(queued.OperationNumber)</a>
+                        }
+                        <span class="vgo-spacer"></span>
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenJournalAsync(queued)"><i class="bi bi-journal-text" aria-hidden="true"></i> @T("Journal")</button>
+                    </div>
+                    <span class="task-progress-track indeterminate" aria-hidden="true"><span class="task-progress-fill"></span></span>
+                    <span class="vgo-hint">@(JobWaiting.Of(queued)?.Text ?? T("Elle part dans un instant."))</span>
+                </section>
+            }
+            else if (RestoreFailedJob is { } failedJob)
+            {
+                <section class="vgo-restoring vgo-restoring-bad" role="alert" aria-label="@T("Restauration échouée")">
+                    <div class="vgo-restoring-head">
+                        <i class="bi bi-x-octagon" aria-hidden="true"></i>
+                        <b>@T("La restauration a échoué")</b>
+                        @if (!string.IsNullOrEmpty(failedJob.OperationNumber))
+                        {
+                            <a class="vgo-restoring-no" href="@JobRules.PagePath(failedJob.Id)" title="@T("Voir l'opération")">@OperationNumber.ShortOf(failedJob.OperationNumber)</a>
+                        }
+                        <span class="vgo-spacer"></span>
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenJournalAsync(failedJob)"><i class="bi bi-journal-text" aria-hidden="true"></i> @T("Journal")</button>
+                    </div>
+                    <span class="vgo-restoring-reason">@(GuestGoneRestoreRules.JobProblem(failedJob) ?? T("Proxmox n'a pas donné de raison : voir le journal."))</span>
+                </section>
+            }
+            else if (RestoreFailed is { } failed)
+            {
+                <section class="vgo-restoring vgo-restoring-bad" role="alert" aria-label="@T("Restauration échouée")">
+                    <div class="vgo-restoring-head">
+                        <i class="bi bi-x-octagon" aria-hidden="true"></i>
+                        <b>@T("La restauration a échoué")</b>
+                        @if (!string.IsNullOrEmpty(failed.OperationNumber))
+                        {
+                            <a class="vgo-restoring-no" href="@RestoreHref(failed)" title="@T("Voir l'opération")">@OperationNumber.ShortOf(failed.OperationNumber)</a>
+                        }
+                        <span class="vgo-spacer"></span>
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenLogAsync(failed)"><i class="bi bi-journal-text" aria-hidden="true"></i> @T("Journal")</button>
+                    </div>
+                    <span class="vgo-restoring-reason">@(TaskDisplay.Problem(failed) ?? T("Proxmox n'a pas donné de raison : voir le journal."))</span>
+                </section>
+            }
+            <div class="vgo-actions">
+                @if (RestoreLaunched)
+                {
+                    @* Restore in progress: neither "Restore" nor a greyed out reason, the card above is authoritative. *@
+                }
+                else if (LatestPbs is { } latest && CanRestore)
+                {
+                    <button type="button" class="btn btn-primary" @onclick="() => RestoreAsync(latest)"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Restaurer la dernière sauvegarde")</button>
+                }
+                else if (_Remains is { Backups.Count: > 0 } && RestoreBlocker is { } blocker)
+                {
+                    @* Backups, but not restorable from here: the greyed out button and its reason, written. *@
+                    <button type="button" class="btn btn-primary" disabled title="@blocker"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Restaurer la dernière sauvegarde")</button>
+                    <span class="vgo-hint vgo-reason">@blocker</span>
+                }
+                <a class="btn btn-secondary" href="@AppLinks.Inventory(DatacenterId)"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Aller à l'Inventaire")</a>
+                @if (Deletion?.Operation is { } operation)
+                {
+                    <a class="btn btn-secondary" href="@($"/tasks?tab=proxmox&q={Uri.EscapeDataString(operation)}")" title="@T("Opération de la suppression")"><i class="bi bi-journal-text" aria-hidden="true"></i> @T("Opération {0}", operation)</a>
+                }
+            </div>
+        </div>
+    </section>
+
+    @if (_Story is { Entries.Count: > 0 })
+    {
+        @* Its whole life: Proxmox creation, wilco operations and Proxmox tasks combined. *@
+        <GuestLifeTimeline Story="_Story" FileName="@($"sa-vie-{VmId}")"/>
+    }
+    else if (Timeline.Count > 0)
+    {
+        <section class="vgo-card" aria-label="@T("Sa vie")">
+            <b>@T("Sa vie")</b>
+            <div class="vgo-line">
+                @for (var i = 0; i < Timeline.Count; i++)
+                {
+                    var step = Timeline[i];
+                    @if (i > 0)
+                    {
+                        <span class="vgo-seg @(step.Kind == GuestLifeKind.Deleted ? "vgo-seg-end" : "")"></span>
+                    }
+                    <span class="vgo-step vgo-step-@step.Kind.ToString().ToLowerInvariant()" title="@StepText(step)"></span>
+                }
+            </div>
+            <div class="vgo-labels">
+                @foreach (var step in Timeline)
+                {
+                    <span>@StepText(step)</span>
+                }
+            </div>
+        </section>
+    }
+
+    <section class="vgo-card" aria-label="@T("Ce qui reste d'elle")">
+        <div class="vgo-card-head">
+            <b>@T("Ce qui reste d'elle")</b><span class="vgo-hint">@T("lu à l'ouverture")</span>
+            <span class="vgo-spacer"></span>
+            <button type="button" class="btn btn-icon" title="@T("Relire les stockages de sauvegarde")" aria-label="@T("Relire")" disabled="@_Loading" @onclick="() => LoadRemainsAsync(true)">
+                @if (_Loading) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> }
+            </button>
+        </div>
+        @if (_RemainsError is { } error)
+        {
+            <ApiErrorAlert Error="error" OnRetry="() => LoadRemainsAsync(false)"/>
+        }
+        else if (_Remains is null)
+        {
+            <LoadingSpinner Inline/>
+        }
+        else
+        {
+            var remains = _Remains;
+            @foreach (var group in remains.Backups)
+            {
+                <div class="vgo-rest">
+                    <span class="vgo-ico vgo-ico-blue" aria-hidden="true"><i class="bi bi-archive"></i></span>
+                    <span class="vgo-rest-text">
+                        <b>@T("{0} sur {1}@@lieu", Words.N(group.Count, T("sauvegarde"), T("sauvegardes")), (group.ServerName is { } server ? $"{server} › {group.Datastore}" : group.Storage))</b>
+                        <span class="vgo-hint">@BackupsHint(group)</span>
+                    </span>
+                    <a class="btn btn-secondary btn-sm" href="@(group.ServerId is { } id ? AppLinks.Pbs(id, group.Datastore) : AppLinks.Datacenter(DatacenterId, DatacenterOverview.StoragesTab))"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir")</a>
+                </div>
+            }
+            @foreach (var job in remains.Jobs)
+            {
+                <div class="vgo-rest">
+                    <span class="vgo-ico vgo-ico-warn" aria-hidden="true"><i class="bi bi-calendar-check"></i></span>
+                    <span class="vgo-rest-text">
+                        <b>@T("Encore dans la sauvegarde « {0} »", job.Name)</b>
+                        <span class="vgo-hint">@T("sa liste la cite toujours")</span>
+                    </span>
+                    <DisabledReason Reason="@JobBlocker(job)">
+                        <button type="button" class="btn btn-secondary btn-sm act-green" disabled="@(JobBlocker(job) is not null || _Busy)" @onclick="() => CleanJobAsync(job)"><i class="bi bi-eraser" aria-hidden="true"></i> @T("Nettoyer")</button>
+                    </DisabledReason>
+                </div>
+            }
+            @if (remains.HaSid is { } sid)
+            {
+                <div class="vgo-rest">
+                    <span class="vgo-ico vgo-ico-warn" aria-hidden="true"><i class="bi bi-shield"></i></span>
+                    <span class="vgo-rest-text">
+                        <b>@T("Ressource HA {0}", sid)</b>
+                        <span class="vgo-hint">@T("restée sans VM, la Santé la signale")</span>
+                    </span>
+                    <DisabledReason Reason="@HaBlocker">
+                        <button type="button" class="btn btn-secondary btn-sm act-green" disabled="@(HaBlocker is not null || _Busy)" @onclick="() => CleanHaAsync(sid)"><i class="bi bi-eraser" aria-hidden="true"></i> @T("Nettoyer")</button>
+                    </DisabledReason>
+                </div>
+            }
+            @if (remains.Client is { } client)
+            {
+                <div class="vgo-rest">
+                    <span class="vgo-ico vgo-ico-blue" aria-hidden="true"><i class="bi bi-person"></i></span>
+                    <span class="vgo-rest-text">
+                        <b>@T("Client {0}", client.Name)</b>
+                        <span class="vgo-hint">@T("sa fiche la portait")</span>
+                    </span>
+                    <a class="btn btn-secondary btn-sm" href="@AppLinks.Client(client.Code)"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir")</a>
+                </div>
+            }
+            @if (remains is { Backups.Count: 0, Jobs.Count: 0, HaSid: null, Client: null })
+            {
+                <p class="vgo-clean"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("Rien à nettoyer, elle est partie proprement.")</p>
+            }
+            @if (remains.Unreadable.Count > 0)
+            {
+                <span class="vgo-hint"><ObjectLines Text="@T("La liste peut être incomplète. Non lus : {0}", ObjectList.Below(remains.Unreadable))"/></span>
+            }
+            else if (remains.Backups.Count > 0)
+            {
+                <span class="vgo-hint">@T("Les sauvegardes restent : c'est la dernière chance de la récupérer.")</span>
+            }
+        }
+    </section>
+
+    @if (_Tasks is { Count: > 0 } tasks)
+    {
+        @* Its tasks, kept by wilco beyond what Proxmox keeps: those of its last life, up to its deletion. *@
+        <section class="vgo-card" aria-label="@T("Ses tâches")">
+            <b>@T("Ses tâches")</b>
+            <TaskTable Tasks="tasks" ShowDatacenter="false" Flat/>
+            <OlderTasksButton Visible="@(_TasksOlder is not null)" OnLoad="LoadOlderTasksAsync"/>
+        </section>
+    }
+</div>
+}
+
+<GuestRestoreLauncher @ref="_RestoreLauncher"/>
+
+<TaskLogDialog @ref="_LogDialog"/>
+
+@code {
+    private GuestRemainsDto? _Remains;
+    private ErrorDetail? _RemainsError;
+    private IReadOnlyList<GuestLifeEventDto> _Life = [];
+    private GuestLifeStoryDto? _Story;
+    private DatacenterRef? _Datacenter;
+    private string? _DatacenterName;
+    private GuestRestoreLauncher? _RestoreLauncher;
+    private bool _Busy;
+    private (string, int)? _LoadedKey;
+
+    // Restore of this VM: read in the task tracking (hub), progress read again in the log like My tasks (TaskProgressParser).
+    private readonly DateTimeOffset _OpenedAt = DateTimeOffset.UtcNow;
+    private readonly HashSet<string> _Relinked = new(StringComparer.Ordinal);
+    private TaskLogDialog? _LogDialog;
+    private TaskProgress? _Progress;
+    private string? _ProgressUpid;
+    private Timer? _ProgressTimer;
+    private bool _ReadingProgress;
+    private bool _Subscribed;
+    private bool _Disposed;
+
+    /// <summary>Called when a restore of this VM finishes without error: the page reads the inventory again (the VM exists again, the page becomes its page).</summary>
+    [Parameter]
+    public EventCallback OnRestored { get; set; }
+
+    private TaskDto? Restoring => GuestGoneRestoreRules.Running(_Hub.Tasks, DatacenterId, VmId);
+
+    private TaskDto? RestoreFailed => Restoring is null ? GuestGoneRestoreRules.Failed(_Hub.Tasks, DatacenterId, VmId, _OpenedAt) : null;
+
+    // "Restauration de …" jobs of this VM (queued, or failed before having a task): read on opening, then pushed by the tracking.
+    private readonly Dictionary<string, JobDto> _Jobs = new(StringComparer.Ordinal);
+
+    private JobDto? QueuedJob => Restoring is null ? GuestGoneRestoreRules.Queued(_Jobs.Values, DatacenterId, VmId) : null;
+
+    private JobDto? RestoreFailedJob => Restoring is null && QueuedJob is null && RestoreFailed is null
+        ? GuestGoneRestoreRules.FailedJob(_Jobs.Values, DatacenterId, VmId, _OpenedAt)
+        : null;
+
+    /// <summary>A restore of this no. is launched (Proxmox task in progress, or queued job): no "Restore" button next to it.</summary>
+    private bool RestoreLaunched => Restoring is not null || QueuedJob is not null;
+
+    private Task OpenJournalAsync(JobDto job) => _LogDialog is null ? Task.CompletedTask : _LogDialog.ShowJournalAsync(job);
+
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.Tool != ToolIds.GuestRestore)
+            return;
+        _ = InvokeAsync(() =>
+        {
+            if (_Disposed)
+                return;
+            _Jobs[job.Id] = job;
+            StateHasChanged();
+        });
+    }
+
+    private static string RestoreHref(TaskDto task) =>
+        task.JobId is { } jobId ? JobRules.PagePath(jobId) : $"/tasks?tab=proxmox&q={Uri.EscapeDataString(task.OperationNumber ?? task.Upid)}";
+
+    private Task OpenLogAsync(TaskDto task) => _LogDialog is null ? Task.CompletedTask : _LogDialog.ShowAsync(task);
+
+    protected override void OnInitialized()
+    {
+        _Hub.StateChanged += OnHubChanged;
+        _Hub.JobUpdated += OnJobUpdated;
+        _Subscribed = true;
+        _ = InvokeAsync(OnHubChangedAsync);
+        _ = InvokeAsync(ReadJobsAsync);
+    }
+
+    /// <summary>Restore jobs already launched (elsewhere, before the page was opened); without the right to list jobs, only live tracking brings them.</summary>
+    private async Task ReadJobsAsync()
+    {
+        if (!RendererInfo.IsInteractive)
+            return;
+        foreach (var job in (await _Api.GetJobsAsync()).Data?.Where(j => j.Tool == ToolIds.GuestRestore) ?? [])
+            _Jobs.TryAdd(job.Id, job);
+        if (!_Disposed)
+            StateHasChanged();
+    }
+
+    private void OnHubChanged() => _ = InvokeAsync(OnHubChangedAsync);
+
+    private async Task OnHubChangedAsync()
+    {
+        if (_Disposed || !RendererInfo.IsInteractive)
+            return;
+        if (Restoring is { } running)
+            await StartProgressAsync(running);
+        else
+            StopProgress();
+        if (GuestGoneRestoreRules.JustSucceeded(_Hub.Tasks, DatacenterId, VmId, _OpenedAt) is { } done && _Relinked.Add(done.Upid))
+            await RelinkAsync();
+        // Deletion of the VM or of its backups finished after the last reading of the leftovers: they are read again (no more "Restore" on an erased copy).
+        if (!_Loading && _Remains is not null
+            && GuestGoneRestoreRules.FinishedSince(_Hub.Tasks, DatacenterId, VmId, _RemainsReadAt).Where(t => _RemainsRefreshed.Add(t.Upid)).ToList() is { Count: > 0 })
+            await LoadRemainsAsync(true);
+        StateHasChanged();
+    }
+
+    /// <summary>
+    ///     The restore is finished: the page reads the inventory right away, then every 2 s (10 times at most) while Proxmox does not
+    ///     know the VM yet; as soon as it does, the page is replaced by its page and this component disappears.
+    /// </summary>
+    private async Task RelinkAsync()
+    {
+        for (var i = 0; i < 10 && !_Disposed; i++)
+        {
+            await OnRestored.InvokeAsync();
+            await Task.Delay(TimeSpan.FromSeconds(2));
+        }
+    }
+
+    private async Task StartProgressAsync(TaskDto task)
+    {
+        if (_ProgressUpid != task.Upid)
+            (_Progress, _ProgressUpid) = (null, task.Upid);
+        if (_ProgressTimer is not null)
+            return;
+        var period = TimeSpan.FromSeconds(Math.Max(1, await _Settings.GetIntegerAsync(TasksSettings.LogRefreshSeconds)));
+        if (_Disposed || _ProgressTimer is not null)
+            return;
+        _ProgressTimer = new Timer(_ => _ = InvokeAsync(ReadProgressAsync), null, TimeSpan.Zero, period);
+    }
+
+    private void StopProgress()
+    {
+        _ProgressTimer?.Dispose();
+        _ProgressTimer = null;
+    }
+
+    private async Task ReadProgressAsync()
+    {
+        if (_ReadingProgress || _Disposed || Restoring is not { } task)
+            return;
+        _ReadingProgress = true;
+        try
+        {
+            if ((await _Api.GetTaskLogAsync(task.DatacenterId, task.Upid)).Data is { } log && TaskProgressParser.Read(log, DateTimeOffset.UtcNow - task.StartedAt) is { } read)
+                (_Progress, _ProgressUpid) = (read, task.Upid);
+        }
+        catch (HttpRequestException)
+        {
+            // Log unreadable for now: the progress will resume at the next reading.
+        }
+        finally
+        {
+            _ReadingProgress = false;
+        }
+
+        if (!_Disposed)
+            StateHasChanged();
+    }
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        if (_Subscribed)
+        {
+            _Hub.StateChanged -= OnHubChanged;
+            _Hub.JobUpdated -= OnJobUpdated;
+        }
+
+        StopProgress();
+    }
+
+    // Its tasks (task archive): null until they are read or without the right to read the whole datacenter.
+    private IReadOnlyList<TaskDto>? _Tasks;
+    private TaskCursor? _TasksOlder;
+
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public int VmId { get; set; }
+
+    /// <summary>Deletion read in the log (null: unknown, or no right to read the log).</summary>
+    [Parameter]
+    public GuestDeletionDto? Deletion { get; set; }
+
+    private string Name => Deletion?.Name ?? $"VM {VmId}";
+
+    private string WhenText => Deletion is { } d
+        ? string.Format(CultureInfo.CurrentCulture, Messages.Ui_GuestGone_Left, DisplayFormat.ShortDate(d.At),
+            DisplayFormat.Time(d.At), d.By)
+        : string.Format(CultureInfo.CurrentCulture, Messages.Ui_GuestGone_LeftUnknown, _DatacenterName ?? DatacenterId);
+
+    /// <summary>Years engraved on the tombstone: its creation (if known) and its deletion.</summary>
+    private string? Years
+    {
+        get
+        {
+            var end = Deletion?.At ?? _Life.FirstOrDefault(e => e.Kind == GuestLifeKind.Deleted)?.At;
+            var start = _Story?.CreatedAt ?? _Life.Where(e => e.Kind == GuestLifeKind.Created).Select(e => (DateTimeOffset?)e.At).Min()
+                        ?? _Remains?.Backups.Select(b => (DateTimeOffset?)b.First).Min();
+            return (start, end) switch
+            {
+                ({ } s, { } e) when s.Year != e.Year => $"{s.Year} · {e.Year}",
+                (_, { } e) => e.Year.ToString(CultureInfo.InvariantCulture),
+                _ => null
+            };
+        }
+    }
+
+    private IReadOnlyList<GuestLifeEventDto> Timeline =>
+        GuestRemainsRules.Timeline(Deletion is { } d && _Life.All(e => e.Kind != GuestLifeKind.Deleted) ? [.. _Life, new GuestLifeEventDto(GuestLifeKind.Deleted, d.At)] : _Life,
+            _Remains?.Backups.Select(b => (DateTimeOffset?)b.Last).Max());
+
+    /// <summary>Latest backup restorable from here: that of a declared PBS (PBS restore window, to a new VM).</summary>
+    private GuestRemainsBackupsDto? LatestPbs => GuestRemainsRules.LatestRestorable(_Remains?.Backups);
+
+    private bool CanRestore => _RestoreLauncher?.CanRestore == true;
+
+    private string? RestoreBlocker =>
+        _Remains is null ? T("Lecture de ses sauvegardes en cours") : _RestoreLauncher?.Blocker(_Remains.Backups.Count, LatestPbs);
+
+    private bool CanManageJobs => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, DatacenterId) && !_Access.IsViewingAs;
+
+    private string? JobBlocker(GuestRemainsJobDto job) =>
+        !CanManageJobs ? T("Il faut la fonction « {0} » sur ce datacenter", Messages.Function_NodesMaintenance)
+        : job.OnlyGuest ? T("Seule VM de cette sauvegarde : supprimez la sauvegarde programmée")
+        : null;
+
+    private string? HaBlocker => _Access.CanOnDatacenter(Capabilities.VmHa, DatacenterId) && !_Access.IsViewingAs
+        ? null
+        : T("Il faut la fonction « {0} » sur ce datacenter", Messages.Function_VmHa);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive || _LoadedKey == (DatacenterId, VmId))
+            return;
+        _LoadedKey = (DatacenterId, VmId);
+        await _Access.EnsureLoadedAsync();
+        var dcTask = _Api.GetDatacenterAsync(DatacenterId);
+        var lifeTask = _Api.GetGuestLifeAsync(DatacenterId, VmId);
+        var tasksTask = _Api.GetGoneGuestTaskPageAsync(DatacenterId, VmId);
+        var storyTask = _Api.GetGuestLifeStoryAsync(DatacenterId, VmId, true);
+        await LoadRemainsAsync(false);
+        if ((await dcTask).Data is { } dc)
+            (_Datacenter, _DatacenterName) = (new DatacenterRef(dc.Id, dc.Name, dc.Protection), dc.Name);
+        // Without the right to read the log: the timeline keeps what the backups say.
+        _Life = (await lifeTask).Data ?? [];
+        if ((await tasksTask).Data is { } page)
+            (_Tasks, _TasksOlder) = (page.Tasks, page.Older);
+        _Story = (await storyTask).Data;
+    }
+
+    /// <summary>"Show older tasks": the next slice of its tasks is added under the list.</summary>
+    private async Task LoadOlderTasksAsync()
+    {
+        if (_TasksOlder is not { } cursor)
+            return;
+        var response = await _Api.GetGoneGuestTaskPageAsync(DatacenterId, VmId, cursor);
+        if (response.Data is { } page)
+            (_Tasks, _TasksOlder) = (TaskArchiveRules.Combine(_Tasks ?? [], page.Tasks), page.Older);
+        else
+            _Toasts.ShowError(response.Error, T("Tâches illisibles"));
+        StateHasChanged();
+    }
+
+    /// <summary>Leftovers of the VM; <paramref name="refresh" /> ("Read again") reads the backup storages again, otherwise the shared reading.</summary>
+    private async Task LoadRemainsAsync(bool refresh)
+    {
+        (_RemainsError, _Loading) = (null, true);
+        StateHasChanged();
+        var response = await _Api.GetGuestRemainsAsync(DatacenterId, VmId, refresh);
+        (_Remains, _RemainsError) = response.Success ? (response.Data, (ErrorDetail?)null) : ((GuestRemainsDto?)null, response.Error);
+        _RemainsReadAt = DateTimeOffset.UtcNow;
+        _Loading = false;
+        StateHasChanged();
+    }
+
+    private bool _Loading;
+
+    /// <summary>Last reading of the leftovers and finished tasks since which they were read again (<see cref="GuestGoneRestoreRules.FinishedSince" />).</summary>
+    private DateTimeOffset _RemainsReadAt = DateTimeOffset.UtcNow;
+    private readonly HashSet<string> _RemainsRefreshed = [];
+
+    /// <summary>
+    ///     No. never seen on this datacenter: no deletion in the log, no life step, and nothing left of it (or its leftovers
+    ///     unreadable): "No VM no. N", without a tombstone.
+    /// </summary>
+    private bool NeverExisted => Deletion is null && _Life.Count == 0 && _Tasks is not { Count: > 0 }
+                                 && (_RemainsError is not null || _Remains is { Backups.Count: 0, Jobs.Count: 0, HaSid: null, Client: null });
+
+    /// <summary>"Restore the latest backup": the PBS restore window, on the latest copy, to a new VM.</summary>
+    private Task RestoreAsync(GuestRemainsBackupsDto group) =>
+        _RestoreLauncher?.ShowAsync(group, DatacenterId, _DatacenterName, VmId, Deletion?.Name) ?? Task.CompletedTask;
+
+    /// <summary>Removes the VM from the list of the scheduled backup: a window, target and arming; the rest of the backup unchanged.</summary>
+    private async Task CleanJobAsync(GuestRemainsJobDto job)
+    {
+        if (_Busy)
+            return;
+
+        if (_Datacenter is not { } datacenter)
+            return;
+        _Busy = true;
+        var jobs = await _Api.GetBackupJobsAsync(DatacenterId);
+        var current = jobs.Data?.Jobs.FirstOrDefault(j => j.Id == job.JobId);
+        if (current is null)
+        {
+            _Busy = false;
+            _Toasts.ShowError(jobs.Error, T("Sauvegarde « {0} » illisible", job.Name));
+            return;
+        }
+
+        var saved = await _Runner.RunClientAsync(
+            new ConfirmDialogRequest(T("Nettoyer « {0} »", job.Name), T("Sa liste ne citera plus {0} (VM {1}), supprimée. Le reste de la sauvegarde ne change pas.", Name, VmId),
+                T("Nettoyer"), Target: new OperationTarget(datacenter, T("Sauvegardes"), Passkey: PasskeyPlan.ForAudit(AuditActions.BackupJob)), Icon: CommandIcons.Delete, Tone: ActionTone.Green),
+            () => _Api.SaveBackupJobAsync(DatacenterId, job.JobId, GuestRemainsRules.WithoutGuest(current, VmId)),
+            T("Nettoyage de « {0} »", job.Name), T("{0} retirée de « {1} »", Name, job.Name));
+        _Busy = false;
+        if (saved is not null)
+            await LoadRemainsAsync(false);
+    }
+
+    /// <summary>Removes the HA resource left without a VM: a window, target and arming.</summary>
+    private async Task CleanHaAsync(string sid)
+    {
+        if (_Datacenter is not { } datacenter)
+            return;
+        _Busy = true;
+        var done = await _Runner.RunAsync(
+            new ConfirmDialogRequest(T("Nettoyer la ressource HA {0}", sid), T("{0} n'existe plus : sa ressource HA est retirée du gestionnaire HA.", Name), T("Nettoyer"),
+                Target: new OperationTarget(datacenter, "HA", Passkey: PasskeyPlan.ForAudit(AuditActions.HaRemove)), Icon: CommandIcons.HaRemove, Tone: ActionTone.Green),
+            () => _Api.RemoveLeftoverHaAsync(DatacenterId, VmId), T("Nettoyage de la ressource HA {0}", sid));
+        _Busy = false;
+        if (done is not null)
+            await LoadRemainsAsync(false);
+    }
+
+    /// <summary>"from 01/09 to 17/10 · 184 GB · enough to bring it back".</summary>
+    private static string BackupsHint(GuestRemainsBackupsDto group)
+    {
+        var span = group.Count == 1 ? T("le {0}", Date(group.Last)) : T("du {0} au {1}", Date(group.First), Date(group.Last));
+        var size = group.LastSize is > 0 ? $" · {DisplayFormat.Bytes(group.LastSize.Value)}" : "";
+        return T("{0}{1} · de quoi la faire revenir", span, size);
+    }
+
+    private static string Date(DateTimeOffset at) =>
+        at.ToLocalTime().ToString(at.ToLocalTime().Year == DateTimeOffset.Now.Year ? "dd/MM" : "dd/MM/yyyy", CultureInfo.CurrentCulture);
+
+    private static string StepText(GuestLifeEventDto step) => step.Kind switch
+    {
+        GuestLifeKind.Created => T("créée le {0}", Date(step.At)),
+        GuestLifeKind.Migrated => step.Node is { } node ? T("migrée sur {0} le {1}", node, Date(step.At)) : T("migrée le {0}", Date(step.At)),
+        GuestLifeKind.LastBackup => T("dernière sauvegarde le {0}", Date(step.At)),
+        _ => T("supprimée le {0}", Date(step.At))
+    };
+}

@@ -1,0 +1,101 @@
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject AccessState _Access
+@implements IDisposable
+
+@*
+    Answer to the question of a job step (a question asked must be answerable): its buttons, the
+    same as in the step tree (JobTree), on the job page, in My tasks and in the Jobs tab. Same confirmation (target datacenter,
+    arming), same API call; disabled for those without the right. Nothing if the job is not waiting on any choice question.
+*@
+@if (Job is not null && JobQuestionRules.Waiting(Job) is { Manual: { } manual } step)
+{
+    var allowed = _Access.CanAct(Capabilities.NodesMaintenance, Job);
+    <span class="job-answer">
+        @if (ShowInstruction)
+        {
+            <span class="job-answer-instruction">@manual.Instruction</span>
+        }
+        <span class="job-answer-actions">
+            @foreach (var choice in manual.Choices)
+            {
+                @* The VM page buttons, the explanation below. *@
+                <ActionChoice Label="@choice.Label" Icon="@choice.Icon" Tone="@JobQuestionRules.Tone(choice)" Hint="@choice.Hint" Disabled="@(_Busy || !allowed)"
+                              Title="@(allowed ? null : T("Réservé aux personnes qui peuvent agir sur la maintenance de ce datacenter"))"
+                              OnClick="() => ChooseAsync(step, choice)"/>
+            }
+        </span>
+        @if (JobQuestionRules.Countdown(manual, DateTimeOffset.UtcNow) is { } countdown)
+        {
+            <span class="job-answer-default"><i class="bi bi-hourglass-split" aria-hidden="true"></i> @countdown</span>
+        }
+    </span>
+}
+
+@code {
+    private DatacenterDto? _Datacenter;
+    private bool _Busy;
+
+    /// <summary>Job whose pending question is shown (null or finished: nothing).</summary>
+    [Parameter]
+    public JobDto? Job { get; set; }
+
+    /// <summary>Repeats the instruction above the buttons (job page); false in the My tasks line, where the title carries it.</summary>
+    [Parameter]
+    public bool ShowInstruction { get; set; }
+
+    private Timer? _Tick;
+    private bool _Disposed;
+
+    protected override Task OnInitializedAsync() => _Access.EnsureLoadedAsync();
+
+    /// <summary>Countdown of the default choice: read again every second while a question has one.</summary>
+    protected override void OnAfterRender(bool firstRender)
+    {
+        var counting = Job is not null && JobQuestionRules.Waiting(Job) is { Manual.DefaultAt: not null };
+        // Closed in the meantime: no more timer, nor rendering of a disposed component.
+        if (counting && _Tick is null && !_Disposed)
+            _Tick = new Timer(_ => _ = InvokeAsync(() =>
+            {
+                if (!_Disposed)
+                    StateHasChanged();
+            }), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        else if (!counting && _Tick is not null)
+        {
+            _Tick.Dispose();
+            _Tick = null;
+        }
+    }
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Tick?.Dispose();
+    }
+
+    private async Task<OperationTarget?> TargetAsync()
+    {
+        var job = Job!;
+        _Datacenter ??= (await _Api.GetDatacenterAsync(job.DatacenterId)).Data;
+        var protection = _Datacenter?.Protection ?? DatacenterProtection.Production;
+        // Job running under its authorisation, started by the person who answers: no re-arming, the API checks it again.
+        return new OperationTarget(new DatacenterRef(job.DatacenterId, job.DatacenterName, protection), job.Title,
+            ArmingRequired: !JobArmingRules.AnswersWithoutArming(job, _Access.Current?.PrincipalId, DateTimeOffset.UtcNow), Passkey: PasskeyPlan.ForTool(job.Tool));
+    }
+
+    /// <summary>Answer to a choice question: confirmation (target datacenter, arming), then the choice identifier to the waiting step.</summary>
+    private async Task ChooseAsync(JobStepDto step, JobManualChoiceDto choice)
+    {
+        var confirmed = await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(choice.Label, step.Manual?.Instruction ?? "", choice.Label, Danger: choice.Danger,
+            Target: await TargetAsync(), Icon: choice.Icon));
+        if (!confirmed)
+            return;
+
+        _Busy = true;
+        var response = await _Api.ResolveJobChoiceAsync(Job!.Id, step.Index, choice.Id);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, Messages.Ui_SousTaches_ResolveFailed);
+    }
+}

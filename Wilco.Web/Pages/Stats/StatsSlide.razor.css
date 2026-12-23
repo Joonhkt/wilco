@@ -1,0 +1,28 @@
+/* Stats panel of a page: period and link to the page at the top, the large curve of the stats page below (same card). */
+.stats-slide-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+.stats-slide-all { margin-left: auto; white-space: nowrap; }
+.stats-seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--tab-bar-radius, var(--radius-pill)); background: var(--bg-card); }
+.stats-seg button {
+    height: 26px;
+    padding: 0 0.6rem;
+    border: none;
+    border-radius: var(--tab-radius, var(--radius-pill));
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.stats-seg button:hover { background: var(--bg-hover); }
+.stats-seg button.active { background: var(--pill-active-bg, var(--primary-light)); color: var(--pill-active-text, var(--primary)); font-weight: 600; }
+.stats-slide-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    padding: 1rem 1.1rem;
+    border-radius: var(--radius-14);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    min-width: 0;
+}
+.stats-slide-empty { margin: 0; font-size: 0.85rem; color: var(--text-muted); }

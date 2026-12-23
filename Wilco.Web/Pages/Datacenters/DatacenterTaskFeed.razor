@@ -1,0 +1,118 @@
+@*
+    Latest tasks of the datacenter (summary): one line per task, icon of its state, what it targets (name of the
+    VM, or the node), "node · user" below, the time on the right ("in progress" during the task); a click opens its log.
+    "Tasks" opens the Tasks tab of the page.
+*@
+<section class="@(Bare ? "feed feed-bare" : "np-card feed")" aria-label="@T("Dernières tâches")">
+    <div class="np-card-head">
+        <h2 class="np-card-title">@T("Dernières tâches")</h2>
+        <a class="np-more" href="@AllHref">@T("Tâches")</a>
+    </div>
+    @if (Tasks is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (Tasks.Count == 0)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Aucune tâche récente.")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        <ol class="feed-list">
+            @foreach (var task in Tasks.Take(Count))
+            {
+                <li>
+                    <button type="button" class="feed-item" @onclick="() => OpenAsync(task)" title="@ItemTitle(task)">
+                        <i class="bi @Icon(task) feed-@Tone(task)" role="img" aria-label="@StateLabel(task)"></i>
+                        <span class="feed-text">
+                            <span class="feed-target">@Target(task)</span>
+                            <small>@Meta(task)</small>
+                        </span>
+                        <em class="@(task.State == TaskState.Error ? "feed-bad" : "")">@When(task)</em>
+                    </button>
+                </li>
+            }
+        </ol>
+    }
+</section>
+
+<TaskLogDialog @ref="_LogDialog"/>
+
+@code {
+    private static CultureInfo _Culture => CultureInfo.CurrentCulture;
+    private TaskLogDialog? _LogDialog;
+
+    /// <summary>Tasks of the datacenter, newest first (null: being read).</summary>
+    [Parameter]
+    public IReadOnlyList<TaskDto>? Tasks { get; set; }
+
+    /// <summary>Tasks shown (setting "Task feed of a datacenter page").</summary>
+    [Parameter]
+    public int Count { get; set; } = 6;
+
+    /// <summary>VM names by VMID: a task on a VM names it.</summary>
+    [Parameter]
+    public IReadOnlyDictionary<int, string> GuestNames { get; set; } = new Dictionary<int, string>();
+
+    /// <summary>Address of the Tasks tab.</summary>
+    [Parameter]
+    public string AllHref { get; set; } = "/tasks";
+
+    /// <summary>In the "Tasks" frame of the overview (next to "Coming up"): without a card of its own.</summary>
+    [Parameter]
+    public bool Bare { get; set; }
+
+    private async Task OpenAsync(TaskDto task)
+    {
+        if (_LogDialog is not null)
+            await _LogDialog.ShowAsync(task);
+    }
+
+    private static string Icon(TaskDto task) => task.State switch
+    {
+        TaskState.Running => "bi-arrow-repeat",
+        TaskState.Error => "bi-x-circle-fill",
+        TaskState.Warning => "bi-exclamation-circle-fill",
+        _ => "bi-check-circle-fill"
+    };
+
+    private static string Tone(TaskDto task) => task.State switch
+    {
+        TaskState.Running => "running",
+        TaskState.Error => "error",
+        TaskState.Warning => "warning",
+        _ => "ok"
+    };
+
+    private static string StateLabel(TaskDto task) => task.State switch
+    {
+        TaskState.Running => T("En cours"),
+        TaskState.Error => T("En échec"),
+        TaskState.Warning => T("Terminée avec des avertissements"),
+        _ => T("Terminée")
+    };
+
+    /// <summary>"pve-demo2 · wilco@pve": where it runs and who started it.</summary>
+    private static string Meta(TaskDto task) =>
+        string.Join(" · ", new[] { task.Node, TaskTable.UserName(task) }.Where(p => !string.IsNullOrEmpty(p)));
+
+    /// <summary>"in progress" during the task; otherwise the start time, with the date if it is not today.</summary>
+    private static string When(TaskDto task)
+    {
+        if (task.State == TaskState.Running)
+            return T("en cours");
+        var started = task.StartedAt.ToLocalTime();
+        return started.Date == DateTimeOffset.Now.Date ? started.ToString("HH:mm", _Culture) : started.ToString("dd/MM HH:mm", _Culture);
+    }
+
+    /// <summary>"Backup · lyon-dev-web-01": the task type before what it targets (VM or node).</summary>
+    private string Target(TaskDto task)
+    {
+        var target = DatacenterPlanRules.TaskTarget(task, GuestNames);
+        return TaskDisplay.TypeLabel(task.Type) is { } type ? $"{type} · {target}" : target;
+    }
+
+    private static string ItemTitle(TaskDto task) =>
+        T("{0}{1} sur {2}", TaskDisplay.Title(task), (TaskDisplay.Target(task) is { Length: > 0 } target ? $" {target}" : ""), task.Node) +
+        T("{0} · ouvrir le journal", (task.ExitStatus is { Length: > 0 } exit && exit != "OK" ? $" : {exit}" : ""));
+}

@@ -1,0 +1,2 @@
+/* Reason for the greyed-out "Create the stack" button: on its left, in the window footer. */
+.nsd-why { margin-right: auto; color: var(--warning-text); font-size: 0.85rem; text-align: left; }

@@ -1,0 +1,274 @@
+@inject AccessState _Access
+@*
+    Actions of a PBS, like those of a host (na-* and act-* classes of proxmox.css): large,
+    Verify (blue), Prune (yellow), Clean up (green), Update (N) (blue), SSH script (blue, if allowed), then "Bulk actions ▾" on the right; small, Shell,
+    Token rights, Remove the subscription banner. With several datastores, each action opens the list of datastores. The page does
+    the rest (confirmation and arming, content to check).
+*@
+@{
+    var o = Overview;
+    var stores = o.Datastores;
+    // Access to the PBS (Shell, token rights, banner): on the same row as the actions, collapsed under "⋯" with them.
+    RenderFragment access = @<text>    <a class="na-small" href="@WebLinks.PbsShell(o.Server.ActiveUrl)" target="_blank" rel="noopener" title="@T("Shell root du PBS dans son interface")">
+        <i class="bi bi-terminal" aria-hidden="true"></i> @T("Shell")
+    </a>
+    <button type="button" class="na-small" @onclick="OnRights" title="@T("Ce que le jeton permet de faire sur ce PBS, et les commandes qui corrigent ; rien n'est modifié")" data-tone="none">
+        <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier les droits")
+    </button>
+    <AuthorizeView Roles="@UserRoles.OperatePbs">
+        <a class="na-small" href="@($"/tools?dc={Uri.EscapeDataString(o.Server.Id)}&tool={ToolIds.SubscriptionNag}")"
+           title="@T("Retirer le bandeau « pas d'abonnement » (clé SSH de maintenance)")">
+            <i class="bi bi-eye-slash" aria-hidden="true"></i> @T("Retirer le bandeau d'abonnement")
+        </a>
+    </AuthorizeView>
+    </text>;
+}
+@* "view as" is read only, like Ceph and Storage: only the accesses remain. *@
+@if (_Access.IsViewingAs)
+{
+    <div class="na-access" role="group" aria-label="@T("Accès au PBS")" data-row-fit="actions">@access</div>
+}
+else
+{
+<AuthorizeView Roles="@UserRoles.OperatePbs">
+    <Authorized>
+        @* A single row (row-fit.js), the actions that do not fit go under "⋯". The actions with a datastore menu (several datastores) and "Bulk actions" stay: their menu opens below them. *@
+        <div class="na" role="group" aria-label="@T("Actions du PBS")" data-row-fit="actions">
+            @foreach (var (key, verb, icon, tone, title) in _Gestures)
+            {
+                <div class="na-drop" data-rf-keep="@(stores.Count > 1 ? "" : null)">
+                    @* A single datastore: the action starts right away, grayed out if the token has no right for it (PBS would answer 403). Several: grayed out
+                       if none is suitable ("Prune" included when all its datastores are grayed out), with the reason. *@
+                    @{
+                        var refused = Refused(key, stores);
+                    }
+                    <DisabledReason Reason="@refused">
+                    <button type="button" class="btn-cmd na-btn @ActionTones.Css(tone)" disabled="@(!o.Reachable || stores.Count == 0 || refused is not null)" title="@(refused ?? title)"
+                            aria-haspopup="@(stores.Count > 1 ? "menu" : null)" aria-expanded="@(stores.Count > 1 ? (_Open == key ? "true" : "false") : null)"
+                            @onclick="() => GestureAsync(key)">
+                        <i class="bi @icon" aria-hidden="true"></i><span>@verb</span>
+                    </button>
+                    </DisabledReason>
+                    @if (_Open == key && stores.Count > 1)
+                    {
+                        <div class="menu-backdrop" @onclick="() => _Open = null"></div>
+                        <div class="vm-more-menu na-menu" role="menu" @onclick="() => _Open = null">
+                            @foreach (var store in stores)
+                            {
+                                var missing = Missing(key, store.Name);
+                                <button type="button" class="vm-more-item @ActionTones.Css(tone)" role="menuitem" disabled="@(missing is not null)"
+                                        title="@(missing ?? $"{verb} {store.Name}")" @onclick="() => RunAsync(key, store.Name)">
+                                    <i class="bi bi-database" aria-hidden="true"></i> @store.Name
+                                    @if (store.UsageReadable)
+                                    {
+                                        <span class="na-count">@DisplayFormat.Percent(DisplayFormat.Ratio(store.Used, store.Total))</span>
+                                    }
+                                </button>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+            @if (OnUpgrade.HasDelegate)
+            {
+                <button type="button" class="btn-cmd na-btn @ActionTones.Css(ActionTone.Blue)" @onclick="OnUpgrade"
+                        title="@T("Paquets du serveur par la clé SSH (apt full-upgrade), un job")">
+                <i class="bi bi-arrow-down-circle" aria-hidden="true"></i>
+                <span>
+                    @T("Mettre à jour")
+                    @if (UpdateCount is > 0)
+                    {
+                        <span class="na-badge">@UpdateCount</span>
+                    }
+                </span>
+                </button>
+            }
+            else
+            {
+            <a class="btn-cmd na-btn act-blue" href="@UpdatesHref" title="@T("Paquets en attente du serveur ; la mise à jour se fait dans son Shell (apt full-upgrade)")">
+                <i class="bi bi-arrow-down-circle" aria-hidden="true"></i>
+                <span>
+                    @T("Mettre à jour")
+                    @if (UpdateCount is > 0)
+                    {
+                        <span class="na-badge">@UpdateCount</span>
+                    }
+                </span>
+            </a>
+            }
+            @if (OnPower.HasDelegate)
+            {
+                <button type="button" class="btn-cmd na-btn @ActionTones.Css(ActionTone.Yellow)" title="@T("Redémarrage propre du serveur")"
+                        @onclick="() => OnPower.InvokeAsync(PbsPowerCommand.Reboot)">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i><span>@T("Redémarrer")</span>
+                </button>
+                <button type="button" class="btn-cmd na-btn @ActionTones.Css(ActionTone.Red)" title="@T("Arrêt propre du serveur")"
+                        @onclick="() => OnPower.InvokeAsync(PbsPowerCommand.Shutdown)">
+                    <i class="bi @CommandIcons.Shutdown" aria-hidden="true"></i><span>@T("Éteindre")</span>
+                </button>
+            }
+            @if (OnSshScript.HasDelegate)
+            {
+                @* Page action: same rights as the link of the SSH key card, which remains further down. *@
+                <button type="button" class="btn-cmd na-btn act-blue" @onclick="OnSshScript"
+                        title="@T("Une fenêtre : les nœuds et les fonctions à passer (script, bandeau d'abonnement), l'armement, puis Mettre à jour")">
+                    <i class="bi @CommandIcons.UpdateScript" aria-hidden="true"></i><span>@T("Script SSH")</span>
+                </button>
+            }
+            @access
+            <div class="na-mass" data-rf-keep>
+                <button type="button" class="btn-cmd na-btn na-bulk" disabled="@(!o.Reachable || stores.Count == 0)" @onclick="@(() => Toggle("mass"))"
+                        aria-haspopup="menu" aria-expanded="@(_Open == "mass" ? "true" : "false")" title="@T("Groupes de sauvegardes du PBS")">
+                    <i class="bi bi-grid" aria-hidden="true"></i><span>@T("Actions de masse ▾")</span>
+                </button>
+                @if (_Open == "mass")
+                {
+                    <div class="menu-backdrop" @onclick="() => _Open = null"></div>
+                    <div class="vm-more-menu na-menu" role="menu" @onclick="() => _Open = null">
+                        <span class="na-menu-head">@T("Choisir les groupes dans le contenu")</span>
+                        @foreach (var (action, label, icon, tone) in _GroupActions)
+                        {
+                            <button type="button" class="vm-more-item @ActionTones.Css(tone)" role="menuitem" @onclick="() => OnPickGroups.InvokeAsync(action)">
+                                <i class="bi @icon" aria-hidden="true"></i> @label
+                            </button>
+                        }
+                        <span class="vm-more-separator" role="separator"></span>
+                        @foreach (var store in stores)
+                        {
+                            var suffix = stores.Count > 1 ? T(" de {0}", store.Name) : "";
+                            <button type="button" class="vm-more-item act-blue" role="menuitem" disabled="@(Missing("verify", store.Name) is not null)"
+                                    @onclick="@(() => RunAsync("verify", store.Name))">
+                                <i class="bi bi-patch-check" aria-hidden="true"></i> @* Verification with ignore-verified: only the never-verified backups are read again, not all the groups. *@
+                                @T("Vérifier les nouvelles sauvegardes")@suffix
+                            </button>
+                            @* Protected orphans cannot be deleted (the window leaves them out): the menu only counts the others. *@
+                            @if (Orphans.GetValueOrDefault(store.Name) is { Count: > 0 } all)
+                            {
+                                var orphans = all.Where(o => o.ProtectedCount == 0).ToList();
+                                var kept = all.Count - orphans.Count;
+                                <button type="button" class="vm-more-item act-red" role="menuitem" disabled="@(orphans.Count == 0)" @onclick="() => OnDeleteOrphans.InvokeAsync(store.Name)"
+                                        title="@(kept switch { 0 => null, 1 => T("1 protégée écartée : à déprotéger d'abord"), _ => T("{0} protégées écartées : à déprotéger d'abord", kept) })">
+                                    <i class="bi bi-trash3" aria-hidden="true"></i> @(orphans.Count == 1 ? T("Supprimer l'orpheline{0}", suffix) : T("Supprimer les {0}{1}", Words.N(orphans.Count, T("orpheline"), T("orphelines")), suffix))
+                                    @if (kept > 0)
+                                    {
+                                        <span class="na-count">@(kept == 1 ? T("1 protégée écartée") : T("{0} protégées écartées", kept))</span>
+                                    }
+                                    @if (PbsOperationRules.TotalSize(orphans) is { } size)
+                                    {
+                                        <span class="na-count">@DisplayFormat.Bytes(size)</span>
+                                    }
+                                </button>
+                            }
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    </Authorized>
+    <NotAuthorized>
+        <div class="na-access" role="group" aria-label="@T("Accès au PBS")" data-row-fit="actions">@access</div>
+    </NotAuthorized>
+</AuthorizeView>
+}
+
+
+@code {
+    private static (string Key, string Verb, string Icon, ActionTone Tone, string Title)[] _Gestures =>
+    [
+        ("verify", T("Vérifier"), "bi-patch-check", ActionTone.Blue, T("Relire les sauvegardes jamais vérifiées ; rien n'est modifié")),
+        ("prune", T("Purger"), "bi-scissors", ActionTone.Yellow, T("Lancer les purges planifiées : les sauvegardes en trop sont retirées")),
+        ("gc", T("Nettoyer"), "bi-recycle", ActionTone.Green, T("Nettoyage (GC) : rend la place des sauvegardes supprimées ou purgées"))
+    ];
+
+    private static (PbsGroupAction Action, string Label, string Icon, ActionTone Tone)[] _GroupActions =>
+    [
+        (PbsGroupAction.Verify, T("Vérifier des groupes"), "bi-patch-check", ActionTone.Blue),
+        (PbsGroupAction.Prune, T("Purger des groupes"), "bi-scissors", ActionTone.Yellow),
+        (PbsGroupAction.Protect, T("Protéger des groupes"), "bi-lock", ActionTone.Neutral),
+        (PbsGroupAction.ChangeOwner, T("Changer le propriétaire"), "bi-person-check", ActionTone.Neutral),
+        (PbsGroupAction.Delete, T("Supprimer des groupes"), "bi-trash3", ActionTone.Red)
+    ];
+
+    /// <summary>Open menu: "verify", "prune", "gc", "mass", or none.</summary>
+    private string? _Open;
+
+    [Parameter, EditorRequired]
+    public PbsOverviewDto Overview { get; set; } = null!;
+
+    /// <summary>"SSH script": the page opens the common window; without a callback (no right, "view as"), no button.</summary>
+    [Parameter]
+    public EventCallback OnSshScript { get; set; }
+
+    /// <summary>Pending packages; null or 0: no figure.</summary>
+    [Parameter]
+    public int? UpdateCount { get; set; }
+
+    /// <summary>Updates tab of the page.</summary>
+    [Parameter, EditorRequired]
+    public string UpdatesHref { get; set; } = "";
+
+    /// <summary>Orphan groups per datastore (content already read): "Delete the N orphans".</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, IReadOnlyList<PbsGroupDto>> Orphans { get; set; } = new Dictionary<string, IReadOnlyList<PbsGroupDto>>();
+
+    /// <summary>Datastores where "Prune" has nothing to do, and why (no scheduled prune, nothing to remove): grayed out, the reason in a tooltip.</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, string> PruneBlocked { get; set; } = new Dictionary<string, string>();
+
+    /// <summary>Action on a datastore: "verify", "prune" or "gc", and the datastore.</summary>
+    [Parameter]
+    public EventCallback<(string Gesture, string Store)> OnGesture { get; set; }
+
+    /// <summary>"groups": the content, to check, with the action to run.</summary>
+    [Parameter]
+    public EventCallback<PbsGroupAction> OnPickGroups { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnDeleteOrphans { get; set; }
+
+    [Parameter]
+    public EventCallback OnRights { get; set; }
+
+    /// <summary>"Update" through the SSH key; without a callback, the link to the Updates tab.</summary>
+    [Parameter]
+    public EventCallback OnUpgrade { get; set; }
+
+    /// <summary>"Reboot" or "Shut down" the server; without a callback, no button.</summary>
+    [Parameter]
+    public EventCallback<PbsPowerCommand> OnPower { get; set; }
+
+    private void Toggle(string menu) => _Open = _Open == menu ? null : menu;
+
+    // A single datastore: the action starts right away (page confirmation); several: the list of datastores.
+    private async Task GestureAsync(string key)
+    {
+        if (Overview.Datastores.Count == 1)
+            await RunAsync(key, Overview.Datastores[0].Name);
+        else
+            Toggle(key);
+    }
+
+    private async Task RunAsync(string key, string store)
+    {
+        _Open = null;
+        await OnGesture.InvokeAsync((key, store));
+    }
+
+    /// <summary>
+    ///     Right refused to the token for this action on this datastore (PBS would answer 403): the reason, otherwise null. Prune: PBS also accepts
+    ///     Datastore.Prune, which the diagnostics do not read: grayed out only when there is nothing to do (PruneBlocked), otherwise PBS will decide.
+    /// </summary>
+    /// <summary>Reason to gray out the button: that of the only datastore, or of all of them if they are all refused; null if one is suitable.</summary>
+    private string? Refused(string key, IReadOnlyList<PbsDatastoreDto> stores)
+    {
+        var reasons = stores.Select(s => (s.Name, Reason: Missing(key, s.Name))).ToList();
+        if (reasons.Count == 0 || reasons.Any(r => r.Reason is null))
+            return null;
+        return reasons.Select(r => r.Reason).Distinct().Count() == 1 ? reasons[0].Reason : string.Join(Words.Semicolon, reasons.Select(r => T("{0} : {1}", r.Name, r.Reason)));
+    }
+
+    private string? Missing(string key, string store) => key == "prune" ? PruneBlocked.GetValueOrDefault(store) :
+        PbsPrivileges.MissingAction(Overview.Access, store, key == "verify" ? PbsPrivileges.DatastoreVerify : PbsPrivileges.DatastoreModify) is { } check
+            ? T("Le jeton n'a pas {0} sur {1} : PBS refuserait l'action.", check.Privilege, check.Path)
+            : null;
+}

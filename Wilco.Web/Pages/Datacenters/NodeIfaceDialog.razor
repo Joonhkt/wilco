@@ -1,0 +1,243 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Create a bridge / bond / VLAN" and "Edit": one window per object, written as pending (nothing
+    changes before "Apply" on the Network tab). A card already taken is greyed out; LACP recalls the switch setting; the management
+    interface (or what it depends on) shows the steps, the automatic rollback delay and asks for the "console access" box. Rules shared
+    with the API: NodeNetworkEditRules (everything is checked again).
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="nif-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (State is { } state)
+        {
+            @if (InChain)
+            {
+                <div class="nif-danger" role="note">
+                    <p class="mb-1 fw-semibold">@T("{0} sert à l'adresse de gestion : celle par laquelle l'application parle à ce nœud.", Name)</p>
+                    <p class="mb-0 small">@T("Une erreur coupe l'application et la console Proxmox de ce nœud.")</p>
+                </div>
+            }
+            <div class="nif-grid">
+                @if (_Kind == NodeIfaceKind.Vlan)
+                {
+                    <label class="form-label" for="nif-raw">@T("Sur l'interface")</label>
+                    <SingleSelect TValue="string" Icon="bi-diagram-3" Id="nif-raw" Options="RawOptions(state)" Value="_Raw" ValueChanged="v => _Raw = v" Disabled="@(!_Create)" AriaLabel="@T("Sur l'interface")"/>
+                    <label class="form-label" for="nif-vid">@T("Numéro de VLAN")</label>
+                    <input id="nif-vid" type="number" min="1" max="4094" class="form-control" @bind="_VlanId" disabled="@(!_Create)"/>
+                    <span class="form-label">@T("Nom")</span>
+                    <code>@Name</code>
+                }
+                else
+                {
+                    <label class="form-label" for="nif-name">@T("Nom")</label>
+                    <input id="nif-name" class="form-control font-mono" @bind="_Name" @bind:event="oninput" disabled="@(!_Create)" placeholder="@(_Kind == NodeIfaceKind.Bond ? "bondN" : "vmbrN")"/>
+                }
+                @if (_Kind == NodeIfaceKind.Bond)
+                {
+                    <label class="form-label" for="nif-mode">@T("Mode")</label>
+                    <SingleSelect TValue="string" Icon="bi-link-45deg" Id="nif-mode" Options="ModeOptions()" Value="_Mode" ValueChanged="v => _Mode = v" AriaLabel="@T("Mode")"/>
+                }
+                <label class="form-label" for="nif-comment">@T("Commentaire")</label>
+                <input id="nif-comment" class="form-control" @bind="_Comment"/>
+            </div>
+
+            @if (_Kind != NodeIfaceKind.Vlan)
+            {
+                <p class="form-label mt-3 mb-1">@(_Kind == NodeIfaceKind.Bond ? T("Cartes") : T("Ports du pont"))</p>
+                <p class="text-muted small mb-1">@T("Cartes ou bonds libres ; une carte déjà prise est grisée.")</p>
+                <ul class="nif-ports">
+                    @foreach (var port in PortCandidates(state))
+                    {
+                        var user = NodeNetworkEditRules.UserOf(state.Interfaces, port.Name, Name);
+                        <li>
+                            <label class="@(user is null ? "" : "text-muted")">
+                                <input type="checkbox" checked="@_Ports.Contains(port.Name)" disabled="@(user is not null)" @onchange="e => TogglePort(port.Name, e.Value is true)"/>
+                                <code>@port.Name</code>
+                                <span class="small">@(user is null ? (NicSpeedRules.Text(port.LinkSpeedMbps) is { Length: > 0 } speed ? T("{0} · libre", speed) : T("libre")) : T("dans {0}", user))</span>
+                            </label>
+                        </li>
+                    }
+                </ul>
+            }
+            @if (_Kind == NodeIfaceKind.Bridge)
+            {
+                <label class="add-net-box">
+                    <input type="checkbox" checked="@_VlanAware" @onchange="e => _VlanAware = e.Value is true"/>
+                    <span class="add-net-text">@T("Pont sensible aux VLAN")<span class="add-net-hint">@T("Les VM choisissent leur VLAN sur leur carte.")</span></span>
+                </label>
+            }
+            @if (_Kind == NodeIfaceKind.Bond && _Mode == "802.3ad")
+            {
+                <p class="nif-warn small">@T("LACP demande que le commutateur soit réglé pareil (agrégation). Sinon les deux cartes ne passent pas : choisir « active-backup » si ce n'est pas fait.")</p>
+            }
+
+            <div class="nif-grid mt-3">
+                <label class="form-label" for="nif-cidr">@T("Adresse IPv4 / masque (facultatif)")</label>
+                <input id="nif-cidr" class="form-control font-mono" @bind="_Cidr" @bind:event="oninput" placeholder="10.0.0.11/24"/>
+                <label class="form-label" for="nif-gw">@T("Passerelle (facultatif)")</label>
+                <input id="nif-gw" class="form-control font-mono" @bind="_Gateway" @bind:event="oninput"/>
+            </div>
+            <details class="mt-2">
+                <summary>@T("Réglages avancés")</summary>
+                <div class="nif-grid mt-2">
+                    <label class="form-label" for="nif-mtu">MTU</label>
+                    <input id="nif-mtu" type="number" min="@NodeNetworkEditRules.MtuMin" max="@NodeNetworkEditRules.MtuMax" class="form-control" @bind="_Mtu"/>
+                    @if (_Kind == NodeIfaceKind.Bond && _Mode is "802.3ad" or "balance-xor")
+                    {
+                        <label class="form-label" for="nif-hash">@T("Politique de hachage")</label>
+                        <SingleSelect TValue="string" Icon="bi-shuffle" Id="nif-hash" Options="HashOptions()" Value="_Hash" ValueChanged="v => _Hash = v" AriaLabel="@T("Politique de hachage")"/>
+                    }
+                </div>
+            </details>
+
+            @if (InChain)
+            {
+                <ol class="nif-steps">
+                    <li>@T("Écrire en attente, sans appliquer : rien ne change encore")</li>
+                    <li>@T("Appliquer, puis vérifier que le nœud répond (dans {0} s au plus)", state.RevertSeconds)</li>
+                    <li>@T("Pas de réponse : retour automatique par la clé de maintenance (SSH)")</li>
+                </ol>
+                <p class="text-muted small">@T("Retour automatique au bout de {0} s ; réglable dans Paramètres › Réseau des nœuds. Un nœud à la fois.", state.RevertSeconds)</p>
+                <label class="add-net-box">
+                    <input type="checkbox" checked="@_Console" @onchange="e => _Console = e.Value is true"/>
+                    <span class="add-net-text">@T("J'ai accès à la console de ce nœud en cas de besoin")</span>
+                </label>
+            }
+            else
+            {
+                <p class="text-muted small mt-2">@T("Écrit en « attente » : rien ne change tant que vous n'avez pas cliqué « Appliquer » sur l'onglet Réseau.")</p>
+            }
+            <ApiErrorAlert Error="_ActionError"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, $"{Node} · {Name}{(InChain ? T(" · gestion") : "")}", Passkey: PasskeyPlan.ForAudit(AuditActions.NodeNetworkEdit)))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <DisabledReason Reason="@Refusal" Above="true" CssClass="vm-dialog-primary">
+            <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(Refusal is not null || _Busy || !_Ready)" @onclick="SaveAsync">
+                <i class="bi bi-pencil" aria-hidden="true"></i> @(_Create ? T("Créer en attente") : T("Écrire en attente"))
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private ErrorDetail? _ActionError;
+    private NodeIfaceKind _Kind;
+    private bool _Create;
+    private string _Name = "";
+    private string? _Comment;
+    private HashSet<string> _Ports = new(StringComparer.Ordinal);
+    private bool _VlanAware;
+    private string? _Cidr;
+    private string? _Gateway;
+    private int? _Mtu;
+    private string? _Mode;
+    private string? _Hash;
+    private string? _Raw;
+    private int? _VlanId;
+    private bool _Console;
+    private bool _Busy;
+    private bool _Ready;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    [Parameter]
+    public NodeNetworkStateDto? State { get; set; }
+
+    [Parameter]
+    public EventCallback<NodeNetworkStateDto> OnSaved { get; set; }
+
+    private string Name => NodeNetworkEditRules.NameOf(Request());
+
+    private bool InChain => !_Create && State is { } s && s.ManagementChain.Contains(Name, StringComparer.Ordinal);
+
+    private string Title => (_Create, _Kind) switch
+    {
+        (true, NodeIfaceKind.Bridge) => T("Créer un pont"),
+        (true, NodeIfaceKind.Bond) => T("Créer un bond"),
+        (true, _) => T("Créer un VLAN"),
+        _ => T("Modifier {0}", Name)
+    };
+
+    private string? Refusal => State is { } s ? NodeNetworkEditRules.EditRefusals(Request(), s.Interfaces, s.Management, s.ManagementChain).FirstOrDefault() : T("Réseau illisible");
+
+    /// <summary>Opens the window: creation of a kind of interface, or editing of <paramref name="edit" />.</summary>
+    public async Task ShowAsync(NodeIfaceKind kind, NodeInterfaceDto? edit = null)
+    {
+        (_Kind, _Create, _Busy, _ActionError, _Console) = (kind, edit is null, false, null, false);
+        if (edit is null)
+        {
+            var taken = State?.Interfaces.Select(i => i.Name).ToHashSet(StringComparer.Ordinal) ?? [];
+            var prefix = kind == NodeIfaceKind.Bond ? "bond" : "vmbr";
+            // The 100 names taken: empty name (the validation asks for one), no more exception that prevented opening the window.
+            _Name = kind == NodeIfaceKind.Vlan ? "" : Enumerable.Range(0, 100).Select(n => $"{prefix}{n}").FirstOrDefault(n => !taken.Contains(n)) ?? "";
+            (_Comment, _Ports, _VlanAware, _Cidr, _Gateway, _Mtu, _Mode, _Hash, _Raw, _VlanId) =
+                (null, new HashSet<string>(StringComparer.Ordinal), false, null, null, null, kind == NodeIfaceKind.Bond ? "active-backup" : null, null, null, null);
+        }
+        else
+        {
+            _Name = edit.Name;
+            (_Comment, _VlanAware, _Cidr, _Gateway, _Mtu, _Mode, _Hash) = (edit.Comments?.Trim(), edit.VlanAware, edit.Cidr, edit.Gateway, edit.Mtu, edit.BondMode, edit.HashPolicy);
+            _Ports = new HashSet<string>(edit.BridgePorts.Concat(edit.Slaves), StringComparer.Ordinal);
+            (_Raw, _VlanId) = (NodeNetworkEditRules.RawOf(edit), edit.VlanId ?? (int.TryParse(edit.Name.Split('.').LastOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : null));
+        }
+
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private NodeIfaceEditRequest Request() => new()
+    {
+        Create = _Create, Kind = _Kind, Name = _Kind == NodeIfaceKind.Vlan ? null : _Name.Trim(), Comment = _Comment, Ports = [.. _Ports.Order(StringComparer.Ordinal)],
+        VlanAware = _VlanAware, Cidr = _Cidr, Gateway = _Gateway, Mtu = _Mtu, BondMode = _Kind == NodeIfaceKind.Bond ? _Mode : null,
+        HashPolicy = _Kind == NodeIfaceKind.Bond && _Mode is "802.3ad" or "balance-xor" ? _Hash : null, RawDevice = _Raw, VlanId = _VlanId, ConsoleAccess = _Console
+    };
+
+    private IEnumerable<NodeInterfaceDto> PortCandidates(NodeNetworkStateDto state) =>
+        state.Interfaces.Where(i => i.Name != Name && (_Kind == NodeIfaceKind.Bond ? i.Type == "eth" : i.Type is "eth" or "bond" or "vlan"))
+            .OrderBy(i => i.Name, StringComparer.Ordinal);
+
+    private void TogglePort(string port, bool on)
+    {
+        if (on)
+            _Ports.Add(port);
+        else
+            _Ports.Remove(port);
+    }
+
+    private static List<SelectOption<string>> RawOptions(NodeNetworkStateDto state) =>
+        [.. state.Interfaces.Where(i => i.Type is "bridge" or "bond" or "eth").Select(i => new SelectOption<string>(i.Name, i.Name) { Icon = "bi-diagram-3", Hint = NodeInterfaceRules.Type(i.Type) })];
+
+    private static List<SelectOption<string>> ModeOptions() =>
+        [.. NodeNetworkEditRules.BondModes.Select(m => new SelectOption<string>(m, m == "802.3ad" ? T("LACP (802.3ad)") : m) { Icon = "bi-link-45deg", Hint = m == "802.3ad" ? T("nécessite le commutateur") : null })];
+
+    private static List<SelectOption<string>> HashOptions() => [.. NodeNetworkEditRules.HashPolicies.Select(h => new SelectOption<string>(h, h) { Icon = "bi-shuffle" })];
+
+    private async Task SaveAsync()
+    {
+        if (Refusal is not null || _Busy)
+            return;
+        _Busy = true;
+        _ActionError = null;
+        var request = Request();
+        var state = await _Runner.RunClientInFormAsync(() => _Api.SaveNodeInterfaceAsync(Datacenter.Id, Node, request), T("Réseau de {0}", Node),
+            T("{0} écrit en attente", Name), error => _ActionError = error);
+        _Busy = false;
+        if (state is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync(state);
+    }
+}

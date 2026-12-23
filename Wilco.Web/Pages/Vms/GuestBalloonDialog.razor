@@ -1,0 +1,154 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Dynamic RAM" window of a QEMU VM page (Resources card, memory; also opened from Health, ?action=balloon): minimum
+    memory of the balloon (proposed, editable), "Enable the balloon" box if disabled, "Reclaim now" which forces the balloon down to the
+    minimum (QEMU monitor) when the driver answers. The reclaimable RAM is only an estimate: given back gradually, and only when
+    the host exceeds ~80%. A single window per action (RunInFormAsync, target and arming in the window).
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("RAM dynamique · {0}", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Fermer")">
+    <ChildContent>
+        <div class="vmx-section">
+            <span>@StateText</span>
+            @if (_Balloon is { State: BalloonState.NoDriver })
+            {
+                <span class="text-muted small">
+                    @(OsFamilies.Of(Guest.OsType) == OsFamily.Windows ? T("Installez le pilote VirtIO Balloon et le service Balloon dans Windows : ") : T("Le pilote du ballon ne répond pas dans la VM : "))
+                    <a href="@BalloonRules.DriverUrl" target="_blank" rel="noopener noreferrer">@T("pilotes VirtIO")</a>
+                </span>
+            }
+            else if (_Balloon is not null)
+            {
+                @if (_Balloon.State == BalloonState.Disabled)
+                {
+                    <label class="vmx-check"><input type="checkbox" @bind="_Enable"/> @T("Activer le ballon")</label>
+                }
+                <label class="vmx-label" for="balloon-min">@T("Mémoire minimale (Mo)")</label>
+                <input id="balloon-min" type="number" class="form-control form-control-sm" min="@BalloonRules.MinimumFloorMb" max="@_Balloon.MemoryMb" step="256" @bind="_Minimum" @bind:event="oninput"/>
+                <span class="text-muted small">@T("Sur {0} Mo alloués, minimum de {1} à {0} Mo.", _Balloon.MemoryMb, BalloonRules.MinimumFloorMb)</span>
+                @if (_Balloon.ReclaimableBytes > 0)
+                {
+                    <span class="text-muted small">@T("Estimation : {0} récupérables.", DisplayFormat.Bytes(_Balloon.ReclaimableBytes))</span>
+                }
+                @if (_Balloon.State == BalloonState.Disabled && Guest.Summary.IsRunning)
+                {
+                    <span class="text-muted small">@T("Effectif au prochain démarrage de la VM. Récupérer maintenant sera possible ensuite.")</span>
+                }
+                else
+                {
+                    <details class="text-muted small">
+                        <summary>@T("Comment ça marche")</summary>
+                        @T("Sans redémarrage. La RAM est rendue progressivement, seulement quand l'hôte dépasse ~80 %. Proxmox peut la rendre à la VM plus tard si l'hôte repasse sous ce seuil.")
+                    </details>
+                }
+            }
+            @if (_Result is not null)
+            {
+                <span class="text-success small">@_Result</span>
+            }
+        </div>
+        <ApiErrorAlert Error="_Error"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.PasskeyAny(Guest.Summary, AuditActions.SetBalloon, AuditActions.BalloonNow))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        @if (_Balloon is { } balloon && balloon.State != BalloonState.NoDriver)
+        {
+            @if (balloon.State == BalloonState.Active)
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!BalloonRules.CanForce(balloon.State, _Minimum, balloon.MemoryMb, balloon.MinimumMb ?? 0))" Tone="ActionTone.Yellow" CssClass="vm-dialog-secondary" OnClick="ForceAsync"><i class="bi bi-lightning" aria-hidden="true"></i> @T("Récupérer maintenant")</ArmedSubmit>
+            }
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!BalloonRules.IsValidMinimum(_Minimum, balloon.MemoryMb) || (balloon.State == BalloonState.Disabled && !_Enable) || _Minimum == balloon.MinimumMb)" CssClass="vm-dialog-primary" OnClick="ApplyAsync"><i class="bi bi-memory" aria-hidden="true"></i> @(balloon.State is BalloonState.Active ? T("Régler") : T("Activer la RAM dynamique"))</ArmedSubmit>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private GuestBalloonDto? _Balloon;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _Enable;
+    private long _Minimum;
+    private string? _Result;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Balloon set: the page reads its state and the VM again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private string StateText => _Balloon?.State switch
+    {
+        BalloonState.Active => T("RAM dynamique : active · {0} minimum", DisplayFormat.Bytes((_Balloon.MinimumMb ?? 0) * 1024 * 1024)),
+        BalloonState.Disabled => T("RAM dynamique : désactivée"),
+        BalloonState.NoMargin => T("RAM dynamique : sans marge, toute la RAM reste prise"),
+        BalloonState.NoDriver => T("RAM dynamique : pilote absent"),
+        _ => ""
+    };
+
+    /// <summary>Opens the window: the proposed minimum is preselected (the current one if it is set).</summary>
+    public async Task OpenAsync(GuestBalloonDto balloon)
+    {
+        _Busy = false;
+        (_Balloon, _Error, _Result, _Enable) = (balloon, null, null, false);
+        _Minimum = balloon.State == BalloonState.Active && balloon.MinimumMb is { } current ? current : balloon.ProposedMb;
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_Busy)
+            return;
+
+        var g = Guest.Summary;
+        _Busy = true;
+        _Error = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.SetGuestBalloonAsync(Datacenter.Id, g.VmId, _Minimum), T("RAM dynamique — {0}", g.Name),
+            T("RAM dynamique de {0} : minimum {1} Mo", g.Name, _Minimum), error => _Error = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>"Reclaim now": the balloon is forced down to the minimum, the RAM given to the VM is read again after the configured delay and shown.</summary>
+    private async Task ForceAsync()
+    {
+        if (_Busy)
+            return;
+
+        var g = Guest.Summary;
+        var before = _Balloon?.ActualMb ?? _Balloon?.MemoryMb;
+        _Busy = true;
+        _Error = null;
+        _Result = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.BalloonNowAsync(Datacenter.Id, g.VmId, _Minimum), T("RAM dynamique — {0}", g.Name),
+            T("RAM de {0} : ballon forcé jusqu'à {1} Mo", g.Name, _Minimum), error => _Error = error);
+        if (result is not null)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(_Balloon?.ReadDelaySeconds ?? 5));
+            var read = await _Api.GetGuestBalloonAsync(Datacenter.Id, g.VmId);
+            if (read is { Success: true, Data: { } data })
+            {
+                _Balloon = data;
+                if (before is { } from && data.ActualMb is { } to)
+                    _Result = T("{0} → {1}", DisplayFormat.Bytes(from * 1024 * 1024), DisplayFormat.Bytes(to * 1024 * 1024));
+            }
+        }
+
+        _Busy = false;
+        await OnChanged.InvokeAsync();
+    }
+}

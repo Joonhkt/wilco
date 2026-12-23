@@ -1,0 +1,129 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Plug back in" / "Unplug" a network card (VM page, Resources › Network): a single window. The targeted card (network,
+    VLAN, MAC, address), what the action does, the warning when a running machine already declares the same IP address (a restored
+    copy plugged back in next to its original), then the target and arming at the bottom. It is the link_down of the netN line, the rest of the
+    line kept; the API reads the card again and checks the state again. Nothing to retype: the effect is undone in one click.
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Link is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Link is { } link)
+        {
+            <div class="gnl-card">
+                <i class="bi @(link.Connected ? CommandIcons.NicPlug + " nic-state-on" : CommandIcons.NicUnplug + " nic-state-off")" aria-hidden="true"></i>
+                <code>@link.Key</code>
+                <span>@link.Bridge</span>
+                @if (link.Mac is not null)
+                {
+                    <code class="text-muted">@link.Mac</code>
+                }
+                @foreach (var ip in link.Ips)
+                {
+                    <span class="text-muted">@ip</span>
+                }
+                @if (!link.Connected)
+                {
+                    <span class="badge badge-warning">@T("débranchée")</span>
+                }
+            </div>
+            <p class="gnl-lead">@(link.Connected ? T("La carte est coupée du réseau : plus rien n'entre ni ne sort par elle. Elle se rebranche d'un clic.") : T("La carte est remise sur son réseau."))</p>
+            @if (!link.Connected && (link.Conflicts.Count > 0 || link.HiddenConflicts > 0))
+            {
+                <div class="gnl-warning" role="alert">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <div>
+                        <strong>@T("Même adresse IP ({0}) que celle d'une machine en marche :", ObjectList.Values(link.Ips))</strong>
+                        <ul>
+                            @foreach (var other in link.Conflicts)
+                            {
+                                <li>@other.Name <span class="text-muted">@other.VmId</span></li>
+                            }
+                            @if (link.HiddenConflicts > 0)
+                            {
+                                <li class="text-muted">@Words.N(link.HiddenConflicts, T("autre machine"), T("autres machines"))</li>
+                            }
+                        </ul>
+                        <span>@T("Deux machines sur la même adresse se gênent : changer l'adresse de la copie avant de la rebrancher.")</span>
+                    </div>
+                </div>
+            }
+        }
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.GuestNicLink))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        @if (_Link is { Connected: false })
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Tone="ActionTone.Green" CssClass="btn-cmd vm-dialog-primary" OnClick="() => RunAsync(true)"><i class="bi @CommandIcons.NicPlug" aria-hidden="true"></i> @T("Rebrancher")</ArmedSubmit>
+        }
+        else
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Link is null)" Tone="ActionTone.Red" CssClass="btn-cmd vm-dialog-primary" OnClick="() => RunAsync(false)"><i class="bi @CommandIcons.NicUnplug" aria-hidden="true"></i> @T("Débrancher")</ArmedSubmit>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private GuestNicLinkDto? _Link;
+    private ErrorDetail? _Error;
+    private string _Key = "";
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Card plugged back in or unplugged: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private string Title => _Link is null ? T("Carte réseau {0}", _Key)
+        : _Link.Connected ? T("Débrancher la carte {0} de {1}", _Key, Guest.Summary.Name) : T("Rebrancher la carte {0} de {1}", _Key, Guest.Summary.Name);
+
+    /// <summary>Opens the window on a card (net0…); its state and the conflicting addresses are read again on opening.</summary>
+    public async Task ShowAsync(string key)
+    {
+        _Busy = false;
+        (_Key, _Link, _Error, _Busy) = (key, null, null, false);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        var read = await _Api.GetNicLinkAsync(Datacenter.Id, Guest.Summary.VmId, key);
+        if (_Key != key)
+            return;
+        (_Link, _Error) = (read.Data, read.Error);
+        StateHasChanged();
+    }
+
+    private async Task RunAsync(bool connect)
+    {
+        if (_Busy)
+            return;
+
+        var g = Guest.Summary;
+        _Busy = true;
+        _Error = null;
+        var label = connect ? T("Rebrancher — {0} {1}", g.Name, _Key) : T("Débrancher — {0} {1}", g.Name, _Key);
+        var done = connect ? T("Carte {0} de {1} rebranchée", _Key, g.Name) : T("Carte {0} de {1} débranchée", _Key, g.Name);
+        var result = await _Runner.RunInFormAsync(() => _Api.SetNicLinkAsync(Datacenter.Id, g.VmId, _Key, connect), label, done, error => _Error = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

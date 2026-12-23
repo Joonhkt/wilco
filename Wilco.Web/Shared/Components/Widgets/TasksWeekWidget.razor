@@ -1,0 +1,43 @@
+@* Tasks of the last 7 days: successful and failed, one column per day (recent Proxmox tasks of all datacenters). *@
+@using Entities.Settings
+<WidgetLoad Response="Board.Data.Tasks" Context="tasks">
+    @{
+        var days = DashboardCharts.TasksByDay(tasks, DateTimeOffset.UtcNow, TimeZoneInfo.Local, 7);
+        // Loaded list cut at the ceiling of the Tasks page: the old days may be empty or partial, the legend says so.
+        var capped = DashboardCharts.TasksCapped(tasks, days[0].Day, TimeZoneInfo.Local, (int)(TasksSettings.QueryMaxTasks.Min ?? 1));
+        var max = Math.Max(1, days.Max(d => d.Succeeded + d.Failed));
+        var culture = CultureInfo.CurrentCulture;
+    }
+    <div class="dw-legend">
+        <span><i class="dw-swatch dw-used" aria-hidden="true"></i>@T("réussies")</span>
+        <span><i class="dw-swatch dw-failed" aria-hidden="true"></i>@T("en échec")</span>
+    </div>
+    <div class="dw-columns" role="img" aria-label="@T("Tâches par jour : {0} ; {1}", ObjectList.Values(days.Select(d => $"{d.Day.ToString("ddd", culture)} {d.Succeeded + d.Failed}")), Words.N(days.Sum(d => d.Failed), T("échec"), T("échecs")))">
+        @foreach (var day in days)
+        {
+            <a class="dw-column" href="/tasks" title="@T("{0} : {1}, {2} en échec", day.Day.ToString("dddd d MMMM", culture), Words.N(day.Succeeded, T("réussie"), T("réussies")), day.Failed)">
+                <span class="dw-column-stack">
+                    @if (day.Failed > 0)
+                    {
+                        <span class="dw-failed" style="height:@CssLength.Percent((double)day.Failed / max)"></span>
+                    }
+                    <span class="dw-used" style="height:@CssLength.Percent((double)day.Succeeded / max)"></span>
+                </span>
+                <small>@day.Day.ToString("ddd", culture)</small>
+            </a>
+        }
+    </div>
+    @if (capped)
+    {
+        <small class="text-muted">@T("Limité aux {0} dernières tâches : les jours anciens peuvent être partiels.", tasks.Count(t => t.IsFinished))</small>
+    }
+</WidgetLoad>
+
+@code {
+
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

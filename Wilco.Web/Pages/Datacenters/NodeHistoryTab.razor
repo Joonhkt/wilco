@@ -1,0 +1,74 @@
+@inject IProxmoxApiClient _Api
+
+@* Maintenance log of a node: the latest maintenances, evacuations and VM returns, taken from the operation history
+   (date, duration, author, result); a click on the date opens the operation. *@
+@if (_Error is not null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+else if (_Jobs is null)
+{
+    <LoadingSpinner/>
+}
+else if (_Jobs.Count == 0)
+{
+    <p class="text-muted">@T("Aucune maintenance de ce nœud dans l'historique.")</p>
+}
+else
+{
+    <SortableTable TItem="JobSummaryDto" ExportFileName="@($"maintenance-{Detail.Node.Summary.Name}")" Items="_Jobs" DefaultSortColumn="Quand_0"
+                   DefaultSortDescending="true" ColumnCount="5" ContainerCssClass="px-table-auto">
+        <HeaderTemplate Context="sort">
+            @sort.Header("Quand", j => j.StartedAt)
+            @sort.Header("Opération", j => j.Title)
+            @sort.Header("Durée", j => j.EndedAt == null ? TimeSpan.MaxValue : j.EndedAt.Value - j.StartedAt)
+            @sort.Header("Auteur", j => j.RequestedBy)
+            @sort.Header("Résultat", j => j.State, export: j => JobStateBadge.Text(j.State, j.FailedCount))
+        </HeaderTemplate>
+        <RowTemplate Context="job">
+            <td><a href="@JobRules.PagePath(job.Id)" title="@T("Ouvrir l'opération")">@DisplayFormat.DateTime(job.StartedAt)</a></td>
+            <td>@job.Title</td>
+            <td>@JobRules.Elapsed(job.StartedAt, job.EndedAt, DateTimeOffset.UtcNow)</td>
+            <td title="@JobDetailDialog.Requester(job.RequestedBy)">@(JobRules.IsSystem(job.RequestedBy) ? T("Système") : Sidebar.DisplayName(job.RequestedBy))</td>
+            <td><JobStateBadge State="job.State" Failed="job.FailedCount"/></td>
+        </RowTemplate>
+    </SortableTable>
+}
+
+@code {
+    private IReadOnlyList<JobSummaryDto>? _Jobs;
+    private ErrorDetail? _Error;
+    private int? _LoadedKey;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Changes at each re-reading of the page: the log is read again.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == ReloadKey)
+            return;
+        _LoadedKey = ReloadKey;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var node = Detail.Node.Summary.Name;
+        var response = await _Api.GetJobHistoryAsync(new JobQuery
+        {
+            Tools = [ToolIds.Maintenance, ToolIds.Evacuate, ToolIds.ReturnGuests],
+            DatacenterId = Detail.Datacenter.Id,
+            Search = node,
+            PageSize = JobQuery.MaxPageSize
+        });
+        if (response.Success)
+            _Jobs = [.. response.Data!.Items.Where(j => JobRules.NamesNode(j.Title, node))];
+        else
+            _Error = response.Error;
+    }
+}

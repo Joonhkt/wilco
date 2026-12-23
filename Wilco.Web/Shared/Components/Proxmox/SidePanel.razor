@@ -1,0 +1,80 @@
+@inject IJSRuntime _Js
+@*
+    Side panel ("See all" of a VM's Summary): the complete list of a card, on the right of the screen, over an overlay;
+    a click on the overlay, the cross or Escape closes it. A single window at a time: the content carries the same lines and the same buttons as the card.
+*@
+@if (Open)
+{
+    <div class="side-panel-backdrop" @onclick="CloseAsync"></div>
+    <aside class="side-panel @(Wide ? "side-panel-wide" : null)" role="dialog" aria-modal="true" aria-label="@Title" tabindex="-1" data-own-enter @onkeydown="OnKeyAsync" @ref="_Panel">
+        <header class="side-panel-head">
+            <h2>@Title</h2>
+            <button type="button" class="btn btn-icon side-panel-close" @onclick="CloseAsync" aria-label="@T("Fermer")" title="@T("Fermer")">
+                <i class="bi bi-x-lg" aria-hidden="true"></i>
+            </button>
+        </header>
+        <div class="side-panel-body">@ChildContent</div>
+    </aside>
+}
+
+@code {
+    private ElementReference _Panel;
+    private bool _Focus;
+    private bool _WasOpen;
+    private bool _Closed;
+
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    [Parameter]
+    public bool Open { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> OpenChanged { get; set; }
+
+    /// <summary>Wide panel (stats of a page, 36rem), full width below 900 px.</summary>
+    [Parameter]
+    public bool Wide { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        // Focus on the closed → open transition only: a refresh of the page does not take it back from the user.
+        _Focus = PanelRules.ShouldFocus(_WasOpen, Open);
+        _Closed = _WasOpen && !Open;
+        _WasOpen = Open;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_Focus && Open)
+        {
+            _Focus = false;
+            await TryJsAsync("sidePanel.open", _Panel);
+        }
+        else if (_Closed)
+        {
+            // The focus returns to the tile that opened the panel.
+            _Closed = false;
+            await TryJsAsync("sidePanel.close");
+        }
+    }
+
+    private async Task TryJsAsync(string method, params object[] args)
+    {
+        try
+        {
+            await _Js.InvokeVoidAsync(method, args);
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or InvalidOperationException)
+        {
+            // Page closing or rendering without a browser: the focus stays where it is.
+        }
+    }
+
+    private Task CloseAsync() => OpenChanged.InvokeAsync(false);
+
+    private Task OnKeyAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CloseAsync() : Task.CompletedTask;
+}

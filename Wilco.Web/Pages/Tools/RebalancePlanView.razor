@@ -1,0 +1,112 @@
+@*
+    RAM rebalancing plan ("Rebalance RAM" tool), same representation as the "Migrate…" window:
+    each node with the ring of its RAM before / after the checked migrations, then one line per migration (VM, departure node → arrival
+    node, RAM taken along) to check. A click on a node excludes it from the plan (neither departure nor arrival) or puts it back. Once
+    started, the whole is followed as a single task (one step per VM in the tasks banner).
+*@
+<section class="rebal-plan" aria-label="@T("Plan de rééquilibrage")">
+    <div class="rebal-nodes">
+        @foreach (var node in _Nodes)
+        {
+            var changed = Math.Abs(node.RamAfter - node.RamBefore) > 0.001;
+            <button type="button" class="mig-target rebal-node @(node.Excluded ? "rebal-node-excluded" : "")" disabled="@(!OnExclude.HasDelegate || Busy)"
+                    aria-pressed="@(node.Excluded ? "true" : "false")" @onclick="() => OnExclude.InvokeAsync(node.Node)"
+                    title="@(node.Excluded ? T("{0} exclu : cliquer pour le remettre dans le plan", node.Node) : T("{0} : RAM {1} → {2} · cliquer pour l'exclure", node.Node, DisplayFormat.Percent(node.RamBefore), DisplayFormat.Percent(node.RamAfter)))">
+                <RamRing Before="node.RamBefore" After="node.RamAfter" Tone="@RebalanceProjection.Tone(node.RamAfter, RamThresholds)" TotalBytes="node.MemTotal"
+                         AriaLabel="@T("RAM de {0} après rééquilibrage : {1}", node.Node, DisplayFormat.Percent(node.RamAfter))"/>
+                <span class="mig-target-text">
+                    <span class="mig-target-title">
+                        <strong>@node.Node</strong>
+                        @if (node.Excluded)
+                        {
+                            <span class="mig-moving">@T("exclu")</span>
+                        }
+                        @if (node.Leaving > 0)
+                        {
+                            <span class="mig-moving">@Words.N(node.Leaving, T("VM part"), T("VM partent"))</span>
+                        }
+                        @if (node.Arriving > 0)
+                        {
+                            <span class="mig-moving">@Words.N(node.Arriving, T("VM arrive"), T("VM arrivent"))</span>
+                        }
+                    </span>
+                    <span class="mig-target-detail">
+                        RAM @DisplayFormat.Percent(node.RamBefore)
+                        @if (changed)
+                        {
+                            <text> → <strong class="@(node.RamAfter < node.RamBefore ? "text-success" : "")">@DisplayFormat.Percent(node.RamAfter)</strong></text>
+                        }
+                    </span>
+                </span>
+            </button>
+        }
+    </div>
+
+    <p class="rebal-spread">
+        @Strong(T("Écart entre le nœud le plus chargé et le moins chargé : {0} → **{1}** ({2} sur {3})",
+            DisplayFormat.Percent(RebalanceProjection.Spread(_Nodes.Where(n => !n.Excluded).Select(n => n.RamBefore))),
+            DisplayFormat.Percent(RebalanceProjection.Spread(_Nodes.Where(n => !n.Excluded).Select(n => n.RamAfter))),
+            Words.N(_Chosen.Count, T("migration cochée"), T("migrations cochées")), Moves.Count))
+    </p>
+
+    <ol class="rebal-moves" aria-label="@T("Migrations proposées")">
+        @foreach (var (move, index) in Moves.Select((m, i) => (m, i)))
+        {
+            var key = KeyOf(move);
+            var on = Selected.Contains(key);
+            <li>
+                <label class="rebal-move @(on ? "chosen" : "")">
+                    <input type="checkbox" class="form-check-input" checked="@on" @onchange="e => Toggle.InvokeAsync((key, e.Value is true))"
+                           aria-label="@T("Migrer {0} de {1} vers {2}", move.Name, move.From, move.To)"/>
+                    <span class="rebal-step">@(index + 1)</span>
+                    <span class="rebal-vm"><strong>@move.Name</strong> <span class="text-muted">@move.VmId</span></span>
+                    <span class="rebal-route">
+                        <span class="rebal-node-name">@move.From</span>
+                        <i class="bi bi-arrow-right" aria-hidden="true"></i>
+                        <span class="rebal-node-name">@move.To</span>
+                    </span>
+                    <span class="mig-target-detail">@T("{0} de RAM", DisplayFormat.Bytes(move.Mem))</span>
+                </label>
+            </li>
+        }
+    </ol>
+</section>
+
+@code {
+    private IReadOnlyList<RebalanceNodeView> _Nodes = [];
+    private IReadOnlyList<ToolMoveDto> _Chosen = [];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<NodeProjectionDto> Projection { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<ToolMoveDto> Moves { get; set; } = [];
+
+    /// <summary>Health thresholds of a node's RAM on this datacenter (warning, critical), in %.</summary>
+    [Parameter]
+    public (int Warning, int Critical) RamThresholds { get; set; } = (80, 95);
+
+    /// <summary>Keys of the checked items of the preview ("vmid:target node").</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlySet<string> Selected { get; set; } = new HashSet<string>();
+
+    [Parameter]
+    public EventCallback<(string Key, bool On)> Toggle { get; set; }
+
+    /// <summary>Click on a node: exclude it from the plan, or put it back (the preview is recomputed).</summary>
+    [Parameter]
+    public EventCallback<string> OnExclude { get; set; }
+
+    /// <summary>Preview being computed: nodes not clickable.</summary>
+    [Parameter]
+    public bool Busy { get; set; }
+
+    /// <summary>Key of a migration: that of its item in the preview (VM and target node).</summary>
+    public static string KeyOf(ToolMoveDto move) => $"{move.VmId}:{move.To}";
+
+    protected override void OnParametersSet()
+    {
+        _Chosen = Moves.Where(m => Selected.Contains(KeyOf(m))).ToList();
+        _Nodes = RebalanceProjection.Apply(Projection, _Chosen);
+    }
+}

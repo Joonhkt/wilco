@@ -1,0 +1,20 @@
+/* Repair Ceph consistency: the discrepancy, the numbered steps, then the target and the arming. */
+
+.crd-lead {
+    margin: 0 0 0.5rem;
+}
+
+.crd-steps {
+    margin: 0 0 1rem;
+    padding-left: 1.25rem;
+    color: var(--text-secondary);
+}
+
+.crd-steps li + li {
+    margin-top: 0.375rem;
+}
+
+.crd-steps small {
+    display: block;
+    color: var(--text-muted);
+}

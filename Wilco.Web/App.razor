@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="@CultureInfo.CurrentUICulture.TwoLetterISOLanguageName" data-scale="@_Scale" style="--ui-scale: @_ScaleCss">
+<head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <base href="/"/>
+    <title>@AppIdentity.Name</title>
+    <link rel="icon" type="image/svg+xml" href="@Assets["logo.svg"]"/>
+    <link rel="icon" type="image/png" sizes="32x32" href="@Assets["favicon.png"]"/>
+    <link rel="apple-touch-icon" href="@Assets["apple-touch-icon.png"]"/>
+
+    @* Theme tokens (light, dark), then the common stylesheet (wilco base and components), the screen stylesheets, and skin.css *@
+    <link href="@Assets["css/theme.css"]" rel="stylesheet"/>
+    <link href="@Assets["css/proxmox.css"]" rel="stylesheet"/>
+    <link href="@Assets["Wilco.Web.styles.css"]" rel="stylesheet"/>
+    @* Common dressing (sizing of buttons, tabs, cards, with tokens): last, it overrides everything before. The font, colours, logo and loading indicator come from the theme. *@
+    <link href="@Assets["css/skin.css"]" rel="stylesheet"/>
+    @* Person's theme: last, it only sets tokens, rounding, backgrounds and the logo. *@
+    <ThemeStyle/>
+
+    @* Theme chosen by hand, set before the first paint: the page does not switch from light to dark before your eyes. Storage blocked:
+       the system theme applies. *@
+    <script>
+        try {
+            var chosenTheme = localStorage.getItem('theme');
+            if (chosenTheme) document.documentElement.setAttribute('data-theme', chosenTheme);
+        } catch (e) { }
+    </script>
+
+    @* Bootstrap Icons icon set (the icons only, not the rest of Bootstrap). *@
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css" integrity="sha384-CK2SzKma4jA5H/MXDUU7i1TqZlCFaD4T01vtyDFvPlD97JQyS+IsSh1nI2EFbpyk" crossorigin="anonymous">
+
+    <HeadOutlet @rendermode="InteractiveServer"/>
+</head>
+<body>
+<Routes @rendermode="InteractiveServer"/>
+
+<div id="blazor-error-ui" style="display:none">
+    @T("Une erreur est survenue. Cette application risque de ne plus répondre tant qu'elle n'aura pas été rechargée.")
+    <a href="" class="reload">@T("Recharger")</a>
+    <a class="dismiss">🗙</a>
+</div>
+
+<div id="components-reconnect-modal">
+    <div class="reconnect-modal-card">
+        <LoadingSpinner Message="@T("Reconnexion au serveur")" AdditionalClass="reconnect-modal-spinner" />
+        <p class="reconnect-modal-msg reconnect-modal-msg-retrying">@T("Reconnexion au serveur")</p>
+        <p class="reconnect-modal-msg reconnect-modal-msg-failed">@T("Échec de la reconnexion.")</p>
+        <p class="reconnect-modal-msg reconnect-modal-msg-rejected">@T("La session a expiré.")</p>
+        <div class="reconnect-modal-actions">
+            <button type="button" class="reconnect-modal-btn reconnect-modal-btn-retry" onclick="window.Blazor.reconnect()">@T("Réessayer")</button>
+            <button type="button" class="reconnect-modal-btn reconnect-modal-btn-reload" onclick="location.reload()">@T("Recharger la page")</button>
+        </div>
+    </div>
+</div>
+
+@* Before blazor.web.js: this script blocks the following ones while it loads, typing on a slow page must already be kept. *@
+<script src="@Assets["js/early-input.js"]"></script>
+<script src="_framework/blazor.web.js"></script>
+<script src="@Assets["js/dialog-helper.js"]"></script>
+<script src="@Assets["js/passkey.js"]"></script>
+<script src="@Assets["js/download.js"]"></script>
+<script src="@Assets["js/code-boxes.js"]"></script>
+<script src="@Assets["js/theme.js"]"></script>
+<script src="@Assets["js/command-palette.js"]"></script>
+<script src="@Assets["js/select-menu.js"]"></script>
+<script src="@Assets["js/hover-menus.js"]"></script>
+<script src="@Assets["js/wall-edit.js"]"></script>
+<script src="@Assets["js/live-spark.js"]"></script>
+<script src="@Assets["js/usage-disc.js"]"></script>
+<script src="@Assets["js/table-fit.js"]"></script>
+<script src="@Assets["js/split-resize.js"]"></script>
+<script src="@Assets["js/tab-fit.js"]"></script>
+<script src="@Assets["js/tab-slide.js"]"></script>
+<script src="@Assets["js/layout-edit.js"]"></script>
+<script src="@Assets["js/count-up.js"]"></script>
+<script src="@Assets["js/row-fit.js"]"></script>
+<script src="@Assets["js/wall-fit.js"]"></script>
+<script src="@Assets["js/pw-fit.js"]"></script>
+<script src="@Assets["js/task-dock.js"]"></script>
+<script src="@Assets["js/follow-output.js"]"></script>
+<script src="@Assets["js/prefetch.js"]"></script>
+</body>
+</html>
+
+@code {
+    private string _Scale = DisplayScales.Medium;
+    private string _ScaleCss = DisplayScales.Css(null);
+
+    /// <summary>Display size: the cookie set by the page, read here so that the html tag carries the zoom from the first display.</summary>
+    [CascadingParameter]
+    private HttpContext? Context { get; set; }
+
+    protected override void OnInitialized()
+    {
+        _Scale = DisplayScales.Effective(Context?.Request.Cookies[DisplayScales.Cookie]);
+        _ScaleCss = DisplayScales.Css(_Scale);
+    }
+}

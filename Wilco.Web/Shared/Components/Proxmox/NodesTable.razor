@@ -1,0 +1,206 @@
+@inject NavigationManager _Navigation
+@inject ContextMenuService _Menu
+
+@*
+    Hosts of a datacenter (datacenter page): state, IP, load, uptime, VMs, Proxmox version, reboot required,
+    pending updates, HA agent. A click on the line opens the node page. The maintenance state of the nodes (buttons of the
+    last column) comes from the page, which reads it once and follows it as jobs progress, not once per line.
+*@
+<SortableTable TItem="NodeOverviewDto" ExportFileName="@ExportFileName" Items="Nodes" DefaultSortColumn="Nœud_0" ColumnCount="11"
+               ContainerCssClass="px-table-auto" OnRowClick="Open" RowCssClass="RowCss" RefreshKey="RefreshKey" FitColumns="TableColumns.Nodes" FitId="noeuds"
+               OnRowContextMenu="@(r => _Menu.ShowNode(r.Mouse, Datacenter.Id, r.Item.Summary.Name))">
+    <HeaderTemplate Context="sort">
+        @sort.Header("Nœud", n => n.Summary.Name, ColumnFit.Style(TableColumns.Nodes, "Nœud"))
+        @sort.Header("État", n => n.Summary.Status, ColumnFit.Style(TableColumns.Nodes, "État"), n => GuestFacts.NodeStatusLabel(n.Summary.Status))
+        @sort.ExportOnly("IP", n => n.Summary.Ip)
+        @sort.Header("CPU", n => n.Summary.CpuUsage, ColumnFit.Style(TableColumns.Nodes, "CPU"), n => DisplayFormat.Percent(n.Summary.CpuUsage))
+        @sort.Header("RAM", n => DisplayFormat.Ratio(n.Summary.MemUsed, n.Summary.MemTotal), ColumnFit.Style(TableColumns.Nodes, "RAM"),
+            n => $"{DisplayFormat.Bytes(n.Summary.MemUsed)} / {DisplayFormat.Bytes(n.Summary.MemTotal)}")
+        @sort.Header("Uptime", n => n.Summary.UptimeSeconds, ColumnFit.Style(TableColumns.Nodes, "Uptime"), n => DisplayFormat.Uptime(n.Summary.UptimeSeconds))
+        @sort.Header("VM", n => NodeRules.Guests(n).Total, ColumnFit.Style(TableColumns.Nodes, "VM"), n => $"{NodeRules.Guests(n).Running} / {NodeRules.Guests(n).Total}")
+        @sort.Header("Version", n => n.PveVersion, ColumnFit.Style(TableColumns.Nodes, "Version"))
+        @sort.Header("Redém.", n => n.RebootRequired, ColumnFit.Style(TableColumns.Nodes, "Redém."), n => n.RebootRequired ? T("requis ({0})", n.InstalledKernel) : "")
+        @sort.Header("Script", n => ScriptOf(n.Summary.Name)?.ScriptVersion ?? -1, ColumnFit.Style(TableColumns.Nodes, "Script"), n => ScriptOf(n.Summary.Name)?.ScriptVersion is { } v ? NodeScriptVersion.Text(v) : "")
+        @sort.Header("MAJ", n => n.PendingUpdates ?? -1, ColumnFit.Style(TableColumns.Nodes, "MAJ"), n => n.PendingUpdates?.ToString(CultureInfo.InvariantCulture) ?? "")
+        @sort.Header("", ColumnFit.Style(TableColumns.Nodes, ""))
+    </HeaderTemplate>
+    <RowTemplate Context="node">
+        @{
+            var s = node.Summary;
+            var (running, total) = NodeRules.Guests(node);
+        }
+        <td class="fw-semibold text-nowrap">
+            @* Name and marks in a spaced row: Razor removes the space before and after an @if, the name and the star stuck together. *@
+            <span class="node-name-cell">
+                <a href="@NodeHref(s.Name)" @onclick:stopPropagation="true">@s.Name</a>
+                @if (node.NoManagementCard)
+                {
+                    <span class="badge badge-warning" title="@T("Aucune carte de gestion enregistrée : impossible de rallumer ce nœud à distance")">@T("Sans IPMI")</span>
+                }
+                @if (node.HaMaster)
+                {
+                    <i class="bi bi-star-fill text-muted small" title="@T("Maître du gestionnaire HA (CRM)")"></i>
+                }
+                @if (node.LrmState is { } lrm)
+                {
+                    <i class="bi @LrmIcon(lrm) small" title="@(T("Agent HA local (LRM) : {0}", LrmLabel(lrm)))"></i>
+                }
+                @if (WebLinks.HasUi(Datacenter))
+                {
+                    <a class="px-weblink" href="@WebLinks.Node(Datacenter, s.Name)" target="_blank" rel="noopener" title="@T("Nœud dans l'interface Proxmox")"
+                       @onclick:stopPropagation="true">
+                        <i class="bi bi-box-arrow-up-right"></i>
+                    </a>
+                }
+            </span>
+            @* IP under the name (one column fewer: the table fits at 1440 px without scrolling). *@
+            @if (WebLinks.NodeDirect(Datacenter, s.Ip) is { } direct)
+            {
+                <a class="node-ip-line text-muted" href="@direct" target="_blank" rel="noopener" title="@T("Interface du nœud, en direct")" @onclick:stopPropagation="true">@s.Ip</a>
+            }
+        </td>
+        <td class="text-nowrap"><GuestStatus Status="@s.Status"/></td>
+        @if (s.Online && s.StatsUnavailable)
+        {
+            @* Statistics hidden (token without Sys.Audit): "Unreadable", never 0%. *@
+            <td class="text-warning" title="@T("Proxmox ne renvoie ni CPU ni RAM : droit Sys.Audit manquant au jeton")">@T("Illisible")</td>
+            <td class="text-warning" title="@T("Proxmox ne renvoie ni CPU ni RAM : droit Sys.Audit manquant au jeton")">@T("Illisible")</td>
+            <td class="text-nowrap">@DisplayFormat.Uptime(s.UptimeSeconds)</td>
+        }
+        else if (s.Online)
+        {
+            <td><UsageBar Fraction="s.CpuUsage" Peak="s.CpuPeak" Label="@DisplayFormat.Percent(s.CpuUsage)" Tooltip="@(T("{0} de {1} threads", DisplayFormat.Percent(s.CpuUsage), s.CpuCores))"/></td>
+            <td><UsageBar Fraction="DisplayFormat.Ratio(s.MemUsed, s.MemTotal)" Peak="s.MemPeak" Label="@($"{DisplayFormat.Bytes(s.MemUsed)} / {DisplayFormat.Bytes(s.MemTotal)}")"/></td>
+            <td class="text-nowrap">@DisplayFormat.Uptime(s.UptimeSeconds)</td>
+        }
+        else
+        {
+            <td class="text-muted">—</td>
+            <td class="text-muted">—</td>
+            <td class="text-muted">—</td>
+        }
+        <td class="text-nowrap" title="@(node.Templates > 0 ? T("En marche / VM et CT, hors {0}", Words.N(node.Templates, T("template"), T("templates"))) : T("En marche / VM et CT"))">
+            <a class="text-reset" href="@AppLinks.NodeInventory(Datacenter.Id, s.Name)" @onclick:stopPropagation="true">
+                @running / @total
+            </a>
+        </td>
+        <td class="text-nowrap" title="@(node.RunningKernel is null ? null : T("Noyau en cours : {0}", node.RunningKernel))">
+            @if (node.PveVersion is not null)
+            {
+                <span>@node.PveVersion</span>
+            }
+            else if (node.FactsError is not null)
+            {
+                <i class="bi bi-question-circle text-muted" title="@node.FactsError"></i>
+            }
+            else
+            {
+                <span class="text-muted">—</span>
+            }
+        </td>
+        <td class="text-nowrap">
+            @if (node.RebootRequired)
+            {
+                <span class="badge badge-warning" title="@(T("Noyau installé {0}, noyau en cours {1} : redémarrer le nœud (après l'avoir vidé) pour l'utiliser", node.InstalledKernel, node.RunningKernel))">
+                    <i class="bi bi-arrow-repeat"></i> @T("requis")
+                </span>
+            }
+            else if (node.KernelUpdatePending)
+            {
+                <span class="badge badge-info" title="@T("Un nouveau noyau est dans les mises à jour en attente : redémarrage à prévoir après la mise à jour")">
+                    <i class="bi bi-clock"></i> @T("à prévoir")
+                </span>
+            }
+        </td>
+        <td class="text-nowrap">
+            @* SSH key script: outdated in orange, what it blocks in a tooltip; up to date in grey. *@
+            @if (ScriptOf(s.Name) is { } script)
+            {
+                @if (NodeSshScriptRules.Late(script.ScriptState))
+                {
+                    <span class="nt-script-late" title="@NodeSshScriptRules.Waiting(script.ScriptVersion)">
+                        @(script.ScriptState == NodeSshScriptState.Reinstall ? NodeSshScriptRules.Chip(script.ScriptVersion) : NodeSshScriptRules.Transition(script.ScriptVersion))
+                    </span>
+                }
+                else if (script.ScriptVersion is { } version)
+                {
+                    <span class="text-muted small" title="@NodeTuningRules.ScriptLabel(script.ScriptState, version)">v@(NodeScriptVersion.Text(version))</span>
+                }
+            }
+        </td>
+        <td class="text-nowrap">
+            @if (node.PendingUpdates is > 0 and var pending)
+            {
+                <a class="badge badge-info" href="/reports/updates?dc=@AppLinks.Dc(Datacenter.Id)" title="@T("Paquets en attente : Rapports › Mises à jour")"
+                   @onclick:stopPropagation="true">
+                    @Words.N(pending, T("paquet"), T("paquets"))
+                </a>
+            }
+            else if (node.PendingUpdates == 0)
+            {
+                <span class="text-muted small"><i class="bi bi-check2"></i> @T("à jour")</span>
+            }
+        </td>
+        <td class="text-nowrap" @onclick:stopPropagation="true">
+            <NodeMaintenanceActions DatacenterId="@Datacenter.Id" Node="@s.Name" Status="@StatusOf(s)" Compact/>
+            <a class="btn btn-link btn-sm p-0 btn-icon" href="@NodeHref(s.Name)" title="@T("Fiche du nœud")" aria-label="@T("Fiche du nœud")"><i class="bi bi-chevron-right"></i></a>
+        </td>
+    </RowTemplate>
+    <EmptyTemplate>@T("Aucun nœud.")</EmptyTemplate>
+</SortableTable>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatacenterDto Datacenter { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<NodeOverviewDto> Nodes { get; set; } = [];
+
+    /// <summary>Base name of the exported CSV file.</summary>
+    [Parameter]
+    public string ExportFileName { get; set; } = "noeuds";
+
+    /// <summary>Changes on each re-reading: the table is recomputed even if the list has the same size.</summary>
+    [Parameter]
+    public int RefreshKey { get; set; }
+
+    /// <summary>
+    ///     Node maintenance (VMs to bring back, running maintenance): read once by the datacenter page for the map and the table,
+    ///     read again as jobs progress; null before it is read.
+    /// </summary>
+    [Parameter]
+    public IReadOnlyList<NodeMaintenanceStatusDto>? Statuses { get; set; }
+
+    /// <summary>SSH key script of the reached nodes (Script column); empty: empty column.</summary>
+    [Parameter]
+    public IReadOnlyList<NodeSshScriptHostDto> Scripts { get; set; } = [];
+
+    private NodeSshScriptHostDto? ScriptOf(string node) => Scripts.FirstOrDefault(h => h.Node == node);
+
+    private NodeMaintenanceStatusDto StatusOf(NodeSummary node) =>
+        Statuses?.FirstOrDefault(s => s.Node == node.Name) ?? new NodeMaintenanceStatusDto { Node = node.Name, Online = node.Online };
+
+    private string NodeHref(string node) => AppLinks.Node(Datacenter.Id, node);
+
+    private void Open(NodeOverviewDto node) => _Navigation.NavigateTo(NodeHref(node.Summary.Name));
+
+    private static string RowCss(NodeOverviewDto node) => Wilco.Pages.Datacenters.NodeSeverity.Row(NodeRules.Attention(node));
+
+    internal static string LrmIcon(string state) => state switch
+    {
+        "active" => "bi-shield-check text-success",
+        "maintenance" => "bi-shield-exclamation text-warning",
+        "idle" => "bi-shield text-muted",
+        _ => "bi-shield-x text-danger"
+    };
+
+    internal static string LrmLabel(string state) => state switch
+    {
+        "active" => T("actif"),
+        "idle" => T("inactif (aucune ressource HA sur ce nœud)"),
+        "maintenance" => T("maintenance (ses ressources sont déplacées)"),
+        "wait_for_agent_lock" => T("en attente du verrou de l'agent"),
+        "lost_agent_lock" => T("verrou de l'agent perdu (nœud isolé ?)"),
+        _ => state
+    };
+}

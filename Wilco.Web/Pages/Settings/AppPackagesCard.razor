@@ -1,0 +1,152 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Application packages: the list (application, version, address, checksum matching or different,
+    "Check"), then adding by download address and expected SHA-256 checksum; Semaphore downloads, the application compares the checksum and
+    reads the manifest.yaml sheet of the archive, nothing else is run. Adding and checking: Settings rights (the API checks again).
+*@
+<section class="ap-card" id="app-packages" aria-label="@T("Paquets enregistrés")">
+    <div class="ap-head">
+        <h3 class="ap-title">@T("Paquets enregistrés")<span class="ap-dot">.</span></h3>
+        @if (_Packages is { Count: > 0 } all)
+        {
+            <span class="ap-sub">@T("{0} paquets", all.Count)</span>
+        }
+        @if (CanEdit && !_Adding)
+        {
+            <button type="button" class="btn btn-outline-secondary ap-new" @onclick="() => _Adding = true"><i class="bi bi-box-seam" aria-hidden="true"></i> @T("Ajouter un paquet")</button>
+        }
+    </div>
+    @if (_Packages is null)
+    {
+        @if (_Error is not null)
+        {
+            <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        }
+        else
+        {
+            <LoadingSpinner Inline/>
+        }
+    }
+    else
+    {
+        @if (_Packages.Count == 0)
+        {
+            <EmptyState Icon="bi-box-seam" Title="@T("Aucun paquet pour l'instant.")" AdditionalClass="empty-state-compact"/>
+        }
+        else
+        {
+            <div class="ap-row ap-hdr" aria-hidden="true">
+                <span>@T("Application")</span><span>@T("Version")</span><span>@T("Adresse")</span><span>@T("Somme")</span><span></span>
+            </div>
+            @foreach (var package in _Packages)
+            {
+                <div class="ap-row">
+                    <strong class="ap-name">@package.Manifest.Name</strong>
+                    <span>@package.Manifest.Version</span>
+                    <code class="ap-url" title="@package.Url">@Short(package.Url)</code>
+                    <span class="ap-pill @(package.Withdrawn ? "bad" : "ok")">@(package.Withdrawn ? T("Somme différente") : T("Somme conforme"))</span>
+                    @if (CanEdit)
+                    {
+                        <button type="button" class="btn btn-sm act-blue" disabled="@_Busy" @onclick="() => VerifyAsync(package)"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier")</button>
+                    }
+                </div>
+            }
+            @foreach (var withdrawn in _Packages.Where(p => p.Withdrawn))
+            {
+                <p class="ap-bad"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("{0} {1} : la somme a changé depuis la première vérification. Il n'est plus proposé dans le catalogue.", withdrawn.Manifest.Name, withdrawn.Manifest.Version)</p>
+            }
+        }
+        @if (_Adding)
+        {
+            <div class="ap-add">
+                <h4 class="ap-h4">@T("Ajouter un paquet")</h4>
+                <label class="ap-fld">
+                    <span class="ap-lab">@T("Adresse de téléchargement")</span>
+                    <input class="form-control" @bind="_Url" @bind:event="oninput" placeholder="https://depot.example.com/paquets/application-1.0.0.zip" autocomplete="off" spellcheck="false"/>
+                </label>
+                <label class="ap-fld">
+                    <span class="ap-lab">@T("Somme SHA-256 attendue")</span>
+                    <input class="form-control font-mono" @bind="_Sha" @bind:event="oninput" maxlength="100" autocomplete="off" spellcheck="false"/>
+                </label>
+                <div class="ap-fld">
+                    <span class="ap-lab">@T("Fiche")</span>
+                    <span class="ap-ro">@T("manifest.yaml dans l'archive")</span>
+                </div>
+                <p class="ap-note">@T("{app} fait télécharger l'archive par Semaphore, compare la somme, lit la fiche : questions, commande d'installation et de mise à jour, port surveillé. Rien d'autre n'est lancé.")</p>
+                @if (AppPackageRules.AddError(_Url, _Sha) is { } addError)
+                {
+                    <p class="ap-why"><i class="bi bi-info-circle" aria-hidden="true"></i> @addError</p>
+                }
+                <div class="ap-actions">
+                    <button type="button" class="btn btn-outline-secondary" disabled="@_Busy" @onclick="Cancel"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                    <button type="button" class="btn btn-primary" disabled="@(_Busy || !CanAdd)" @onclick="AddAsync">
+                        <i class="bi bi-cloud-download" aria-hidden="true"></i> @T("Télécharger et vérifier")
+                    </button>
+                </div>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    /// <summary>Settings section (start of their label) under which the list is shown.</summary>
+    public static string Section => T("Paquets d'application");
+
+    private IReadOnlyList<AppPackageDto>? _Packages;
+    private ErrorDetail? _Error;
+    private bool _Adding;
+    private bool _Busy;
+    private string _Url = "";
+    private string _Sha = "";
+
+    /// <summary>Management allowed (editable settings); the API checks adding and checking again.</summary>
+    [Parameter]
+    public bool CanEdit { get; set; }
+
+    private bool CanAdd => AppPackageRules.AddError(_Url, _Sha) is null;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    // Failed reading: the error shows with "Retry"; the list already read stays, never "No package" instead.
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetAppPackagesAsync();
+        (_Packages, _Error) = response.Success ? (response.Data ?? [], null) : (_Packages, response.Error);
+    }
+
+    private async Task AddAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.AddAppPackageAsync(new AppPackageRequest { Url = _Url.Trim(), Sha256 = _Sha });
+        _Busy = false;
+        if (response.Success)
+        {
+            Cancel();
+            await LoadAsync();
+        }
+        else
+            _Toasts.ShowError(response.Error, T("Paquet non ajouté."));
+    }
+
+    private async Task VerifyAsync(AppPackageDto package)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.VerifyAppPackageAsync(package.Id);
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, T("Paquet non vérifié."));
+        await LoadAsync();
+    }
+
+    private void Cancel() => (_Adding, _Url, _Sha) = (false, "", "");
+
+    private static string Short(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host + uri.AbsolutePath : url;
+}

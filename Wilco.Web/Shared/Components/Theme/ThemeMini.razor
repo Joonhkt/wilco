@@ -1,0 +1,38 @@
+@*
+    Miniature preview of a theme: sidebar, banner (and its round shapes if it has any), two cards, a
+    button, in the colors of one mode.
+*@
+<span class="thm-mini" style="@Style" role="img" aria-label="@Label">
+    <span class="thm-mini-side">
+        <span class="thm-mini-logo"></span>
+        <span class="thm-mini-nav on"></span>
+        <span class="thm-mini-nav"></span>
+        <span class="thm-mini-nav"></span>
+        <span class="thm-mini-nav"></span>
+    </span>
+    <span class="thm-mini-main">
+        <span class="thm-mini-hero">
+            @if (Preview.Bubble is not null)
+            {
+                <span class="thm-mini-bub"></span>
+                <span class="thm-mini-bub2"></span>
+            }
+        </span>
+        <span class="thm-mini-row"><span class="thm-mini-card"></span><span class="thm-mini-card"></span></span>
+        <span class="thm-mini-btn"></span>
+    </span>
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public ThemePreviewDto Preview { get; set; } = null!;
+
+    [Parameter]
+    public string? Label { get; set; }
+
+    // Colors already checked by the API (#hex, rgb()): nothing else gets into the attribute.
+    private string Style => string.Create(CultureInfo.InvariantCulture,
+        $"--s:{Safe(Preview.Sidebar)};--p:{Safe(Preview.Page)};--c:{Safe(Preview.Card)};--a:{Safe(Preview.Accent)};--h:{Safe(Preview.Hero)};--b:{Safe(Preview.Bubble ?? Preview.Hero)};--r:{Preview.Radius}px");
+
+    private static string Safe(string color) => ThemeTokens.IsColor(color) ? color : "transparent";
+}

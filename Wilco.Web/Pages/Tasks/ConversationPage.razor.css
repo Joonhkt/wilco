@@ -1,0 +1,15 @@
+.conv-head { display: flex; align-items: center; justify-content: flex-start; gap: 0.75rem; flex-wrap: wrap; }
+.conv-head h1 { flex: none; margin: 0; }
+.conv-head-subject { font-weight: 600; color: var(--text-secondary); min-width: 0; flex-shrink: 1 !important; overflow-wrap: anywhere; }
+.conv-page { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.conv-context { display: flex; flex-direction: column; gap: 0.5rem; font-size: 0.875rem; }
+.conv-sent { min-height: 0; max-height: none; }
+.conv-hint { color: var(--text-muted); font-size: 0.78rem; }
+.conv-main { display: flex; flex-direction: column; gap: 0.5rem; }
+.conv-main ::deep .ai-card { margin: 0; }
+.conv-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.conv-chip { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.15rem 0.55rem; border-radius: var(--radius-6); background: var(--bg-secondary); font-size: 0.8rem; }
+
+@media (max-width: 900px) {
+    .conv-page { grid-template-columns: minmax(0, 1fr); }
+}

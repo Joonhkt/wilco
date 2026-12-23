@@ -1,0 +1,104 @@
+/* "Add a storage": NFS or PBS as pills, fields in a grid, one sentence, target and arming. Theme tokens only. */
+
+.sad-wide { grid-column: 1 / -1; }
+
+.sad-inline {
+    display: flex;
+    align-items: stretch;
+    gap: 0.5rem;
+}
+
+/* "List" at the height of the Share field, next to which it stands. */
+.sad-inline .btn { --btn-height: auto; }
+
+.sad-inline .form-control { flex: 1; min-width: 0; }
+
+.sad-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    cursor: pointer;
+}
+
+.sad-note {
+    margin: 1rem 0 0.5rem;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+.sad-invalid {
+    margin: 0 0 0.75rem;
+    color: var(--danger-text);
+    font-size: 0.875rem;
+}
+
+/* The type first, as cards of the same size; then the "Type: … Change" header and the collapsed advanced settings. */
+.sad-intro {
+    margin: 0 0 0.75rem;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+.sad-type {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md, 0.5rem);
+    background: transparent;
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+}
+
+.sad-type:hover, .sad-type:focus-visible { border-color: var(--border-focus); background: var(--primary-light); }
+
+.sad-type i { font-size: 1.25rem; color: var(--primary-text); }
+
+.sad-type strong { font-size: 0.9375rem; }
+
+.sad-type span { color: var(--text-muted); font-size: 0.8125rem; }
+
+.sad-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-md, 0.5rem);
+    background: var(--btn-secondary-bg);
+    font-size: 0.875rem;
+}
+
+.sad-hint {
+    margin-top: 0.25rem;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}
+
+.sad-warn {
+    margin-top: 0.25rem;
+    color: var(--warning-text);
+    font-size: 0.8125rem;
+}
+
+.sad-advanced {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-top: 0.75rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--primary-text);
+    font-size: 0.875rem;
+    cursor: pointer;
+}
+
+/* Storage types: 3 per line, tiles never wider than the shared small tile. */
+.sad-types { grid-template-columns: repeat(3, minmax(0, var(--tile-s-w))); }
+@media (max-width: 599px) {
+    .sad-types { grid-template-columns: minmax(0, 1fr); }
+}

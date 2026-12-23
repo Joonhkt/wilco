@@ -1,0 +1,715 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject HubService _Hub
+
+@*
+    "Add a storage" (Storage tab of the datacenter page), a single window: the type as cards, then 3 to 5
+    fields, the rest collapsed under "Advanced settings" (nodes: all, enabled, retention: keep all), then the target and arming at the
+    bottom
+    (OperationTargetCard). Shares and targets are read on the nodes. The password only leaves the window for the API, which passes it to
+    Proxmox without keeping it. Directory: the folder is created on each chosen node (SSH key), then declared. Rules: StorageAddRules.
+    CephFS, RBD, LVM, LVM-thin and ZFS: declared only, what exists is read on the cluster or node
+    (no volume created, no disk formatted).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="sad" Title="@(_Added is null ? T("Ajouter un stockage") : T("Clé de chiffrement de {0}", _AddedId))" CloseButton="@(_Added is null)" CloseCross="@(_Added is null)" OnClose="OnClosedAsync">
+    <ChildContent>
+        @* PBS encrypted with a generated key: the same window shows the key only once, then "Finish". *@
+        @if (_Added is { } added)
+        {
+            <PbsKeyOnce Storage="@_AddedId" Key="@added.EncryptionKey" Fingerprint="@added.Fingerprint" @bind-Saved="_Saved"/>
+        }
+        else if (_Open && _Type is null)
+        {
+            <p class="sad-intro">@T("Quel type de stockage ? Les champs s'adaptent au choix.")</p>
+            <div class="sad-types tile-grid-s">
+                @foreach (var (type, icon, title, hint) in _Types)
+                {
+                    <button type="button" class="sad-type" @onclick="() => ChooseAsync(type)">
+                        <i class="bi @icon" aria-hidden="true"></i>
+                        <strong>@T(title)</strong>
+                        <span>@T(hint)</span>
+                    </button>
+                }
+            </div>
+            <p class="sad-hint">@T("On déclare un stockage qui existe déjà. Créer un volume group, un pool ZFS ou formater un disque n'est pas proposé ici.")</p>
+        }
+        else if (_Open && _Type is { } type)
+        {
+            <div class="sad-head">
+                <span>@T("Type :") <strong>@T(TitleOf(type))</strong></span>
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _Type = null"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Changer")</button>
+            </div>
+            <div class="form-grid">
+                <div>
+                    <label class="form-label" for="sad-id">@T("Nom")</label>
+                    <input id="sad-id" class="form-control font-mono" @bind="_Id" @bind:event="oninput" autocomplete="off" maxlength="64"/>
+                    <div class="sad-hint">@T("Lettres, chiffres, point, soulignement et tiret ; commence par une lettre.")</div>
+                </div>
+                @if (StorageAddRules.HasServer(type))
+                {
+                    <div>
+                        <label class="form-label" for="sad-server">@T("Serveur")</label>
+                        <input id="sad-server" class="form-control font-mono" @bind="_Server" @bind:event="oninput" list="sad-pbs-servers" autocomplete="off"/>
+                        @if (type == StorageAddType.Pbs)
+                        {
+                            <datalist id="sad-pbs-servers">
+                                @foreach (var host in _PbsHosts)
+                                {
+                                    <option value="@host"></option>
+                                }
+                            </datalist>
+                        }
+                    </div>
+                }
+                @if (type == StorageAddType.Cifs)
+                {
+                    <div>
+                        <label class="form-label" for="sad-user">@T("Identifiant")</label>
+                        <input id="sad-user" class="form-control font-mono" @bind="_Username" @bind:event="oninput" autocomplete="off"/>
+                        <div class="sad-hint">@T("Vide : accès invité.")</div>
+                    </div>
+                    <div>
+                        <label class="form-label" for="sad-password">@T("Mot de passe")</label>
+                        <input id="sad-password" class="form-control" type="password" @bind="_Password" @bind:event="oninput" autocomplete="new-password"/>
+                        <div class="sad-hint">@T("Transmis à Proxmox, jamais gardé ni relu par {app}.")</div>
+                    </div>
+                    <div class="sad-wide">
+                        <span class="form-label">@T("Partage")</span>
+                        <div class="sad-inline">
+                            <SingleSelect TValue="string" Icon="bi-folder2" Options="ScanOptions" @bind-Value="_Share" Disabled="@(_Scan.Count == 0)"
+                                          Placeholder="@(_Scan.Count == 0 ? T("Lister d'abord les partages") : T("Choisir un partage"))" AriaLabel="@T("Partage")"/>
+                            <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Busy || StorageAddRules.Server(_Server) is not null)" @onclick="ListSharesAsync">
+                                <i class="bi bi-list-ul" aria-hidden="true"></i> @T("Lister")
+                            </button>
+                        </div>
+                        <div class="sad-hint">@(_ScanNote ?? T("Les partages se listent avec l'identifiant et le mot de passe saisis."))</div>
+                    </div>
+                }
+                else if (type == StorageAddType.Nfs)
+                {
+                    <div class="sad-wide">
+                        <label class="form-label" for="sad-export">@T("Partage")</label>
+                        <div class="sad-inline">
+                            <input id="sad-export" class="form-control font-mono" @bind="_Export" @bind:event="oninput" list="sad-exports" placeholder="@T("/export/vm")" autocomplete="off"/>
+                            <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Busy || StorageAddRules.Server(_Server) is not null)" @onclick="ListExportsAsync"
+                                    title="@T("Partages annoncés par le serveur, vus depuis un nœud")"><i class="bi bi-list-ul" aria-hidden="true"></i> @T("Lister")</button>
+                        </div>
+                        <datalist id="sad-exports">
+                            @foreach (var export in _Exports)
+                            {
+                                <option value="@export.Path">@export.Clients</option>
+                            }
+                        </datalist>
+                        @if (_ScanNote is { } note)
+                        {
+                            <div class="sad-hint">@note</div>
+                        }
+                    </div>
+                }
+                else if (type == StorageAddType.Dir)
+                {
+                    <div class="sad-wide">
+                        <span class="form-label">@T("Nœuds")</span>
+                        <MultiSelect TValue="string" Label="Nœuds" Icon="bi-hdd-rack" Choice="true" Options="NodeOptions" Selected="_Nodes" SelectedChanged="v => _Nodes = new HashSet<string>(v)"/>
+                        <div class="sad-hint">@T("Un dossier est propre à un nœud : le choisir, ou cocher « Partagé » plus bas.")</div>
+                    </div>
+                    <div class="sad-wide">
+                        <label class="form-label" for="sad-path">@T("Dossier")</label>
+                        <input id="sad-path" class="form-control font-mono" @bind="_Path" @bind:event="oninput" placeholder="/mnt/archives" autocomplete="off"/>
+                        @if (_Path.Trim().StartsWith("/var/lib/vz", StringComparison.Ordinal))
+                        {
+                            <div class="sad-warn">@T("Ce dossier est sur le disque système : une ISO ou une sauvegarde volumineuse risque de le remplir.")</div>
+                        }
+                        <label class="sad-check">
+                            <input type="checkbox" checked="@(_CreateFolder && !_Shared)" disabled="@_Shared" @onchange="e => _CreateFolder = e.Value is true"/>
+                            @T("Créer le dossier sur les nœuds où il manque")
+                        </label>
+                        <div class="sad-hint">@T("Sous /mnt, /media, /srv, /data, /backup ou /var/lib/vz ; un dossier déjà présent est gardé. Aucun disque n'est formaté.")</div>
+                    </div>
+                }
+                else if (type == StorageAddType.Iscsi)
+                {
+                    <div>
+                        <label class="form-label" for="sad-portal">@T("Portail")</label>
+                        <div class="sad-inline">
+                            <input id="sad-portal" class="form-control font-mono" @bind="_Portal" @bind:event="oninput" placeholder="10.0.0.60" autocomplete="off"/>
+                            <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Busy || ProxmoxValidator.IscsiPortal(_Portal) is not null)" @onclick="ListTargetsAsync">
+                                <i class="bi bi-list-ul" aria-hidden="true"></i> @T("Lister")
+                            </button>
+                        </div>
+                    </div>
+                    <div>
+                        <span class="form-label">@T("Cible")</span>
+                        <SingleSelect TValue="string" Icon="bi-bullseye" Options="ScanOptions" @bind-Value="_Target" Disabled="@(_Scan.Count == 0)"
+                                      Placeholder="@(_Scan.Count == 0 ? T("Lister d'abord les cibles") : T("Choisir une cible"))" AriaLabel="@T("Cible")"/>
+                        @if (_ScanNote is { } note)
+                        {
+                            <div class="sad-hint">@note</div>
+                        }
+                    </div>
+                    <div class="sad-wide">
+                        <label class="sad-check">
+                            <input type="checkbox" checked="@_UseLuns" @onchange="e => _UseLuns = e.Value is true"/> @T("Utiliser les LUN directement")
+                        </label>
+                        <div class="sad-hint">@T("Coché : les LUN servent de disques de VM. Décoché : base d'un LVM, rien d'autre ici.")</div>
+                    </div>
+                }
+                else if (IsCeph(type))
+                {
+                    <div class="sad-wide">
+                        <span class="form-label">@(type == StorageAddType.CephFs ? T("CephFS") : T("Pool"))</span>
+                        <SingleSelect TValue="string" Icon="@(type == StorageAddType.CephFs ? "bi-folder2" : "bi-database")" Options="ScanOptions" @bind-Value="_Picked"
+                                      Disabled="@(_Scan.Count == 0)" Placeholder="@(StorageAddRules.Pick(_Busy, _Scan.Count) switch { StoragePick.Reading => T("Lecture de Ceph"), StoragePick.Empty => T("Rien trouvé dans Ceph"), _ => type == StorageAddType.CephFs ? T("Choisir un CephFS") : T("Choisir un pool") })"
+                                      AriaLabel="@(type == StorageAddType.CephFs ? T("CephFS") : T("Pool"))"/>
+                        <div class="sad-hint">@(_ScanNote ?? T("Ceph de {0} : adresses des moniteurs et clé lues sur le cluster.", Datacenter.Name))</div>
+                    </div>
+                    @if (type == StorageAddType.Rbd)
+                    {
+                        <div class="sad-wide">
+                            <label class="sad-check">
+                                <input type="checkbox" checked="@_Krbd" @onchange="e => _Krbd = e.Value is true"/> @T("Accès par le noyau (KRBD)")
+                            </label>
+                            <div class="sad-hint">@T("Plus rapide pour les conteneurs ; coupe la migration à chaud si le noyau est trop vieux.")</div>
+                        </div>
+                    }
+                }
+                else if (IsLocalVolume(type))
+                {
+                    <div class="sad-wide">
+                        <span class="form-label">@T("Nœuds où il existe")</span>
+                        <MultiSelect TValue="string" Label="Nœuds" Icon="bi-hdd-rack" Choice="true" Options="NodeOptions" Selected="_Nodes" SelectedChanged="NodesChangedAsync"/>
+                        <div class="sad-hint">@T("Un stockage local n'existe que sur les nœuds cochés.")</div>
+                    </div>
+                    <div class="sad-wide">
+                        <span class="form-label">@VolumeLabel(type)</span>
+                        <SingleSelect TValue="string" Icon="bi-hdd-stack" Options="ScanOptions" @bind-Value="_Picked" Disabled="@(_Scan.Count == 0)"
+                                      Placeholder="@(StorageAddRules.Pick(_Busy, _Scan.Count) switch { StoragePick.Reading => T("Lecture du nœud"), StoragePick.Empty => T("Rien trouvé sur ce nœud"), _ => T("Choisir") })" AriaLabel="@VolumeLabel(type)"/>
+                        <div class="sad-hint">
+                            @(_ScanNote ?? (_ScanNode is { } scanned ? T("Trouvés sur {0} par la lecture de ses volumes (sans rien écrire).", scanned) : T("Cocher un nœud.")))
+                        </div>
+                        @if (_Scan.FirstOrDefault(i => i.Value == _Picked)?.Warning is { } warning)
+                        {
+                            <div class="sad-warn">@warning</div>
+                        }
+                    </div>
+                    @if (type == StorageAddType.ZfsPool)
+                    {
+                        <div class="sad-wide">
+                            <label class="sad-check">
+                                <input type="checkbox" checked="@_Sparse" @onchange="e => _Sparse = e.Value is true"/> @T("Thin provisioning (sparse)")
+                            </label>
+                            <div class="sad-hint">@T("Les volumes ne réservent que ce qu'ils écrivent.")</div>
+                        </div>
+                    }
+                }
+                else
+                {
+                    <div>
+                        <label class="form-label" for="sad-store">@T("Datastore")</label>
+                        <input id="sad-store" class="form-control font-mono" @bind="_Datastore" @bind:event="oninput" placeholder="@T("backups")" autocomplete="off"/>
+                    </div>
+                    <div>
+                        <label class="form-label" for="sad-pbsuser">@T("Utilisateur")</label>
+                        <input id="sad-pbsuser" class="form-control font-mono" @bind="_Username" @bind:event="oninput" placeholder="@T("sauvegarde@pbs")" autocomplete="off"/>
+                    </div>
+                    <div>
+                        <label class="form-label" for="sad-pbspass">@T("Mot de passe")</label>
+                        <input id="sad-pbspass" class="form-control" type="password" @bind="_Password" @bind:event="oninput" autocomplete="new-password"/>
+                    </div>
+                    <div class="sad-wide">
+                        <label class="form-label" for="sad-fp">@T("Empreinte")</label>
+                        <div class="sad-inline">
+                            <input id="sad-fp" class="form-control font-mono" @bind="_Fingerprint" @bind:event="oninput" placeholder="@T("AA:BB:")" autocomplete="off"/>
+                            <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Busy || StorageAddRules.Server(_Server) is not null)" @onclick="ReadFingerprintAsync"
+                                    title="@T("Empreinte épinglée dans {app}, sinon celle que présente le serveur")"><i class="bi bi-search" aria-hidden="true"></i> @T("Lire")</button>
+                        </div>
+                        @if (_FingerprintNote is { } note)
+                        {
+                            <div class="sad-hint">@note</div>
+                        }
+                    </div>
+                    <div class="sad-wide">
+                        <PbsEncryptionPicker @bind-Mode="_Encryption" @bind-Key="_EncryptionKey" @bind-Master="_MasterKey"/>
+                    </div>
+                }
+                @if (type is not (StorageAddType.Pbs or StorageAddType.Iscsi))
+                {
+                    <div class="sad-wide">
+                        <span class="form-label">@T("Contenu")</span>
+                        <MultiSelect TValue="string" Label="Contenu" Icon="bi-collection" Choice="true" Options="ContentOptions(type)" Selected="_Contents"
+                                     SelectedChanged="v => _Contents = new HashSet<string>(v)"/>
+                        <div class="sad-hint">@T("Au moins un contenu.")</div>
+                    </div>
+                }
+            </div>
+            <button type="button" class="sad-advanced" aria-expanded="@(_Advanced ? "true" : "false")" @onclick="() => _Advanced = !_Advanced">
+                <i class="bi @(_Advanced ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Réglages avancés")
+            </button>
+            @if (_Advanced)
+            {
+                <div class="form-grid">
+                    @if (type == StorageAddType.CephFs)
+                    {
+                        <div>
+                            <label class="form-label" for="sad-cephsub">@T("Sous-dossier")</label>
+                            <input id="sad-cephsub" class="form-control font-mono" @bind="_Subdir" @bind:event="oninput" placeholder="/iso" autocomplete="off"/>
+                            <div class="sad-hint">@T("Facultatif : n'utiliser qu'une partie du CephFS.")</div>
+                        </div>
+                    }
+                    @if (type == StorageAddType.Cifs)
+                    {
+                        <div>
+                            <label class="form-label" for="sad-domain">@T("Domaine")</label>
+                            <input id="sad-domain" class="form-control font-mono" @bind="_Domain" @bind:event="oninput" autocomplete="off"/>
+                            <div class="sad-hint">@T("Facultatif.")</div>
+                        </div>
+                        <div>
+                            <label class="form-label" for="sad-subdir">@T("Sous-dossier")</label>
+                            <input id="sad-subdir" class="form-control font-mono" @bind="_Subdir" @bind:event="oninput" placeholder="/iso" autocomplete="off"/>
+                            <div class="sad-hint">@T("Facultatif : n'utiliser qu'une partie du partage.")</div>
+                        </div>
+                    }
+                    @if (type == StorageAddType.Nfs)
+                    {
+                        <div>
+                            <label class="form-label" for="sad-version">@T("Version NFS")</label>
+                            <SingleSelect TValue="string" Icon="bi-hash" Id="sad-version" Options="_NfsOptions" @bind-Value="_NfsVersion"/>
+                        </div>
+                    }
+                    @if (type == StorageAddType.Pbs)
+                    {
+                        <div>
+                            <label class="form-label" for="sad-ns">@T("Namespace")</label>
+                            <input id="sad-ns" class="form-control font-mono" @bind="_Namespace" @bind:event="oninput" placeholder="@T("paris")" autocomplete="off"/>
+                            <div class="sad-hint">@T("Facultatif.")</div>
+                        </div>
+                        <div>
+                            <label class="form-label" for="sad-port">@T("Port")</label>
+                            <input id="sad-port" class="form-control font-mono" @bind="_Port" @bind:event="oninput" placeholder="8007" autocomplete="off" inputmode="numeric"/>
+                        </div>
+                    }
+                    @if (type == StorageAddType.Dir)
+                    {
+                        <div class="sad-wide">
+                            <label class="sad-check">
+                                <input type="checkbox" checked="@_Shared" @onchange="e => _Shared = e.Value is true"/> @T("Partagé")
+                            </label>
+                            <div class="sad-hint">@T("Le même dossier est monté sur chaque nœud choisi (disque réseau, monté partout) : il doit déjà exister.")</div>
+                        </div>
+                    }
+                    else if (!IsLocalVolume(type))
+                    {
+                        <div class="sad-wide">
+                            <span class="form-label">@T("Nœuds")</span>
+                            <MultiSelect TValue="string" Label="Nœuds" Icon="bi-hdd-rack" Choice="true" AllLabel="Tous les nœuds" Options="NodeOptions" Selected="_Nodes"
+                                         SelectedChanged="v => _Nodes = new HashSet<string>(v)"/>
+                            <div class="sad-hint">@T("Vide ou « Tous » : le stockage est monté partout.")</div>
+                        </div>
+                    }
+                    @if (type == StorageAddType.Pbs || _Contents.Contains("backup"))
+                    {
+                        <div>
+                            <span class="form-label">@T("Rétention des sauvegardes")</span>
+                            <SingleSelect TValue="string" Icon="bi-clock-history" Options="_RetentionOptions" @bind-Value="_Retention" AriaLabel="@T("Rétention des sauvegardes")"/>
+                        </div>
+                    }
+                    <div class="sad-wide">
+                        <label class="sad-check">
+                            <input type="checkbox" checked="@_Enabled" @onchange="e => _Enabled = e.Value is true"/> @T("Activé")
+                        </label>
+                        <div class="sad-hint">@T("Décocher pour déclarer le stockage sans l'utiliser.")</div>
+                    </div>
+                </div>
+            }
+            <p class="sad-note">@Note(type)</p>
+            @if (Shown is { } invalid)
+            {
+                <p class="sad-invalid">@invalid</p>
+            }
+            @* The API refusal (name already taken…) is read in the window, not in a toast hidden under its veil. *@
+            @if (_SendError is { } sendError)
+            {
+                <div class="alert alert-warning mb-0" role="alert">@sendError.Message</div>
+            }
+            @* The target names the storage, like Edit and Remove. *@
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, _Id.Trim().Length > 0 ? T("stockage {0}", _Id.Trim()) : T("Stockage"), Passkey: PasskeyPlan.ForTool(ToolIds.StorageAdd)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Added is not null)
+        {
+            <button type="button" class="btn btn-cmd vm-dialog-primary act-green" disabled="@(!_Saved)" title="@(_Saved ? null : T("Cochez « J'ai enregistré cette clé en lieu sûr »"))" @onclick="FinishAsync">
+                <i class="bi bi-check-circle" aria-hidden="true"></i> @T("Terminer")
+            </button>
+        }
+        else if (_Type is not null)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Invalid is not null)" OnBlocked="@(() => _Tried = true)" OnClick="RunAsync">
+                <i class="bi bi-database-add" aria-hidden="true"></i> @(Encrypted ? T("Ajouter et chiffrer") : T("Ajouter"))
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+    private readonly CtsSlot _Scans = new();
+
+    public void Dispose()
+    {
+        _Reads.Dispose();
+        _Scans.Dispose();
+    }
+
+    // Offered cards (CephFS, RBD, LVM, LVM-thin, ZFS: declared, never created).
+    private static readonly (StorageAddType Type, string Icon, string Title, string Hint)[] _Types =
+    [
+        (StorageAddType.Cifs, "bi-windows", "Partage SMB", "NAS, serveur Windows, Samba"),
+        (StorageAddType.Nfs, "bi-hdd-network", "Partage NFS", "NAS, serveur Linux"),
+        (StorageAddType.Dir, "bi-folder2", "Répertoire", "Un dossier des nœuds"),
+        (StorageAddType.Iscsi, "bi-diagram-3", "iSCSI", "Une cible sur le réseau"),
+        (StorageAddType.Pbs, "bi-archive", "Proxmox Backup Server", "Sauvegardes"),
+        (StorageAddType.CephFs, "bi-folder-symlink", "CephFS", "Fichiers Ceph"),
+        (StorageAddType.Rbd, "bi-hdd-stack", "RBD", "Disques Ceph"),
+        (StorageAddType.Lvm, "bi-layers", "LVM", "Volume group existant"),
+        (StorageAddType.LvmThin, "bi-layers-half", "LVM-thin", "Thin pool existant"),
+        (StorageAddType.ZfsPool, "bi-boxes", "ZFS", "Pool ZFS existant")
+    ];
+
+    private static IReadOnlyList<SelectOption<string>> _NfsOptions => [.. StorageAddRules.NfsVersions.Select(v => new SelectOption<string>(v, v))];
+
+    private static IReadOnlyList<SelectOption<string>> _RetentionOptions => StorageLabels.Retentions;
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private StorageAddType? _Type;
+    private string _Id = "";
+    private ErrorDetail? _SendError;
+    private string _Server = "";
+    private string _Export = "";
+    private string _NfsVersion = StorageAddRules.NfsVersions[0];
+    private HashSet<string> _Contents = new(StringComparer.Ordinal);
+    private HashSet<string> _Nodes = new(StringComparer.Ordinal);
+    private string _Datastore = "";
+    private string _Namespace = "";
+    private string _Username = "";
+    private string _Password = "";
+    private string _Fingerprint = "";
+    private string _Port = "";
+    private string _Share = "";
+    private string _Domain = "";
+    private string _Subdir = "";
+    private string _Path = "";
+    private bool _CreateFolder = true;
+    private bool _Shared;
+    private string _Portal = "";
+    private string _Target = "";
+    private bool _UseLuns = true;
+
+    // Ceph and local types: the value chosen among what was read (CephFS, pool, group, "group/thin pool", ZFS pool), the node read.
+    private string _Picked = "";
+    private string? _ScanNode;
+    private bool _Krbd;
+    private bool _Sparse = true;
+    private bool _Enabled = true;
+    private string _Retention = StorageRetention.KeepAll;
+    private bool _Advanced;
+    private PbsEncryptionMode _Encryption;
+    private string _EncryptionKey = "";
+    private string _MasterKey = "";
+
+    // Storage added with a generated key: the key, shown once (never read back), and the "saved" box that unlocks "Finish".
+    private StorageAddResultDto? _Added;
+    private string _AddedId = "";
+    private bool _Saved;
+    private IReadOnlyList<NfsExportDto> _Exports = [];
+    private IReadOnlyList<StorageScanItemDto> _Scan = [];
+    private IReadOnlyList<string> _PbsHosts = [];
+    private string? _ScanNote;
+    private string? _FingerprintNote;
+
+    // PBS certificate recognized (read by "Read"): empty fingerprint allowed, the API reads it again when adding.
+    private bool _Trusted;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Datacenter nodes (choice of nodes; "Directory": all checked by default).</summary>
+    [Parameter]
+    public IReadOnlyList<string> ClusterNodes { get; set; } = [];
+
+    /// <summary>Storage names already taken in the cluster (disabled ones included): "name already taken" as soon as typed.</summary>
+    [Parameter]
+    public IReadOnlyCollection<string> ExistingIds { get; set; } = [];
+
+    /// <summary>Job started.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private IReadOnlyList<SelectOption<string>> NodeOptions => [.. ClusterNodes.Select(n => new SelectOption<string>(n, n))];
+
+    private IReadOnlyList<SelectOption<string>> ScanOptions =>
+        [.. _Scan.Select(s => new SelectOption<string>(s.Value, s.Detail is { Length: > 0 } detail ? $"{s.Value} ({detail})" : s.Value))];
+
+    private static IReadOnlyList<SelectOption<string>> ContentOptions(StorageAddType type) =>
+        [.. StorageAddRules.ContentsFor(type).Select(c => new SelectOption<string>(c, StorageLabels.Content(c)))];
+
+    private StorageAddRequest Request => new()
+    {
+        Type = _Type ?? StorageAddType.Nfs, Id = _Id.Trim(), Server = _Server.Trim(), Export = _Export, NfsVersion = _NfsVersion, Content = [.. _Contents],
+        Datastore = _Datastore, Namespace = _Namespace, Username = _Username, Password = _Password, Fingerprint = _Fingerprint,
+        Port = int.TryParse(_Port, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var port) ? port : null,
+        Share = _Share, Domain = _Domain, Subdir = _Subdir, Path = _Path, CreateFolder = _CreateFolder, Shared = _Shared, Portal = _Portal, Target = _Target,
+        UseLunsDirectly = _UseLuns, Krbd = _Type == StorageAddType.Rbd && _Krbd, Sparse = _Type == StorageAddType.ZfsPool && _Sparse,
+        VolumeGroup = _Type == StorageAddType.Lvm ? _Picked : _Type == StorageAddType.LvmThin ? _Picked.Split('/')[0] : null,
+        ThinPool = _Type == StorageAddType.LvmThin && _Picked.Split('/') is [_, var thin] ? thin : null,
+        Pool = _Type is StorageAddType.ZfsPool or StorageAddType.Rbd ? _Picked : null, FsName = _Type == StorageAddType.CephFs ? _Picked : null,
+        Nodes = [.. _Nodes.Order(StringComparer.Ordinal)], Enabled = _Enabled,
+        Retention = _Type == StorageAddType.Pbs || _Contents.Contains("backup") ? _Retention : StorageRetention.KeepAll,
+        Encryption = _Type == StorageAddType.Pbs ? _Encryption : PbsEncryptionMode.None,
+        EncryptionKey = _Type == StorageAddType.Pbs && _Encryption == PbsEncryptionMode.Paste ? _EncryptionKey : null,
+        MasterPubKey = _Type == StorageAddType.Pbs && _Encryption != PbsEncryptionMode.None ? _MasterKey : null
+    };
+
+    private bool Encrypted => _Type == StorageAddType.Pbs && _Encryption != PbsEncryptionMode.None;
+
+    private string? Invalid => _Port.Length > 0 && Request.Port is null ? T("Port : de 1 à 65535.") : StorageAddRules.Validate(Request, ExistingIds, _Trusted, ClusterNodes.ToList());
+
+    /// <summary>Displayed reason: only once the name is entered (no reproach on opening).</summary>
+    // The reason is read as soon as one has started typing, or after a refused click on "Add" (otherwise the "flagged fields" message flags
+    // nothing).
+    private bool _Tried;
+    private string? Shown => _Id.Length > 0 || _Tried ? Invalid : null;
+
+    private static bool IsCeph(StorageAddType type) => type is StorageAddType.CephFs or StorageAddType.Rbd;
+
+    private static bool IsLocalVolume(StorageAddType type) => type is StorageAddType.Lvm or StorageAddType.LvmThin or StorageAddType.ZfsPool;
+
+    private string VolumeLabel(StorageAddType type) => type switch
+    {
+        StorageAddType.Lvm => T("Volume group"),
+        StorageAddType.LvmThin => T("Thin pool"),
+        _ => T("Pool ZFS")
+    };
+
+    private static string TitleOf(StorageAddType type) => _Types.FirstOrDefault(t => t.Type == type).Title ?? type.ToString();
+
+    private string Note(StorageAddType type) => type switch
+    {
+        StorageAddType.Dir when StorageAddRules.CreatesFolder(Request) => T("Dossier créé sur les nœuds choisis où il manque, puis accès vérifié sur chacun."),
+        StorageAddType.Dir => T("Le dossier doit déjà exister ; accès vérifié sur chaque nœud choisi."),
+        _ when _Nodes.Count > 0 => T("Ajouté sur les nœuds choisis, puis accès vérifié sur chacun."),
+        _ => T("Ajouté sur tous les nœuds, puis accès vérifié sur chacun.")
+    };
+
+    private async Task ChooseAsync(StorageAddType type)
+    {
+        _Type = type;
+        _Contents = new HashSet<string>(StorageAddRules.DefaultContents(type), StringComparer.Ordinal);
+        // Directory: the folder is specific to each node, all checked by default; LVM, LVM-thin, ZFS: the first node; elsewhere: empty = all.
+        _Nodes = type == StorageAddType.Dir ? new HashSet<string>(ClusterNodes, StringComparer.Ordinal)
+            : IsLocalVolume(type) ? new HashSet<string>(ClusterNodes.Take(1), StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+        (_Scan, _ScanNote, _Share, _Target, _Picked, _ScanNode) = ([], null, "", "", "", null);
+        await ScanTypeAsync();
+    }
+
+    private async Task NodesChangedAsync(IReadOnlySet<string> nodes)
+    {
+        var first = _Nodes.Order(StringComparer.Ordinal).FirstOrDefault();
+        _Nodes = new HashSet<string>(nodes, StringComparer.Ordinal);
+        if (_Nodes.Order(StringComparer.Ordinal).FirstOrDefault() != first)
+            await ScanTypeAsync();
+    }
+
+    /// <summary>CephFS, RBD pools (read on the cluster), LVM groups, thin pools, ZFS pools (read on the first checked node): nothing is
+    /// written.</summary>
+    private async Task ScanTypeAsync()
+    {
+        // Another type or another first node chosen during the reading: the old one's list does not replace the new one.
+        var ct = _Scans.Renew();
+        var kind = _Type switch
+        {
+            StorageAddType.CephFs => "cephfs", StorageAddType.Rbd => "rbd", StorageAddType.Lvm => "lvm", StorageAddType.LvmThin => "lvmthin",
+            StorageAddType.ZfsPool => "zfs", _ => null
+        };
+        // The abandoned reading does not give back control: this one does.
+        _Busy = false;
+        if (kind is null)
+            return;
+        var node = IsLocalVolume(_Type!.Value) ? _Nodes.Order(StringComparer.Ordinal).FirstOrDefault() : null;
+        (_Scan, _Picked, _ScanNode) = ([], "", node);
+        if (IsLocalVolume(_Type.Value) && node is null)
+            return;
+        _Busy = true;
+        var response = await _Api.GetStorageScanAsync(Datacenter.Id, kind, node);
+        if (ct.IsCancellationRequested)
+            return;
+        _Busy = false;
+        Listed(response, IsCeph(_Type.Value) ? T("Rien trouvé dans Ceph.") : T("Rien trouvé sur ce nœud."));
+        if (_Scan.Count == 1)
+            _Picked = _Scan[0].Value;
+    }
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        _Scans.Cancel();
+        (_Type, _Id, _Server, _Export, _NfsVersion, _Datastore, _Namespace, _Username, _Password, _Fingerprint) =
+            (null, "", "", "", StorageAddRules.NfsVersions[0], "", "", "", "", "");
+        (_Port, _Share, _Domain, _Subdir, _Path, _CreateFolder, _Shared, _Portal, _Target, _UseLuns, _Enabled, _Retention, _Advanced) =
+            ("", "", "", "", "", true, false, "", "", true, true, StorageRetention.KeepAll, false);
+        (_Picked, _ScanNode, _Krbd, _Sparse, _SendError, _Tried) = ("", null, false, true, null, false);
+        _Contents = new HashSet<string>(StringComparer.Ordinal);
+        _Nodes = new HashSet<string>(StringComparer.Ordinal);
+        (_Exports, _Scan, _ScanNote, _FingerprintNote, _Open, _Busy, _Ready, _Trusted) = ([], [], null, null, true, false, false, false);
+        (_Encryption, _EncryptionKey, _MasterKey, _Added, _AddedId, _Saved) = (PbsEncryptionMode.None, "", "", null, "", false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        // PBS declared in the application: offered when entering the server.
+        var servers = await _Api.GetPbsServersAsync();
+        if (ct.IsCancellationRequested)
+            return;
+        _PbsHosts = [.. (servers.Data ?? []).Select(s => Uri.TryCreate(s.ApiUrl, UriKind.Absolute, out var url) ? url.Host : null).OfType<string>().Distinct()];
+        StateHasChanged();
+    }
+
+    private async Task ListExportsAsync()
+    {
+        // Like the scans: a reading of a closed or reopened window does not fill the new one.
+        var ct = _Scans.Renew();
+        _Busy = true;
+        var response = await _Api.GetNfsExportsAsync(Datacenter.Id, _Server.Trim());
+        if (ct.IsCancellationRequested)
+            return;
+        _Busy = false;
+        _Exports = response.Data ?? [];
+        _ScanNote = response.Error is { } error ? error.Message
+            : _Exports.Count == 0 ? T("Aucun partage annoncé.")
+            : T("{0} : {1}", Words.N(_Exports.Count, T("partage"), T("partages")), ObjectList.Values(_Exports.Select(e => e.Path)));
+        if (_Exports.Count == 1 && _Export.Length == 0)
+            _Export = _Exports[0].Path;
+    }
+
+    private async Task ListSharesAsync()
+    {
+        if (_Busy)
+            return;
+
+        var ct = _Scans.Renew();
+        _Busy = true;
+        var response = await _Api.GetCifsSharesAsync(Datacenter.Id, new CifsSharesRequest { Server = _Server.Trim(), Username = _Username, Password = _Password, Domain = _Domain });
+        if (ct.IsCancellationRequested)
+            return;
+        _Busy = false;
+        Listed(response, T("Aucun partage annoncé."));
+        if (_Scan.Count == 1)
+            _Share = _Scan[0].Value;
+    }
+
+    private async Task ListTargetsAsync()
+    {
+        var ct = _Scans.Renew();
+        _Busy = true;
+        var response = await _Api.GetStorageScanAsync(Datacenter.Id, "iscsi", portal: _Portal.Trim());
+        if (ct.IsCancellationRequested)
+            return;
+        _Busy = false;
+        Listed(response, T("Aucune cible annoncée."));
+        if (_Scan.Count == 1)
+            _Target = _Scan[0].Value;
+    }
+
+    private void Listed(ApiResponse<IReadOnlyList<StorageScanItemDto>> response, string empty)
+    {
+        _Scan = response.Data ?? [];
+        _ScanNote = response.Error is { } error ? error.Message : _Scan.Count == 0 ? empty : null;
+    }
+
+    private async Task ReadFingerprintAsync()
+    {
+        var ct = _Scans.Renew();
+        _Busy = true;
+        var response = await _Api.GetPbsFingerprintAsync(Datacenter.Id, _Server.Trim());
+        if (ct.IsCancellationRequested)
+            return;
+        _Busy = false;
+        _Trusted = response.Data?.Trusted == true;
+        if (_Trusted)
+        {
+            // Let's Encrypt or equivalent: without a fingerprint, the node verifies the certificate, nothing breaks on renewal.
+            _Fingerprint = "";
+            _FingerprintNote = T("Certificat reconnu (Let's Encrypt ou équivalent) : pas d'empreinte.");
+        }
+        else if (response.Data is { Fingerprint: { } fingerprint } read)
+        {
+            _Fingerprint = fingerprint;
+            _FingerprintNote = read.FromWilco ? T("Épinglée dans {app}.") : T("Lue sur le serveur : à comparer avec celle du PBS.");
+        }
+        else
+        {
+            _FingerprintNote = response.Error?.Message ?? response.Data?.Error ?? T("Empreinte illisible.");
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _SendError) = (true, null);
+        if (_Type == StorageAddType.Pbs && _Encryption == PbsEncryptionMode.Generate)
+        {
+            // The key comes back only once: the window stays open to show it, the verification job follows in the banner.
+            var request = Request;
+            var added = await _Runner.RunClientInFormAsync(() => _Api.AddEncryptedStorageAsync(Datacenter.Id, request), T("Ajouter un stockage"), null, error => _SendError = error);
+            _Busy = false;
+            if (added is null)
+                return;
+            _Hub.TrackJob(added.Job);
+            // The page is only read again at "Finish": a refresh while the key is being read must not close the window.
+            (_Added, _AddedId, _Saved, _Password) = (added, request.Id, false, "");
+            return;
+        }
+
+        var job = await _Runner.RunClientInFormAsync(() => _Api.AddStorageAsync(Datacenter.Id, Request), T("Ajouter un stockage"), null, error => _SendError = error);
+        _Busy = false;
+        if (job is null)
+            return;
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    // Closing (OnClosedAsync) hands the job to the page: "Finish" like Escape once the box is checked.
+    private async Task FinishAsync()
+    {
+        if (!_Saved || _Added is null)
+            return;
+        await CloseAsync();
+    }
+
+    // The password and keys do not stay in the closed window; the generated key, shown only once, is only closed by
+    // "Finish" (box checked): Escape or any other closing reopens the window with it.
+    private async Task OnClosedAsync()
+    {
+        if (_Added is not null && !_Saved)
+        {
+            await _Dialog.ShowAsync();
+            return;
+        }
+
+        var added = _Added;
+        (_Open, _Password, _EncryptionKey, _Added, _Saved) = (false, "", "", null, false);
+        if (added is not null)
+            await OnLaunched.InvokeAsync(added.Job);
+    }
+}

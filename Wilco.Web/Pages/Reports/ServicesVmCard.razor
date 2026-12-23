@@ -1,0 +1,133 @@
+@{
+    var news = Guest.Services.Count(s => s.New);
+    var uses = ServicesReportLinkRules.UsesOf(Links.Links, Dc.DatacenterId, Guest.VmId);
+    var usedBy = ServicesReportLinkRules.UsedByOf(Links.Links, Dc.DatacenterId, Guest.VmId);
+    var unused = ServicesReportLinkRules.UnusedDatabases(Guest, usedBy);
+}
+<article class="svr-vm">
+    <header class="svr-vm-head">
+        @if (GuestServiceDisplay.IsWindows(Guest.Os))
+        {
+            <span class="svr-os svr-os-win" aria-hidden="true"><i class="bi bi-windows"></i></span>
+        }
+        else if (GuestServiceDisplay.OsBadge(Guest.Os) is { } badge)
+        {
+            <span class="svr-os" aria-hidden="true">@badge</span>
+        }
+        else
+        {
+            <span class="svr-os" aria-hidden="true"><i class="bi bi-pc-display"></i></span>
+        }
+        <span class="svr-vm-text">
+            <a class="svr-vm-name" href="@AppLinks.Guest(Dc.DatacenterId, Guest.VmId)">@Guest.Name</a>
+            <span>@string.Join(" · ", new[] { Guest.Os, Guest.Node, Guest.Address }.Where(t => !string.IsNullOrEmpty(t)))</span>
+        </span>
+        @if (Guest.Services.Any(s => s.Exposed))
+        {
+            <span class="svr-badge svr-badge-bad">@T("exposé")</span>
+        }
+        @if (Guest.Services.Any(s => s.Review))
+        {
+            <span class="svr-badge svr-badge-warn" title="@T("Base de données ou cache ouvert à tout le réseau")">@T("à vérifier")</span>
+        }
+        @if (news > 0)
+        {
+            <span class="svr-badge svr-badge-new">@(news > 1 ? T("{0} nouveaux", news) : T("nouveau"))</span>
+        }
+        @if (Guest.Containers > 0)
+        {
+            <span class="svr-badge svr-badge-docker" title="@(Guest.DockerProject is { } project ? T("Projet Docker Compose « {0} », {1}", project, Words.N(Guest.Containers, T("conteneur"), T("conteneurs"))) : Words.N(Guest.Containers, T("conteneur"), T("conteneurs")))">
+                <i class="bi bi-box-seam" aria-hidden="true"></i> @T("Docker · {0}", Guest.Containers)
+            </span>
+        }
+    </header>
+    <ul class="svr-svcs">
+        @foreach (var service in Services)
+        {
+            var role = GuestServiceDisplay.Role(service);
+            var hint = service.Container is { } container ? T("Conteneur {0} ({1})", container, service.Image) : null;
+            <li class="svr-svc-row">
+                @if (service.Internal)
+                {
+                    <span class="svr-svc-role" title="@(T("{0}, joignable des seuls conteneurs du projet", hint))">@role <span class="text-muted">@T("· interne")</span></span>
+                    <span class="svr-svc-plain">@GuestServiceDisplay.Chip(service)</span>
+                }
+                else if (service.Kind == GuestServiceKind.Web)
+                {
+                    <GuestServiceAction Service="service" Address="@Guest.Address" VmName="@Guest.Name" Class="svr-svc-role svr-svc-link" Title="@hint">@role</GuestServiceAction>
+                    <span class="svr-svc-plain">@GuestServiceDisplay.Chip(service)</span>
+                }
+                else
+                {
+                    <span class="svr-svc-role" title="@hint">@role</span>
+                    <GuestServiceAction Service="service" Address="@Guest.Address" VmName="@Guest.Name"
+                                        Class="@($"svr-svc {GuestServiceDisplay.Css(service.Family)} {(service.Review ? "svr-svc-warn" : "")}")">
+                        @GuestServiceDisplay.Chip(service)
+                    </GuestServiceAction>
+                }
+            </li>
+        }
+        @if (Guest.Services.Count == 0)
+        {
+            <li class="text-muted small">@T("Aucun port ouvert au réseau.")</li>
+        }
+        @foreach (var gone in Guest.Gone)
+        {
+            <li class="svr-svc-row">
+                <span class="svr-svc-role text-muted">@T("{0} · disparu", gone.Name)</span>
+                <span class="svr-svc-gone" title="@T("Plus vu depuis {0}", gone.LastSeen?.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.CurrentCulture))">@gone.Port</span>
+            </li>
+        }
+    </ul>
+    @if (uses.Count > 0 || usedBy.Count > 0 || unused.Count > 0)
+    {
+        <div class="svr-links">
+            @if (uses.Count > 0)
+            {
+                <span class="svr-link-row"><span class="svr-arrow" title="@T("Utilise")" aria-label="@T("Utilise")">→</span>@foreach (var link in uses)
+                {
+                    @LinkChip(link.To, $"{link.To.Name}{(link.To.Container is { } c ? " · " + c : "")} · {T(link.Service)}{(link.Database is { } d ? $" ({d})" : $" {link.Port}")}", link)
+                }</span>
+            }
+            @if (usedBy.Count > 0)
+            {
+                <span class="svr-link-row"><span class="svr-arrow" title="@T("Utilisé par")" aria-label="@T("Utilisé par")">←</span>@foreach (var link in usedBy.DistinctBy(l => l.From.Key))
+                {
+                    @LinkChip(link.From, $"{link.From.Name}{(link.From.Container is { } c ? " · " + c : "")}{(link.Database is { } d ? " · " + d : link.From.Kind == LinkEndKind.Internet && link.SourceName is { } fw ? " · " + T("par {0}", fw) : "")}", link)
+                }</span>
+            }
+            @if (unused.Count > 0)
+            {
+                <span class="svr-link-none">@T("{0} : aucun lien vu depuis {1}", ObjectList.Values(unused), Words.N(Links.ForgetDays, T("jour"), T("jours")))</span>
+            }
+        </div>
+    }
+</article>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatacenterServicesDto Dc { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public GuestServicesDto Guest { get; set; } = null!;
+
+    /// <summary>Services shown (those kept by the page filters, all of them when nothing is filtered).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<GuestServiceDto> Services { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public LinksDto Links { get; set; } = new();
+
+    private static RenderFragment LinkChip(LinkEndDto end, string text, GuestLinkDto link) => __builder =>
+    {
+        var hint = T("Vu par {0}", ObjectList.Values(link.SeenBy)) + (link.NatPort is { } nat ? $" : NAT {nat} → {link.Port}" : "");
+        @if (end is { Kind: LinkEndKind.Vm, DatacenterId: { } dc, VmId: { } vmId })
+        {
+            <a class="svr-link" href="@AppLinks.Guest(dc, vmId)" title="@hint">@text</a>
+        }
+        else
+        {
+            <span class="svr-link svr-link-plain" title="@($"{hint}{(end.Address is { } a && a != end.Name ? " · " + a : "")}")">@text</span>
+        }
+    };
+}

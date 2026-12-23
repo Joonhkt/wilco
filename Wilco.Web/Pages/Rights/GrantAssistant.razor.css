@@ -1,0 +1,16 @@
+/* Permissions › "Give rights" assistant. Theme tokens only. */
+.ga-step { display: flex; align-items: center; gap: 0.5rem; margin: 1.25rem 0 0.5rem; font-weight: 600; }
+.ga-step:first-child { margin-top: 0; }
+.ga-num { display: inline-flex; align-items: center; justify-content: center; width: 1.375rem; height: 1.375rem; border-radius: var(--radius-pill); background: var(--primary-fill, var(--primary)); color: var(--on-primary); font-size: 0.75rem; }
+.ga-sub { margin: 1rem 0 0.375rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.ga-hint { margin: 0.5rem 0 0; color: var(--text-muted); font-size: 0.8rem; }
+.ga-items { display: flex; flex-direction: column; gap: 0.25rem; margin: 0 0 0.75rem; padding: 0; list-style: none; font-size: 0.875rem; }
+.ga-item { display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0; }
+.ga-icon { color: var(--primary); }
+.ga-item-hint { margin-left: auto; color: var(--text-muted); font-size: 0.8rem; }
+.ga-summary { padding: 0.75rem 1rem; border-radius: var(--radius-8); background: var(--bg-secondary); font-size: 0.875rem; }
+.ga-summary p { margin: 0; }
+.ga-summary .ga-hint { margin-top: 0.375rem; }
+
+/* Role the caller cannot give (ceiling of "Permissions and accounts"): greyed out, reason in a tooltip. */
+.radio-card.disabled { opacity: 0.55; cursor: not-allowed; }

@@ -1,0 +1,528 @@
+/* Ceph page as a "key figures" slide (navy panel): in the dark theme, the navy and its
+   round shapes; in the light theme, the same layout on the light tokens. State colours: --ceph-* tokens (proxmox.css). */
+
+.ceph {
+    display: flex;
+    flex-direction: column;
+    gap: 1.6rem;
+    min-width: 0;
+}
+
+/* ------------------------------------------------------------------ Slide: title, capacity ring, key figures */
+
+.ceph-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 3fr) minmax(0, 4fr);
+    align-items: center;
+    gap: 2rem;
+    padding: 0.5rem 0 0.75rem;
+    /* Round shape, drawn in the background (top right); no more the bottom-left one, which fell under the
+       "Datacenter" button as an empty blue rectangle. */
+    background: radial-gradient(circle 300px at calc(100% + 80px) -120px, var(--bg-secondary) 99%, transparent 100%) no-repeat;
+}
+
+/* Without Ceph: short header, without the round shapes (they would overflow under the buttons). */
+.ceph-hero-short { grid-template-columns: minmax(0, 1fr); background: none; }
+
+.ceph-hero-id {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    min-width: 0;
+}
+
+.ceph-title {
+    margin: 0;
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    line-height: 1;
+    color: var(--text-primary);
+}
+
+.ceph-title-dot,
+.ceph-accent { color: var(--ceph-accent); }
+
+.ceph-pill {
+    display: inline-flex;
+    align-self: flex-start;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: var(--btn-h-sm);
+    padding: 0 1rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+.ceph-pill-ok { background: var(--ceph-ok-bg); color: var(--ceph-ok); }
+.ceph-pill-warn { background: var(--ceph-warn-bg); color: var(--ceph-warn); }
+.ceph-pill-bad { background: var(--ceph-bad-bg); color: var(--ceph-bad); }
+.ceph-pill-unknown { background: var(--bg-secondary); color: var(--text-muted); }
+
+.ceph-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+}
+
+.ceph-meta a {
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.ceph-meta-net {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.ceph-meta-warn { color: var(--ceph-warn); }
+
+.ceph-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.4rem;
+}
+
+/* Laid on the page background: the white (light) or lightened navy (dark) of the header's secondary buttons. */
+.ceph-actions .btn-secondary,
+.ceph-actions ::deep .btn-outline-secondary {
+    border-color: var(--border-color);
+    background: var(--btn-secondary-on-page);
+}
+
+/* The header actions are on the left and wrap: the "…" menu opens to the right of the button, it does not go under the sidebar. */
+.ceph-actions ::deep .vm-more-menu { left: 0; right: auto; }
+
+.ceph-hero-ring {
+    justify-self: center;
+    margin: 0;
+}
+
+.ceph-hero-net {
+    margin-top: 0.25rem;
+    text-align: center;
+}
+
+.ceph-big-ring {
+    display: block;
+    width: min(250px, 60vw);
+    height: auto;
+}
+
+.ceph-big-track {
+    fill: none;
+    stroke: var(--ceph-track);
+    stroke-width: 2.6;
+}
+
+.ceph-big-fill {
+    fill: none;
+    stroke-width: 2.6;
+    stroke-linecap: round;
+}
+
+.ceph-big-marker {
+    stroke: var(--text-primary);
+    stroke-width: 0.5;
+}
+
+.ceph-big-value {
+    fill: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 7px;
+    font-weight: 600;
+    text-anchor: middle;
+}
+
+.ceph-big-unit {
+    fill: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 2.3px;
+    text-anchor: middle;
+}
+
+.ceph-keyfigs {
+    display: flex;
+    flex-direction: column;
+    gap: 1.4rem;
+}
+
+.ceph-figure {
+    display: flex;
+    align-items: center;
+    gap: 1.1rem;
+}
+
+/* Icon at the centre of each ring: disk for the OSDs, eye for the monitors, grid for the PGs. */
+.ceph-ring { position: relative; flex-shrink: 0; }
+
+.ceph-ring-icon {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.219rem;
+}
+
+.ceph-mini-ring {
+    display: block;
+    flex-shrink: 0;
+    width: 56px;
+    height: 56px;
+}
+
+.ceph-mini-track {
+    fill: none;
+    stroke: var(--ceph-track);
+    stroke-width: 7;
+}
+
+.ceph-mini-arc {
+    fill: none;
+    stroke-width: 7;
+}
+
+.ceph-stroke-ok { stroke: var(--ceph-ok-fill); }
+.ceph-stroke-warn { stroke: var(--ceph-warn-fill); }
+.ceph-stroke-bad { stroke: var(--ceph-bad-fill); }
+
+.ceph-figure-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.ceph-figure-value {
+    font-size: 2.5rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+
+.ceph-figure-label {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.ceph-text-ok { color: var(--ceph-ok); }
+.ceph-text-warn { color: var(--ceph-warn); }
+.ceph-text-bad { color: var(--ceph-bad); }
+
+/* ------------------------------------------------------------------ Sections and cards */
+
+.ceph-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+}
+
+/* Performance: three curve tiles under the rings, one column on the phone. */
+.ceph-perf {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 0.875rem;
+}
+
+/* The access time has no "read · write" line under its curve: content set at the top, the three figures stay aligned. */
+.ceph-perf ::deep .px-stat-content {
+    align-self: flex-start;
+}
+
+.ceph-section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0.65rem;
+}
+
+.ceph-h2 {
+    margin: 0;
+    font-size: 1.4rem;
+    font-weight: 600;
+}
+
+.ceph-muted { color: var(--text-muted); }
+.ceph-small { font-size: 0.75rem; }
+
+.ceph-head-link {
+    margin-left: auto;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.cph-card {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-width: 0;
+    margin-bottom: 2rem;
+    padding: 1.4rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-22);
+    background: var(--bg-card);
+}
+
+.ceph-none { margin: 0; }
+.ceph-ignored { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: 0 0 .75rem; font-size: .85rem; color: var(--text-muted); }
+.ceph-ignored a { color: var(--pill-active-text, var(--primary)); font-weight: 600; text-decoration: none; }
+
+/* Alerts: one card per check (icon, figure, code, summary, action). Full width, 3 cards per row at most:
+   each column is at least a third of the room, so 2 then 1 when room runs out; a row has cards of the same height. */
+.ceph-alerts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(max(220px, calc((100% - 2rem) / 3)), 1fr));
+    align-items: stretch;
+    gap: 1rem;
+}
+
+.ceph-alert {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    min-width: 0;
+    padding: 1.25rem;
+    border: 1px solid var(--ceph-warn-fill);
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+}
+
+.ceph-alert-err { border-color: var(--ceph-bad-fill); }
+
+.ceph-alert-muted {
+    border: 1px dashed var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+}
+
+.ceph-alert-head {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 1.25rem;
+    color: var(--ceph-warn);
+}
+
+.ceph-alert-err .ceph-alert-head { color: var(--ceph-bad); }
+.ceph-alert-muted .ceph-alert-head { color: var(--text-muted); }
+
+.ceph-alert-count {
+    margin-left: auto;
+    font-size: 2.1rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+
+.ceph-alert-code {
+    padding: 0;
+    background: none;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+
+.ceph-alert-muted .ceph-alert-code { color: var(--text-muted); }
+
+.ceph-alert-text {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+}
+
+/* Ceph's English message: folded, a click on "details" opens it. */
+.ceph-alert-detail summary {
+    width: fit-content;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.ceph-alert-detail[open] .ceph-alert-text {
+    display: block;
+    margin-top: 0.25rem;
+    -webkit-line-clamp: unset;
+    line-clamp: unset;
+}
+
+.ceph-alert-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.ceph-alert-actions ::deep .ceph-copy {
+    border-color: var(--border-color);
+    background: transparent;
+    font-size: 0.75rem;
+}
+
+.ceph-flag-actions,
+.ceph-flag-add {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.ceph-alert-link {
+    align-self: flex-start;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+/* PGs to adjust, in the Pools tab: badge and "Apply". */
+.ceph-pool-pg { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.ceph-pg-warn { padding: 0.2rem 0.7rem; border-radius: var(--radius-pill); font-size: 0.75rem; font-weight: 600; white-space: nowrap; cursor: help;
+    background: var(--warning-bg); color: var(--warning-text); }
+.ceph-apply { border-radius: var(--radius-pill); }
+
+/* Detail: tabs as pills on a light grey rail, in the card. */
+.ceph-tabs.dc-tabs {
+    align-self: flex-start;
+    /* On a narrow screen, the rail scrolls (dc-tabs) instead of sticking out of the card. */
+    max-width: 100%;
+    padding: 0.35rem;
+    background: var(--bg-secondary);
+    box-shadow: none;
+}
+
+.ceph-badges {
+    display: inline-flex;
+    gap: 0.375rem;
+}
+
+/* Pools: name and badges on the left, Check, pencil and trash set on the right of the cell (aligned from one line to the next). */
+.ceph-badges.ceph-pool-cell {
+    display: flex;
+    align-items: center;
+}
+
+.ceph-pool-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin-left: auto;
+    padding-left: 0.375rem;
+}
+
+.ceph-detail .ceph-osd-counts {
+    display: flex;
+    gap: 0.375rem;
+}
+
+@media (max-width: 1199px) {
+    .ceph-hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .ceph-hero-id { grid-column: 1 / -1; }
+}
+
+@media (max-width: 639px) {
+    .ceph-hero { grid-template-columns: minmax(0, 1fr); }
+    .ceph-actions ::deep .vm-more-menu { left: auto; right: 0; }
+    .ceph-figure-value { font-size: 2rem; }
+
+    /* OSD table that scrolls sideways: the name stays on the left, next to the "⋯". */
+    .ceph-osd-name {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        background: var(--bg-card);
+    }
+}
+
+/* "⋯" menu of an OSD: opened to the left of the button (the table scrolls sideways), upwards for the last OSD of a host. */
+.ceph-osd-actions { display: inline-flex; align-items: center; gap: 0.125rem; }
+/* Line before the destructive actions (Recreate, Remove): they are not confused with Restart and Stop. */
+.ceph-osd-sep { align-self: stretch; width: 1px; margin: 0.2rem 0.5rem; background: var(--border-color); }
+
+/* OSD tab: header of a site (nodes grouped by site), "Sites…" button to the right of the counters. */
+.ceph-site-head { display: flex; align-items: center; gap: 0.5rem; margin: 1rem 0 0.5rem; font-size: 0.9375rem; font-weight: 600; }
+.ceph-site-head > i { color: var(--primary-text); }
+.ceph-site-head > span { color: var(--text-muted); font-size: 0.8125rem; font-weight: 400; }
+.ceph-sites-btn { margin-left: auto; }
+
+/* Zone (room, rack) in a site: more discreet header, its nodes slightly indented; icons of the nodes and disks. */
+.ceph-zone-head { display: flex; align-items: center; gap: 0.5rem; margin: 0.75rem 0 0.5rem 0.75rem; font-size: 0.875rem; font-weight: 600; }
+.ceph-zone-head > i { color: var(--text-muted); }
+.ceph-zone-head > span { color: var(--text-muted); font-size: 0.8125rem; font-weight: 400; }
+.ceph-host-in-zone { margin-left: 0.75rem; }
+.ceph-host-head .bi-hdd-rack, .ceph-osd-name .bi-device-hdd { color: var(--text-muted); }
+
+/* "Ceph maintenance": navy button like every maintenance action (ActionTones); amber banner as long as the pause is set, "Resume" at
+   the end. */
+.ceph-actions .ceph-pause-btn { display: inline-flex; align-items: center; gap: 0.5rem; }
+
+.ceph-paused {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+    padding: 0.75rem 0.875rem;
+    border-radius: var(--radius-12);
+    background: var(--ceph-warn-bg);
+    color: var(--ceph-warn);
+}
+
+.ceph-paused > i { font-size: 1.125rem; }
+
+.ceph-paused-text { flex: 1; min-width: 0; }
+
+.ceph-paused-text strong { font-weight: 600; }
+
+/* Slow OSDs named and advice on the spot. */
+.ceph-slow-osds { font-weight: 600; color: var(--text-primary); }
+.ceph-advice { display: inline-flex; gap: 0.375rem; align-items: baseline; color: var(--text-secondary); }
+
+/* Key figure as a link: opens its detail tab; hover and keyboard focus, without underline. */
+.ceph-figure-link { color: inherit; text-decoration: none; border-radius: var(--radius-12); transition: background-color 0.15s ease; }
+.ceph-figure-link:hover, .ceph-figure-link:focus { color: inherit; text-decoration: none; background: var(--bg-hover); }
+.ceph-figure-link:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+/* Mixed Ceph versions: a banner under the rings. */
+.ceph-mixed { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 0 0 1.25rem; padding: 0.8rem 1rem; border-radius: var(--radius-12); background: var(--warning-bg); color: var(--warning-text); }
+.ceph-mixed > .bi { flex: none; font-size: 1.25rem; }
+.ceph-mixed-text { display: flex; flex: 1; flex-direction: column; gap: 0.1rem; min-width: 12rem; font-size: 0.8125rem; }
+.ceph-mixed-text strong { font-size: 0.9375rem; font-weight: 600; }
+.ceph-mixed .btn { flex: none; }
+
+/* Pools: never a cell on two lines; the narrower the window, the more secondary columns
+   are hidden: CRUSH rule, type, max available, replicas, raw used, quota (like the Inventory). */
+.ceph-pools :is(th, td) { white-space: nowrap; }
+/* The autoscaler choice is a field (line breaks everywhere): without nowrap, the column shrinks to one letter per line. */
+.ceph-pools ::deep .select-field .select-btn { white-space: nowrap; overflow-wrap: normal; }
+@media (max-width: 1599.98px) { .ceph-pools :is(th, td):nth-child(10) { display: none; } }
+@media (max-width: 1489.98px) { .ceph-pools :is(th, td):nth-child(2) { display: none; } }
+@media (max-width: 1409.98px) { .ceph-pools :is(th, td):nth-child(9) { display: none; } }
+/* At 1400 px, the table would overflow ("% used" cut): Replicas goes with Max available. */
+@media (max-width: 1409.98px) { .ceph-pools :is(th, td):nth-child(3) { display: none; } }
+@media (max-width: 1051.98px) { .ceph-pools :is(th, td):nth-child(7) { display: none; } }
+@media (max-width: 964.98px) { .ceph-pools :is(th, td):nth-child(6) { display: none; } }
+/* Quota button of the name tools: only when the Quota column is hidden. */
+.ceph-pool-quota-narrow { display: none; }
+@media (max-width: 964.98px) { .ceph-pool-quota-narrow { display: inline-flex; } }
+
+/* "New pool" and "New CephFS": the row at the top of the Pools tab; the line of a pool created from here, in green. */
+.ceph-detail .ceph-pool-actions { flex-wrap: nowrap; margin-bottom: 0.75rem; }
+.ceph-pool-actions > .btn { white-space: nowrap; }
+.ceph-pools tr.ceph-pool-new > td { background: var(--success-bg); }

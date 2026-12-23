@@ -1,0 +1,89 @@
+@implements IDisposable
+@inject HubService _Hub
+
+@*
+    Steps of a job followed in place ("Save and apply", copy of a stack): one line per step, ticked,
+    running (spinning circle), upcoming or failed (its reason), with its duration; <see cref="Done" />: lines already done before the job.
+*@
+<ul class="jsl" aria-live="polite" aria-label="@T("Avancement")">
+    @foreach (var line in Done)
+    {
+        <li class="jsl-done"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> <span>@line</span></li>
+    }
+    @if (_Job is { } job)
+    {
+        @foreach (var step in job.Steps.OrderBy(s => s.Index))
+        {
+            var (css, icon) = Look(step.State);
+            <li class="@css" @key="step.Index">
+                @if (icon is null)
+                {
+                    <RunningIcon AdditionalClass="jsl-spin" Label="@T("en cours")"/>
+                }
+                else
+                {
+                    <i class="bi @icon" aria-hidden="true"></i>
+                }
+                <span>@step.Label@(step.State == JobState.Error && !string.IsNullOrWhiteSpace(step.Message) ? T(" : ") + step.Message : "")</span>
+                @if (Duration(step) is { } seconds)
+                {
+                    <small>@T("{0} s", seconds)</small>
+                }
+            </li>
+        }
+    }
+</ul>
+
+@code {
+    private JobDto? _Job;
+    private string? _Finished;
+
+    /// <summary>Followed job (the one returned at launch); its steps are updated through the hub.</summary>
+    [Parameter]
+    public JobDto? Job { get; set; }
+
+    /// <summary>Lines done before the job (checked, saved), ticked at the top.</summary>
+    [Parameter]
+    public IReadOnlyList<string> Done { get; set; } = [];
+
+    /// <summary>End of the job (once).</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnFinished { get; set; }
+
+    protected override void OnInitialized() => _Hub.JobUpdated += OnJobUpdated;
+
+    protected override void OnParametersSet()
+    {
+        if (Job is not null && Job.Id != _Job?.Id)
+            _Job = Job;
+    }
+
+    private static (string Css, string? Icon) Look(JobState state) => state switch
+    {
+        JobState.Ok or JobState.Warning => ("jsl-done", "bi-check-circle-fill"),
+        JobState.Error or JobState.Cancelled => ("jsl-failed", "bi-x-circle-fill"),
+        JobState.Running => ("jsl-run", null),
+        _ => ("jsl-todo", "bi-circle")
+    };
+
+    private static string? Duration(JobStepDto step) =>
+        step.StartedAt is { } start ? ((int)Math.Max(0, ((step.EndedAt ?? DateTimeOffset.UtcNow) - start).TotalSeconds)).ToString(CultureInfo.CurrentCulture) : null;
+
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.Id != _Job?.Id)
+            return;
+        _ = InvokeAsync(async () =>
+        {
+            _Job = job;
+            StateHasChanged();
+            if (job.IsFinished && _Finished != job.Id)
+            {
+                _Finished = job.Id;
+                await OnFinished.InvokeAsync(job);
+            }
+        });
+    }
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+}

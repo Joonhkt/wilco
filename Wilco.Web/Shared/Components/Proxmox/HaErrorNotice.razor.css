@@ -1,0 +1,33 @@
+.ha-error-notice {
+    display: flex;
+    gap: 0.75rem;
+    align-items: flex-start;
+    padding: 0.75rem 1rem;
+    margin: 0.75rem 0;
+    border-radius: var(--radius-8);
+    background: var(--danger-bg);
+}
+
+.ha-error-icon {
+    color: var(--danger);
+    font-size: 1.25rem;
+}
+
+.ha-error-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    min-width: 0;
+}
+
+.ha-error-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: center;
+}
+
+.ha-error-hint {
+    color: var(--text-muted);
+    font-size: 0.85rem;
+}

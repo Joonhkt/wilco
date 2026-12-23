@@ -1,0 +1,6 @@
+/* Bar of a step line: takes the full width of its cell (label on the left, counter on the right). */
+.jsb { display: flex; flex: 1 1 auto; align-items: center; min-width: 2rem; width: 100%; }
+.jsb .task-progress-track { flex: 1 1 auto; }
+.jsb-running .task-progress-fill { background: var(--primary-fill); }
+.jsb-done .task-progress-fill { background: var(--success); }
+.jsb-failed .task-progress-fill { background: var(--danger); }

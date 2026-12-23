@@ -1,0 +1,196 @@
+@implements IAsyncDisposable
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+
+@*
+    Live logs (stack or container, read-only) or terminal of a container: single-use session requested from the API, then
+    xterm.js connected to /docker/ws/{session}. Used by the window of the Docker and host pages, and by the tabs of a stack page.
+    Stopping (or leaving the page) cuts the session.
+*@
+@* Logs: search (line filter), pause, download and "Explain", above the stream. *@
+@if (_Started && !_Interactive && _Error is null)
+{
+    <div class="dk-log-tools">
+        <input type="search" class="form-control form-control-sm dk-log-search" placeholder="@T("Rechercher dans les journaux")" aria-label="@T("Rechercher dans les journaux")"
+               value="@_Search" @oninput="SearchAsync"/>
+        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="TogglePauseAsync"><i class="bi @(_Paused ? "bi-play-fill" : "bi-pause-fill")" aria-hidden="true"></i> @(_Paused ? T("Reprendre") : T("Pause"))</button>
+        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="DownloadAsync"
+                title="@(_Search.Length > 0 ? T("Les lignes affichées (celles de la recherche)") : T("Toutes les lignes reçues"))"><i class="bi bi-download" aria-hidden="true"></i> @T("Télécharger")</button>
+        <AiExplainButton @key="_Name" Load="ExplainAsync"/>
+    </div>
+}
+<div class="dk-term" @ref="_Element"></div>
+<p class="dk-term-status text-muted small mb-0">
+    @if (_Error is not null)
+    {
+        <span class="text-danger">@_Error</span>
+    }
+    else if (_Status is null)
+    {
+        @if (_Started)
+        {
+            <LoadingSpinner Inline/>
+            <span>@T("Connexion en cours")</span>
+        }
+    }
+    else
+    {
+        @_Status
+    }
+</p>
+
+@code {
+    private ElementReference _Element;
+    private IJSObjectReference? _Module;
+    private DotNetObjectReference<DockerTerminalView>? _Self;
+    private string? _Status;
+    private string? _Error;
+    private bool _Interactive;
+    private bool _Started;
+
+    /// <summary>Changes at each stop: a start in progress that sees another marker gives up.</summary>
+    private int _Epoch;
+
+    private async Task<string?> AbandonAsync(DockerHostDto host, string sessionId)
+    {
+        await _Api.AbandonDockerSessionAsync(host.DatacenterId, host.VmId, sessionId);
+        return null;
+    }
+
+    /// <summary>Opens the logs (stack or container) or the terminal of a container of the host; returns the session title, null if
+    /// refused.</summary>
+    public async Task<string?> StartAsync(DockerHostDto host, DockerTargetKind kind, string name, bool terminal)
+    {
+        await StopAsync();
+        var epoch = _Epoch;
+        (_Status, _Error, _Started, _Interactive, _Host, _Name, _Search, _Paused) = (null, null, true, terminal, host, name, "", false);
+        StateHasChanged();
+        var response = await _Api.OpenDockerSessionAsync(host.DatacenterId, host.VmId, new DockerSessionRequest { Kind = kind, Name = name }, terminal);
+        if (!response.Success || response.Data is not { } session)
+        {
+            _Error = response.Error?.Message ?? T("Session refusée.");
+            StateHasChanged();
+            return null;
+        }
+
+        // Window closed (or another session requested) during the call: the obtained single-use session is not opened and
+        // the API removes it at once (it was waiting for its expiry).
+        if (epoch != _Epoch)
+            return await AbandonAsync(host, session.SessionId);
+        _Interactive = session.Interactive;
+        _Module ??= await _Js.InvokeAsync<IJSObjectReference>("import", "./js/docker-terminal.js");
+        _Self ??= DotNetObjectReference.Create(this);
+        if (epoch != _Epoch)
+            return await AbandonAsync(host, session.SessionId);
+        await _Module.InvokeVoidAsync("open", _Element, session.SessionId, session.Interactive, _Self);
+        return session.Title;
+    }
+
+    private DockerHostDto? _Host;
+    private string _Name = "";
+    private string _Search = "";
+    private bool _Paused;
+
+    private async Task SearchAsync(ChangeEventArgs e)
+    {
+        _Search = e.Value?.ToString() ?? "";
+        if (_Module is not null)
+            try
+            {
+                await _Module.InvokeVoidAsync("search", _Element, _Search, T("Aucune ligne"));
+            }
+            catch (JSDisconnectedException)
+            {
+                // Circuit closed: no more browser to serve.
+            }
+    }
+
+    private async Task TogglePauseAsync()
+    {
+        _Paused = !_Paused;
+        if (_Module is not null)
+            try
+            {
+                await _Module.InvokeVoidAsync("pause", _Element, _Paused);
+            }
+            catch (JSDisconnectedException)
+            {
+                // Circuit closed: no more browser to serve.
+            }
+    }
+
+    private async Task DownloadAsync()
+    {
+        if (_Module is not null)
+            try
+            {
+                await _Module.InvokeVoidAsync("download", _Element, $"journaux-{_Name}-{DateTime.Now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture)}.log");
+            }
+            catch (JSDisconnectedException)
+            {
+                // Circuit closed: no more browser to serve.
+            }
+    }
+
+    /// <summary>"Explain": the last lines received, names of the stack, container and host masked.</summary>
+    private async Task<AiExplainRequest?> ExplainAsync()
+    {
+        if (_Module is null)
+            return null;
+        string text;
+        try
+        {
+            text = await _Module.InvokeAsync<string>("text", _Element, AiSolutionRules.MaxLogLines);
+        }
+        catch (JSDisconnectedException)
+        {
+            return null;
+        }
+
+        return AiSolutionRules.ForLog(text.Split('\n'), "docker-logs", "Conteneur Docker", [_Name, _Host?.VmName, _Host?.DatacenterName]);
+    }
+
+    /// <summary>Cuts the current session (window closed, another container chosen).</summary>
+    public async Task StopAsync()
+    {
+        _Epoch++;
+        if (_Module is null)
+            return;
+        try
+        {
+            await _Module.InvokeVoidAsync("close", _Element);
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit closed: the session closes with it.
+        }
+    }
+
+    /// <summary>State of the stream, called by docker-terminal.js: connected, or closed (with the reason given by the API).</summary>
+    [JSInvokable]
+    public Task OnTerminalStatus(string status, string reason)
+    {
+        _Status = status == "connected"
+            ? _Interactive ? T("Terminal ouvert : exit pour le fermer.") : T("Journaux en direct.")
+            : string.IsNullOrEmpty(reason) ? T("Session fermée.") : T("Session fermée : {0}", reason);
+        return InvokeAsync(StateHasChanged);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (_Module is not null)
+            {
+                await _Module.InvokeVoidAsync("close", _Element);
+                await _Module.DisposeAsync();
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit closed: the browser has already cut everything.
+        }
+
+        _Self?.Dispose();
+    }
+}

@@ -1,0 +1,122 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+
+@*
+    Status of a client, ⋯ menu of the page › "Status": a page to copy into a mail or to print, read only. Availability over
+    30 days per service, backups and restore test, version, operations of the last 30 days, what is wrong. Everything comes from the page
+    and the checks already read; only the history is reread at opening. The copied text and the page come from the same computation
+    (ClientBilanRules).
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Bilan")" TitleIcon="bi-clipboard-data" CssClass="vm-dialog client-bilan-dialog" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Bilan is not { } bilan)
+        {
+            <LoadingSpinner/>
+        }
+        else
+        {
+            <div class="bilan-head">
+                <div>
+                    <strong>@bilan.Name</strong> <span class="text-muted">@bilan.Code</span>
+                    <div class="text-muted small">@T("Au {0}", DisplayFormat.DateAt(bilan.At))</div>
+                </div>
+                <div class="bilan-actions dash-no-print">
+                    <CopyButton GetText="() => ClientBilanRules.Text(bilan)" Label="@T("Copier")" Title="@T("Copier le bilan, texte pour un mail")"/>
+                    <button type="button" class="btn btn-sm btn-secondary" @onclick="PrintAsync"><i class="bi bi-printer" aria-hidden="true"></i> @T("Imprimer")</button>
+                </div>
+            </div>
+            <section class="bilan-block">
+                <h3>@T("Disponibilité sur 30 jours")</h3>
+                @if (bilan.Services.Count == 0)
+                {
+                    <p class="text-muted">@T("pas encore lue")</p>
+                }
+                else
+                {
+                    <dl class="bilan-facts">
+                        @foreach (var service in bilan.Services)
+                        {
+                            <div><dt>@service.Name</dt><dd>@ClientBilanRules.Percent(service.Percent)</dd></div>
+                        }
+                    </dl>
+                }
+            </section>
+            <section class="bilan-block">
+                <h3>@T("Sauvegardes")</h3>
+                <dl class="bilan-facts">
+                    @foreach (var backup in bilan.Backups)
+                    {
+                        <div><dt>@backup.Vm</dt><dd>@ClientBilanRules.DateOrNone(backup.Last)</dd></div>
+                    }
+                    <div><dt>@T("Test de restauration")</dt><dd>@(bilan.RestoreTest is { } test ? DisplayFormat.Date(test) : T("jamais fait"))</dd></div>
+                </dl>
+            </section>
+            <section class="bilan-block">
+                <h3>@T("Version")</h3>
+                <p>@ClientBilanRules.Version(bilan)</p>
+                @if (bilan.LastUpdate is { } update)
+                {
+                    <p class="text-muted small">@T("Dernière mise à jour : {0}", DisplayFormat.Date(update))</p>
+                }
+            </section>
+            <section class="bilan-block">
+                <h3>@T("Opérations des 30 derniers jours")</h3>
+                <p>@ClientBilanRules.Operations(bilan)</p>
+            </section>
+            <section class="bilan-block">
+                <h3>@T("Ce qui cloche")</h3>
+                @if (bilan.Issues.Count == 0)
+                {
+                    <p class="text-muted">@T("rien à signaler")</p>
+                }
+                else
+                {
+                    <ul>
+                        @foreach (var issue in bilan.Issues)
+                        {
+                            <li>@issue</li>
+                        }
+                    </ul>
+                }
+            </section>
+        }
+    </ChildContent>
+</DetailDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private DetailDialog? _Dialog;
+    private ClientBilan? _Bilan;
+
+    [Parameter, EditorRequired]
+    public ClientDetailDto Detail { get; set; } = null!;
+
+    [Parameter]
+    public ClientChecksDto? Checks { get; set; }
+
+    /// <summary>Opens the status: computes first with what is read, rereads the history, then recomputes.</summary>
+    public async Task ShowAsync()
+    {
+        var ct = _Reads.Renew();
+        _Bilan = ClientBilanRules.Build(Detail, Checks, null, DateTimeOffset.UtcNow);
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        var history = await _Api.GetClientHistoryAsync(Detail.Client.Code);
+        if (ct.IsCancellationRequested)
+            return;
+        _Bilan = ClientBilanRules.Build(Detail, Checks, history.Data, DateTimeOffset.UtcNow);
+        StateHasChanged();
+    }
+
+    private void OnClosed()
+    {
+        _Reads.Cancel();
+        _Bilan = null;
+    }
+
+    private async Task PrintAsync() => await _Js.InvokeVoidAsync("print");
+}

@@ -1,0 +1,22 @@
+{
+  "Vérifiez que le serveur répond, puis réessayez.": "Check that the server is responding, then try again.",
+  "Vérifiez la connexion, puis réessayez.": "Check the connection, then try again.",
+  "Le jeton est refusé : corrigez-le dans les réglages du datacenter.": "The token is refused: fix it in the datacenter settings.",
+  "Reconnectez-vous, puis réessayez.": "Sign in again, then try again.",
+  "Demandez ce droit à un administrateur.": "Ask an administrator for this right.",
+  "Trop de demandes : attendez quelques secondes, puis réessayez.": "Too many requests: wait a few seconds, then try again.",
+  "Le datacenter est verrouillé : armez-le pour agir.": "The datacenter is locked: arm it to act.",
+  "Saisissez un code d'armement valide.": "Enter a valid arming code.",
+  "La VM est occupée : attendez la fin de sa tâche, puis relancez.": "The VM is busy: wait for its task to finish, then run it again.",
+  "Réessayez ; si cela dure, ouvrez les détails techniques pour le support.": "Try again; if it persists, open the technical details for support.",
+  "Lisez les détails techniques, corrigez, puis relancez le geste.": "Read the technical details, fix the cause, then run the action again.",
+  "Sans serveur PBS, les sauvegardes ne se lisent pas ici.": "Without a PBS server, backups cannot be read here.",
+  "Ajouter un serveur PBS": "Add a PBS server",
+  "Chaque template Semaphore proposé devient une opération du catalogue.": "Each proposed Semaphore template becomes an operation of the catalog.",
+  "Un dashboard n'affiche que les widgets qu'on y a posés.": "A dashboard only shows the widgets placed on it.",
+  "Complétez d'abord la confirmation de la cible, en haut de la fenêtre.": "First complete the target confirmation at the top of the window.",
+  "Corrigez ou complétez les champs signalés, puis relancez.": "Fix or complete the flagged fields, then run it again.",
+  "Mur « {0} » mis à la corbeille.": "Wall \"{0}\" moved to the bin.",
+  "{app} n'a rien à montrer tant qu'il n'est relié à aucun serveur.": "{app} has nothing to show until it is linked to a server.",
+  "Cette page liste les datacenters reliés à {app}.": "This page lists the datacenters linked to {app}."
+}

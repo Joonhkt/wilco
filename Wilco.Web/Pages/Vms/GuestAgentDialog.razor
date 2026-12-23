@@ -1,0 +1,107 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    QEMU agent enabled or disabled on a running VM: a single window that asks the question right away,
+    "Restart now", "Later" or "Cancel", instead of a plain Confirm followed by a message. Target and arming at the bottom;
+    "Restart now" changes the option then reboots through the same action as the Reboot window (task followed in the banner);
+    "Later" only changes the option (it waits for the next reboot: "pending config change" in Resources).
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Enable ? Messages.Ui_Agent_EnableTitle : Messages.Ui_Agent_DisableTitle)" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <p class="gad-lead">@string.Format(CultureInfo.CurrentCulture, _Enable ? Messages.Ui_Agent_EnableMessage : Messages.Ui_Agent_DisableMessage, Guest.Summary.Name)</p>
+        <p class="gad-lead">@T("Le changement ne joue qu'au redémarrage de la VM : redémarrer maintenant ou plus tard ?")</p>
+        <ApiErrorAlert Error="_Error"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.SetAgent, AuditActions.Reboot))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-secondary btn-cmd" disabled="@(!_Ready || _Busy || _Access.IsViewingAs)" @onclick="LaterAsync">
+            <i class="bi bi-clock" aria-hidden="true"></i> @T("Plus tard")
+        </button>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(BusyReason is not null)" Tone="ActionTone.Yellow" CssClass="btn-cmd" Title="@BusyReason" OnClick="RestartNowAsync">
+            <i class="bi bi-arrow-repeat" aria-hidden="true"></i>@T("Redémarrer maintenant")
+        </ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _Enable;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Reason for a busy page (lock, shutdown or reboot in progress): "Restart now" greyed out with it.</summary>
+    [Parameter]
+    public string? BusyReason { get; set; }
+
+    /// <summary>Option changed (with or without reboot): the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    public async Task ShowAsync(bool enable)
+    {
+        _Enable = enable;
+        _Busy = false;
+        _Error = null;
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private string Label => $"{(_Enable ? T("Agent QEMU activé") : T("Agent QEMU désactivé"))} — {Guest.Summary.Name}";
+
+    private Task<OperationResult?> SetAgentAsync(string? done) =>
+        _Runner.RunInFormAsync(() => _Api.SetAgentAsync(Datacenter.Id, Guest.Summary.VmId, _Enable), Label, done ?? Label, error => _Error = error);
+
+    /// <summary>"Later": the option only; the message says where to find the pending reboot.</summary>
+    private async Task LaterAsync()
+    {
+        _Busy = true;
+        _Error = null;
+        var result = await SetAgentAsync(T("{0} : redémarrage en attente pour l'appliquer. Plus tard : « changement de config en attente » dans Ressources.", Guest.Summary.Name));
+        _Busy = false;
+        await FinishAsync(result);
+    }
+
+    /// <summary>"Restart now": the option, then the reboot (shutdown then start by Proxmox); the window stays if either one fails.</summary>
+    private async Task RestartNowAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        _Error = null;
+        var g = Guest.Summary;
+        var changed = await SetAgentAsync(Label);
+        if (changed is null)
+        {
+            _Busy = false;
+            return;
+        }
+
+        await _Runner.RunInFormAsync(() => _Api.PowerAsync(Datacenter.Id, g.VmId, PowerAction.Reboot), $"{T("Redémarrer")} — {g.Name}");
+        _Busy = false;
+        // The option is changed even if the reboot failed (toast): the page is read again and the window closes.
+        await FinishAsync(changed);
+    }
+
+    private async Task FinishAsync(OperationResult? result)
+    {
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

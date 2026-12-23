@@ -1,0 +1,103 @@
+﻿@*
+    Datacenters as gauges: one card per datacenter (RAM, CPU, then Ceph or storage as small half pies, N+1 as a badge), and the
+    RAM of each of its nodes. The name leads to the datacenter page, each node to its own.
+*@
+@inject PublicSettingsState _Settings
+@{
+    var nodes = Board.Data.Dashboard(null)?.Data?.Nodes ?? [];
+}
+@if (Board.Data.Datacenters.Count == 0)
+{
+    <div class="chart-empty">@T("Aucun datacenter.")</div>
+}
+else
+{
+    <div class="tile-grid">
+        @foreach (var (dc, index) in Board.Data.Datacenters.Select((d, i) => (d, i)))
+        {
+            var id = dc.Datacenter.Id;
+            var own = nodes.Where(n => n.DatacenterId == id).OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            var online = own.Where(n => n.Online).ToList();
+            var ram = DisplayFormat.Ratio(online.Sum(n => n.MemUsed), online.Sum(n => n.MemTotal));
+            var unreadable = UnreadableStats.Of(own);
+            var cores = online.Sum(n => n.CpuCores);
+            var cpu = cores == 0 ? 0 : online.Sum(n => n.CpuUsage * n.CpuCores) / cores;
+            var ceph = Board.Data.Ceph?.Data?.FirstOrDefault(c => c.Datacenter.Id == id && c.Installed)?.Capacity;
+            var totals = Board.Data.Dashboard(id)?.Data?.Totals;
+            var capacity = Board.Data.Capacity.GetValueOrDefault(id)?.Data;
+            <article class="dcc">
+                <header class="dcc-head">
+                    <span class="dcc-dot" style="background:@ChartPalette.Series(index)" aria-hidden="true"></span>
+                    <a class="dcc-name" href="@AppLinks.Datacenter(id)">@dc.Datacenter.Name</a>
+                    <small class="text-muted">@(dc.Datacenter.Protection == DatacenterProtection.Production ? "production" : "test")</small>
+                    @if (!dc.Reachable)
+                    {
+                        <span class="badge @(dc.Slow ? "badge-warning" : "badge-danger") ms-auto" title="@dc.Error?.Message">@(dc.Slow ? T("lent, non lu") : T("injoignable"))</span>
+                    }
+                    else if (capacity is not null)
+                    {
+                        var (badge, label) = NodeLoss(capacity);
+                        <a class="badge @badge ms-auto" href="@($"/reports/pra?dc={AppLinks.Dc(id)}")" title="@CapacityWidget.Verdict(capacity).Label">@label</a>
+                    }
+                </header>
+                @if (dc.Reachable)
+                {
+                    <div class="dcc-gauges">
+                        <ArcGauge Small Label="RAM %" Fraction="ram" Peak="dc.MemPeak" PeakHours="Board.Data.PeakHours" Warning="Board.RamThreshold" Critical="Board.CriticalThreshold"
+                                   Unreadable="unreadable.All" UnreadableTitle="@UnreadableStats.Cause" Title="@unreadable.Note"/>
+                        <ArcGauge Small Label="CPU %" Fraction="cpu" Peak="dc.CpuPeak" PeakHours="Board.Data.PeakHours" Warning="Board.RamThreshold" Critical="Board.CriticalThreshold"
+                                   Unreadable="unreadable.All" UnreadableTitle="@UnreadableStats.Cause" Title="@unreadable.Note"/>
+                        @if (ceph is { Total: > 0 })
+                        {
+                            <ArcGauge Small Label="Ceph %" Fraction="DisplayFormat.Ratio(ceph.Used, ceph.Total)" Warning="_CephWarning" Critical="_CephCritical"
+                                       Title="@T("Ceph : {0} sur {1}", DisplayFormat.Bytes(ceph.Used), DisplayFormat.Bytes(ceph.Total))"/>
+                        }
+                        else if (totals is { StorageTotal: > 0 })
+                        {
+                            <ArcGauge Small Label="@T("Stockage %")" Fraction="DisplayFormat.Ratio(totals.StorageUsed, totals.StorageTotal)" Warning="Board.RamThreshold"
+                                       Critical="Board.CriticalThreshold" Title="@T("Stockage : {0} sur {1}", DisplayFormat.Bytes(totals.StorageUsed), DisplayFormat.Bytes(totals.StorageTotal))"/>
+                        }
+                    </div>
+                    <div class="dcc-nodes">
+                        @foreach (var node in own)
+                        {
+                            var used = DisplayFormat.Ratio(node.MemUsed, node.MemTotal);
+                            <a class="dcc-node" href="@AppLinks.Node(id, node.Name)"
+                               title="@(node is { Online: true, StatsUnavailable: true } ? T("{0} : {1}", node.Name, UnreadableStats.Cause) : T("{0} : {1}", node.Name, $"RAM {DisplayFormat.Percent(used)}"))">
+                                <span class="dcc-node-name">@node.Name</span>
+                                @* Online without statistics (Sys.Audit missing): "—", not 0 %. *@
+                                <span class="dw-bar"><span class="dw-bar-fill @Tone(used)" style="width:@CssLength.Percent(node is { Online: true, StatsUnavailable: false } ? used : 0)"></span></span>
+                                <span class="dcc-node-value">@(!node.Online ? T("hors ligne") : node.StatsUnavailable ? T("Illisible") : DisplayFormat.WholePercent(used))</span>
+                            </a>
+                        }
+                    </div>
+                }
+            </article>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    internal static (string Badge, string Label) NodeLoss(CapacityReportDto report) => report.Verdict switch
+    {
+        NodeLossVerdict.QuorumLost or NodeLossVerdict.NotAbsorbed => ("badge-danger", "N+1 ✗"),
+        NodeLossVerdict.Partial => ("badge-warning", T("N+1 juste")),
+        // Unreadable quorum: nothing is claimed, like N+1 capacity (orange badge, not green).
+        _ when !report.SurvivesNodeLoss => ("badge-warning", T("N+1 ?")),
+        _ => ("badge-success", "N+1 ✓")
+    };
+
+    // Ceph capacity thresholds of Health (like "Ceph fill"), their defaults meanwhile.
+    private double _CephWarning = CephThresholds.DefaultWarning;
+    private double _CephCritical = CephThresholds.DefaultCritical;
+
+    protected override async Task OnInitializedAsync() => (_CephWarning, _CephCritical) = await CephThresholds.ReadAsync(_Settings);
+
+    private string Tone(double used) => used >= Board.CriticalThreshold ? "dw-critical" : used >= Board.RamThreshold ? "dw-warning" : "";
+}

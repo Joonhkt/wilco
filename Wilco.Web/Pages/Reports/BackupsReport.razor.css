@@ -1,0 +1,149 @@
+/* Reports › Backups: ring tiles, cards two per row, checkerboard, donut, area, bars. */
+.bkr { display: flex; flex-direction: column; gap: 0.875rem; }
+.bkr-hint { font-size: 0.75rem; color: var(--text-muted); }
+.bkr-sub { display: block; font-size: 0.75rem; color: var(--text-muted); }
+.bkr-spacer { flex: 1; }
+.bkr-start { align-self: flex-start; }
+.bkr-end { text-align: right; }
+.bkr a { text-decoration: none; }
+
+/* Four tiles: ring (or small curve) and two lines. */
+.bkr-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.75rem; }
+.bkr-tile {
+    display: flex;
+    align-items: center;
+    gap: 0.875rem;
+    padding: 1rem;
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    color: var(--text-primary);
+}
+.bkr-tile:hover { background: var(--bg-hover); }
+.bkr-tile-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bkr-tile-text b { font-size: 0.875rem; }
+
+/* Cards: two per row (the left one wider), only one below 900 px. */
+.bkr-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 0.875rem; }
+.bkr-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+    padding: 1.125rem 1.25rem;
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    scroll-margin-top: 1rem;
+}
+.bkr-center { align-items: center; }
+.bkr-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+
+@media (max-width: 899px) {
+    .bkr-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Rings and donut: track always visible, fill in the hue (0 to 100 %). */
+.bkr-ring { flex: none; }
+.bkr-track { fill: none; stroke: var(--border-color); }
+.bkr-arc { fill: none; }
+.bkr-ring-text { fill: var(--text-primary); font-weight: 600; }
+.bkr-donut-total { fill: var(--text-primary); font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.bkr-donut-unit { fill: var(--text-muted); font-size: 0.75rem; }
+.bkr-ok { stroke: var(--health-healthy); }
+.bkr-warn { stroke: var(--health-warning); }
+.bkr-bad { stroke: var(--health-critical); }
+.bkr-blue { stroke: var(--primary); }
+.bkr-labo { stroke: var(--text-disabled); opacity: 0.55; }
+.bkr-labo-note { display: flex; align-items: center; gap: 0.3rem; color: var(--text-muted); font-size: 0.75rem; }
+
+/* Legends and checkerboard cells. */
+.bkr-legend { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; font-size: 0.75rem; color: var(--text-muted); }
+.bkr-legend-col { flex-direction: column; align-items: flex-start; gap: 0.375rem; }
+.bkr-legend-col b { color: var(--text-primary); }
+.bkr-legend i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 3px; vertical-align: -1px; }
+.bkr-c-ok { background: var(--health-healthy); }
+.bkr-c-warn { background: var(--health-warning); }
+.bkr-c-bad { background: var(--health-critical); }
+.bkr-c-none { background: var(--bg-secondary); }
+.bkr-c-labo { background: var(--text-disabled); opacity: 0.55; }
+/* Planned later today: light gray distinct from "not planned", circled with the border color. */
+.bkr-c-plan { background: var(--bg-card); box-shadow: inset 0 0 0 2px var(--border-color); }
+
+.bkr-scroll { overflow-x: auto; }
+.bkr-table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; }
+.bkr-table th { padding: 0.4rem 0.5rem; border-bottom: 1px solid var(--border-color); color: var(--text-muted); font-size: 0.75rem; font-weight: 600; text-align: left; }
+.bkr-table td { padding: 0.4rem 0.5rem; border-top: 1px solid var(--border-subtle); vertical-align: middle; }
+.bkr-table tr:first-child td { border-top: 0; }
+.bkr-week th:not(:first-child), .bkr-week td:not(:first-child) { width: 34px; text-align: center; }
+/* Phone: the backup name fits on one line, the week scrolls. */
+@media (max-width: 640px) { .bkr-week td:first-child a { white-space: nowrap; } }
+.bkr-cell { display: inline-block; width: 26px; height: 26px; border-radius: var(--radius-8); }
+a.bkr-cell:hover { filter: brightness(0.92); }
+
+/* Curves: light blue area, blue line, dotted reference lines; one hover zone per day. */
+.bkr-area { display: block; }
+.bkr-spark { flex: none; }
+.bkr-area-fill { fill: var(--primary-light); stroke: none; }
+.bkr-area-line { fill: none; stroke: var(--primary); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.bkr-grid-base { stroke: var(--border-color); }
+.bkr-grid { stroke: var(--border-subtle); stroke-dasharray: 4 4; }
+.bkr-hover { fill: transparent; }
+.bkr-hover:hover { fill: var(--bg-hover); }
+.bkr-axis { display: flex; justify-content: space-between; }
+
+/* Datastores: ring, name and dates, "full in N d" badge. */
+.bkr-ds { display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 0; border-top: 1px solid var(--border-subtle); color: var(--text-primary); }
+.bkr-card-head + .bkr-ds { border-top: 0; }
+.bkr-ds:hover { background: var(--bg-hover); border-radius: var(--radius-10); }
+.bkr-ds-link { display: flex; flex: 1; align-items: center; gap: 0.75rem; min-width: 0; color: inherit; }
+.bkr-ds-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+
+.bkr-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.bkr-pill-ok { background: var(--success-bg); color: var(--success-text); }
+.bkr-pill-warn { background: var(--warning-bg); color: var(--warning-text); }
+.bkr-pill-bad { background: var(--danger-bg); color: var(--danger-text); }
+
+/* Threshold adjustable on the spot. */
+.bkr-field { width: 64px; padding: 4px 8px; text-align: center; font-size: 0.8125rem; }
+.bkr-field-read { display: inline-block; border: 1px solid var(--border-color); border-radius: var(--radius-10); }
+.bkr-btn { white-space: nowrap; }
+/* Late VMs: full name on one line. As soon as the card is too narrow for its four columns (1400 px and
+   less: the name broke into three lines, then the button left the card), each VM goes onto two lines (name, age and button,
+   then the backup); very narrow card or phone: "Back up now" below. Measured on the card, not on the screen. */
+#bkr-late { container-type: inline-size; }
+.bkr-late-table td:first-child a { white-space: nowrap; }
+@container (max-width: 680px) {
+    .bkr-late-table, .bkr-late-table tbody { display: block; }
+    .bkr-late-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 0.25rem 0.5rem; padding: 0.5rem 0; border-top: 1px solid var(--border-subtle); }
+    .bkr-late-table tr:first-child { border-top: 0; }
+    .bkr-late-table td { display: block; padding: 0; border: 0; }
+    .bkr-late-table td:nth-child(3) { grid-column: 1 / -1; grid-row: 2; text-align: left; }
+    .bkr-late-table .bkr-end { grid-column: 3; grid-row: 1; }
+}
+@container (max-width: 460px) {
+    .bkr-late-table tr { grid-template-columns: minmax(0, 1fr) auto; }
+    .bkr-late-table .bkr-end { grid-column: 1 / -1; grid-row: 3; text-align: left; }
+}
+.bkr-more { align-self: flex-start; padding: 0; font-size: 0.8125rem; text-decoration: none; }
+
+/* Largest backups: horizontal bars with a background. */
+.bkr-bars { display: flex; flex-direction: column; gap: 0.625rem; }
+.bkr-bar-row { display: flex; flex-direction: column; gap: 3px; }
+.bkr-bar-head { display: flex; justify-content: space-between; gap: 0.5rem; }
+/* Size then growth: a space between the two ("40,0 GB stable"). */
+.bkr-bar-size { display: inline-flex; align-items: baseline; gap: 0.4rem; white-space: nowrap; }
+.bkr-bar { display: block; height: 8px; overflow: hidden; border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.bkr-bar-fill { display: block; height: 100%; border-radius: var(--radius-pill); background: var(--primary); }
+
+/* To check (shared storage without an owner): orange, never green. */
+.bkr-check { color: var(--warning-text); }

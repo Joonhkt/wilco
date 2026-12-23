@@ -1,0 +1,105 @@
+/* Logs: tiles, filter bar, histogram, Top 5, lines, context, alerts. Theme tokens only. */
+
+.lg-page { display: flex; flex-direction: column; gap: 1rem; }
+/* Ring loading (like Load, .lr-stack): the card in the center; during a new reading it floats over the displayed reading, dimmed. The card's "Retry" button stays clickable. */
+.lg-stack { position: relative; display: flex; flex-direction: column; gap: 1rem; }
+.lg-body { display: flex; flex-direction: column; gap: 1rem; }
+.lg-body.lg-faded { opacity: 0.3; pointer-events: none; user-select: none; transition: opacity 0.2s ease; }
+.lg-loading { display: flex; justify-content: center; padding: 2.125rem 0 1.625rem; }
+.lg-loading.lg-over { position: absolute; inset: 0; z-index: 2; align-items: flex-start; padding: 0; pointer-events: none; }
+.lg-loading.lg-over ::deep .ld { position: sticky; top: 2.125rem; margin-top: 2.125rem; align-self: flex-start; pointer-events: auto; }
+.lg-head { display: flex; flex-wrap: nowrap; align-items: flex-end; gap: 0.5rem; }
+.lg-head-first { margin-left: auto; }
+/* Same title weight as the other pages (Tasks, Docker, Health: 700). */
+.lg-head h1 { font-weight: 600; }
+.lg-sub, .lg-muted { color: var(--text-muted); font-size: 0.8125rem; }
+.lg-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 0.78rem; }
+.lg-wrap { overflow-wrap: anywhere; min-width: 0; }
+.lg-pad { padding: 0.75rem 1.1rem; margin: 0; }
+
+.lg-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; }
+.lg-tile { display: flex; flex-direction: column; gap: 0.15rem; padding: 0.8rem 1rem; border-radius: var(--radius-14); background: var(--bg-card); box-shadow: var(--shadow-card);
+           border: 0; text-align: left; color: var(--text-primary); min-width: 0; }
+.lg-tile-n { font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lg-tile.warn .lg-tile-n { color: var(--warning-text); }
+.lg-tile.bad .lg-tile-n { color: var(--danger-text); }
+.lg-tile { cursor: pointer; }
+.lg-tile:hover:not(:disabled) { background: var(--bg-hover); }
+.lg-tile-n .bi { font-size: 1rem; color: var(--text-muted); }
+
+.lg-toolbar { display: flex; align-items: center; gap: 0.6rem; flex-wrap: nowrap; } /* a single line: row-fit.js puts the overflow behind "Filters ▾" */
+.lg-search { display: flex; align-items: center; gap: 0.5rem; flex: 1; min-width: 12rem; height: 2.1rem; padding: 0 0.9rem; border-radius: var(--radius-pill);
+             background: var(--bg-card); box-shadow: var(--shadow-card); color: var(--text-muted); }
+.lg-search-input { flex: 1; border: 0; background: transparent; color: var(--text-primary); font-family: inherit; font-size: 0.875rem; outline: none; min-width: 0; }
+.lg-count { white-space: nowrap; }
+
+.lg-card { background: var(--bg-card); border-radius: var(--radius-16); box-shadow: var(--shadow-card); overflow: hidden; display: flex; flex-direction: column; }
+.lg-card-head { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.8rem 1.1rem 0.4rem; }
+.lg-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.7rem 1.1rem; border-top: 1px solid var(--border-subtle); }
+.lg-note { padding: 0.6rem 1.1rem; }
+
+.lg-histo-card { padding: 0.8rem 1.1rem 0.5rem; }
+.lg-histo { display: flex; align-items: flex-end; gap: 3px; height: 4.5rem; }
+.lg-bar { flex: 1; height: max(var(--h), 2px); border: 0; padding: 0; border-radius: 3px 3px 0 0; background: var(--primary-light); cursor: pointer; }
+.lg-bar:hover { background: var(--primary); }
+.lg-histo-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 0.3rem; }
+
+.lg-tops { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.lg-top { display: flex; flex-direction: column; gap: 0.15rem; padding: 0.7rem 0.8rem; border-radius: var(--radius-14); background: var(--bg-card); box-shadow: var(--shadow-card); min-width: 0; }
+.lg-top-title { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); padding: 0 0.3rem 0.2rem; }
+.lg-top-item { display: flex; justify-content: space-between; gap: 0.75rem; border: 0; background: transparent; color: var(--text-primary); padding: 0.25rem 0.3rem;
+               border-radius: var(--radius-8); text-align: left; min-width: 0; font-size: 0.8125rem; }
+.lg-top-item:hover { background: var(--bg-hover); }
+
+.lg-day { padding: 0.5rem 1.1rem; font-size: 0.8rem; font-weight: 600; color: var(--text-muted); background: var(--bg-secondary); }
+.lg-line { display: grid; grid-template-columns: 4.6rem 11.5rem 7.5rem minmax(0, 1fr) auto; gap: 0.75rem; align-items: baseline; padding: 0.5rem 1.1rem;
+           border-top: 1px solid var(--border-subtle); min-height: 2.6rem; }
+.lg-day + .lg-line { border-top: 0; }
+.lg-line:hover { background: var(--bg-hover); }
+.lg-time { color: var(--text-muted); }
+.lg-msg { min-width: 0; overflow-wrap: anywhere; white-space: normal; } /* Full message: wraps in the cell, never cut. */
+.lg-msg ::deep mark, .lg-msg mark { background: var(--log-line-warning-bg); color: var(--warning-text); border-radius: 3px; padding: 0 2px; font-weight: 600; }
+.lg-actions { display: flex; align-items: center; gap: 0.3rem; justify-content: flex-end; }
+.lg-hover { visibility: hidden; }
+.lg-line:hover .lg-hover, .lg-line:focus-within .lg-hover { visibility: visible; }
+.lg-repeat { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); background: var(--badge-neutral-bg); padding: 1px 8px; border-radius: var(--radius-pill); }
+
+.lg-level { justify-self: start; font-size: 0.75rem; font-weight: 600; padding: 2px 9px; border-radius: var(--radius-pill); background: var(--badge-neutral-bg); color: var(--badge-neutral-text); }
+.lg-level.bad { background: var(--danger-bg); color: var(--danger-text); }
+.lg-level.warn { background: var(--warning-bg); color: var(--warning-text); }
+
+.lg-context { padding: 0.4rem 1.1rem 0.6rem 6rem; background: var(--bg-secondary); display: flex; flex-direction: column; gap: 0.1rem; }
+.lg-context-line { display: flex; gap: 0.75rem; }
+.lg-context-line.on { font-weight: 600; }
+
+.lg-banner { display: flex; gap: 0.75rem; padding: 0.8rem 1rem; border-radius: var(--radius-14); background: var(--warning-bg); color: var(--warning-text); }
+.lg-banner-body { display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; }
+/* Source names in full: the reason moves below the badge when space runs out. */
+.lg-banner-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; font-size: 0.8125rem; }
+
+.lg-empty { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; padding: 2.8rem 1.2rem; text-align: center; }
+.lg-empty p { margin: 0; color: var(--text-muted); font-size: 0.8125rem; max-width: 26rem; }
+.lg-empty-icon { width: 3.5rem; height: 3.5rem; border-radius: 50%; background: var(--bg-secondary); color: var(--text-muted); display: flex; align-items: center;
+                 justify-content: center; font-size: 1.6rem; }
+.lg-empty.ok .lg-empty-icon { background: var(--success-bg); color: var(--success-text); }
+.lg-empty.bad .lg-empty-icon { background: var(--danger-bg); color: var(--danger-text); }
+
+.lg-rule { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) auto auto auto; gap: 0.9rem; align-items: center; padding: 0.8rem 1.1rem; border-top: 1px solid var(--border-subtle); }
+.lg-rule.off { opacity: 0.65; }
+.lg-rule-icon { width: 2.5rem; height: 2.5rem; font-size: 1.062rem; border-radius: var(--radius-12); display: flex; align-items: center; justify-content: center; background: var(--info-bg); color: var(--info-text); }
+.lg-rule-icon.warn { background: var(--warning-bg); color: var(--warning-text); }
+.lg-rule-icon.bad { background: var(--danger-bg); color: var(--danger-text); }
+.lg-rule-text { display: flex; flex-direction: column; gap: 0.15rem; border: 0; background: transparent; text-align: left; color: var(--text-primary); min-width: 0; padding: 0; }
+.lg-rule-text span { font-size: 0.8125rem; color: var(--text-muted); }
+.lg-rule-actions { display: flex; gap: 0.2rem; }
+.lg-chips { display: flex; gap: 0.3rem; }
+.lg-chip { font-size: 0.75rem; font-weight: 600; padding: 2px 10px; border-radius: var(--radius-pill); background: var(--info-bg); color: var(--info-text); }
+.lg-switch { margin: 0; }
+.lg-firings { display: flex; flex-direction: column; gap: 0.2rem; padding: 0.3rem 1.1rem 0.7rem 4.5rem; }
+.lg-firing { display: flex; gap: 0.9rem; font-size: 0.8125rem; }
+
+@media (max-width: 1100px) {
+    .lg-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .lg-line { grid-template-columns: 4.2rem 9rem minmax(0, 1fr) auto; }
+    .lg-level { display: none; }
+}

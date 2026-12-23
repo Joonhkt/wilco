@@ -1,0 +1,122 @@
+@inject IProxmoxApiClient _Api
+
+@* Device added by hand (gateway, firewall, router, switch): it gives a name to a gateway that Proxmox does not see. *@
+<DetailDialog @ref="_Dialog" Form="true" TitleIcon="bi-shield-lock" Title="@(_Existing is null ? T("Ajouter un appareil") : T("Appareil « {0} »", _Existing.Name))" CloseLabel="Annuler">
+    <ChildContent>
+        <div class="form-grid">
+            <div>
+                <label class="form-label" for="nd-name">@T("Nom")</label>
+                <input id="nd-name" class="form-control" @bind="_Name" maxlength="@NetworkValidator.NameMax" placeholder="@T("fw-paris")" autocomplete="off"/>
+            </div>
+            <div>
+                <label class="form-label" for="nd-ip">@T("Adresse IP")</label>
+                <input id="nd-ip" class="form-control font-mono" @bind="_Ip" placeholder="172.21.3.1" autocomplete="off"/>
+                <div class="form-text">@T("Celle que les hôtes ont comme passerelle : elle prend le nom de l'appareil.")</div>
+            </div>
+            <div>
+                <span class="form-label">@T("Rôle")</span>
+                <SingleSelect TValue="NetworkDeviceRole" AriaLabel="@T("Rôle de l'appareil")" Icon="bi-diagram-2" @bind-Value="_Role" Options="_Roles"/>
+            </div>
+            <div>
+                <label class="form-label" for="nd-desc">@T("Description")</label>
+                <input id="nd-desc" class="form-control" @bind="_Description" maxlength="@NetworkValidator.DescriptionMax" placeholder="@T("FortiGate 60F, salle Paris")"/>
+            </div>
+        </div>
+        <FormError Message="@_FormError"/>
+    </ChildContent>
+    <FooterStart>
+        @if (_Existing is not null)
+        {
+            <button type="button" class="btn @(_ConfirmDelete ? "btn-danger" : "btn-outline-danger") me-auto" @onclick="DeleteAsync" disabled="@_Busy"><i class="bi bi-trash" aria-hidden="true"></i> @(_ConfirmDelete ? T("Confirmer la suppression") : T("Supprimer"))</button>
+        }
+    </FooterStart>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@_Busy"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private bool _ConfirmDelete;
+    private static IReadOnlyList<SelectOption<NetworkDeviceRole>> _Roles =>
+        [.. Enum.GetValues<NetworkDeviceRole>().Select(r => new SelectOption<NetworkDeviceRole>(r, NetworkReport.RoleText(r)))];
+
+    private DetailDialog _Dialog = null!;
+    private NetworkDeviceDto? _Existing;
+    private string _Name = "";
+    private string _Ip = "";
+    private NetworkDeviceRole _Role = NetworkDeviceRole.Gateway;
+    private string _Description = "";
+    private bool _Busy;
+    private string? _FormError;
+
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    /// <summary>Opens the form: a device to edit, or a new one (proposed address: an unknown gateway).</summary>
+    public async Task ShowAsync(NetworkDeviceDto? existing, string? ip)
+    {
+        _Busy = false;
+        _Existing = existing;
+        _Name = existing?.Name ?? "";
+        _Ip = existing?.Ip ?? ip ?? "";
+        _Role = existing?.Role ?? NetworkDeviceRole.Gateway;
+        _Description = existing?.Description ?? "";
+        _FormError = null;
+        StateHasChanged();
+        _ConfirmDelete = false;
+        await _Dialog.ShowAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = new NetworkDeviceRequest { Name = _Name.Trim(), Ip = _Ip.Trim(), Role = _Role, Description = _Description };
+        // Same rules as the API, which validates again (and refuses an address already taken).
+        _FormError = NetworkValidator.Device(request);
+        if (_FormError is not null)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SaveNetworkDeviceAsync(_Existing?.Id, request);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _FormError = response.Error?.Message ?? T("Enregistrement impossible.");
+            return;
+        }
+
+        await CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Existing is not { } device)
+            return;
+        // A single window: the first click asks for confirmation right here, the second deletes.
+        if (!_ConfirmDelete)
+        {
+            _ConfirmDelete = true;
+            return;
+        }
+
+        _Busy = true;
+        var response = await _Api.DeleteNetworkDeviceAsync(device.Id);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _FormError = response.Error?.Message ?? T("Suppression impossible.");
+            return;
+        }
+
+        await CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+}

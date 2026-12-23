@@ -1,0 +1,68 @@
+/* Choice square: icon in its badge (like the list of squares of the maintenance wizard), name, facts in small print, optional bar.
+   Chosen: light border and background, name in semi-bold; disabled: greyed out, reason on hover. Theme tokens only. */
+.pick-square {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.7rem;
+    min-width: 0;
+    padding: 0.75rem 0.9rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+/* Hover: grey background, never the blue of the choice (the window growing left the pointer on another square: "two choices"). */
+.pick-square:hover:not(.pick-square-off):not(.pick-square-on) { background: var(--bg-secondary); }
+.pick-square:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+.pick-square-icon {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: var(--radius-10);
+    background: var(--primary-light);
+    color: var(--primary);
+    font-size: 1.188rem;
+    transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.pick-square-text { display: flex; flex: 1; flex-direction: column; gap: 0.2rem; min-width: 0; }
+
+/* The name wraps rather than being cut off ("Planned: maintenance …", "This type of check…"). */
+.pick-square-name {
+    font-size: 0.9375rem;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+
+/* An ISO name without spaces (SWDVD9_WinSrvSTDCORE_…) breaks inside its square instead of overflowing onto the neighbour. */
+.pick-square-hint { color: var(--text-muted); font-size: 0.75rem; overflow-wrap: anywhere; }
+.pick-square-warn { color: var(--warning-text); font-size: 0.75rem; overflow-wrap: anywhere; }
+.pick-square-reason { color: var(--text-muted); font-size: 0.75rem; font-style: italic; overflow-wrap: anywhere; }
+
+.pick-square-bar { display: flex; max-width: none; height: 6px; margin-top: 0.15rem; border-radius: 3px; }
+.pick-square-bar .usage-bar-fill { flex: none; }
+.pick-square-added { flex: none; height: 100%; background: var(--success); }
+
+/* Chosen: light border and background, never underlined. */
+.pick-square-on {
+    border-color: var(--primary);
+    background: var(--selected-bg);
+    box-shadow: inset 0 0 0 1px var(--primary);
+}
+
+.pick-square-on .pick-square-icon { background: var(--primary-fill); color: var(--on-primary); }
+.pick-square-on .pick-square-name { color: var(--selected-text); font-weight: var(--selected-weight); letter-spacing: var(--selected-tracking); }
+
+/* Disabled: greyed out, the reason on hover. */
+.pick-square-off { background: var(--bg-secondary); color: var(--text-muted); cursor: not-allowed; }
+.pick-square-off .pick-square-icon { background: var(--btn-secondary-bg); color: var(--text-muted); }
+.pick-square-off .pick-square-text { opacity: 0.75; }

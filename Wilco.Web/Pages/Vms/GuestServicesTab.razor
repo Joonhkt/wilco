@@ -1,0 +1,202 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject IToastService _Toasts
+
+@*
+    "Services" tab of the VM page: one line per named service (page title, databases, container; web:
+    Open; remote desktop: .rdp file; the rest: Copy; unpublished container: internal), what helps read it (open to the whole
+    network, exposed, new), then those that disappeared; the small diagram of its links; the reading time and Detect (reading of this VM right away). Without a QEMU agent:
+    "Enable the agent".
+*@
+@if (Services is { Services.Count: > 0 } read)
+{
+    <div class="gst-list">
+        @foreach (var service in read.Services)
+        {
+            <div class="gst-row">
+                <span class="gst-icon @GuestServiceDisplay.Css(service.Family)" aria-hidden="true"><i class="bi @GuestServiceDisplay.Icon(service)"></i></span>
+                <span class="gst-text">
+                    <strong>@GuestServiceDisplay.Role(service)</strong>
+                    <span>@GuestServiceNaming.Sub(service)@(service.Internal ? T(", joignable du projet seulement") : "")</span>
+                </span>
+                <span class="gst-flags">
+                    @if (service.Exposed)
+                    {
+                        <span class="svc-flag svc-flag-bad" title="@T("La VM a une adresse publique sur laquelle le service écoute")">@T("exposé sur Internet")</span>
+                    }
+                    @if (service.Review)
+                    {
+                        <span class="svc-flag svc-flag-warn" title="@T("Écoute sur toutes les interfaces : joignable de tout le réseau")">@T("ouvert à tout le réseau")</span>
+                    }
+                    @if (service.New)
+                    {
+                        <span class="svc-flag svc-flag-new">@T("nouveau")</span>
+                    }
+                </span>
+                @if (service.Internal)
+                {
+                    <span class="gst-internal">@T("interne")</span>
+                }
+                else
+                {
+                    <GuestServiceAction Service="service" Address="@read.Address" VmName="@Guest.Summary.Name"
+                                        Class="@($"btn btn-sm gst-action {(service.Kind == GuestServiceKind.Web ? "btn-primary" : "btn-secondary")}")">
+                        @(service.Kind switch { GuestServiceKind.Web => T("Ouvrir"), GuestServiceKind.Rdp => T("Fichier .rdp"), _ => T("Copier") })
+                    </GuestServiceAction>
+                }
+            </div>
+        }
+        @foreach (var gone in read.Gone)
+        {
+            <div class="gst-row gst-gone">
+                <span class="gst-icon" aria-hidden="true"><i class="bi bi-slash-circle"></i></span>
+                <span class="gst-text">
+                    <strong>@gone.Name</strong>
+                    <span>@T("port {0} · disparu{1}", gone.Port, (gone.LastSeen is { } seen ? T(", vu le {0}", DisplayFormat.DayAt(seen)) : ""))</span>
+                </span>
+            </div>
+        }
+    </div>
+
+    @if (_Links is { Links.Count: > 0 } links)
+    {
+        <section class="gst-links" aria-labelledby="gst-links-title">
+            <h2 id="gst-links-title" class="gst-links-title">@T("Liens")<span class="gst-dot">.</span></h2>
+            <div class="gst-links-scroll">
+                <GuestLinksDiagram Links="links.Links" DatacenterId="@Datacenter.Id" VmId="Guest.Summary.VmId" Name="@Guest.Summary.Name"
+                                   DockerProject="@read.DockerProject"/>
+            </div>
+        </section>
+    }
+}
+else if (Guest.Summary.Type == GuestType.Qemu && Guest.Agent != true)
+{
+    <div class="svc-empty">
+        <span class="svc-empty-icon" aria-hidden="true"><i class="bi bi-plug"></i></span>
+        <strong>@T("Agent QEMU désactivé")</strong>
+        <span>@T("Sans lui, l'adresse de la VM et ses services ne sont pas lisibles.")</span>
+        @if (Guest.Allows(Capabilities.VmConfig) && !Guest.Summary.IsTemplate)
+        {
+            <button type="button" class="btn btn-cmd act-green" disabled="@Locked" @onclick="EnableAgentAsync"><i class="bi bi-toggle-on" aria-hidden="true"></i> @T("Activer l'agent")</button>
+            <span class="svc-empty-note">@T("Pris en compte au prochain démarrage de la VM.")</span>
+        }
+    </div>
+}
+else
+{
+    <div class="svc-empty">
+        <span class="svc-empty-icon" aria-hidden="true"><i class="bi bi-globe2"></i></span>
+        <strong>@(Services is null ? T("Pas encore lue") : Services.Error ?? T("Aucun service"))</strong>
+        <span>@(Guest.Summary.IsRunning ? T("Ports en écoute lus par le nœud.") : T("VM arrêtée."))</span>
+        @if (Services?.Error == Messages.Services_ExecBlocked)
+        {
+            <ExecBlockedHelp/>
+            @* All VMs at a glance, with what there is to do for each one. *@
+            <a class="svc-empty-link" href="@AppLinks.ServicesReading(Datacenter.Id)"><i class="bi bi-table" aria-hidden="true"></i> @T("Voir la lecture de toutes les VM")</a>
+        }
+    </div>
+}
+
+<div class="svc-foot">
+    @if (Services is { } shown)
+    {
+        <span>@T("Lu à {0}{1}{2}", DisplayFormat.Time(shown.ReadAt), (shown.Address.Length > 0 ? " · " + shown.Address : ""), (_Links is { Links.Count: > 0 } ? T(" ; un lien non revu depuis {0} disparaît.", Words.N(_Links.ForgetDays, T("jour"), T("jours"))) : ""))</span>
+    }
+    @if (Guest.Summary.IsRunning)
+    {
+        @if (VmDetailLabelRules.ReadCause(Guest.Summary.Type, true, Guest.Agent, Services?.Error) is { } cause)
+        {
+            <span class="svc-foot-cause">@cause</span>
+        }
+        <button type="button" class="btn btn-link btn-sm btn-cmd" disabled="@_Busy" @onclick="RefreshAsync" title="@T("Détecter cette VM tout de suite")">
+            @if (_Busy) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-search" aria-hidden="true"></i> } @T("Détecter")
+        </button>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Last test (null: not tested yet).</summary>
+    [Parameter]
+    public GuestServicesDto? Services { get; set; }
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    /// <summary>Services read again (Detect): the page updates its pill.</summary>
+    [Parameter]
+    public EventCallback<GuestServicesDto> OnRefreshed { get; set; }
+
+    /// <summary>Agent enabled: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Agent to enable on a running VM: the page opens the "Restart now / Later / Cancel" window.</summary>
+    [Parameter]
+    public EventCallback<bool> OnAgentRestart { get; set; }
+
+    private bool _Busy;
+    private LinksDto? _Links;
+    private (string, int) _LinksFor;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = (Datacenter.Id, Guest.Summary.VmId);
+        if (_LinksFor == key)
+            return;
+        _LinksFor = key;
+        _Links = null;
+        await ReadLinksAsync(key);
+    }
+
+    /// <summary>"Links" diagram read again; a reading of another VM that arrives late is dropped.</summary>
+    private async Task ReadLinksAsync((string, int) key)
+    {
+        var links = (await _Api.GetGuestLinksAsync(key.Item1, key.Item2)).Data;
+        if (_LinksFor == key)
+            _Links = links;
+    }
+
+    /// <summary>Tab left (other VM, the page recreates the tab): a detection still in flight is no longer reported to the page.</summary>
+    private bool _Disposed;
+
+    public void Dispose() => _Disposed = true;
+
+    private async Task RefreshAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.RefreshGuestServicesAsync(Datacenter.Id, Guest.Summary.VmId);
+        _Busy = false;
+        if (_Disposed)
+            return;
+        if (response.Data is { } read)
+        {
+            await OnRefreshed.InvokeAsync(read);
+            // New container or service detected: the "Links" diagram reads again too.
+            await ReadLinksAsync(_LinksFor);
+        }
+        else
+            _Toasts.ShowWarning(response.Error?.Message ?? Messages.Ui_Services_Unreadable);
+    }
+
+    private async Task EnableAgentAsync()
+    {
+        if (GuestSummaryTab.OffersRestart(Guest) && OnAgentRestart.HasDelegate)
+        {
+            await OnAgentRestart.InvokeAsync(true);
+            return;
+        }
+
+        if (await GuestSummaryTab.SetAgentAsync(_Runner, _Api, Datacenter, Guest, true) is not null)
+            await OnChanged.InvokeAsync();
+    }
+}

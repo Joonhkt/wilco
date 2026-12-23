@@ -1,0 +1,73 @@
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+
+@*
+    Registry, "Partners" pill: the partners, their clients and their own servers; "Add a partner".
+*@
+<section class="card-section cr-table" aria-label="@T("Partenaires")">
+    <div class="pl-head">
+        @if (Partners.Count > 0)
+        {
+            <CsvExportButton FileName="partenaires" Build="BuildCsv"/>
+        }
+        <button class="btn btn-primary btn-sm" @onclick="() => _Form.ShowAsync(null)" disabled="@_Access.IsViewingAs">
+            <i class="bi bi-people" aria-hidden="true"></i> @T("Ajouter un partenaire")
+        </button>
+    </div>
+    @if (Partners.Count == 0)
+    {
+        <p class="cr-muted">@T("Aucun partenaire.")</p>
+    }
+    else
+    {
+        <table class="table">
+            <thead>
+            <tr><th>@T("Partenaire")</th><th>@T("Clients")</th><th>@T("Serveurs propres")</th></tr>
+            </thead>
+            <tbody>
+            @foreach (var partner in Partners)
+            {
+                <tr>
+                    <td><a class="cr-name" href="@AppLinks.Partner(partner.Code)">@partner.Name</a> <code class="cr-code">@partner.Code</code></td>
+                    <td>@(partner.Clients.Count == 0 ? "—" : ClientNames(partner))</td>
+                    <td class="cr-muted">@(partner.Pool is { } pool ? $"{partner.DatacenterName ?? partner.DatacenterId} · {pool}" : "—")</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    }
+</section>
+<PartnerFormDialog @ref="_Form" Datacenters="Datacenters" OnSaved="SavedAsync"/>
+
+@code {
+    private PartnerFormDialog _Form = null!;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<PartnerDto> Partners { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<ClientDto> Clients { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<DatacenterRef> Datacenters { get; set; } = [];
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private string ClientNames(PartnerDto partner) => ObjectList.Values(partner.Clients.Select(c => Clients.FirstOrDefault(x => x.Code == c)?.Name ?? c));
+
+    /// <summary>Export of the displayed list: same columns as the table.</summary>
+    private string BuildCsv() => CsvExport.Build(Partners,
+    [
+        new CsvColumn<PartnerDto>(T("Partenaire"), p => p.Name),
+        new(T("Code"), p => p.Code),
+        new(T("Clients"), ClientNames),
+        new(T("Serveurs propres"), p => p.Pool is { } pool ? $"{p.DatacenterName ?? p.DatacenterId} · {pool}" : "")
+    ]);
+
+    private async Task SavedAsync(PartnerDto saved)
+    {
+        await OnChanged.InvokeAsync();
+        _Navigation.NavigateTo(AppLinks.Partner(saved.Code));
+    }
+}

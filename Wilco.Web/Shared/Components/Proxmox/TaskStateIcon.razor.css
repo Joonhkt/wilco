@@ -1,0 +1,5 @@
+.task-state-icon { font-size: 1rem; line-height: 1; }
+.task-state-running { color: var(--primary); }
+.task-state-ok { color: var(--success); }
+.task-state-warning { color: var(--warning); }
+.task-state-error { color: var(--danger); }

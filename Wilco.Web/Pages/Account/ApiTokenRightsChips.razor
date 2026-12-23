@@ -1,0 +1,48 @@
+@using Entities.Services
+@*
+    Rights of a key as badges: "All my rights" (old key), "Read everything", "Write everything", otherwise
+    "Write: …" and "Read: …"; a right the person no longer has: red "lost" badge (the key no longer has it).
+*@
+<span class="tkr-chips">
+    @if (Token.Scope is null)
+    {
+        <span class="tkr-chip" title="@T("Clé d'avant : tous vos droits, jusqu'à ce que vous les choisissiez")">@T("Tous mes droits")</span>
+    }
+    else
+    {
+        var grants = (ApiTokenScopes.Parse(Token.Scope) ?? []).Except(Token.Lost).ToList();
+        @if (grants.Contains(ApiTokenScopes.ReadAll))
+        {
+            <span class="tkr-chip">@T("Lecture de tout")</span>
+        }
+        @if (grants.Contains(ApiTokenScopes.WriteAll))
+        {
+            <span class="tkr-chip">@T("Écriture de tout")</span>
+        }
+        var writes = grants.Where(g => g is not (ApiTokenScopes.ReadAll or ApiTokenScopes.WriteAll) && ApiTokenRightsLabels.IsWrite(g)).Select(ApiTokenRightsLabels.Target).ToList();
+        var reads = grants.Where(g => g is not (ApiTokenScopes.ReadAll or ApiTokenScopes.WriteAll) && !ApiTokenRightsLabels.IsWrite(g)).Select(ApiTokenRightsLabels.Target).ToList();
+        @if (writes.Count > 0)
+        {
+            <span class="tkr-chip" title="@ObjectList.Values(writes)">@T("Écriture : {0}", Short(writes))</span>
+        }
+        @if (reads.Count > 0)
+        {
+            <span class="tkr-chip" title="@ObjectList.Values(reads)">@T("Lecture : {0}", Short(reads))</span>
+        }
+        @foreach (var lost in Token.Lost)
+        {
+            <span class="tkr-chip lost" title="@T("Vous n'avez plus ce droit : la clé ne l'a plus")">
+                @(ApiTokenRightsLabels.IsWrite(lost) ? T("Écriture : {0}, perdu", ApiTokenRightsLabels.Target(lost)) : T("Lecture : {0}, perdu", ApiTokenRightsLabels.Target(lost)))
+            </span>
+        }
+    }
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public ApiTokenDto Token { get; set; } = null!;
+
+    /// <summary>Three names at most, then "and N others".</summary>
+    private static string Short(IReadOnlyList<string> names) =>
+        names.Count <= 3 ? ObjectList.Values(names) : T("{0} et {1} autres", ObjectList.Values(names.Take(3)), names.Count - 3);
+}

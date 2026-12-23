@@ -1,0 +1,197 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Ceph sites", a single window: the site of each node and its optional zone (room, rack; its disks follow
+    it), then the pool copies
+    spread across sites (two sites: 3 copies 2 + 1, or 4 copies 2 per site; three or more: one per site), what may move, and the
+    target and the arming at the bottom (OperationTargetCard). The plan is computed here and revalidated by the API: CephSiteRules.
+    "Diagram": instead of the node lines, the drawing of the construction (CephSchemaView, CephSchemaLayout core) from the same input,
+    read only; the choice of copies stays below and the drawing follows it.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="csd" Title="@T("Sites Ceph")" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Open)
+        {
+            var plan = Plan;
+            <p class="csd-lead">@T("Un disque est dans le site de son nœud.")</p>
+            <datalist id="csd-sites">
+                @foreach (var site in Known(h => h.Site, _Sites))
+                {
+                    <option value="@site"></option>
+                }
+            </datalist>
+            <datalist id="csd-zones">
+                @foreach (var zone in Known(h => h.Zone, _Zones))
+                {
+                    <option value="@zone"></option>
+                }
+            </datalist>
+            <div class="csd-views" role="group" aria-label="@T("Vue")">
+                <button type="button" class="csd-view @(_Schema ? "" : "active")" aria-pressed="@(_Schema ? "false" : "true")" @onclick="() => _Schema = false"
+                        title="@T("Le site et la zone de chaque nœud")"><i class="bi bi-list-ul" aria-hidden="true"></i> @T("Formulaire")</button>
+                <button type="button" class="csd-view @(_Schema ? "active" : "")" aria-pressed="@(_Schema ? "true" : "false")" @onclick="() => _Schema = true"
+                        title="@T("Schéma : sites, zones, nœuds, disques et copies des pools, d'après la saisie")"><i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Schéma")</button>
+            </div>
+            @if (_Schema)
+            {
+                <CephSchemaView Schema="CephSchemaLayout.Build(Request, Hosts, Pools)"/>
+            }
+            else
+            {
+                @foreach (var host in Nodes)
+                {
+                    <div class="csd-row">
+                        <strong><i class="bi bi-hdd-rack" aria-hidden="true"></i> @host.Name</strong>
+                        <input class="form-control" list="csd-sites" placeholder="@T("Site")" value="@_Sites.GetValueOrDefault(host.Name)" maxlength="32"
+                               @oninput="e => _Sites[host.Name] = e.Value?.ToString()" aria-label="@(T("Site de {0}", host.Name))"/>
+                        <input class="form-control" list="csd-zones" placeholder="@T("Zone (facultatif)")" value="@_Zones.GetValueOrDefault(host.Name)" maxlength="32"
+                               @oninput="e => _Zones[host.Name] = e.Value?.ToString()" aria-label="@(T("Zone de {0} (salle, baie)", host.Name))"/>
+                    </div>
+                }
+            }
+
+            var sites = CephSiteRules.Sites(Request, Hosts);
+            @if (sites == 2)
+            {
+                var noFour = CephSiteRules.FourCopiesRefusal(Request, Hosts, Pools);
+                <strong class="csd-copies">@T("Copies des pools ({0})", Pools.Count(p => p.Type != "erasure"))</strong>
+                <button type="button" class="csd-opt @(_FourCopies ? "" : "active")" aria-pressed="@(!_FourCopies)" @onclick="() => _FourCopies = false">
+                    <i class="bi bi-pie-chart-fill csd-opt-icon" aria-hidden="true"></i>
+                    <span><strong>@T("3 copies : 2 + 1")</strong><span>@T("Même espace. Site de 2 copies perdu : écritures arrêtées, rien de perdu.")</span></span>
+                </button>
+                <button type="button" class="csd-opt @(_FourCopies ? "active" : "")" aria-pressed="@_FourCopies" @onclick="() => _FourCopies = true"
+                        disabled="@(noFour is not null)" title="@noFour">
+                    <i class="bi bi-shield-check csd-opt-icon" aria-hidden="true"></i>
+                    <span><strong>@T("4 copies : 2 par site")</strong><span>@T("Un site perdu, tout continue. +33 % d'espace.")</span></span>
+                </button>
+                @if (plan.ByZone)
+                {
+                    <p class="csd-zone-note mb-0">@T("Dans un site, les 2 copies vont dans 2 zones.")</p>
+                }
+            }
+            else if (sites > 2)
+            {
+                <p class="csd-copies mb-0"><strong>@T("Copies des pools")</strong> @T(": une par site.")</p>
+            }
+
+            @if (Invalid is { } invalid)
+            {
+                <p class="csd-invalid">@invalid</p>
+            }
+            else if (!Overview.Available)
+            {
+                <p class="csd-invalid">@T("Ceph illisible{0}", (Overview.Error is { } error ? $" : {error}" : ""))</p>
+            }
+            else if (Unhealthy.Count > 0)
+            {
+                <p class="csd-invalid">@T("Ceph pas sain : {0}", string.Join(Words.Semicolon, Unhealthy))</p>
+            }
+            else if (plan.IsEmpty)
+            {
+                <p class="text-muted mb-0">@T("Rien à changer.")</p>
+            }
+            else
+            {
+                <p class="csd-warn"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> @MovedText(plan)</p>
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("Ceph"), Passkey: PasskeyPlan.ForTool(ToolIds.CephSites)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Invalid is not null || Plan.IsEmpty || Unhealthy.Count > 0)" OnClick="RunAsync">
+            <i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Appliquer")
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private readonly Dictionary<string, string?> _Sites = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> _Zones = new(StringComparer.Ordinal);
+    private bool _Open;
+    private bool _FourCopies;
+    private bool _Schema;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Ceph nodes and their current site.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<CephOsdHostDto> Hosts { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<CephPoolDto> Pools { get; set; } = [];
+
+    /// <summary>Ceph state: not healthy, "Apply" stays greyed out (the API would refuse).</summary>
+    [Parameter, EditorRequired]
+    public CephOverviewDto Overview { get; set; } = null!;
+
+    private IReadOnlyList<string> Unhealthy => CephSiteRules.HealthReasons(Overview);
+
+    /// <summary>Job launched: the page rereads Ceph (and again when it ends).</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    /// <summary>Nodes of the window: without the group of OSDs outside a host.</summary>
+    private IReadOnlyList<CephOsdHostDto> Nodes => CephSiteRules.Nodes(Hosts);
+
+    // A node that appeared while the window is open has no input: GetValueOrDefault, it keeps its current site.
+    private CephSitesRequest Request => new()
+    {
+        Nodes = Nodes.Select(h => new CephSiteAssignment
+        {
+            Node = h.Name, Site = _Sites.TryGetValue(h.Name, out var site) ? site : h.Site, Zone = _Zones.TryGetValue(h.Name, out var zone) ? zone : h.Zone
+        }).ToList(),
+        FourCopies = _FourCopies
+    };
+
+    private string? Invalid => CephSiteRules.Validate(Request, Hosts, Pools);
+
+    private CephSitesPlan Plan => Invalid is null ? CephSiteRules.Plan(Request, Hosts, Pools) : new CephSitesPlan([], 0, null, []);
+
+    /// <summary>Sites or zones offered for input: the current ones and those already typed.</summary>
+    private IEnumerable<string> Known(Func<CephOsdHostDto, string?> current, Dictionary<string, string?> typed) =>
+        Nodes.Select(current).Concat(typed.Values.Select(CephSiteRules.Normalize)).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        _Sites.Clear();
+        _Zones.Clear();
+        foreach (var host in Nodes)
+            (_Sites[host.Name], _Zones[host.Name]) = (host.Site, host.Zone);
+        // Two sites already spread over 4 copies: the current choice (rule by 2 nodes or 2 zones, with or without a class).
+        _FourCopies = Pools.Any(p => p.CrushRule?.StartsWith(CephSiteRules.RuleName(2), StringComparison.Ordinal) == true && p.Size == 4);
+        (_Open, _Busy, _Ready, _Schema) = (true, false, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private static string MovedText(CephSitesPlan plan) => plan.Pools.Count > 0
+        ? T("Jusqu'à {0} déplacés : plusieurs heures possibles, réseau chargé.", DisplayFormat.Bytes(plan.BytesMoved))
+        : T("Des données vont changer de nœud : réseau chargé le temps de la recopie.");
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.SetCephSitesAsync(Datacenter.Id, Request), T("Sites Ceph"));
+        _Busy = false;
+        if (job is null)
+            return;
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed() => _Open = false;
+}

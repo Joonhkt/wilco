@@ -1,0 +1,14 @@
+@*
+    Tile of a page in the help contents: icon on a navy badge, tinted by the group (--help-tone variable), then the short label;
+    on hover it gives the page title and its description.
+*@
+<a class="help-tile" href="@Tile.Href" title="@Tile.Tooltip">
+    <span class="help-tile-icon" aria-hidden="true"><i class="bi @Tile.Icon"></i></span>
+    @* Non-breaking hyphen: "garde‑fous" is not split at the end of a line. *@
+    <span class="help-tile-label">@Tile.Label.Replace('-', '\u2011')</span>
+</a>
+
+@code {
+    [Parameter, EditorRequired]
+    public HelpTile Tile { get; set; } = null!;
+}

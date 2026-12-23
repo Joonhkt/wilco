@@ -1,0 +1,161 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Detail of a numbered operation: number, object, function (catalogue labels), datacenter, start ("2 min
+    ago", the exact time on hover), host, duration of the Proxmox task, abbreviated UPID (full on hover), outcome of a failure; "Proxmox
+    log" and "Copy the number". Read from the audit entry (VM page › Operations) or from the task (Tasks › Proxmox).
+*@
+@if (Number is { Length: > 0 } number)
+{
+    var parsed = OperationNumber.TryParse(number, out var n) ? n : (OperationNumber?)null;
+    var task = ProxmoxTask ?? (Entry is null ? null : AuditDisplay.TaskOf(Entry));
+    var error = Error;
+    <section class="op-detail" aria-label="@T("Détail de l'opération")">
+        <header class="op-detail-head">
+            <h3>@Title</h3>
+            <TaskStateBadge State="State" ExitStatus="@(error ?? ProxmoxTask?.ExitStatus ?? Entry?.TaskStatus)" Outcome="true"/>
+            @if (OnClose.HasDelegate)
+            {
+                <button type="button" class="dialog-close-btn op-detail-close" @onclick="OnClose" title="@T("Fermer le détail")" aria-label="@T("Fermer le détail")"><i class="bi bi-x-lg"></i></button>
+            }
+        </header>
+        <div><OperationNo Number="@number"/></div>
+        <dl>
+            <dt>@T("Objet")</dt>
+            <dd>@(parsed is { } o ? $"{o.Code.Object} · {OperationCatalog.ObjectLabel(o.Code.Object)} " : "")@TargetText</dd>
+            <dt>@T("Fonction")</dt>
+            <dd>@FunctionText(parsed)</dd>
+            <dt>@T("Datacenter")</dt>
+            <dd>@(parsed is { } d ? $"{d.Datacenter} · " : "")@(DatacenterName ?? "—")</dd>
+            <dt>@T("Lancée")</dt>
+            <dd><span title="@DisplayFormat.DateTime(StartedAt)">@OperationCatalog.Ago(StartedAt, DateTimeOffset.UtcNow, TimeZoneInfo.Local)</span> @T("par {0}", By)</dd>
+            @if (task is not null)
+            {
+                <dt>@T("Nœud")</dt>
+                <dd>@task.Node</dd>
+            }
+            <dt>@T("Durée")</dt>
+            <dd>@DurationText</dd>
+            @if ((ProxmoxTask?.Upid ?? Entry?.Upid) is { } upid)
+            {
+                <dt>@T("Tâche Proxmox")</dt>
+                <dd class="op-mono" title="@upid">@OperationCatalog.ShortUpid(upid)</dd>
+            }
+            @if (error is not null)
+            {
+                <dt>@T("Issue de la tâche")</dt>
+                <dd class="op-detail-error">@error</dd>
+            }
+            @if (!string.IsNullOrWhiteSpace(Entry?.Details))
+            {
+                <dt>@T("Détail")</dt>
+                <dd>@Entry.Details</dd>
+            }
+        </dl>
+        <div class="d-flex gap-2 flex-wrap">
+            @if (task is not null && ShowLog.HasDelegate)
+            {
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => ShowLog.InvokeAsync(task with { OperationNumber = number })"><i class="bi bi-journal-text" aria-hidden="true"></i> @T("Journal Proxmox")</button>
+            }
+            <CopyButton Text="@number" Label="@T("Copier le n°")" CssClass="btn-sm"/>
+        </div>
+        @* Failed or warning operation: "Explain" (AI) and its solution, as under a log. *@
+        @if (task is not null && State is TaskState.Error or TaskState.Warning)
+        {
+            <AiExplainButton @key="task.Upid" Load="() => ExplainAsync(task)" Target="@AiSolutionRunner.ForTask(task)" BeforeApply="BeforeApply"/>
+        }
+    </section>
+}
+
+@code {
+    /// <summary>Audit entry of the operation (VM page › Operations), or null for a task alone.</summary>
+    [Parameter]
+    public AuditEntryDto? Entry { get; set; }
+
+    /// <summary>Proxmox task of the operation: its real duration, node, log (Tasks › Proxmox).</summary>
+    [Parameter]
+    public TaskDto? ProxmoxTask { get; set; }
+
+    /// <summary>Name of the target when the entry does not carry it (name of the VM of the page).</summary>
+    [Parameter]
+    public string? TargetName { get; set; }
+
+    /// <summary>✕ button of the detail (Operations window); absent without a delegate.</summary>
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    [Parameter]
+    public EventCallback<TaskDto> ShowLog { get; set; }
+
+    /// <summary>Before confirming the suggested solution: closes the window that holds the detail (one window at a time).</summary>
+    [Parameter]
+    public Func<Task>? BeforeApply { get; set; }
+
+    /// <summary>"Explain" request on the task log, read on click; null if it is unreadable.</summary>
+    private async Task<AiExplainRequest?> ExplainAsync(TaskDto task)
+    {
+        var log = (await _Api.GetTaskLogAsync(task.DatacenterId, task.Upid)).Data;
+        return log is null ? null : AiSolutionRules.ForTask(task, log.Lines);
+    }
+
+    private string? Number => Entry?.OperationNumber ?? ProxmoxTask?.OperationNumber;
+
+    private string? Name => Entry?.EntityName ?? TargetName ?? ProxmoxTask?.TargetName;
+
+    private string TargetText => Entry is { } e
+        ? $"{Name ?? ""} ({e.EntityId})"
+        : ProxmoxTask is { } t ? t.TargetName is { } name ? $"{name} ({t.TargetId})" : t.TargetId ?? t.Node : "";
+
+    private string? DatacenterName => Entry?.DatacenterName ?? ProxmoxTask?.DatacenterName;
+
+    private DateTimeOffset StartedAt => Entry?.Timestamp ?? ProxmoxTask?.StartedAt ?? DateTimeOffset.UtcNow;
+
+    private string By => Entry is { } e ? PersonNames.Display(e.UserEmail) : ProxmoxTask is { } t ? TaskDisplay.Who(t) : "";
+
+    /// <summary>Action of the operation itself (that of the traced action), for the title and the step of a job.</summary>
+    private OperationCode? OwnCode => Entry is { } e ? OperationCodes.ForAudit(e.Action, e.EntityType)
+        : OperationNumber.TryParse(ProxmoxTask?.OperationNumber, out var n) ? n.Code : null;
+
+    private string Title
+    {
+        get
+        {
+            var verb = OwnCode is { } own && OperationCatalog.FunctionLabel(own) is { } label ? OperationCatalog.Capitalized(label)
+                : Entry is { } e ? AuditDisplay.ActionLabel(e.Action) : ProxmoxTask is { } t ? TaskDisplay.TypeLabel(t.Type) ?? t.Type : "";
+            return Name is { Length: > 0 } name ? $"{verb} {name}" : verb;
+        }
+    }
+
+    /// <summary>
+    ///     "13 · restart"; step of a job: the job's action then the step's ("97 · bulk job › start"); an action without a
+    ///     common label (configuration) keeps that of the log when the entry is the operation itself, otherwise "configuration" (step of a
+    ///     client chain 5151, task alone).
+    /// </summary>
+    private string FunctionText(OperationNumber? parsed)
+    {
+        if (parsed is not { } p)
+            return Entry is { } e ? AuditDisplay.ActionLabel(e.Action) : "";
+        var label = OperationCatalog.FunctionLabel(p.Code)
+                    ?? (Entry is { } entry && OwnCode == p.Code ? AuditDisplay.ActionLabel(entry.Action) : null)
+                    ?? OperationCatalog.FamilyLabel(p.Code)
+                    ?? (Entry is { } other ? AuditDisplay.ActionLabel(other.Action) : "");
+        var step = OwnCode is { } own && own != p.Code && OperationCatalog.FunctionLabel(own) is { } ownLabel ? $" › {ownLabel}" : "";
+        return $"{p.Code.Function} · {label}{step}";
+    }
+
+    private TaskState State => ProxmoxTask is { } t ? t.State : Entry is { } e ? AuditDisplay.Status(e) switch
+    {
+        AuditEntryStatus.Running => TaskState.Running,
+        AuditEntryStatus.Warning or AuditEntryStatus.Interrupted => TaskState.Warning,
+        AuditEntryStatus.Error => TaskState.Error,
+        _ => TaskState.Ok
+    } : TaskState.Ok;
+
+    /// <summary>Cause of a failure: the outcome of the Proxmox task, otherwise nothing (the entry detail says why).</summary>
+    private string? Error => ProxmoxTask is { } t ? TaskDisplay.Problem(t) : Entry is { } e ? AuditDisplay.TaskError(e) : null;
+
+    /// <summary>Duration of the Proxmox task (from start to end), that of the entry otherwise (carried over to the end of the task).</summary>
+    private string DurationText => ProxmoxTask is { } t
+        ? TaskDisplay.Duration(t, DateTimeOffset.UtcNow)
+        : Entry is { } e ? AuditDisplay.Duration(e.DurationMs, AuditDisplay.Status(e) == AuditEntryStatus.Running) : "—";
+}

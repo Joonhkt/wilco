@@ -1,0 +1,217 @@
+@using Entities.Settings
+@implements IDisposable
+@inject IJSRuntime _Js
+@inject PublicSettingsState _Settings
+
+@*
+    Confirmation window of a modification, opened by DialogContainer for a ConfirmDialogRequest.
+    Button: color of the action (Tone), otherwise red for an action that cuts or loses data (Danger), blue otherwise.
+    HeavyTargetName: the name must be retyped before being able to confirm (action with no way back).
+    Target / Targets: targeted datacenter(s) recalled at the bottom, with the arming (OperationTargetCard); the window follows their step
+    (read-only: "Close" only; code requested: "Cancel" and "Confirm: action", which arms then confirms in one click).
+    ShutdownChoice: delay left to the OS and forced power-off at the deadline, read back after the answer (Chosen).
+    Arming lasting more than 2 s (code checked by the API): the large loading indicator covers the body (DialogBusyOverlay).
+*@
+<dialog @ref="_Element" class="confirm-dialog @(NeedsName ? "confirm-dialog-named" : "")" aria-label="@Request.Title"
+        data-esc-text="@T("Échap encore pour abandonner la saisie")" @onclose="OnNativeCloseAsync">
+    <header class="dialog-header @(Warns ? "dialog-header-danger" : "")">
+        <h3>@if (Warns)
+            {
+                <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+            }@Request.Title</h3>
+    </header>
+    <div class="dialog-content">
+        @if (!string.IsNullOrWhiteSpace(Request.Message))
+        {
+            <p class="confirm-message">@Request.Message</p>
+        }
+        @if (Request.Notice is { } notice)
+        {
+            @notice
+        }
+        @if (Request.ShutdownChoice)
+        {
+            <div class="confirm-shutdown">
+                <label class="confirm-shutdown-row">
+                    <span>@T("Délai d'arrêt")</span>
+                    <input type="number" class="form-control" min="@SecondsMin" max="@SecondsMax" step="1" @bind="_Seconds" @bind:event="oninput"
+                           aria-label="@T("Délai d'arrêt")"/>
+                    <span>@T("secondes")</span>
+                </label>
+                <label class="confirm-shutdown-row">
+                    <input type="checkbox" @bind="_ForceAtEnd"/>
+                    <span>@T("Couper de force si l'OS ne s'éteint pas dans le délai")</span>
+                </label>
+                @if (!SecondsValid)
+                {
+                    <p class="confirm-shutdown-error" role="alert">@Words.Labeled(T("Délai d'arrêt"), T("de {0} à {1}", SecondsMin, SecondsMax))</p>
+                }
+            </div>
+        }
+        @if (NeedsName && !CardTakesName)
+        {
+            <label class="confirm-name-label" for="@_InputId">@T("Tapez") <strong>@Request.HeavyTargetName</strong> @T("pour confirmer")</label>
+            <input id="@_InputId" type="text" class="form-control confirm-name-input" autocomplete="off" spellcheck="false"
+                   @bind="_Name" @bind:event="oninput"/>
+        }
+        <CascadingValue Value="_Scope" IsFixed="true">
+            @if (Request.Target is { } single)
+            {
+                <OperationTargetCard @ref="_Card" Target="single" HeavyTargetName="@(CardTakesName ? Request.HeavyTargetName : null)"
+                                     ReadyChanged="OnSingleReadyAsync"/>
+            }
+            else if (Request.Targets is { } many)
+            {
+                @for (var i = 0; i < many.Count; i++)
+                {
+                    var index = i;
+                    <OperationTargetCard @key="many[index]" Target="many[index]" ReadyChanged="ready => OnManyReadyAsync(index, ready)"/>
+                }
+            }
+        </CascadingValue>
+        <DialogBusyOverlay Scope="_BusyScope"/>
+    </div>
+    <footer class="dialog-footer @(Phase == ArmingPhase.Code ? "dialog-footer-arming" : "")">
+        <button type="button" class="btn btn-secondary dialog-close-action" @onclick="CancelAsync">
+            <i class="bi bi-x-lg" aria-hidden="true"></i> @(Phase == ArmingPhase.ReadOnly ? T("Fermer") : T("Annuler"))
+        </button>
+        @if (Phase != ArmingPhase.ReadOnly)
+        {
+            <button type="button" class="btn @ActionTones.ConfirmButton(ButtonTone)" disabled="@(!CanConfirm)" @onclick="ConfirmAsync">
+                @if (!string.IsNullOrEmpty(Request.Icon))
+                {
+                    <i class="bi @Request.Icon" aria-hidden="true"></i>
+                }
+                @Request.ConfirmText
+            </button>
+        }
+    </footer>
+</dialog>
+
+@code {
+    private readonly string _InputId = "confirm-name-" + Guid.NewGuid().ToString("N")[..8];
+
+    // Window mounted only when a request is there: its targets read their arming right away.
+    private readonly ArmingScope _Scope = new();
+    private readonly DialogBusyScope _BusyScope = new();
+
+    private ElementReference _Element;
+    private OperationTargetCard? _Card;
+    private bool _SingleReady;
+    private bool[] _ManyReady = [];
+    private string _Name = "";
+    private long? _Seconds;
+    private bool _ForceAtEnd;
+    private bool _Answered;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public ConfirmDialogRequest Request { get; set; } = null!;
+
+    /// <summary>Answer: true to confirm, false for any other closing (Cancel, Close, Escape).</summary>
+    [Parameter]
+    public EventCallback<bool> OnResult { get; set; }
+
+    /// <summary>Retyped name (without surrounding spaces), empty without <see cref="ConfirmDialogRequest.HeavyTargetName" />.</summary>
+    public string Typed => (CardTakesName ? _Card?.Typed ?? "" : _Name).Trim();
+
+    /// <summary>Chosen delay and forced power-off (<see cref="ConfirmDialogRequest.ShutdownChoice" />); null without this choice.</summary>
+    public ShutdownOptions? Chosen => Request.ShutdownChoice && SecondsValid ? new ShutdownOptions((int?)_Seconds, _ForceAtEnd) : null;
+
+    private bool NeedsName => !string.IsNullOrEmpty(Request.HeavyTargetName);
+
+    // A single target: its card carries the name input (shown greyed from read-only on); otherwise the window carries it.
+    private bool CardTakesName => NeedsName && Request.Target is not null;
+
+    private bool Warns => Request.Danger || NeedsName;
+
+    private ActionTone ButtonTone => Request.Tone ?? (Request.Danger ? ActionTone.Red : ActionTone.Blue);
+
+    private ArmingPhase Phase => _Scope.Phase;
+
+    private static long SecondsMin => (long)(OperationsSettings.ShutdownTimeoutSeconds.Min ?? 1);
+
+    private static long SecondsMax => (long)(OperationsSettings.ShutdownTimeoutSeconds.Max ?? 3600);
+
+    private bool SecondsValid => !Request.ShutdownChoice || _Seconds is { } s && s >= SecondsMin && s <= SecondsMax;
+
+    private bool TargetsReady => Request.Target is not null ? _SingleReady
+        : Request.Targets is not null ? _ManyReady.Length > 0 && _ManyReady.All(r => r)
+        : true;
+
+    private bool NameReady => !NeedsName || CardTakesName || ConfirmNameRules.Matches(_Name, Request.HeavyTargetName!);
+
+    private bool CanConfirm => !_Busy && TargetsReady && NameReady && SecondsValid;
+
+    protected override void OnInitialized()
+    {
+        _Scope.Changed += OnScopeChanged;
+        _ManyReady = new bool[Request.Targets?.Count ?? 0];
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Request.ShutdownChoice)
+            _Seconds = await _Settings.GetIntegerAsync(OperationsSettings.ShutdownTimeoutSeconds);
+    }
+
+    private void OnScopeChanged() => _ = InvokeAsync(StateHasChanged);
+
+    /// <summary>Opens the window (native modal).</summary>
+    public async Task ShowAsync() => await _Js.TryVoidAsync("dialogHelper.showModal", _Element);
+
+    private Task OnSingleReadyAsync(bool ready)
+    {
+        _SingleReady = ready;
+        return Task.CompletedTask;
+    }
+
+    private Task OnManyReadyAsync(int index, bool ready)
+    {
+        if (index < _ManyReady.Length)
+            _ManyReady[index] = ready;
+        return Task.CompletedTask;
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (!CanConfirm || _Answered)
+            return;
+        _Busy = true;
+        _BusyScope.Set(this, true);
+        try
+        {
+            // Code typed in a card: arm first; a refusal (wrong or expired code) is said in the card and the window stays.
+            if (Phase == ArmingPhase.Code && !await _Scope.ArmPendingAsync())
+                return;
+            await AnswerAsync(true);
+        }
+        finally
+        {
+            _Busy = false;
+            _BusyScope.Set(this, false);
+        }
+    }
+
+    private Task CancelAsync() => AnswerAsync(false);
+
+    // Escape closes the <dialog> without going through the buttons: counts as a refusal.
+    private Task OnNativeCloseAsync() => _Answered ? Task.CompletedTask : AnswerAsync(false, false);
+
+    private async Task AnswerAsync(bool confirmed, bool close = true)
+    {
+        if (_Answered)
+            return;
+        _Answered = true;
+        _Scope.Reset();
+        if (close)
+            await _Js.TryVoidAsync("dialogHelper.close", _Element);
+        await OnResult.InvokeAsync(confirmed);
+    }
+
+    public void Dispose()
+    {
+        _Scope.Changed -= OnScopeChanged;
+        _BusyScope.Dispose();
+    }
+}

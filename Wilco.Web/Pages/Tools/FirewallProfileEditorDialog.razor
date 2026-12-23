@@ -1,0 +1,254 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject IToastService _Toasts
+
+@*
+    Editor of a firewall profile: name, description, inbound and outbound policies ("Do not change" included),
+    activation, rules (direction, action, macro or protocol and ports, source, destination, note) and variables asked on application
+    ("{ports}" in ports, "{source}" in a source). Validated here as at the API (FirewallProfileValidator). An already applied profile
+    updates all its targets on save: the window lists them and asks for the arming of their datacenters.
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Key is null ? T("Nouveau profil de pare-feu") : T("Modifier le profil {0}", _Name))" CssClass="vm-dialog vm-dialog-wide" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="fwe-grid">
+            <label for="fwe-name">@T("Nom")</label>
+            <input id="fwe-name" class="form-control@(_Touched && string.IsNullOrWhiteSpace(_Name) ? " is-invalid" : "")" maxlength="64" @bind="_Name" @bind:event="oninput"/>
+            <label for="fwe-desc">@T("Description")</label>
+            <input id="fwe-desc" class="form-control" maxlength="256" @bind="_Description"/>
+            <label for="fwe-in">@T("Entrée")</label>
+            <SingleSelect TValue="string" Id="fwe-in" Options="PolicyOptions" @bind-Value="_PolicyIn"/>
+            <label for="fwe-out">@T("Sortie")</label>
+            <SingleSelect TValue="string" Id="fwe-out" Options="PolicyOptions" @bind-Value="_PolicyOut"/>
+            <span></span>
+            <label class="fwe-check"><input type="checkbox" @bind="_Enable"/> @T("Activer le pare-feu de la cible")</label>
+        </div>
+
+        <h3 class="fwe-title">@T("Règles") <small class="fwe-muted">@T("posées en tête, dans cet ordre ; « {ports} » cite une variable")</small></h3>
+        <div class="table-responsive">
+            <table class="table table-sm tool-table fwe-rules">
+                <thead><tr><th>@T("Sens")</th><th>@T("Action")</th><th>@T("Macro")</th><th>@T("Protocole")</th><th>@T("Ports")</th><th>@T("Source")</th><th>@T("Destination")</th><th>@T("Note")</th><th><span class="visually-hidden">@T("Retirer")</span></th></tr></thead>
+                <tbody>
+                    @for (var i = 0; i < _Rules.Count; i++)
+                    {
+                        var index = i;
+                        var rule = _Rules[i];
+                        <tr>
+                            <td><SingleSelect TValue="string" AriaLabel="Sens" Options="TypeOptions" Value="@rule.Type" ValueChanged="v => Edit(index, rule with { Type = v })"/></td>
+                            <td><SingleSelect TValue="string" AriaLabel="@T("Action")" Options="ActionOptions" Value="@rule.Action" ValueChanged="v => Edit(index, rule with { Action = v })"/></td>
+                            <td><input class="form-control form-control-sm" aria-label="@T("Macro")" placeholder="SSH" value="@rule.Macro" @onchange="e => Edit(index, rule with { Macro = Blank(e.Value) })"/></td>
+                            <td><SingleSelect TValue="string" AriaLabel="@T("Protocole")" Options="ProtoOptions" Value="@(rule.Proto ?? "")" ValueChanged="v => Edit(index, rule with { Proto = Blank(v) })"/></td>
+                            <td><input class="form-control form-control-sm" aria-label="@T("Ports")" placeholder="443" value="@rule.Dport" @onchange="e => Edit(index, rule with { Dport = Blank(e.Value) })"/></td>
+                            <td><input class="form-control form-control-sm" aria-label="@T("Source")" placeholder="@T("toutes")" value="@rule.Source" @onchange="e => Edit(index, rule with { Source = Blank(e.Value) })"/></td>
+                            <td><input class="form-control form-control-sm" aria-label="@T("Destination")" placeholder="@T("toutes")" value="@rule.Dest" @onchange="e => Edit(index, rule with { Dest = Blank(e.Value) })"/></td>
+                            <td><input class="form-control form-control-sm" aria-label="@T("Note")" value="@rule.Comment" @onchange="e => Edit(index, rule with { Comment = Blank(e.Value) })"/></td>
+                            <td><button type="button" class="btn btn-sm btn-outline-secondary btn-icon" title="@T("Retirer la règle")" aria-label="@T("Retirer la règle")" @onclick="() => _Rules.RemoveAt(index)"><i class="bi bi-x-lg" aria-hidden="true"></i></button></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _Rules.Add(new FirewallProfileRuleDto())"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Ajouter une règle")</button>
+
+        <h3 class="fwe-title">@T("Variables demandées") <small class="fwe-muted">@T("réponse donnée à chaque application")</small></h3>
+        @if (_Variables.Count > 0)
+        {
+            <table class="table table-sm tool-table">
+                <thead><tr><th>@T("Nom")</th><th>@T("Libellé")</th><th>@T("Nature")</th><th>@T("Valeur proposée")</th><th>@T("Obligatoire")</th><th><span class="visually-hidden">@T("Retirer")</span></th></tr></thead>
+                <tbody>
+                    @for (var i = 0; i < _Variables.Count; i++)
+                    {
+                        var index = i;
+                        var variable = _Variables[i];
+                        <tr>
+                            <td><input class="form-control form-control-sm" aria-label="@T("Nom")" placeholder="ports" value="@variable.Name" @onchange="e => EditVar(index, variable with { Name = e.Value?.ToString()?.Trim() ?? string.Empty })"/></td>
+                            <td><input class="form-control form-control-sm" aria-label="@T("Libellé")" value="@variable.Label" @onchange="e => EditVar(index, variable with { Label = e.Value?.ToString()?.Trim() ?? string.Empty })"/></td>
+                            <td><SingleSelect TValue="string" AriaLabel="@T("Nature")" Options="KindOptions" Value="@variable.Kind" ValueChanged="v => EditVar(index, variable with { Kind = v })"/></td>
+                            <td><input class="form-control form-control-sm" aria-label="@T("Valeur proposée")" value="@variable.Default" @onchange="e => EditVar(index, variable with { Default = Blank(e.Value) })"/></td>
+                            <td><input type="checkbox" aria-label="@T("Obligatoire")" checked="@variable.Required" @onchange="e => EditVar(index, variable with { Required = e.Value is true })"/></td>
+                            <td><button type="button" class="btn btn-sm btn-outline-secondary btn-icon" title="@T("Retirer la variable")" aria-label="@T("Retirer la variable")" @onclick="() => _Variables.RemoveAt(index)"><i class="bi bi-x-lg" aria-hidden="true"></i></button></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _Variables.Add(new FirewallProfileVariableDto())"><i class="bi bi-braces" aria-hidden="true"></i> @T("Ajouter une variable")</button>
+
+        <FormError Message="@(_Touched ? Invalid : null)"/>
+        @if (_Applications.Count > 0)
+        {
+            <div class="fwe-targets">
+                <p><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Enregistrer met à jour ce qui a ce profil ({0}) :", Words.N(_Applications.Count, T("cible"), T("cibles")))</p>
+                <ul>
+                    @foreach (var application in _Applications)
+                    {
+                        <li>@(application.TargetName ?? application.Target.Id) <span class="fwe-muted">@DatacenterName(application.Target.DatacenterId)</span></li>
+                    }
+                </ul>
+                @foreach (var dc in TargetDatacenters)
+                {
+                    var current = dc;
+                    <OperationTargetCard @key="dc.Id" Target="@(new OperationTarget(current, Words.N(_Applications.Count(a => a.Target.DatacenterId == current.Id), T("cible"), T("cibles")), Passkey: PasskeyPlan.ForTool(ToolIds.FirewallProfiles)))"
+                                         ReadyChanged="ready => SetReady(current.Id, ready)"/>
+                }
+            </div>
+        }
+        <ApiErrorAlert Error="_Error"/>
+    </ChildContent>
+    <Footer>
+        @if (_Applications.Count > 0)
+        {
+            <ArmedSubmit Ready="AllArmed" Busy="_Busy" Blocked="false" CssClass="vm-dialog-primary" OnClick="SaveAsync">
+                <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer et mettre à jour {0}", Words.N(_Applications.Count, T("cible"), T("cibles")))
+            </ArmedSubmit>
+        }
+        else if (_TargetsPending)
+        {
+            @* Targets of the profile not (yet) read: a plain save would not update them and without arming; the button waits for the reading. *@
+            <DisabledReason Reason="@T("Cibles du profil non lues : rouvrez la fenêtre")" Above="true" CssClass="vm-dialog-primary">
+                <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || _TargetsPending)">
+                    <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+                </button>
+            </DisabledReason>
+        }
+        else
+        {
+            @* The button stays enabled: the click says what is missing, the input is not judged before. *@
+            <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@_Busy" @onclick="SaveAsync">
+                <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+            </button>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private ErrorDetail? _Error;
+    private bool _Busy;
+    private bool _Touched;
+    private string? _Key;
+    private string _Name = "";
+    private string? _Description;
+    private string _PolicyIn = "";
+    private string _PolicyOut = "";
+    private bool _Enable = true;
+    private List<FirewallProfileRuleDto> _Rules = [];
+    private List<FirewallProfileVariableDto> _Variables = [];
+    private IReadOnlyList<FirewallProfileApplicationDto> _Applications = [];
+    private IReadOnlyList<DatacenterRef> _Datacenters = [];
+    private readonly HashSet<string> _Armed = new(StringComparer.Ordinal);
+
+    /// <summary>Profile applied to targets whose reading (applications, datacenters) has not come back or has failed: saving without them would update nothing.</summary>
+    private bool _TargetsPending;
+
+    /// <summary>Profile saved (and update jobs started): the page re-reads itself.</summary>
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    /// <summary>Opens the editor: <paramref name="profile" /> null for a new profile.</summary>
+    public async Task ShowAsync(FirewallProfileDto? profile)
+    {
+        _Busy = false;
+        _Key = profile?.Key;
+        _Name = profile?.Name ?? "";
+        _Description = profile?.Description;
+        _PolicyIn = profile?.PolicyIn ?? "";
+        _PolicyOut = profile?.PolicyOut ?? "";
+        _Enable = profile?.EnableFirewall ?? true;
+        _Rules = [.. profile?.Rules ?? []];
+        _Variables = [.. profile?.Variables ?? []];
+        _Applications = [];
+        _TargetsPending = profile is { TargetCount: > 0 };
+        _Armed.Clear();
+        _Error = null;
+        _Touched = false;
+        // Opened from the page: without this render, the window showed the fields of the previous render ("Edit" opened an empty profile).
+        StateHasChanged();
+        await _Dialog!.ShowAsync();
+        if (profile is { TargetCount: > 0 })
+        {
+            var applications = await _Api.GetFirewallProfileApplicationsAsync(profile.Key, null);
+            _Applications = applications.Data ?? [];
+            var datacenters = await _Api.GetDatacentersAsync();
+            _Datacenters = [.. (datacenters.Data ?? []).Select(d => new DatacenterRef(d.Id, d.Name, d.Protection))];
+            _TargetsPending = !(applications.Success && datacenters.Success);
+            _Error = !applications.Success ? applications.Error : !datacenters.Success ? datacenters.Error : null;
+            StateHasChanged();
+        }
+    }
+
+    private static IReadOnlyList<SelectOption<string>> PolicyOptions =>
+        [new("", T("Ne pas changer")), new("ACCEPT", T("Accepter")), new("DROP", T("Refuser")), new("REJECT", T("Rejeter"))];
+
+    private static IReadOnlyList<SelectOption<string>> TypeOptions => [new("in", T("entrée")), new("out", T("sortie"))];
+    private static IReadOnlyList<SelectOption<string>> ActionOptions => [new("ACCEPT", "ACCEPT"), new("DROP", "DROP"), new("REJECT", "REJECT")];
+    private static IReadOnlyList<SelectOption<string>> ProtoOptions => [new("", T("aucun")), new("tcp", "tcp"), new("udp", "udp"), new("icmp", "icmp")];
+
+    private static IReadOnlyList<SelectOption<string>> KindOptions =>
+        [new(FirewallProfileVariableKinds.Ports, T("ports")), new(FirewallProfileVariableKinds.Address, T("adresse"))];
+
+    private IEnumerable<DatacenterRef> TargetDatacenters =>
+        _Applications.Select(a => a.Target.DatacenterId).Distinct().Select(id => _Datacenters.FirstOrDefault(d => d.Id == id)).OfType<DatacenterRef>();
+
+    private string DatacenterName(string id) => _Datacenters.FirstOrDefault(d => d.Id == id)?.Name ?? id;
+
+    private bool AllArmed => TargetDatacenters.All(d => _Armed.Contains(d.Id));
+
+    private void SetReady(string datacenterId, bool ready)
+    {
+        if (ready)
+            _Armed.Add(datacenterId);
+        else
+            _Armed.Remove(datacenterId);
+    }
+
+    private void Edit(int index, FirewallProfileRuleDto rule) => _Rules[index] = rule;
+
+    private void EditVar(int index, FirewallProfileVariableDto variable) => _Variables[index] = variable;
+
+    private static string? Blank(object? value) => TextRules.NullIfBlank(value?.ToString());
+
+    private FirewallProfileRequest Request() => new()
+    {
+        Name = _Name.Trim(), Description = TextRules.NullIfBlank(_Description), PolicyIn = Blank(_PolicyIn),
+        PolicyOut = Blank(_PolicyOut), EnableFirewall = _Enable, Rules = [.. _Rules], Variables = [.. _Variables]
+    };
+
+    private string? Invalid => FirewallProfileValidator.Profile(Request());
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Touched = true;
+        if (Invalid is { } why)
+        {
+            _Toasts.ShowWarning(why);
+            return;
+        }
+        _Busy = true;
+        if (_Key is null)
+        {
+            var created = await _Runner.RunValueInFormAsync(() => _Api.CreateFirewallProfileAsync(Request()), T("Profil de pare-feu"),
+                T("Profil {0} créé", _Name.Trim()), error => _Error = error);
+            _Busy = false;
+            if (created is null)
+                return;
+        }
+        else
+        {
+            var key = _Key;
+            var saved = await _Runner.RunValueInFormAsync(() => _Api.UpdateFirewallProfileAsync(key, Request()), T("Profil de pare-feu"),
+                _Applications.Count > 0 ? T("Profil {0} enregistré, mise à jour en tâche de fond : {1}", _Name.Trim(), Words.N(_Applications.Count, T("cible"), T("cibles"))) : T("Profil {0} enregistré", _Name.Trim()),
+                error => _Error = error);
+            _Busy = false;
+            if (saved is null)
+                return;
+            if (saved.RemovedTargets > 0)
+                _Toasts.ShowInfo(Words.N(saved.RemovedTargets, T("cible disparue retirée"), T("cibles disparues retirées")));
+        }
+
+        await _Dialog!.CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+}

@@ -1,0 +1,52 @@
+@* Gauges: CPU, RAM, storage (with their "max 24 h": dotted arc and line, figure below), running VMs, online nodes. *@
+@if (DashboardData.IsSummaryGauges(Widget))
+{
+    <SummaryGaugesWidget Board="Board" Widget="Widget"/>
+}
+else
+{
+<WidgetLoad Response="Board.Data.Dashboard(Board.DatacenterOf(Widget))" Context="dashboard">
+    @{
+        var totals = dashboard.Totals;
+        var guests = dashboard.Guests.Where(g => !g.IsTemplate).ToList();
+        var running = guests.Count(g => g.IsRunning);
+        var memory = DisplayFormat.Ratio(totals.MemUsed, totals.MemTotal);
+        var storage = DisplayFormat.Ratio(totals.StorageUsed, totals.StorageTotal);
+        var unreadable = UnreadableStats.Of(dashboard.Nodes);
+    }
+    <div class="tile-grid-s">
+        <GaugeChart Icon="bi-cpu" Label="CPU" Fraction="totals.CpuUsage" Value="@DisplayFormat.Percent(totals.CpuUsage)"
+                    Unreadable="unreadable.All" UnreadableTitle="@UnreadableStats.Cause"
+                    Sub="@T("{0} cœurs", totals.CpuCores)" Peak="totals.CpuPeak" Detail="@Detail(PeakText(dashboard, totals.CpuPeak, totals.CpuUsage), unreadable)"/>
+        <GaugeChart Icon="bi-memory" Label="RAM" Fraction="memory" Value="@DisplayFormat.Percent(memory)"
+                    Unreadable="unreadable.All" UnreadableTitle="@UnreadableStats.Cause"
+                    Sub="@($"{DisplayFormat.Bytes(totals.MemUsed)} / {DisplayFormat.Bytes(totals.MemTotal)}")" Peak="totals.MemPeak"
+                    Detail="@Detail(PeakText(dashboard, totals.MemPeak, memory), unreadable)"/>
+        <GaugeChart Icon="bi-device-hdd" Label="@T("Stockage")" Fraction="storage" Value="@DisplayFormat.Percent(storage)"
+                    Sub="@($"{DisplayFormat.Bytes(totals.StorageUsed)} / {DisplayFormat.Bytes(totals.StorageTotal)}")" Peak="totals.StoragePeak"
+                    Detail="@PeakText(dashboard, totals.StoragePeak, storage)"/>
+        <GaugeChart Icon="bi-pc-display" Label="@T("VM actives")" Neutral Fraction="@(guests.Count == 0 ? 0 : (double)running / guests.Count)"
+                    Value="@($"{running} / {guests.Count}")" Sub="@T("en marche")"/>
+        <GaugeChart Icon="bi-hdd-rack" Label="@T("Nœuds en ligne")" Neutral Alert="@(totals.NodesOnline < totals.NodesTotal)"
+                    Fraction="@(totals.NodesTotal == 0 ? 0 : (double)totals.NodesOnline / totals.NodesTotal)"
+                    Value="@($"{totals.NodesOnline} / {totals.NodesTotal}")"
+                    Sub="@(totals.NodesOnline < totals.NodesTotal ? T("nœud hors ligne") : T("tous en ligne"))"/>
+    </div>
+</WidgetLoad>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    /// <summary>Below the gauge: the maximum, then "N unreadable nodes" when the total does not cover all the nodes.</summary>
+    private static string? Detail(string? peak, UnreadableStats unreadable) =>
+        string.Join(" · ", new[] { peak, unreadable.Note }.OfType<string>()) is { Length: > 0 } text ? text : null;
+
+    /// <summary>"max 24 h · 61 %" below the gauge (aggregated series of all the datacenters of the dashboard), nothing without a maximum read.</summary>
+    private static string? PeakText(DashboardDto dashboard, double? peak, double current) =>
+        UsagePeak.Beyond(peak, current) is { } shown ? UsagePeak.Label(dashboard.PeakHours, shown) : null;
+}

@@ -1,0 +1,35 @@
+@*
+    VMs named by a maintenance check: the names alone, readable, then the why
+    folded under "Why?", one line per VM, its name first. The same in the wizard's checks and in "Confirm".
+*@
+@if (Guests.Count > 0)
+{
+    <span class="mw-guest-names">
+        @foreach (var name in Guests)
+        {
+            <span class="mw-guest-name">@name</span>
+        }
+    </span>
+}
+@if (Details.Count > 0)
+{
+    <details class="mw-why">
+        <summary>@T("Pourquoi ?")</summary>
+        <ul>
+            @foreach (var line in Details)
+            {
+                <li>@line</li>
+            }
+        </ul>
+    </details>
+}
+
+@code {
+    /// <summary>Names of the line's VMs.</summary>
+    [Parameter]
+    public IReadOnlyList<string> Guests { get; set; } = [];
+
+    /// <summary>One line per VM: "name: reason".</summary>
+    [Parameter]
+    public IReadOnlyList<string> Details { get; set; } = [];
+}

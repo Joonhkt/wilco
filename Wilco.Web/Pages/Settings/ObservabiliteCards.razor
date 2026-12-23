@@ -1,0 +1,657 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@using Entities.Services
+@using Entities.Settings
+
+@*
+    Observability: three cards above the list of settings. Loki (secret in the vault and test), Prometheus (scrape
+    token of the "Metrics" right, shown only once) and Grafana (token in the vault, push of the four provided dashboards). A secret is never
+    shown again: it is replaced. The settings (address, delay...) stay in the list, the card shows them and links to them with "Edit".
+*@
+<div class="tile-grid ob-grid">
+<section class="ob-card" aria-label="Loki">
+    <header class="ob-head">
+        <span class="ob-ico"><i class="bi bi-journal-text" aria-hidden="true"></i></span>
+        <span class="ob-tx"><h3 class="ob-title">Loki<span class="ob-dot">.</span></h3><span class="ob-sub">@T("journaux des nœuds, lus dans Loki")</span></span>
+        @if (_Loki is not null)
+        {
+            <span class="ob-pill @LokiTone">@LokiPill</span>
+        }
+    </header>
+    @if (_Loki is null)
+    {
+        <LoadingSpinner Inline/>
+    }
+    else
+    {
+        <div class="ob-rows">
+            <div class="ob-row">
+                <span class="ob-k">@T("Adresse")</span>
+                <span class="ob-v">
+                    @if (_LokiUrlEdit)
+                    {
+                        <input type="text" class="form-control ob-input" maxlength="256" placeholder="http://loki:3100" aria-label="@T("Nouvelle adresse")" @bind="_LokiUrl" @bind:event="oninput"/>
+                    }
+                    else if (LokiUrl.Length > 0)
+                    {
+                        <span class="ob-url" title="@LokiUrl">@LokiUrl</span>
+                    }
+                    else
+                    {
+                        <span class="ob-m">@T("Pas d'adresse : les journaux des nœuds sont lus à la source.")</span>
+                    }
+                </span>
+                <span class="ob-a">
+                    @if (_LokiUrlEdit)
+                    {
+                        <button type="button" class="btn btn-sm act-blue" disabled="@Locked" title="@ViewAsTip" @onclick="SaveLokiUrlAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@Locked" title="@ViewAsTip" @onclick="CancelLokiUrl"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                    }
+                    else
+                    {
+                        @if (LokiUrl.Length > 0)
+                        {
+                            <CopyButton Text="@LokiUrl" Title="@T("Copier l'adresse")" Compact/>
+                        }
+                        <button type="button" class="btn btn-cmd btn-sm act-blue" disabled="@_Access.IsViewingAs" title="@ViewAsTip" @onclick="StartLokiUrl"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                    }
+                </span>
+            </div>
+            @if (LokiAuth != "none")
+            {
+                <div class="ob-row">
+                    <span class="ob-k">@(LokiAuth == "bearer" ? T("Jeton") : T("Mot de passe"))</span>
+                    <span class="ob-v">
+                        @if (_LokiEdit)
+                        {
+                            <input type="password" class="form-control ob-input" autocomplete="new-password" placeholder="@T("Colle le nouveau secret")" aria-label="@T("Nouveau secret")"
+                                   @bind="_LokiSecret" @bind:event="oninput"/>
+                        }
+                        else if (_Loki.HasSecret)
+                        {
+                            <span class="ob-mask">••••••••••••</span><span class="ob-pill act-green">@T("défini")</span>
+                        }
+                        else
+                        {
+                            <span class="ob-m">@T("Aucun secret au coffre")</span>
+                        }
+                    </span>
+                    <span class="ob-a">
+                        @if (_LokiEdit)
+                        {
+                            <button type="button" class="btn btn-sm act-blue" title="@ViewAsTip" disabled="@(Locked || _LokiSecret.Trim().Length == 0)" @onclick="SaveLokiSecretAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                            <button type="button" class="btn btn-secondary btn-sm" disabled="@Locked" title="@ViewAsTip" @onclick="CancelLoki"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" disabled="@_Access.IsViewingAs" title="@ViewAsTip" @onclick="() => _LokiEdit = true"><i class="bi bi-key" aria-hidden="true"></i> @(_Loki.HasSecret ? T("Remplacer") : T("Ajouter"))</button>
+                        }
+                    </span>
+                </div>
+            }
+            <div class="ob-row">
+                <span class="ob-k">@T("Connexion")</span>
+                <span class="ob-v">@LokiResult</span>
+                <span class="ob-a"><button type="button" class="btn btn-sm act-blue" title="@ViewAsTip" disabled="@(Locked || !_Loki.Configured)" @onclick="TestLokiAsync"><i class="bi bi-plug" aria-hidden="true"></i> @(_LokiTested && _Loki.TestError is not null ? T("Tester de nouveau") : T("Tester la connexion"))</button></span>
+            </div>
+        </div>
+        @if (_LokiTested && _Loki.TestError is not null)
+        {
+            <p class="ob-warn bad"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Les journaux des nœuds sont lus à la source en attendant.")</p>
+        }
+    }
+</section>
+
+<section class="ob-card" aria-label="Prometheus">
+    <header class="ob-head">
+        <span class="ob-ico"><i class="bi bi-speedometer2" aria-hidden="true"></i></span>
+        <span class="ob-tx"><h3 class="ob-title">Prometheus<span class="ob-dot">.</span></h3><span class="ob-sub">@T("Prometheus vient lire les mesures de {app}")</span></span>
+        @if (_Prom is not null)
+        {
+            <span class="ob-pill @PromTone">@PromPill</span>
+        }
+    </header>
+    @if (_Prom is null)
+    {
+        <LoadingSpinner Inline/>
+    }
+    else
+    {
+        <div class="ob-rows">
+            <div class="ob-row">
+                <span class="ob-k">@T("Mesures /metrics")</span>
+                <span class="ob-v"><button type="button" class="ob-switch @(_Prom.MetricsEnabled ? "on" : "")" role="switch" aria-checked="@(_Prom.MetricsEnabled ? "true" : "false")" aria-label="@T("Mesures /metrics")"
+                                           disabled="@Locked" title="@ViewAsTip" @onclick="ToggleMetricsAsync"></button> <span>@(_Prom.MetricsEnabled ? T("Activées") : T("Désactivées"))</span></span>
+            </div>
+            @if (_NewToken is not null)
+            {
+                <div class="ob-row">
+                    <span class="ob-k">@T("Nouveau jeton")</span>
+                    <span class="ob-v"><span class="ob-tok">@_NewToken</span></span>
+                    <span class="ob-a"><CopyButton Text="@_NewToken" Title="@T("Copier le jeton")"/></span>
+                </div>
+                <p class="ob-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <span><strong>@T("Copie-le maintenant, il ne sera plus affiché.")</strong> @T("L'ancien jeton ne marche plus : Prometheus ne collecte plus tant que sa configuration n'est pas mise à jour.")</span></p>
+            }
+            else if (_Prom.HasToken)
+            {
+                <div class="ob-row">
+                    <span class="ob-k">@T("Jeton de collecte")</span>
+                    <span class="ob-v"><span class="ob-mask">••••••••••••</span><span class="ob-pill act-green">@T("défini")</span>
+                        <span class="ob-m ob-wide">@PromDetail</span></span>
+                    <span class="ob-a"><button type="button" class="btn btn-sm @(_Confirm == TokenGesture.Regenerate ? "act-red" : "act-yellow")" disabled="@Locked" title="@(ViewAsTip ?? T("L'ancien jeton cesse aussitôt : la collecte s'arrête jusqu'à ce que Prometheus reçoive le nouveau."))" @onclick="RegenerateAsync"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @(_Confirm == TokenGesture.Regenerate ? T("Confirmer la régénération") : T("Régénérer"))</button></span>
+                </div>
+            }
+            else
+            {
+                <div class="ob-row">
+                    <span class="ob-k">@T("Jeton de collecte")</span>
+                    <span class="ob-v"><span class="ob-m">@T("Aucun jeton. Il s'affiche une seule fois, à sa création.")</span></span>
+                    <span class="ob-a"><button type="button" class="btn btn-cmd btn-sm act-green" disabled="@Locked" title="@ViewAsTip" @onclick="CreateTokenAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Activer et créer un jeton")</button></span>
+                </div>
+            }
+            <div class="ob-row">
+                <span class="ob-k">@T("Adresse à collecter")</span>
+                <span class="ob-v"><span class="ob-url" title="@MetricsUrl">@MetricsUrl</span></span>
+                <span class="ob-a"><CopyButton Text="@MetricsUrl" Title="@T("Copier l'adresse")" Compact/></span>
+            </div>
+            <div class="ob-row">
+                <span class="ob-k">@T("Dans Prometheus")</span>
+                <span class="ob-v"><span class="ob-m">@T("Bloc scrape_configs prêt : l'adresse est remplie, le jeton va dans le fichier indiqué")</span></span>
+                <span class="ob-a"><CopyButton Text="@ScrapeBlock" Title="@T("Copier le bloc de configuration")" Compact/></span>
+            </div>
+        </div>
+        @if (_Prom.HasToken && _NewToken is null && _Prom.MetricsEnabled && PromSilent)
+        {
+            <p class="ob-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <span>@T("Prometheus n'a rien collecté récemment. Vérifie son adresse et son jeton.")</span></p>
+        }
+        @if (_Prom.HasToken && _NewToken is null)
+        {
+            <div class="ob-foot"><button type="button" class="btn btn-sm @(_Confirm == TokenGesture.Remove ? "act-red" : "btn-secondary")" disabled="@Locked" title="@ViewAsTip" @onclick="DeleteTokenAsync"><i class="bi bi-dash-circle" aria-hidden="true"></i> @(_Confirm == TokenGesture.Remove ? T("Confirmer le retrait") : T("Retirer le jeton"))</button></div>
+        }
+    }
+</section>
+
+<section class="ob-card" aria-label="Grafana">
+    <header class="ob-head">
+        <span class="ob-ico"><i class="bi bi-grid-1x2" aria-hidden="true"></i></span>
+        <span class="ob-tx"><h3 class="ob-title">Grafana<span class="ob-dot">.</span></h3><span class="ob-sub">@T("4 tableaux fournis, poussés dans le dossier {app}")</span></span>
+        @if (_Graf is not null)
+        {
+            <span class="ob-pill @GrafTone">@GrafPill</span>
+        }
+    </header>
+    @if (_Graf is null)
+    {
+        <LoadingSpinner Inline/>
+    }
+    else
+    {
+        <div class="ob-rows">
+            <div class="ob-row">
+                <span class="ob-k">@T("Adresse")</span>
+                <span class="ob-v">
+                    @if (_GrafUrlEdit)
+                    {
+                        <input type="text" class="form-control ob-input" maxlength="256" placeholder="http://grafana:3000" aria-label="@T("Nouvelle adresse")" @bind="_GrafUrl" @bind:event="oninput"/>
+                    }
+                    else if (GrafUrl.Length > 0)
+                    {
+                        <span class="ob-url" title="@GrafUrl">@GrafUrl</span>
+                    }
+                    else
+                    {
+                        <span class="ob-m">@T("Pas d'adresse : rien à pousser.")</span>
+                    }
+                </span>
+                <span class="ob-a">
+                    @if (_GrafUrlEdit)
+                    {
+                        <button type="button" class="btn btn-sm act-blue" disabled="@Locked" title="@ViewAsTip" @onclick="SaveGrafUrlAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@Locked" title="@ViewAsTip" @onclick="CancelGrafUrl"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                    }
+                    else
+                    {
+                        @if (GrafUrl.Length > 0)
+                        {
+                            <CopyButton Text="@GrafUrl" Title="@T("Copier l'adresse")" Compact/>
+                        }
+                        <button type="button" class="btn btn-cmd btn-sm act-blue" disabled="@_Access.IsViewingAs" title="@ViewAsTip" @onclick="StartGrafUrl"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                    }
+                </span>
+            </div>
+            <div class="ob-row">
+                <span class="ob-k">@T("Jeton")</span>
+                <span class="ob-v">
+                    @if (_GrafEdit)
+                    {
+                        <input type="password" class="form-control ob-input" autocomplete="new-password" placeholder="@T("Jeton d'un compte de service (rôle Éditeur)")" aria-label="@T("Nouveau jeton")"
+                               @bind="_GrafToken" @bind:event="oninput"/>
+                    }
+                    else if (_Graf.HasToken)
+                    {
+                        <span class="ob-mask">••••••••••••</span><span class="ob-pill act-green">@T("défini")</span><span class="ob-m ob-wide">@T("compte de service, rôle Éditeur")</span>
+                    }
+                    else
+                    {
+                        <span class="ob-m">@T("Aucun jeton au coffre")</span>
+                    }
+                </span>
+                <span class="ob-a">
+                    @if (_GrafEdit)
+                    {
+                        <button type="button" class="btn btn-sm act-blue" title="@ViewAsTip" disabled="@(Locked || _GrafToken.Trim().Length == 0)" @onclick="SaveGrafTokenAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@Locked" title="@ViewAsTip" @onclick="CancelGraf"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@_Access.IsViewingAs" title="@ViewAsTip" @onclick="() => _GrafEdit = true"><i class="bi bi-key" aria-hidden="true"></i> @(_Graf.HasToken ? T("Remplacer") : T("Ajouter"))</button>
+                    }
+                </span>
+            </div>
+            <div class="ob-row">
+                <span class="ob-k">@T("Dossier")</span>
+                <span class="ob-v"><strong>@_Graf.FolderTitle</strong><span class="ob-m ob-wide">@T("créé à la première poussée, les identifiants ne changent jamais")</span></span>
+            </div>
+        </div>
+        <div class="ob-dash">
+            <span class="ob-k">@T("Tableaux fournis")</span>
+            @foreach (var dashboard in _Graf.Dashboards)
+            {
+                <details class="ob-dl">
+                    <summary>
+                        <b>@T(dashboard.Title)</b>
+                        <span class="ob-pill @StateTone(dashboard)">@(dashboard.Error is not null ? T("Refusé") : T(ObservabiliteRules.StateLabel(dashboard.State)))</span>
+                        <i class="bi bi-chevron-down ob-chev" aria-hidden="true"></i>
+                    </summary>
+                    <div class="ob-dd">
+                        <span class="ob-uid">@dashboard.Uid</span>
+                        <span class="ob-m">@(dashboard.PushedAt is { } at ? at.ToLocalTime().ToString("dd/MM, HH:mm") : T("jamais poussé"))</span>
+                        @if (dashboard.Error is not null)
+                        {
+                            <span class="ob-res bad">@dashboard.Error</span>
+                        }
+                    </div>
+                </details>
+            }
+        </div>
+        @if (_Graf.Error is not null)
+        {
+            <p class="ob-warn bad"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <span>@_Graf.Error</span></p>
+        }
+        <div class="ob-foot">
+            <span class="ob-m">@(_Graf.LastPushAt is { } last ? T("Dernière poussée le {0}", DisplayFormat.DateAt(last)) : T("Jamais poussé"))</span>
+            <span class="ob-sp"></span>
+            <button type="button" class="btn btn-sm act-blue" title="@ViewAsTip" disabled="@(Locked || !_Graf.Configured || !_Graf.HasToken)" @onclick="OpenPushAsync"><i class="bi bi-upload" aria-hidden="true"></i> @T("Pousser vers Grafana")</button>
+        </div>
+    }
+</section>
+</div>
+
+<DetailDialog @ref="_PushDialog" Title="@T("Pousser vers Grafana")" CssClass="ob-push">
+    <ChildContent>
+        @if (_Preview is not null)
+        {
+            <p class="ob-intro">@T("Grafana : {0}, dossier {1}", GrafUrl, _Preview.FolderTitle)</p>
+            <div class="ob-dash">
+                @foreach (var dashboard in _Preview.Dashboards)
+                {
+                    <div class="ob-dr">
+                        <b>@T(dashboard.Title)</b>
+                        <span class="ob-uid">@dashboard.Uid</span>
+                        <span class="ob-pill @StateTone(dashboard)">@T(ObservabiliteRules.StateLabel(dashboard.State))</span>
+                    </div>
+                }
+            </div>
+            @foreach (var changed in _Preview.Dashboards.Where(d => d.State == GrafanaDashboardState.ModifiedInGrafana))
+            {
+                <p class="ob-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <span>@T("{0} a été modifié dans Grafana : la poussée le remplace.", T(changed.Title))</span></p>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-sm act-blue" disabled="@Locked" title="@ViewAsTip" @onclick="PushAsync"><i class="bi bi-upload" aria-hidden="true"></i> @T("Pousser 4 tableaux")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private LokiStatusDto? _Loki;
+    private PrometheusCollectDto? _Prom;
+    private GrafanaStatusDto? _Graf;
+    private GrafanaStatusDto? _Preview;
+    private DetailDialog? _PushDialog;
+    private string? _NewToken;
+    private string _LokiSecret = "";
+    private string _GrafToken = "";
+    private string _LokiUrl = "";
+    private string _GrafUrl = "";
+    private bool _LokiEdit;
+    private bool _GrafEdit;
+    private bool _LokiUrlEdit;
+    private bool _GrafUrlEdit;
+    private bool _LokiTested;
+    private bool _Busy;
+
+    // Irreversible actions on the Prometheus token: a first click arms, the second confirms (same button, same card).
+    private enum TokenGesture { None, Regenerate, Remove }
+
+    private TokenGesture _Confirm;
+
+    // "View as": read-only, the API refuses any submission; the buttons say so instead of failing with a toast.
+    private bool Locked => _Busy || _Access.IsViewingAs;
+
+    private string? ViewAsTip => _Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly : null;
+
+    /// <summary>Settings of the page (address, authentication): the card shows them.</summary>
+    [Parameter]
+    public IReadOnlyList<SettingDto> Settings { get; set; } = [];
+
+    [Parameter]
+    public EventCallback<SettingDto> OnSettingChanged { get; set; }
+
+    // Settings seen at the last render: a change (list of the page's settings, or card) causes the state of the three cards to be re-read.
+    private string? _SettingsSeen;
+
+    protected override async Task OnInitializedAsync() => await LoadStatesAsync();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var seen = ObservabiliteRules.SettingsSignature(Settings, SettingGroups.Observabilite);
+        var changed = _SettingsSeen is not null && seen != _SettingsSeen;
+        _SettingsSeen = seen;
+        if (changed)
+            await LoadStatesAsync();
+    }
+
+    private async Task LoadStatesAsync()
+    {
+        var loki = _Api.GetLokiStatusAsync();
+        var prom = _Api.GetPrometheusCollectAsync();
+        var graf = _Api.GetGrafanaAsync();
+        _Loki = (await loki).Data ?? _Loki ?? new LokiStatusDto();
+        _Prom = (await prom).Data ?? _Prom ?? new PrometheusCollectDto();
+        _Graf = (await graf).Data ?? _Graf ?? new GrafanaStatusDto();
+    }
+
+    private void CancelLoki() => (_LokiEdit, _LokiSecret) = (false, "");
+
+    private void CancelGraf() => (_GrafEdit, _GrafToken) = (false, "");
+
+    private string Value(SettingDefinition definition) => Settings.FirstOrDefault(s => s.Key == definition.Key)?.Value ?? definition.Default;
+
+    private void StartLokiUrl() => (_LokiUrlEdit, _LokiUrl) = (true, LokiUrl);
+
+    private void CancelLokiUrl() => (_LokiUrlEdit, _LokiUrl) = (false, "");
+
+    private void StartGrafUrl() => (_GrafUrlEdit, _GrafUrl) = (true, GrafUrl);
+
+    private void CancelGrafUrl() => (_GrafUrlEdit, _GrafUrl) = (false, "");
+
+    /// <summary>Saves an address (setting of the list) without leaving the card, then re-reads the state.</summary>
+    private async Task<bool> SaveUrlAsync(string key, string value)
+    {
+        _Busy = true;
+        var response = await _Api.SaveSettingAsync(key, value.Trim());
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Toasts.ShowError(response.Error, T("Réglage non enregistré."));
+            return false;
+        }
+
+        await OnSettingChanged.InvokeAsync(response.Data);
+        return true;
+    }
+
+    private async Task SaveLokiUrlAsync()
+    {
+        if (!await SaveUrlAsync(LokiSettings.Url.Key, _LokiUrl))
+            return;
+        (_LokiUrlEdit, _LokiUrl, _LokiTested) = (false, "", false);
+        _Loki = (await _Api.GetLokiStatusAsync()).Data ?? _Loki;
+    }
+
+    private async Task SaveGrafUrlAsync()
+    {
+        if (!await SaveUrlAsync(GrafanaSettings.Url.Key, _GrafUrl))
+            return;
+        (_GrafUrlEdit, _GrafUrl) = (false, "");
+        _Graf = (await _Api.GetGrafanaAsync()).Data ?? _Graf;
+    }
+
+    private string LokiUrl => Value(LokiSettings.Url).Trim();
+
+    private string LokiAuth => Value(LokiSettings.Auth);
+
+    private string GrafUrl => Value(GrafanaSettings.Url).Trim();
+
+    // --- Loki ---
+
+    private string LokiPill => _Loki is null ? "" : !_Loki.Configured ? T("Non configuré") : !_LokiTested ? T("Réglé") : _Loki.TestError is null ? T("Connecté") : T("Erreur");
+
+    private string LokiTone => ObservabiliteRules.LokiTone(_Loki, _LokiTested);
+
+    private RenderFragment LokiResult => __builder =>
+    {
+        @if (!_Loki!.Configured)
+        {
+            <span class="ob-m"><i class="bi bi-clock" aria-hidden="true"></i> @T("Rien à tester pour l'instant")</span>
+        }
+        else if (!_LokiTested)
+        {
+            <span class="ob-m">@T("Pas encore testé")</span>
+        }
+        else if (_Loki.TestError is null)
+        {
+            <span class="ob-res ok"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("Connecté")<span class="ob-m">@T("testé à {0}", _LokiAt.ToString("HH:mm"))</span></span>
+        }
+        else
+        {
+            <span class="ob-res bad"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @_Loki.TestError<span class="ob-m">@T("testé à {0}", _LokiAt.ToString("HH:mm"))</span></span>
+        }
+    };
+
+    private DateTime _LokiAt;
+
+    private async Task TestLokiAsync()
+    {
+        _Busy = true;
+        var response = await _Api.TestLokiAsync();
+        _Busy = false;
+        if (response.Success)
+            (_Loki, _LokiTested, _LokiAt) = (response.Data, true, DateTime.Now);
+        else
+            _Toasts.ShowError(response.Error, T("Test impossible."));
+    }
+
+    private async Task SaveLokiSecretAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetLokiSecretAsync(new LokiSecretRequest { Secret = _LokiSecret.Trim() });
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Toasts.ShowError(response.Error, T("Secret non enregistré."));
+            return;
+        }
+
+        (_Loki, _LokiSecret, _LokiEdit) = (response.Data, "", false);
+        _Toasts.ShowSuccess(T("Secret enregistré."));
+        await TestLokiAsync();
+    }
+
+    // --- Prometheus ---
+
+    private string MetricsUrl => ObservabiliteRules.MetricsUrl(new Uri(_Navigation.BaseUri).Scheme, new Uri(_Navigation.BaseUri).Authority) ?? "";
+
+    private string ScrapeBlock => MetricsUrl.Length > 0 ? ObservabiliteRules.ScrapeBlock(MetricsUrl) : "";
+
+    private bool PromSilent => _Prom?.LastCallAt is not { } at || DateTimeOffset.UtcNow - at > TimeSpan.FromMinutes(10);
+
+    private string PromPill => _Prom is null ? "" : !_Prom.MetricsEnabled ? T("Désactivé") : !_Prom.HasToken ? T("Pas de jeton") : _NewToken is not null ? T("Jeton neuf, pas encore utilisé") : PromSilent ? T("Aucun appel") : T("Collecte en cours");
+
+    private string PromTone => ObservabiliteRules.PromTone(_Prom, _NewToken is not null, PromSilent);
+
+    private string PromDetail => string.Join(" · ", new[]
+    {
+        T("droit « Mesures »"),
+        _Prom!.CreatedAt is { } created ? T("créé le {0}", created.ToLocalTime().ToString("dd/MM")) : null,
+        _Prom.ExpiresAt is { } expires ? T("expire le {0}", expires.ToLocalTime().ToString("dd/MM/yyyy")) : null,
+        _Prom.LastCallAt is { } call ? T("dernier appel {0}", call.ToLocalTime().ToString("dd/MM, HH:mm")) : T("jamais appelé")
+    }.OfType<string>());
+
+    private async Task ToggleMetricsAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SaveSettingAsync("metrics.actif", _Prom!.MetricsEnabled ? "false" : "true");
+        if (response.Success)
+        {
+            await OnSettingChanged.InvokeAsync(response.Data);
+            _Prom = (await _Api.GetPrometheusCollectAsync()).Data ?? _Prom;
+        }
+        else
+            _Toasts.ShowError(response.Error, T("Réglage non enregistré."));
+        _Busy = false;
+    }
+
+    private async Task CreateTokenAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.CreatePrometheusCollectAsync();
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Jeton non créé."));
+            return;
+        }
+
+        (_NewToken, _Prom) = (response.Data.Token, response.Data.Status);
+        // The creation enables the metrics page: the "metrics.actif" setting of the list is re-read, otherwise it stays "Disabled" and a
+        // later save goes out with the old value.
+        var settings = await _Api.GetSettingsAsync();
+        if (settings.Data?.FirstOrDefault(s => s.Key == PrometheusSettings.MetricsEnabled.Key) is { } reread)
+            await OnSettingChanged.InvokeAsync(reread);
+    }
+
+    private async Task RegenerateAsync()
+    {
+        if (_Confirm != TokenGesture.Regenerate)
+        {
+            _Confirm = TokenGesture.Regenerate;
+            return;
+        }
+
+        _Confirm = TokenGesture.None;
+        await CreateTokenAsync();
+    }
+
+    private async Task DeleteTokenAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Confirm != TokenGesture.Remove)
+        {
+            _Confirm = TokenGesture.Remove;
+            return;
+        }
+
+        _Confirm = TokenGesture.None;
+        _Busy = true;
+        var response = await _Api.DeletePrometheusCollectAsync();
+        _Busy = false;
+        if (response.Success)
+            (_Prom, _NewToken) = (response.Data, null);
+        else
+            _Toasts.ShowError(response.Error, T("Jeton non retiré."));
+    }
+
+    // --- Grafana ---
+
+    private string GrafPill => _Graf is null ? "" : !_Graf.Configured || !_Graf.HasToken ? T("Non configuré") : _Graf.Error is not null ? (_Graf.Reached ? T("Poussée incomplète") : T("Erreur")) : _Graf.Reached ? T("Connecté") : T("Réglé");
+
+    private string GrafTone => ObservabiliteRules.GrafTone(_Graf);
+
+    private static string StateTone(GrafanaDashboardDto dashboard) => dashboard.Error is not null ? "act-red" : dashboard.State switch
+    {
+        GrafanaDashboardState.UpToDate => "act-green",
+        GrafanaDashboardState.ToPush => "act-grey",
+        _ => "act-yellow"
+    };
+
+    private async Task SaveGrafTokenAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetGrafanaTokenAsync(new GrafanaTokenRequest { Token = _GrafToken.Trim() });
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Toasts.ShowError(response.Error, T("Jeton non enregistré."));
+            return;
+        }
+
+        (_Graf, _GrafToken, _GrafEdit) = (response.Data, "", false);
+        _Toasts.ShowSuccess(T("Jeton enregistré."));
+        _Graf = (await _Api.TestGrafanaAsync()).Data ?? _Graf;
+    }
+
+    /// <summary>Reads Grafana ("changed" states), then opens the window that lists what the push replaces.</summary>
+    private async Task OpenPushAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.TestGrafanaAsync();
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Grafana illisible."));
+            return;
+        }
+
+        if (!response.Data.Reached)
+        {
+            _Graf = response.Data;
+            return;
+        }
+
+        (_Preview, _Graf) = (response.Data, response.Data);
+        if (_PushDialog is not null)
+            await _PushDialog.ShowAsync();
+    }
+
+    private async Task PushAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.PushGrafanaAsync();
+        _Busy = false;
+        if (_PushDialog is not null)
+            await _PushDialog.CloseAsync();
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Poussée refusée."));
+            return;
+        }
+
+        _Graf = response.Data;
+        if (response.Data.Error is null)
+            _Toasts.ShowSuccess(T("{0} tableaux poussés vers Grafana.", response.Data.Dashboards.Count));
+    }
+}

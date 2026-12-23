@@ -1,0 +1,145 @@
+@typeparam TItem
+@namespace Wilco.Shared.Components.SortableTable
+
+@{
+    // A data row (and its attached rows) is written only once here, then used as is by the three ways of displaying the list.
+    RenderFragment<TItem> line = item =>
+        @<tr class="@RowClasses(item)" @onclick="() => RowClickedAsync(item)" @oncontextmenu="e => RowMenuAsync(item, e)"
+             @oncontextmenu:preventDefault="OnRowContextMenu.HasDelegate">
+            @RowTemplate(item)
+        </tr>;
+    RenderFragment<TItem> lineAndChildren = item =>
+        @<text>
+            @line(item)
+            @(ChildRowsTemplate?.Invoke(item))
+        </text>;
+    RenderFragment nothing =
+        @<tr class="empty-row">
+            <td colspan="@FullSpan">@EmptyTemplate</td>
+        </tr>;
+}
+
+@if (Toolbar is not null || ExportFileName is not null || _Fit is not null)
+{
+    <div class="table-toolbar">
+        @Toolbar
+        @if (_Fit is not null)
+        {
+            @* Columns to keep, choice stored per person; placed next to the export, with the other buttons of the bar. *@
+            <button type="button" class="btn btn-outline-secondary btn-sm fit-cols-btn" title="@T("Choisir les colonnes affichées")" aria-haspopup="menu"
+                    aria-expanded="@(_Pop == FitPop.Chooser ? "true" : "false")" @onclick="e => OpenPop(FitPop.Chooser, e)">
+                <i class="bi bi-layout-three-columns" aria-hidden="true"></i> @T("Colonnes")
+            </button>
+        }
+        @if (ExportFileName is not null)
+        {
+            <CsvExportButton FileName="@ExportFileName" Build="BuildCsv" BuildAsync="ExportAllAsync is null ? null : BuildCsvAllAsync"/>
+        }
+    </div>
+}
+<div class="table-container @ContainerCssClass" @ref="_Container">
+    <table class="data-table @CssClass @FitCssClass" style="@FitStyle">
+        <thead class="sticky-top">
+        <tr>@HeaderTemplate(new SortContext(this))</tr>
+        </thead>
+        <tbody>
+        @* The blocks are formed only once per render, then used for the empty test and for the loop. *@
+        @{ var groups = _Groups; }
+        @if (_IsGrouped)
+        {
+            if (groups.Count > 0)
+            {
+                @foreach (var group in groups)
+                {
+                    var folded = IsFolded(group.Value);
+                    <tr class="group-row" @key="group.Value" @onclick="() => Fold(group.Value)" @oncontextmenu="e => GroupMenuAsync(group, e)"
+                        @oncontextmenu:preventDefault="OnGroupContextMenu.HasDelegate">
+                        @if (GroupLeadTemplate is not null)
+                        {
+                            <td class="group-lead">@GroupLeadTemplate(group)</td>
+                        }
+                        <td colspan="@(GroupLeadTemplate is null ? FullSpan : Math.Max(FullSpan - 1, 1))">
+                            <i class="bi @(folded ? "bi-chevron-right" : "bi-chevron-down") group-chevron"></i>
+                            @if (GroupHeaderTemplate is null)
+                            {
+                                <span class="group-label">@group.Label</span>
+                                <span class="group-count">@group.Items.Count</span>
+                            }
+                            else
+                            {
+                                @GroupHeaderTemplate(group)
+                            }
+                        </td>
+                    </tr>
+                    if (!folded)
+                    {
+                        foreach (var item in group.Items)
+                        {
+                            @lineAndChildren(item)
+                        }
+                    }
+                }
+            }
+            else if (EmptyTemplate is not null)
+            {
+                @* Nothing left after search or filters: same row as an empty plain list. *@
+                @nothing
+            }
+        }
+        else if (UseVirtualization)
+        {
+            <Virtualize Items="@_Rows" Context="item" OverscanCount="5">
+                @line(item)
+            </Virtualize>
+        }
+        else if (_Rows.Count > 0)
+        {
+            foreach (var item in _Rows)
+            {
+                @lineAndChildren(item)
+            }
+        }
+        else if (EmptyTemplate is not null)
+        {
+            @nothing
+        }
+        </tbody>
+    </table>
+</div>
+
+@if (_Fit is not null && _Pop != FitPop.None)
+{
+    @* Menu fixed under the button (the scrolling frame does not clip it); a click elsewhere closes it. *@
+    <div class="fit-backdrop" @onclick="ClosePop" @oncontextmenu="ClosePop" @oncontextmenu:preventDefault="true"></div>
+    <div class="dropdown-menu show fit-pop" style="--fit-x: @(_PopX.ToString(CultureInfo.InvariantCulture))px; --fit-y: @((_PopY + 12).ToString(CultureInfo.InvariantCulture))px; top: calc(var(--fit-y) / var(--ui-scale))"
+         role="menu" aria-label="@(_Pop == FitPop.Chooser ? T("Colonnes affichées") : T("Colonnes cachées faute de place"))">
+        @if (_Pop == FitPop.Chooser)
+        {
+            <span class="dropdown-header">@T("Colonnes affichées")</span>
+            @foreach (var column in _Fit.Choosable)
+            {
+                var title = column.Title;
+                <label class="dropdown-item fit-choice" role="menuitemcheckbox" aria-checked="@(_Fit.IsOff(title) ? "false" : "true")">
+                    <input type="checkbox" class="form-check-input" checked="@(!_Fit.IsOff(title))" @onchange="() => ToggleAsync(title)"/>
+                    <span>@T(title)</span>
+                </label>
+            }
+            @if (_Fit.AnyOff)
+            {
+                <div class="dropdown-divider"></div>
+                <button type="button" class="dropdown-item" role="menuitem" @onclick="ResetAsync"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Tout afficher")</button>
+            }
+        }
+        else
+        {
+            <span class="dropdown-header">@T("Cachées faute de place")</span>
+            @foreach (var title in _Fit.Layout.Folded)
+            {
+                var folded = title;
+                <button type="button" class="dropdown-item" role="menuitem" title="@T("Afficher à la place de la dernière colonne")" @onclick="() => Pin(folded)">
+                    <i class="bi bi-eye" aria-hidden="true"></i> @T(folded)
+                </button>
+            }
+        }
+    </div>
+}

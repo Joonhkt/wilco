@@ -1,0 +1,182 @@
+@*
+    Curves of a card of the stats page: one to three curves on the same scale (0 to Top), graduations on the right (top, middle, 0),
+    area under the first; hover: the time and value of each curve (LoadChart.HitBands bands). A single bubble,
+    filled on hover (and not one bubble rendered per band: 1.3 MB per page). In a stats page (cascading StatsHover) the hover is
+    synchronized: the other charts draw their line and bubble at the same time (closest point, StatsRules.NearestIndex).
+*@
+@implements IDisposable
+@using Entities.Settings
+@inject PublicSettingsState _Settings
+<div class="stats-chart @(Big ? "stats-chart-big" : "")">
+    <div class="sparkline-plot stats-plot">
+        <svg viewBox="@ViewBox" preserveAspectRatio="none" role="img" aria-label="@Label">
+            @foreach (var y in _GridYs)
+            {
+                <line class="stats-grid" x1="0" y1="@LivePlot.Number(y * Height)" x2="@LivePlot.Number(Width)" y2="@LivePlot.Number(y * Height)"></line>
+            }
+            @if (Series.Count > 0)
+            {
+                <path class="stats-area" d="@LoadChart.Area(Series[0].Values, Top, Width, Height, Xs, _GapSteps)"></path>
+            }
+            @foreach (var series in Series)
+            {
+                <path class="stats-line stats-tone-@series.Tone" d="@LoadChart.Line(series.Values, Top, Width, Height, Xs, _GapSteps)"></path>
+            }
+        </svg>
+        <span class="stats-scale" aria-hidden="true">
+            <span>@AxisFormat(Top)</span><span>@AxisFormat(Top / 2)</span><span>@AxisFormat(0)</span>
+        </span>
+        @if (Series.Count > 0 && Series[0].Values.Count > 1)
+        {
+            <div class="sparkline-hits" @onpointerleave="OnLeave">
+                @foreach (var band in LoadChart.HitBands(Series[0].Values, Xs, Width, HitMax))
+                {
+                    @if (band.Peak is { } index)
+                    {
+                        <div class="sparkline-hit" style="@band.Style" @onpointerenter="e => OnEnter(index, e)"></div>
+                    }
+                }
+                @if ((_Hovered ?? _Synced) is { } shown && shown < Xs.Count)
+                {
+                    <div class="sparkline-hit stats-sync" style="@SyncStyle(shown)">
+                        <span class="sparkline-cursor"></span>
+                        <span class="sparkline-tip @(Xs[shown] > Width / 2 ? "left" : "")">@Tip(shown)</span>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+    <span class="stats-ticks" aria-hidden="true">
+        @foreach (var tick in Ticks)
+        {
+            <span>@tick</span>
+        }
+    </span>
+</div>
+
+@code {
+    private const double Width = 300;
+    private static readonly double[] _GridYs = [0, 0.5, 1];
+
+    /// <summary>Curves, the first with its area.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<StatsSeries> Series { get; set; } = [];
+
+    /// <summary>Times of the points (same order as the values), for the bubble.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DateTimeOffset> Times { get; set; } = [];
+
+    /// <summary>Abscissas of the points, over a width of 300 (LoadChart.Positions).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<double> Xs { get; set; } = [];
+
+    /// <summary>Top of the scale (1 for a percentage: always from 0 to 100 %).</summary>
+    [Parameter]
+    public double Top { get; set; } = 1;
+
+    [Parameter, EditorRequired]
+    public Func<double, string> Format { get; set; } = v => v.ToString(CultureInfo.CurrentCulture);
+
+    [Parameter, EditorRequired]
+    public Func<double, string> AxisFormat { get; set; } = v => v.ToString(CultureInfo.CurrentCulture);
+
+    /// <summary>Graduations under the curve: start, middle, now.</summary>
+    [Parameter]
+    public IReadOnlyList<string> Ticks { get; set; } = [];
+
+    /// <summary>Maximum number of hover zones ("Chart hover zones" setting).</summary>
+    [Parameter]
+    public int HitMax { get; set; } = 60;
+
+    /// <summary>Large curve (full page, side by side, panel).</summary>
+    [Parameter]
+    public bool Big { get; set; }
+
+    [Parameter]
+    public string Label { get; set; } = "";
+
+    /// <summary>Shared hover of the page; absent (panel of a page): each chart stays on its own.</summary>
+    [CascadingParameter]
+    public StatsHover? Hover { get; set; }
+
+    private int? _Synced;
+
+    /// <summary>Point hovered on this chart (its only bubble).</summary>
+    private int? _Hovered;
+
+    /// <summary>Gap that breaks the line, in steps ("Charts: gap that breaks the line" setting).</summary>
+    private int _GapSteps = LoadChart.DefaultGapSteps;
+
+    /// <summary>Height of the plot: both sizes keep the same ratio as their CSS box.</summary>
+    private double Height => Big ? 120 : 100;
+
+    private string ViewBox => $"0 0 {LivePlot.Number(Width)} {LivePlot.Number(Height)}";
+
+    /// <summary>Point to show according to another chart: null if this is the one being hovered (its CSS handles it) or if nothing is hovered.</summary>
+    private int? SyncedIndex()
+    {
+        if (Hover is not { At: { } at } || ReferenceEquals(Hover.Source, this))
+            return null;
+        var index = StatsRules.NearestIndex(Times, at);
+        return index >= 0 && index < Xs.Count ? index : null;
+    }
+
+    protected override void OnInitialized()
+    {
+        if (Hover is not null)
+            Hover.Changed += OnHoverChanged;
+    }
+
+    protected override async Task OnInitializedAsync() => _GapSteps = (int)await _Settings.GetIntegerAsync(InterfaceSettings.ChartGapSteps);
+
+    protected override void OnParametersSet() => _Synced = SyncedIndex();
+
+    private void OnHoverChanged()
+    {
+        if (SyncedIndex() == _Synced)
+            return;
+        _ = InvokeAsync(() =>
+        {
+            try
+            {
+                _Synced = SyncedIndex();
+                StateHasChanged();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Page left during the frame.
+            }
+        });
+    }
+
+    private void OnEnter(int index, PointerEventArgs e)
+    {
+        _Hovered = index;
+        if (Hover is not null && index < Times.Count)
+            Hover.Set(Times[index], this);
+    }
+
+    // Finger: the touched chart stays displayed until the next touch (no "out" when the finger is lifted).
+    private void OnLeave(PointerEventArgs e)
+    {
+        if (e.PointerType == "touch")
+            return;
+        _Hovered = null;
+        Hover?.Clear(this);
+    }
+
+    private string SyncStyle(int index) => $"left:{LivePlot.Number(Xs[index] / Width * 100)}%;width:0;--cursor:0%";
+
+    public void Dispose()
+    {
+        if (Hover is not null)
+            Hover.Changed -= OnHoverChanged;
+    }
+
+    private string Tip(int index)
+    {
+        var at = index < Times.Count ? DisplayFormat.ShortDateTime(Times[index]) : "";
+        var values = Series.Select(s => index < s.Values.Count && s.Values[index] is { } v ? $"{s.Label} {Format(v)}" : null).OfType<string>();
+        return $"{at}\n{string.Join(" · ", values)}";
+    }
+}

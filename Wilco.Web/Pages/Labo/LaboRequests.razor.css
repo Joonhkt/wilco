@@ -1,0 +1,217 @@
+/* Extension requests: cards of the pending requests (timeline of the effect of an approval) and history alongside. */
+
+.req-head {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem 1rem;
+    margin-bottom: 1.5rem;
+}
+
+.req-spacer { flex: 1 1 auto; }
+
+.req-count {
+    padding: 4px 12px;
+    border-radius: var(--radius-pill);
+    background: var(--primary-fill, var(--primary));
+    color: var(--on-primary, var(--text-inverse));
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.req-layout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 1.5rem;
+}
+
+.req-main {
+    display: flex;
+    flex: 999 1 640px;
+    flex-direction: column;
+    gap: 1.25rem;
+    min-width: 0;
+}
+
+.req-card {
+    display: flex;
+    flex-direction: column;
+    gap: 1.125rem;
+    padding: 1.5rem 1.625rem;
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.req-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.req-who {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.req-env {
+    color: var(--text-primary);
+    font-size: 1.25rem;
+    font-weight: 600;
+    line-height: 1.2;
+    text-decoration: none;
+}
+
+a.req-env:hover { color: var(--primary); }
+
+.req-sub {
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+}
+
+.req-ticket {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
+    background: var(--badge-neutral-bg, var(--bg-secondary));
+    color: var(--primary);
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.req-reason {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+}
+
+.req-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem;
+}
+
+.req-form input {
+    flex: 1 1 260px;
+    min-width: 0;
+    height: 46px;
+}
+
+.req-form .btn {
+    height: 46px;
+    padding-inline: 1.25rem;
+}
+
+/* History: vertical timeline (state circle, line to the next one). */
+.req-history {
+    display: flex;
+    flex: 1 1 300px;
+    flex-direction: column;
+    min-width: 0;
+    padding: 1.5rem;
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.req-history h2 {
+    margin: 0 0 0.875rem;
+    font-size: 1.125rem;
+    font-weight: 600;
+}
+
+.req-history-empty {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}
+
+.req-events {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.req-event {
+    position: relative;
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr);
+    gap: 0 0.75rem;
+    padding-bottom: 1rem;
+}
+
+.req-event:not(:last-child)::before {
+    content: "";
+    position: absolute;
+    top: 32px;
+    bottom: 0;
+    left: 15px;
+    width: 2px;
+    background: var(--border-color);
+}
+
+.req-event-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: var(--primary-light);
+    color: var(--primary);
+}
+
+.req-event-granted .req-event-icon {
+    background: var(--success-bg);
+    color: var(--success);
+}
+
+.req-event-refused .req-event-icon {
+    background: var(--danger-bg);
+    color: var(--danger);
+}
+
+.req-event-body {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    font-size: 0.75rem;
+}
+
+.req-event-body strong { font-size: 0.8125rem; }
+
+.req-gone { color: var(--text-muted); }
+
+.req-gone-tag {
+    margin-left: 0.375rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.req-event-line { color: var(--text-secondary); }
+
+.req-event-quote {
+    color: var(--text-secondary);
+    font-style: italic;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 768px) {
+    /* Title, badge and Refresh aligned on the left, wrapping if they exceed the screen. */
+    .req-head[data-row-fit] { flex-direction: row; flex-wrap: wrap !important; align-items: center; min-width: 0; row-gap: 0.25rem; }
+    .req-head h1 { min-width: 0; }
+    .req-card { padding: 1.125rem; }
+    .req-form .btn { flex: 1 1 auto; }
+}
+
+/* Effect of an approval in one sentence. */
+.req-effect { margin: 0.25rem 0 0.5rem; font-size: 0.875rem; }
+.req-effect-soon strong:first-child { color: var(--warning-text); }

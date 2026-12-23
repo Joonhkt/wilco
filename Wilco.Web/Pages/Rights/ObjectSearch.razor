@@ -1,0 +1,145 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+
+@*
+    Object picker (Permissions › Objects): search by name and filter by kind, the objects come from the inventory (nothing to type).
+    Two uses, the same rendering: "Add" to a group being edited (Members given: a group that would close a loop says why) or
+    browse all objects (Members empty: the name opens "Where is it used?").
+*@
+<div class="os-bar">
+    <div class="search-wrapper os-search">
+        <i class="bi bi-search" aria-hidden="true"></i>
+        <input class="form-control form-control-sm search-input" placeholder="@T("Nom de l'objet")" value="@_Query" @oninput="OnQueryAsync"
+               autocomplete="off" aria-label="@T("Rechercher un objet")" maxlength="200"/>
+    </div>
+    <MultiSelect TValue="ObjectMemberType" Label="Type" AllLabel="Tous les types" Icon="bi-funnel" Options="TypeOptions" Selected="_Types" SelectedChanged="OnTypesAsync"/>
+    <RefreshButton OnClick="RefreshAsync" Loading="_Loading"/>
+</div>
+<ApiErrorAlert Error="_Error" OnRetry="RefreshAsync"/>
+@{
+    var rows = Members is null
+        ? _Found.Select(f => new ObjectCandidate(f, null)).ToList()
+        : ObjectGroupViewRules.Candidates(_Found, Groups, EditedId, EditedName, Members);
+}
+@if (_Found.Count == 0 && _Loading)
+{
+    <LoadingSpinner Inline/>
+}
+else if (rows.Count == 0)
+{
+    <EmptyState Icon="bi-search" Title="@(Members is null ? T("Aucun objet ne correspond.") : T("Aucun objet à ajouter ne correspond."))" AdditionalClass="empty-state-compact"/>
+}
+else
+{
+    <ul class="os-list @(Bounded ? "bounded" : "")" aria-label="@T("Objets trouvés")">
+        @foreach (var row in rows)
+        {
+            var item = row.Object;
+            <li class="os-row @(row.Refusal is null ? "" : "refused")">
+                <i class="bi @ObjectGroupViewRules.Icon(item.Type) os-icon" aria-hidden="true"></i>
+                <button type="button" class="os-name" @onclick="() => OnOpen.InvokeAsync(item)" title="@T("Où est-il utilisé ?")">@item.Label</button>
+                <span class="os-type">@ObjectGroupViewRules.TypeName(item.Type)</span>
+                @if (!string.IsNullOrEmpty(item.Detail))
+                {
+                    <span class="os-detail">@item.Detail</span>
+                }
+                @if (row.Refusal is { } refusal)
+                {
+                    <span class="os-refusal" role="note"><i class="bi bi-slash-circle" aria-hidden="true"></i> @refusal</span>
+                }
+                else if (Members is not null)
+                {
+                    <button type="button" class="btn btn-secondary btn-sm os-add" @onclick="() => OnAdd.InvokeAsync(item)"><i class="bi bi-node-plus" aria-hidden="true"></i> @T("Ajouter")</button>
+                }
+            </li>
+        }
+    </ul>
+}
+
+@code {
+    private string _Query = "";
+    private IReadOnlySet<ObjectMemberType> _Types = new HashSet<ObjectMemberType>();
+    private IReadOnlyList<ObjectSearchResultDto> _Found = [];
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private readonly CtsSlot _Debounce = new();
+
+    /// <summary>Objects already in the group being edited; null: objects are being browsed, without "Add".</summary>
+    [Parameter]
+    public IReadOnlyCollection<ObjectGroupMemberDto>? Members { get; set; }
+
+    /// <summary>All groups (to say why a group would close a loop).</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, ObjectGroupDto> Groups { get; set; } = new Dictionary<string, ObjectGroupDto>();
+
+    /// <summary>Group being edited (null: new) and its typed name.</summary>
+    [Parameter]
+    public string? EditedId { get; set; }
+
+    [Parameter]
+    public string EditedName { get; set; } = "";
+
+    /// <summary>In a window: the list scrolls on its own, instead of making the window longer.</summary>
+    [Parameter]
+    public bool Bounded { get; set; }
+
+    [Parameter]
+    public EventCallback<ObjectSearchResultDto> OnAdd { get; set; }
+
+    /// <summary>Click on an object's name: "Where is it used?".</summary>
+    [Parameter]
+    public EventCallback<ObjectSearchResultDto> OnOpen { get; set; }
+
+    // Read at each render: the kind names follow the person's language.
+    private static IReadOnlyList<SelectOption<ObjectMemberType>> TypeOptions =>
+        [.. ObjectGroupRules.Searchable.Select(t => new SelectOption<ObjectMemberType>(t, ObjectGroupViewRules.TypeName(t)) { Icon = ObjectGroupViewRules.Icon(t) })];
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (RendererInfo.IsInteractive)
+            await SearchAsync(_Debounce.Renew());
+    }
+
+    private async Task OnQueryAsync(ChangeEventArgs e)
+    {
+        _Query = e.Value?.ToString() ?? "";
+        var token = _Debounce.Renew();
+        try
+        {
+            // One more keystroke within 300 ms replaces the reading: only one re-read per pause.
+            await Task.Delay(300, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        await SearchAsync(token);
+    }
+
+    private Task RefreshAsync() => SearchAsync(_Debounce.Renew(), fresh: true);
+
+    private async Task OnTypesAsync(IReadOnlySet<ObjectMemberType> types)
+    {
+        _Types = types;
+        await SearchAsync(_Debounce.Renew());
+    }
+
+    /// <summary>One reading per checked kind (the API filters only one), merged; without a filter: all the picker's kinds at once.</summary>
+    private async Task SearchAsync(CancellationToken token, bool fresh = false)
+    {
+        _Loading = true;
+        var query = _Query.Trim();
+        var reads = _Types.Count == 0
+            ? [_Api.SearchObjectsAsync(query, null, null, fresh, token)]
+            : _Types.Select(t => _Api.SearchObjectsAsync(query, t, null, fresh, token)).ToList();
+        var responses = await Task.WhenAll(reads);
+        if (token.IsCancellationRequested)
+            return;
+        _Loading = false;
+        _Error = responses.Select(r => r.Error).FirstOrDefault(e => e is not null);
+        _Found = [.. responses.SelectMany(r => r.Data ?? []).DistinctBy(o => (o.Type, o.Id))];
+    }
+
+    public void Dispose() => _Debounce.Dispose();
+}

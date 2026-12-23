@@ -1,0 +1,26 @@
+@* Status of a Semaphore task, like the badge of Proxmox tasks: running (animated), succeeded, failed, stopped, waiting. *@
+<span class="badge rounded-pill @BadgeClass" title="@Title">
+    @if (Status is SemaphoreTaskStatus.Running or SemaphoreTaskStatus.Starting or SemaphoreTaskStatus.Stopping)
+    {
+        <RunningIcon />
+    }
+    @ConnectorText.TaskStatus(Status)
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public SemaphoreTaskStatus Status { get; set; }
+
+    /// <summary>Tooltip (message of the task, for example).</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    private string BadgeClass => Status switch
+    {
+        SemaphoreTaskStatus.Success => "badge-success",
+        SemaphoreTaskStatus.Error => "badge-danger",
+        SemaphoreTaskStatus.Running or SemaphoreTaskStatus.Starting => "badge-info",
+        SemaphoreTaskStatus.Stopping or SemaphoreTaskStatus.Stopped => "badge-warning",
+        _ => "badge-secondary"
+    };
+}

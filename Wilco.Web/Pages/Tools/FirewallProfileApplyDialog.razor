@@ -1,0 +1,323 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Apply profiles": a single window for one VM (page › Firewall), several VMs (Inventory),
+    the datacenter or its nodes (datacenter page › Firewall). Checked profiles (an inbound and an outbound combine), requested answers,
+    preview per target (added, identical, replaced, kept; refused if an answer is missing, if two profiles set a policy differently
+    or if access to {app} would be cut), the arming of each datacenter, then the button. One job per datacenter, one step per target.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Appliquer des profils de pare-feu")" CssClass="vm-dialog vm-dialog-wide" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <p class="fwp-crumb">@(_Targets.Count == 1 ? _Targets[0].Name : T("{0} cibles", _Targets.Count))</p>
+        @if (_Choices is not null && _Choices.Count > 1)
+        {
+            <fieldset class="fwp-targets">
+                <legend>@T("Où")</legend>
+                @foreach (var item in _Choices)
+                {
+                    var current = item;
+                    <label class="fwp-check">
+                        <input type="checkbox" checked="@_Targets.Contains(current)" @onchange="e => ToggleTarget(current, e.Value is true)"/>
+                        <i class="bi @(current.Target.Kind == FirewallTargetKind.Node ? "bi-hdd-rack" : "bi-building")" aria-hidden="true"></i> @current.Name
+                    </label>
+                }
+            </fieldset>
+        }
+        @if (_Profiles is null)
+        {
+            <LoadingSpinner/>
+        }
+        else
+        {
+            <fieldset class="fwp-profiles">
+                <legend>@T("Profils")</legend>
+                @foreach (var profile in _Profiles)
+                {
+                    var current = profile;
+                    var chosen = _Chosen.ContainsKey(profile.Key);
+                    <div class="fwp-profile @(chosen ? "fwp-chosen" : "")">
+                        <label class="fwp-check">
+                            <input type="checkbox" checked="@chosen" @onchange="e => ToggleProfile(current, e.Value is true)"/>
+                            <strong>@profile.Name</strong>
+                            <span class="fwp-muted">@T("entrée {0} · sortie {1}", FirewallProfileUi.PolicyOf(profile.PolicyIn), FirewallProfileUi.PolicyOf(profile.PolicyOut))</span>
+                            @if (_Outdated.Contains(profile.Key))
+                            {
+                                <span class="badge badge-warning">@T("à mettre à jour")</span>
+                            }
+                        </label>
+                        @if (chosen && profile.Variables.Count > 0)
+                        {
+                            <div class="fwp-answers">
+                                @foreach (var variable in profile.Variables)
+                                {
+                                    var v = variable;
+                                    var id = $"fwp-{profile.Key}-{v.Name}";
+                                    var error = FirewallProfileValidator.Answer(v, Value(current.Key, v.Name));
+                                    <label for="@id">@FirewallProfileRules.VariableLabel(profile, v)@(FirewallProfileRules.AnswerRequired(v) ? " *" : "")</label>
+                                    <input id="@id" class="form-control form-control-sm" placeholder="@(v.Default ?? (v.Kind == FirewallProfileVariableKinds.Ports ? T("ex. 8080,8443") : T("toutes les adresses")))"
+                                           value="@Value(current.Key, v.Name)" @onchange="e => SetValue(current.Key, v.Name, e.Value?.ToString())"/>
+                                    <FormError Message="@error"/>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            </fieldset>
+            <div class="fwp-preview-head">
+                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_Chosen.Count == 0 || _Targets.Count == 0 || _Busy)" @onclick="PreviewAsync">
+                    <i class="bi bi-eye" aria-hidden="true"></i> @T("Voir l'aperçu")
+                </button>
+            </div>
+            @if (_Preview is { } preview)
+            {
+                @foreach (var target in preview.Targets)
+                {
+                    <section class="fwp-target">
+                        <h3 class="fwp-target-name">@target.Name <small class="fwp-muted">@target.Datacenter.Name</small>
+                            @if (target.Unchanged)
+                            {
+                                <span class="badge badge-secondary">@T("déjà à jour")</span>
+                            }
+                        </h3>
+                        @if (target.Error is { } refusal)
+                        {
+                            <div class="alert alert-danger" role="alert"><i class="bi bi-x-octagon" aria-hidden="true"></i> @refusal</div>
+                        }
+                        @foreach (var warning in target.Warnings)
+                        {
+                            <div class="alert alert-warning" role="status"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @warning</div>
+                        }
+                        @if (target.NicsWithoutFirewall.Count > 0)
+                        {
+                            var nics = ObjectList.Values(target.NicsWithoutFirewall);
+                            <div class="alert @(_TickNics ? "alert-info" : "alert-warning")" role="status">
+                                <i class="bi bi-ethernet" aria-hidden="true"></i>
+                                @(_TickNics
+                                    ? T("{0} : « Pare-feu Proxmox » sera coché, sans lui ces règles ne filtrent rien.", nics)
+                                    : T("{0} : « Pare-feu Proxmox » décoché, ces règles ne filtrent rien.", nics))
+                            </div>
+                        }
+                        <p class="fwp-muted">@T("Entrée {0} · sortie {1}{2}", FirewallProfileUi.PolicyOf(target.PolicyIn), FirewallProfileUi.PolicyOf(target.PolicyOut), target.EnableFirewall ? T(" · pare-feu activé") : "")</p>
+                        <table class="table table-sm tool-table">
+                            <thead><tr><th>@T("Règle")</th><th>@T("Sens")</th><th>@T("Action")</th><th>@T("Quoi")</th><th>@T("Source")</th><th>@T("Profil")</th></tr></thead>
+                            <tbody>
+                                @foreach (var line in target.Lines)
+                                {
+                                    <tr class="@FirewallProfileUi.StateCss(line.State)">
+                                        <td><span class="fwp-state">@FirewallProfileUi.State(line.State)</span></td>
+                                        <td>@FirewallProfileUi.Direction(line.Rule.Type)</td>
+                                        <td>@FirewallProfileUi.Policy(line.Rule.Action)</td>
+                                        <td>@FirewallProfileUi.What(line.Rule)</td>
+                                        <td>@(line.Rule.Source ?? T("tous"))</td>
+                                        <td>@(line.ProfileKey is { } key ? NameOf(key) : T("à la main"))</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </section>
+                }
+            }
+        }
+        @if (_Preview?.Targets.Any(t => t.NicsWithoutFirewall.Count > 0) == true)
+        {
+            <label class="fwp-check">
+                <input type="checkbox" checked="@_TickNics" @onchange="e => _TickNics = e.Value is true"/>
+                @T("Cocher « Pare-feu Proxmox » des cartes qui ne l'ont pas")
+            </label>
+        }
+        <ApiErrorAlert Error="@(_PreviewError ?? _Error)"/>
+        <div class="fwp-arming">
+            @foreach (var dc in _Targets.Select(t => t.Datacenter).DistinctBy(d => d.Id))
+            {
+                var current = dc;
+                <OperationTargetCard @key="dc.Id" Target="@(new OperationTarget(current, Words.N(_Targets.Count(t => t.Datacenter.Id == current.Id), T("cible"), T("cibles")), Passkey: PasskeyPlan.ForTool(ToolIds.FirewallProfiles)))"
+                                     ReadyChanged="ready => SetReady(current.Id, ready)"/>
+            }
+        </div>
+    </ChildContent>
+    <Footer>
+        @if (BlockedReason is { } reason)
+        {
+            <span class="fwp-blocked">@reason</span>
+        }
+        @* A refusal (the API or the preview) greys out the button with its reason; it is enabled again as soon as the choices change. *@
+        <DisabledReason Reason="@Refused" Above="true" CssClass="vm-dialog-primary">
+            <ArmedSubmit Ready="@(AllArmed && Refused is null)" Busy="_Busy" Blocked="@(BlockedReason is not null)" Title="@(Refused ?? BlockedReason)" CssClass="vm-dialog-primary" OnClick="ApplyAsync">
+                <i class="bi bi-shield-check" aria-hidden="true"></i> @(Launchable > 1 ? T("Appliquer à {0} cibles", Launchable) : T("Appliquer"))
+            </ArmedSubmit>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private ErrorDetail? _Error;
+    private bool _Busy;
+    private IReadOnlyList<FirewallProfileDto>? _Profiles;
+    private List<FirewallProfileTargetItem> _Targets = [];
+    private IReadOnlyList<FirewallProfileTargetItem>? _Choices;
+    private readonly Dictionary<string, Dictionary<string, string>> _Chosen = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _Outdated = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _Armed = new(StringComparer.Ordinal);
+    private FirewallProfilePreviewDto? _Preview;
+
+    /// <summary>The API refused the preview itself (two profiles set outbound differently, access lost…): its reason, until the next change of choice.</summary>
+    private ErrorDetail? _PreviewError;
+
+    /// <summary>Check the firewall of the cards that do not have it: offered by default, without it the profile protects nothing.</summary>
+    private bool _TickNics = true;
+
+    /// <summary>Jobs started: the calling page re-reads itself.</summary>
+    [Parameter]
+    public EventCallback<FirewallProfileJobsDto> OnApplied { get; set; }
+
+    /// <summary>
+    ///     Opens the window on these targets; <paramref name="choices" />: targets offered to be checked (datacenter and nodes), the first ones
+    ///     checked. The profiles already applied to a single target are pre-checked with their answers.
+    /// </summary>
+    public async Task ShowAsync(IReadOnlyList<FirewallProfileTargetItem> targets, IReadOnlyList<FirewallProfileTargetItem>? choices = null)
+    {
+        _Busy = false;
+        _Targets = [.. targets];
+        _Choices = choices;
+        _Chosen.Clear();
+        _Outdated.Clear();
+        _Armed.Clear();
+        _Preview = null;
+        _PreviewError = null;
+        _TickNics = true;
+        _Error = null;
+        _Profiles = null;
+        await _Dialog!.ShowAsync();
+        var profiles = await _Api.GetFirewallProfilesAsync();
+        _Profiles = profiles.Data ?? [];
+        _Error = profiles.Success ? null : profiles.Error;
+        if (_Targets.Count == 1)
+        {
+            var applied = await _Api.GetFirewallProfileApplicationsAsync(null, [_Targets[0].Target.Id]);
+            foreach (var application in applied.Data ?? [])
+            {
+                _Chosen[application.ProfileKey] = new Dictionary<string, string>(application.Values, StringComparer.Ordinal);
+                if (application.Outdated)
+                    _Outdated.Add(application.ProfileKey);
+            }
+        }
+
+        StateHasChanged();
+    }
+
+    private string Value(string key, string name) => _Chosen.TryGetValue(key, out var values) ? values.GetValueOrDefault(name, "") : "";
+
+    private void SetValue(string key, string name, string? value)
+    {
+        if (_Chosen.TryGetValue(key, out var values))
+            values[name] = value?.Trim() ?? "";
+        (_Preview, _PreviewError) = (null, null);
+    }
+
+    private void ToggleProfile(FirewallProfileDto profile, bool on)
+    {
+        if (on)
+            _Chosen.TryAdd(profile.Key, new Dictionary<string, string>(StringComparer.Ordinal));
+        else
+            _Chosen.Remove(profile.Key);
+        (_Preview, _PreviewError) = (null, null);
+    }
+
+    private void ToggleTarget(FirewallProfileTargetItem item, bool on)
+    {
+        if (on && !_Targets.Contains(item))
+            _Targets.Add(item);
+        else if (!on)
+            _Targets.Remove(item);
+        (_Preview, _PreviewError) = (null, null);
+    }
+
+    private void SetReady(string datacenterId, bool ready)
+    {
+        if (ready)
+            _Armed.Add(datacenterId);
+        else
+            _Armed.Remove(datacenterId);
+    }
+
+    private bool AllArmed => _Targets.Count > 0 && _Targets.All(t => _Armed.Contains(t.Datacenter.Id));
+
+    private int Launchable => _Preview?.Targets.Count(t => t.Error is null && Changes(t)) ?? 0;
+
+    /// <summary>The target changes: rules or options, or cards whose firewall will be checked.</summary>
+    private bool Changes(FirewallProfileTargetPreviewDto target) => !target.Unchanged || (_TickNics && target.NicsWithoutFirewall.Count > 0);
+
+    /// <summary>Refusal to clear before applying, or null: the refused target of the preview, or the preview refused by the API.</summary>
+    private string? Refused =>
+        _Preview?.Targets.Any(t => t.Error is not null) == true ? T("Une cible est refusée : voyez l'aperçu") : _PreviewError?.Message;
+
+    private string? BlockedReason =>
+        _Chosen.Count == 0 ? T("Cochez au moins un profil")
+        : _Targets.Count == 0 ? T("Cochez au moins une cible")
+        : _PreviewError is not null ? _PreviewError.Message
+        : _Preview is null ? T("Ouvrez d'abord l'aperçu")
+        : _Preview.Targets.Any(t => t.Error is not null) ? T("Une cible est refusée : voyez l'aperçu")
+        : Launchable == 0 ? T("Rien à changer")
+        : null;
+
+    private string NameOf(string key) => _Profiles?.FirstOrDefault(p => p.Key == key)?.Name ?? key;
+
+    private FirewallProfileApplyRequest Request() => new()
+    {
+        Targets = [.. _Targets.Select(t => t.Target)],
+        Profiles = [.. _Profiles!.Where(p => _Chosen.ContainsKey(p.Key)).Select(p => new FirewallProfileChoice { Key = p.Key, Values = new Dictionary<string, string>(_Chosen[p.Key], StringComparer.Ordinal) })],
+        TickNicFirewall = _TickNics
+    };
+
+    /// <summary>Request of the displayed preview (JSON text): "Apply" only sends that one, never another one changed during the preview.</summary>
+    private string? _Previewed;
+
+    /// <summary>Fingerprint of the request: the "Proxmox firewall of the cards" box applies without a new preview, it is not part of it.</summary>
+    private static string Fingerprint(FirewallProfileApplyRequest request) => System.Text.Json.JsonSerializer.Serialize(request with { TickNicFirewall = false });
+
+    private async Task PreviewAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var request = Request();
+        var response = await _Api.PreviewFirewallProfilesAsync(request);
+        _Busy = false;
+        // Profiles, values or targets changed during the preview: it no longer describes the request, it is not displayed.
+        if (Fingerprint(request) != Fingerprint(Request()))
+            return;
+        _Previewed = Fingerprint(request);
+        _Preview = response.Data;
+        _PreviewError = response.Success ? null : response.Error;
+        _Error = null;
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Preview is null)
+            return;
+        var request = Request();
+        if (Fingerprint(request) != _Previewed)
+        {
+            _Preview = null;
+            return;
+        }
+
+        _Busy = true;
+        // Targets already up to date: no empty step.
+        request = request with { Targets = [.. request.Targets.Where(t => _Preview.Targets.FirstOrDefault(p => p.Target.Id == t.Id) is not { } p || Changes(p))] };
+        var jobs = await _Runner.RunValueInFormAsync(() => _Api.ApplyFirewallProfilesAsync(request), T("Profils de pare-feu"),
+            T("Profils de pare-feu lancés sur {0}", Words.N(request.Targets.Count, T("cible"), T("cibles"))), error => _Error = error);
+        _Busy = false;
+        if (jobs is null)
+            return;
+        await _Dialog!.CloseAsync();
+        await OnApplied.InvokeAsync(jobs);
+    }
+}

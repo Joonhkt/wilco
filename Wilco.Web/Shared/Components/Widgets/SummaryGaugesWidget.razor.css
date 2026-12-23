@@ -1,0 +1,52 @@
+/* Gauges as "one figure, one chart, one table": the figure in large, two curves, a table. State colors only for the figure, curves and bars. */
+.sg { display: flex; flex-direction: column; gap: 0.75rem; }
+
+/* The figure and the chart side by side; the second row only when room is really lacking. */
+.sg-top { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+
+.sg-card {
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-10);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.sg-big { flex: 0 0 15rem; display: flex; flex-direction: column; justify-content: center; gap: 0.25rem; padding: 1rem 1.1rem; }
+
+.sg-chart { flex: 1 1 20rem; min-width: 0; display: flex; flex-direction: column; gap: 0.35rem; padding: 0.75rem 0.9rem; }
+
+.sg-label, .sg-chart-title { font-size: 0.8rem; font-weight: 600; color: var(--text-muted); }
+
+.sg-number { font-size: 2.9rem; font-weight: 600; line-height: 1.05; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+.sg-number small { margin-left: 0.2rem; font-size: 1.5rem; font-weight: 500; color: var(--text-muted); }
+.sg-number.usage-warning { color: var(--warning); background: none; }
+.sg-number.usage-critical { color: var(--danger); background: none; }
+
+.sg-sub, .sg-note { font-size: 0.8rem; color: var(--text-muted); }
+
+.sg-badge { align-self: flex-start; margin-top: 0.2rem; padding: 0.1rem 0.6rem; border-radius: 999px; font-size: 0.72rem; font-weight: 600; }
+.sg-badge.usage-ok { background: var(--success-bg); color: var(--success-text); }
+.sg-badge.usage-warning { background: var(--warning-bg); color: var(--warning-text); }
+.sg-badge.usage-critical { background: var(--danger-bg); color: var(--danger-text); }
+
+/* Plot: lines that stretch (fixed thickness), texts in HTML at their size; margins for the % on the left and the names at the end. */
+.sg-plot { position: relative; height: 150px; margin: 0.4rem 3.6rem 0.2rem 2.6rem; }
+.sg-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.sg-grid { fill: none; stroke: var(--border-light); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.sg-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.sg-line.usage-ok { stroke: var(--success); background: none; }
+.sg-line.usage-warning { stroke: var(--warning); background: none; }
+.sg-line.usage-critical { stroke: var(--danger); background: none; }
+.sg-tick { position: absolute; right: 100%; padding-right: 0.4rem; transform: translateY(-50%); font-size: 0.7rem; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sg-end { position: absolute; left: 100%; padding-left: 0.4rem; transform: translateY(-50%); font-size: 0.75rem; font-weight: 700; white-space: nowrap; }
+.sg-end.usage-ok { color: var(--success-text); background: none; }
+.sg-end.usage-warning { color: var(--warning-text); background: none; }
+.sg-end.usage-critical { color: var(--danger-text); background: none; }
+.sg-axis { display: flex; justify-content: space-between; margin: 0 3.6rem 0 2.6rem; font-size: 0.7rem; color: var(--text-muted); }
+
+.sg-table { padding: 0.25rem 0.5rem; }
+.sg-table table { margin: 0; }
+.sg-name { font-weight: 600; white-space: nowrap; }
+.sg-name i { margin-right: 0.35rem; color: var(--text-muted); }
+.sg-usage { display: inline-flex; align-items: center; gap: 0.6rem; font-variant-numeric: tabular-nums; }
+.sg-usage .usage-bar-mini { width: 4.5rem; height: 6px; }

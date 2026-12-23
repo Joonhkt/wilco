@@ -1,0 +1,730 @@
+@page "/tools/action-planner"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+@inject IToastService _Toasts
+@using Wilco.Shared.Components.Planning
+
+<PageTitle>@T("Actions programmées - {app}")</PageTitle>
+
+@*
+    Tools › Scheduled actions: title, "New schedule" button, List | Calendar tabs
+    (the same schedules as a table or in the common calendar), choice of datacenters as segments ("All DCs" or a single one, applied
+    to both views). List: action sequence as badges, target, when, next run, state, ⋯ menu (Edit, Pause / Resume,
+    Delete); the scheduled maintenances and evacuations included are read-only, with the link to their page. Nothing touches
+    Proxmox before the scheduled time: no arming here.
+*@
+<div class="ap">
+    <div class="page-header ap-head" data-row-fit="actions">
+        <h1>@T("Actions programmées")<span class="ap-dot" aria-hidden="true">.</span></h1>
+        @if (_CanSchedule)
+        {
+            <a class="btn btn-primary btn-cmd ap-new" href="@AppLinks.ActionPlannerNew(_Datacenter)"><i class="bi bi-calendar-plus" aria-hidden="true"></i> @T("Nouvelle programmation")</a>
+        }
+        <TrashLink Kind="@TrashKinds.ActionSchedule" Watch="@_Schedules.Count"/>
+    </div>
+
+    @* A single line: the view choice stays, the rest goes behind "Filters" when space runs out. *@
+    <div class="ap-bar" data-row-fit="filters" data-rf-icons>
+        <span class="ap-seg" role="tablist" aria-label="@T("Vue")" data-rf-keep>
+            <button type="button" role="tab" aria-selected="@(_Agenda ? "false" : "true")" class="@(_Agenda ? "" : "on")" @onclick="() => ShowAgendaAsync(false)"><i class="bi bi-list-ul" aria-hidden="true"></i> @T("Liste")</button>
+            <button type="button" role="tab" aria-selected="@(_Agenda ? "true" : "false")" class="@(_Agenda ? "on" : "")" @onclick="() => ShowAgendaAsync(true)"><i class="bi bi-calendar3" aria-hidden="true"></i> @T("Agenda")</button>
+        </span>
+        <span class="ap-hint" data-rf-fold-first>@T("Les mêmes programmations, en tableau ou dans l'agenda")</span>
+        @* Target type: filter common to the list and the calendar. *@
+        <span class="ap-seg" role="group" aria-label="@T("Type de cible")">
+            <button type="button" class="@(_Type is null ? "on" : "")" aria-pressed="@(_Type is null ? "true" : "false")" @onclick="() => SelectTypeAsync(null)"><i class="bi bi-grid" aria-hidden="true"></i> <span class="rf-label">@T("Tous les types")</span></button>
+            @foreach (var kind in Enum.GetValues<PlanTargetKind>())
+            {
+                var k = kind;
+                <button type="button" class="@(_Type == k ? "on" : "")" aria-pressed="@(_Type == k ? "true" : "false")" @onclick="() => SelectTypeAsync(k)"><i class="bi @PlannableActions.TargetIcon(k)" aria-hidden="true"></i> <span class="rf-label">@T(PlannableActions.TargetName(k))</span></button>
+            }
+        </span>
+        @if (_Datacenters.Count > 1)
+        {
+            <span class="ap-seg ap-dcs" role="group" aria-label="@T("Datacenter")">
+                <button type="button" class="@(_Datacenter is null ? "on" : "")" aria-pressed="@(_Datacenter is null ? "true" : "false")" @onclick="() => SelectDatacenterAsync(null)"><i class="bi bi-hdd-network" aria-hidden="true"></i> <span class="rf-label">@T("Tous les DC")</span></button>
+                @foreach (var dc in _Datacenters)
+                {
+                    <button type="button" class="@(_Datacenter == dc.Id ? "on" : "")" aria-pressed="@(_Datacenter == dc.Id ? "true" : "false")" @onclick="() => SelectDatacenterAsync(dc.Id)"><i class="bi bi-hdd-network" aria-hidden="true"></i> <span class="rf-label">@dc.Name</span></button>
+                }
+            </span>
+        }
+    </div>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (_Agenda)
+    {
+        @* Like the backup calendar: a click opens the schedule, dragging a block shifts it (a window, target and
+           arming), block duration based on the last runs (average or longest), overlaps on the same VM or the same
+           node, or with their backup. Included maintenances, past runs, "view as" and without the right: no dragging. *@
+        <PlanningAgenda Items="_Items" OnRangeChanged="RangeChangedAsync" OnMove="MoveAsync" CanAdd="_CanSchedule" OnSlotClicked="AddAtAsync" OnDayClicked="AddOnAsync"
+                        DayStartHour="0" SnapMinutes="Snap" HoursPreference="action-planner-hours" TitleId="ap-agenda-title">
+            <HeaderContent Context="view">
+                @if (view == PlanningView.Week)
+                {
+                    <span class="ap-seg" role="group" aria-label="@T("Durée des blocs")">
+                        <button type="button" class="@(_Longest ? "" : "on")" aria-pressed="@(_Longest ? "false" : "true")" @onclick="() => SetLongest(false)">@T("Moyenne")</button>
+                        <button type="button" class="@(_Longest ? "on" : "")" aria-pressed="@(_Longest ? "true" : "false")" @onclick="() => SetLongest(true)">@T("La plus longue")</button>
+                    </span>
+                    <span class="ap-grow"></span>
+                    @if (_Overlaps.TargetPairs > 0)
+                    {
+                        <span class="ap-pill ap-pill-warning">@Words.N(_Overlaps.TargetPairs, T("chevauchement"), T("chevauchements")) @T("même VM ou même nœud")</span>
+                    }
+                    @if (_Overlaps.BackupPairs > 0)
+                    {
+                        <span class="ap-pill ap-pill-warning">@Words.N(_Overlaps.BackupPairs, T("chevauchement"), T("chevauchements")) @T("avec une sauvegarde")</span>
+                    }
+                }
+            </HeaderContent>
+            <LegendContent Context="view">
+                @foreach (var kind in ActionPlannerLegend)
+                {
+                    <span class="ap-legend-item"><i class="ap-key" style="background:@ActionPlannerForm.ToneVar(kind)" aria-hidden="true"></i> @ActionScheduleRules.Label(kind)</span>
+                }
+                <span class="ap-legend-item">@T("la couleur est celle de la première action")</span>
+                <span class="ap-legend-item"><i class="ap-key ap-key-warning" aria-hidden="true"></i> @T("même VM ou même nœud au même moment, ou leur sauvegarde")</span>
+                <span class="ap-legend-item"><i class="ap-key ap-key-unknown" aria-hidden="true"></i> @T("durée inconnue")</span>
+                @if (view == PlanningView.Week && _CanSchedule && !_Access.IsViewingAs)
+                {
+                    <span class="ap-legend-item">@T("glisser un bloc dans la journée décale tous ses passages")</span>
+                }
+            </LegendContent>
+        </PlanningAgenda>
+        <PlannerChangeDialog @ref="_Change" OnDone="LoadAgendaAsync"/>
+    }
+    else if (_Loading)
+    {
+        <LoadingSpinner/>
+    }
+    else
+    {
+        <section class="ap-card" aria-label="@T("Programmations")">
+            <div class="ap-filters">
+                <span class="ap-seg" role="group" aria-label="@T("Genre")">
+                    <button type="button" class="@(_Source is null ? "on" : "")" @onclick="() => _Source = null"><i class="bi bi-grid" aria-hidden="true"></i> @T("Toutes")</button>
+                    <button type="button" class="@(_Source == ActionScheduleSource.Planner ? "on" : "")" @onclick="() => _Source = ActionScheduleSource.Planner"><i class="bi bi-display" aria-hidden="true"></i> @T("Actions sur des VM")</button>
+                    <button type="button" class="@(_Source == ActionScheduleSource.Maintenance ? "on" : "")" @onclick="() => _Source = ActionScheduleSource.Maintenance"><i class="bi bi-tools" aria-hidden="true"></i> @T("Maintenances et évacuations")</button>
+                </span>
+                <input type="search" class="form-control form-control-sm ap-search" placeholder="@T("Nom ou n° de VM")" aria-label="@T("Rechercher")" @bind="_Search" @bind:event="oninput"/>
+                <CsvExportButton FileName="actions-programmees" Build="BuildCsv"/>
+            </div>
+
+            @if (Shown.Count == 0)
+            {
+                <p class="ap-empty">@(_Schedules.Count > 0 ? T("Aucune programmation ne correspond.") : _CanSchedule ? T("Aucune programmation. Créez-en une, ou choisissez des VM dans l'Inventaire puis « Programmer une action ».") : T("Aucune programmation."))</p>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table ap-table">
+                        <thead>
+                        <tr>
+                            <th>@T("Programmation et suite d'actions")</th>
+                            <th class="ap-col-dc">@T("DC")</th>
+                            <th>@T("Cible")</th>
+                            <th>@T("Quand")</th>
+                            <th class="ap-col-next">@T("Prochaine exécution")</th>
+                            <th>@T("État")</th>
+                            <th class="ap-more-col"></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var item in Shown)
+                        {
+                            var planner = item.Source == ActionScheduleSource.Planner;
+                            var canManage = planner && _Access.CanPlan(item.DatacenterId);
+                            var canCancel = !planner && CanCancel(item);
+                            var link = LinkOf(item);
+                            var state = StateOf(item);
+                            <tr class="@(canManage || link is not null ? "ap-row-link" : "")" @onclick="() => OpenAsync(item, canManage)">
+                                <td>
+                                    <strong class="ap-name">@NameOf(item)</strong>
+                                    <span class="ap-steps">
+                                        @for (var i = 0; i < item.Steps.Count; i++)
+                                        {
+                                            if (i > 0)
+                                            {
+                                                <i class="bi bi-arrow-right ap-arrow" aria-hidden="true"></i>
+                                            }
+                                            <span class="ap-step" style="--ap-tone:@ActionPlannerForm.ToneVar(item.Steps[i].Kind)">@ActionScheduleRules.Label(item.Steps[i].Kind)</span>
+                                        }
+                                        @if (item.Steps.Count == 0)
+                                        {
+                                            @* The name says the maintenance, the line below its operations (never the same label twice). *@
+                                            @if (_Maintenances.TryGetValue(item.Id, out var titled) && MaintenancePlanner.Verbs(titled.Maintenance.Operations) is { Count: > 0 } verbs)
+                                            {
+                                                @for (var i = 0; i < verbs.Count; i++)
+                                                {
+                                                    if (i > 0)
+                                                    {
+                                                        <i class="bi bi-arrow-right ap-arrow" aria-hidden="true"></i>
+                                                    }
+                                                    <span class="ap-step">@MaintenancePlanner.Label(verbs[i])</span>
+                                                }
+                                            }
+                                            else
+                                            {
+                                                <span class="ap-note">@T("Reprise de Tâches › Opérations")</span>
+                                            }
+                                        }
+                                    </span>
+                                    @if (item.LastOutcome == ActionRunOutcome.Refused)
+                                    {
+                                        <span class="ap-refused"><i class="bi bi-x-octagon" aria-hidden="true"></i> @T("Non lancée : {0}", item.LastMessage ?? "")</span>
+                                    }
+                                    else if (!planner && item.LastOutcome is null && !string.IsNullOrEmpty(item.LastMessage))
+                                    {
+                                        @* Upcoming maintenance delayed by a temporary refusal: the reason and the next attempt. *@
+                                        <span class="ap-deferred"><i class="bi bi-clock-history" aria-hidden="true"></i> @item.LastMessage</span>
+                                    }
+                                </td>
+                                <td class="ap-col-dc">@item.DatacenterName</td>
+                                <td>@if (planner)
+                                {
+                                    <i class="bi @PlannableActions.TargetIcon(item.TargetKind)" aria-hidden="true"></i> @TargetText(item)
+                                }
+                                else if (_Maintenances.TryGetValue(item.Id, out var targeted) && targeted.Node.Length > 0)
+                                {
+                                    <i class="bi @PlannableActions.TargetIcon(PlanTargetKind.Node)" aria-hidden="true"></i> @targeted.Node
+                                }
+                                else
+                                {
+                                    @item.DatacenterName
+                                }</td>
+                                <td>@WhenLabel(item.When)</td>
+                                <td class="ap-col-next">@(item.NextRunAt is { } next ? next.ToLocalTime().ToString("ddd dd/MM HH:mm", CultureInfo.CurrentCulture) : "")</td>
+                                <td><span class="ap-state ap-state-@state.Css">@state.Label</span></td>
+                                <td class="ap-more-col" @onclick:stopPropagation="true">
+                                    @if (canManage && !_Access.IsViewingAs)
+                                    {
+                                        <div class="vm-more">
+                                            <button type="button" class="btn btn-icon @(_MenuFor == item.Id ? "active" : "")" aria-haspopup="menu" aria-expanded="@(_MenuFor == item.Id ? "true" : "false")"
+                                                    title="@T("Autres actions")" aria-label="@T("Autres actions : {0}", item.Name)" @onclick="() => _MenuFor = _MenuFor == item.Id ? null : item.Id">
+                                                <i class="bi bi-three-dots" aria-hidden="true"></i>
+                                            </button>
+                                            @if (_MenuFor == item.Id)
+                                            {
+                                                <div class="vm-more-backdrop" @onclick="() => _MenuFor = null"></div>
+                                                <div class="vm-more-menu" role="menu" @onclick="() => _MenuFor = null">
+                                                    <a class="vm-more-item act-blue" role="menuitem" href="@AppLinks.ActionPlannerEdit(item.Id)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</a>
+                                                    @if (item.Steps.Count > 0)
+                                                    {
+                                                        @* Started right away, under my identity; same arming and same audit as at the scheduled time. *@
+                                                        <button type="button" class="vm-more-item act-blue" role="menuitem" disabled="@_Busy" @onclick="() => RunNowAsync(item)">
+                                                            <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Exécuter maintenant")
+                                                        </button>
+                                                    }
+                                                    @if (ActionScheduleRules.CanToggleActive(item))
+                                                    {
+                                                        <button type="button" class="vm-more-item" role="menuitem" disabled="@_Busy" @onclick="() => SetActiveAsync(item)">
+                                                            <i class="bi @(item.Active ? "bi-pause-circle" : "bi-play-circle")" aria-hidden="true"></i> @(item.Active ? T("Mettre en pause") : T("Reprendre"))
+                                                        </button>
+                                                    }
+                                                    <span class="vm-more-separator" role="separator"></span>
+                                                    <button type="button" class="vm-more-item @ActionTones.Css(ActionTone.Red)" role="menuitem" disabled="@_Busy" @onclick="() => DeleteAsync(item)">
+                                                        <i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")
+                                                    </button>
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+                                    else if (canCancel && !_Access.IsViewingAs)
+                                    {
+                                        var failed = _Maintenances.TryGetValue(item.Id, out var resumed) && resumed.State is ScheduledMaintenanceState.Failed or ScheduledMaintenanceState.Done;
+                                        <div class="vm-more">
+                                            <button type="button" class="btn btn-icon @(_MenuFor == -item.Id ? "active" : "")" aria-haspopup="menu" aria-expanded="@(_MenuFor == -item.Id ? "true" : "false")"
+                                                    title="@T("Autres actions")" aria-label="@T("Autres actions : {0}", item.Name)" @onclick="() => _MenuFor = _MenuFor == -item.Id ? null : -item.Id">
+                                                <i class="bi bi-three-dots" aria-hidden="true"></i>
+                                            </button>
+                                            @if (_MenuFor == -item.Id)
+                                            {
+                                                <div class="vm-more-backdrop" @onclick="() => _MenuFor = null"></div>
+                                                <div class="vm-more-menu" role="menu" @onclick="() => _MenuFor = null">
+                                                    @if (link is not null)
+                                                    {
+                                                        <a class="vm-more-item" role="menuitem" href="@link"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir sa page")</a>
+                                                    }
+                                                    <button type="button" class="vm-more-item @ActionTones.Css(ActionTone.Red)" role="menuitem" disabled="@_Busy" @onclick="() => CancelMaintenanceAsync(item)">
+                                                        <i class="bi bi-x-lg" aria-hidden="true"></i> @(failed ? T("Retirer de la liste") : T("Déprogrammer"))
+                                                    </button>
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+                                    else if (link is not null)
+                                    {
+                                        <a class="btn btn-icon" href="@link" title="@T("Ouvrir sa page")" aria-label="@T("Ouvrir {0}", item.Name)"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            <p class="ap-foot">@T("Rien ne touche Proxmox avant l'heure dite. Le datacenter doit alors être armé, sinon la programmation est refusée. Un clic sur une ligne la modifie.")</p>
+        </section>
+    }
+</div>
+
+@code {
+    private static readonly ActionStepKind[] ActionPlannerLegend =
+        [ActionStepKind.Snapshot, ActionStepKind.PackagesUpdate, ActionStepKind.Backup, ActionStepKind.Start, ActionStepKind.Shutdown, ActionStepKind.Migrate];
+
+    private IReadOnlyList<DatacenterDto> _Datacenters = [];
+    private IReadOnlyList<ActionScheduleDto> _Schedules = [];
+    private IReadOnlyDictionary<int, ScheduledMaintenanceDto> _Maintenances = new Dictionary<int, ScheduledMaintenanceDto>();
+    private IReadOnlyList<PlanningAgendaItem> _Items = [];
+    private PlanningRange _Range = PlanningAgendaRules.RangeOf(PlanningView.Week, DateOnly.FromDateTime(DateTime.Now));
+    private ErrorDetail? _Error;
+    private string? _Datacenter;
+    private ActionScheduleSource? _Source;
+    private PlanTargetKind? _Type;
+
+    /// <summary>Filter by target type: a maintenance counts as an action on nodes.</summary>
+    private bool OfType(ActionScheduleSource source, PlanTargetKind kind) =>
+        _Type is null || (source == ActionScheduleSource.Maintenance ? _Type == PlanTargetKind.Node : kind == _Type);
+
+    private async Task SelectTypeAsync(PlanTargetKind? kind)
+    {
+        _Type = kind;
+        if (_Agenda)
+            await LoadAgendaAsync();
+    }
+    private string _Search = "";
+    private int? _MenuFor; // id of a schedule; the opposite of the id for an included maintenance
+    private bool _Loading = true;
+    private bool _Agenda;
+
+    /// <summary>A pause, resume, deletion or cancellation in progress: a second click does not start another one.</summary>
+    private bool _Busy;
+
+    private IReadOnlyList<ActionScheduleDto> Shown => [.. _Schedules.Where(Matches)];
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    /// <summary>Same right as the "New schedule" button: the calendar cells are only clickable for those who can schedule.</summary>
+    private bool _CanSchedule;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = _AuthenticationState is null ? null : (await _AuthenticationState).User;
+        await _Access.EnsureLoadedAsync();
+        // Account limited to pools or VMs: it schedules on its VMs.
+        _CanSchedule = user is not null && (UserRoles.AnyOf(user, UserRoles.ScheduleActions) || _Access.PlansOnPart());
+        // Prerendering (F5, typed address): the page and the spinner right away, the readings once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        _Datacenters = (await _Api.GetDatacentersAsync()).Data ?? [];
+        await LoadAsync();
+    }
+
+    /// <summary>Readings replaced by the next one (another datacenter, another period): the oldest one is never applied.</summary>
+    private readonly Entities.Services.RequestSequence _ListReads = new();
+
+    private readonly Entities.Services.RequestSequence _AgendaReads = new();
+
+    private async Task LoadAsync()
+    {
+        var request = _ListReads.Next();
+        _Loading = true;
+        var response = await _Api.GetActionSchedulesAsync(_Datacenter);
+        if (!_ListReads.IsCurrent(request))
+            return;
+        _Loading = false;
+        _Error = response.Success ? null : response.Error;
+        _Schedules = response.Data ?? [];
+        await LoadMaintenancesAsync();
+    }
+
+    /// <summary>Scheduled maintenances and evacuations: the wizard to reopen and the state (in progress, refused) of each included row.</summary>
+    private async Task LoadMaintenancesAsync() =>
+        _Maintenances = (await _Api.GetScheduledMaintenancesAsync()).Data?.ToDictionary(m => m.Id) ?? new Dictionary<int, ScheduledMaintenanceDto>();
+
+    /// <summary>Operation page of an included row (the wizard reopened on it); nothing while it is being started or refused.</summary>
+    private string? LinkOf(ActionScheduleDto item)
+    {
+        if (item.Source != ActionScheduleSource.Maintenance)
+            return item.Link;
+        return _Maintenances.TryGetValue(item.Id, out var scheduled)
+            ? scheduled.State == ScheduledMaintenanceState.Pending && _Access.CanMaintain(item.DatacenterId, scheduled.Node) ? MaintenanceScheduleRules.EditPath(scheduled) : null
+            : item.Link;
+    }
+
+    /// <summary>"Cancel" (or "Clear" if refused): not during the start, and only with the maintenance right on the datacenter or this member node.</summary>
+    private bool CanCancel(ActionScheduleDto item) =>
+        item.Source == ActionScheduleSource.Maintenance && _Maintenances.TryGetValue(item.Id, out var scheduled)
+        && scheduled.State != ScheduledMaintenanceState.Running && _Access.CanMaintain(item.DatacenterId, scheduled.Node);
+
+    private async Task CancelMaintenanceAsync(ActionScheduleDto item)
+    {
+        if (_Busy || !_Maintenances.TryGetValue(item.Id, out var scheduled))
+            return;
+        _Busy = true;
+        try
+        {
+            var failed = scheduled.State is ScheduledMaintenanceState.Failed or ScheduledMaintenanceState.Done;
+            var done = await _Runner.RunClientAsync(
+                Confirm(item, failed ? T("Retirer de la liste") : T("Déprogrammer"), failed ? T("La ligne est retirée.") : T("{0}, prévue {1}, ne sera pas lancée.", item.Name, MaintenanceScheduleRules.When(scheduled.RunAt)), danger: true),
+                async () =>
+                {
+                    var response = await _Api.CancelScheduledMaintenanceAsync(item.Id);
+                    return response.Success ? ApiResponse<string>.Ok(item.Name) : ApiResponse<string>.Fail(response.Error!);
+                }, item.Name, failed ? T("{0} : ligne retirée.", item.Name) : T("{0} : maintenance déprogrammée.", item.Name));
+            if (done is not null)
+                await LoadAsync();
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+
+    private async Task SelectDatacenterAsync(string? id)
+    {
+        _Datacenter = id;
+        await (_Agenda ? LoadAgendaAsync() : LoadAsync());
+    }
+
+    private async Task ShowAgendaAsync(bool agenda)
+    {
+        if (_Agenda == agenda)
+            return;
+        _Agenda = agenda;
+        await (agenda ? LoadAgendaAsync() : LoadAsync());
+    }
+
+    /// <summary>The calendar changes period: its runs are re-read for it (whole days, local time).</summary>
+    private async Task RangeChangedAsync(PlanningRange range)
+    {
+        _Range = range;
+        await LoadAgendaAsync();
+    }
+
+    private async Task LoadAgendaAsync()
+    {
+        var request = _AgendaReads.Next();
+        var response = await _Api.GetActionAgendaAsync(new DateTimeOffset(_Range.From.ToDateTime(TimeOnly.MinValue)), new DateTimeOffset(_Range.End), _Datacenter);
+        if (!_AgendaReads.IsCurrent(request))
+            return;
+        _Error = response.Success ? null : response.Error;
+        await LoadMaintenancesAsync();
+        // Schedules (target, time) for dragging and crossing; scheduled backups read once (kept reading of the planner).
+        var schedules = (await _Api.GetActionSchedulesAsync(_Datacenter)).Data;
+        if (!_AgendaReads.IsCurrent(request))
+            return;
+        if (schedules is not null)
+            _Schedules = schedules;
+        _Backups ??= (await _Api.GetBackupPlannerAsync()).Data ?? new BackupPlannerDto();
+        if (!_AgendaReads.IsCurrent(request))
+            return;
+        _Passages = [.. (response.Data ?? []).Where(i => OfType(i.Source, i.TargetKind))];
+        Rebuild();
+    }
+
+    // ------------------------------------------------------------------ Calendar: durations, overlaps, dragging
+
+    private IReadOnlyList<ActionAgendaItemDto> _Passages = [];
+    private BackupPlannerDto? _Backups;
+    private ActionAgendaOverlaps _Overlaps = new(new HashSet<int>(), 0, 0);
+    private PlannerChangeDialog? _Change;
+
+    /// <summary>Blocks at the average duration of the last runs, or at the longest.</summary>
+    private bool _Longest;
+
+    /// <summary>Drag step and width of a block without a known duration: the settings of the backup calendar.</summary>
+    private int Snap => Math.Max(5, _Backups?.SnapMinutes ?? 15);
+
+    private int UnknownMinutes => Math.Max(5, _Backups?.UnknownMinutes ?? 30);
+
+    private void SetLongest(bool longest)
+    {
+        _Longest = longest;
+        Rebuild();
+    }
+
+    /// <summary>Blocks of the period and overlaps (same VM or node, or a backup of the same VMs or nodes); rebuilt after a re-read or the duration choice.</summary>
+    private void Rebuild()
+    {
+        var blocks = _Passages.Select(p => new ActionAgendaBlock(KeyOf(p), p.DatacenterId, p.At, MinutesOf(p).Minutes, TargetsOf(p))).ToList();
+        var backups = _Backups is null ? [] : _Backups.Jobs.Where(j => _Datacenter is null || j.DatacenterId == _Datacenter)
+            .Select(j => new ActionAgendaBackup(j.DatacenterId, j.Job, (_Longest ? j.LongestMinutes ?? j.EstimatedMinutes : j.EstimatedMinutes) ?? UnknownMinutes)).ToList();
+        _Overlaps = ActionAgendaRules.Overlaps(blocks, backups, TimeZoneInfo.Local, _Backups?.MaxOccurrences ?? 500);
+        _Items = [.. _Passages.Select((p, i) => ToItem(p, _Overlaps.Blocks.Contains(i)))];
+    }
+
+    /// <summary>Key of a block: all the upcoming runs of a schedule together (they move together); a past run apart.</summary>
+    private static string KeyOf(ActionAgendaItemDto item) =>
+        item.Outcome is null ? $"{item.Source}/{item.ScheduleId}" : $"{item.Source}/{item.ScheduleId}/{item.At.UtcTicks.ToString(CultureInfo.InvariantCulture)}";
+
+    private static int? IdOf(string key) =>
+        key.Split('/') is [var source, var id] && source == nameof(ActionScheduleSource.Planner) && int.TryParse(id, CultureInfo.InvariantCulture, out var value) ? value : null;
+
+    /// <summary>Duration of a block: that of the run (past), the average or the longest of the last runs; otherwise the "duration unknown" width.</summary>
+    private (int Minutes, bool Known) MinutesOf(ActionAgendaItemDto item) =>
+        (item.Outcome is null && _Longest ? item.LongestMinutes ?? item.EstimatedMinutes : item.EstimatedMinutes) is { } minutes ? (minutes, true) : (UnknownMinutes, false);
+
+    private IReadOnlySet<string> TargetsOf(ActionAgendaItemDto item)
+    {
+        if (item.Source == ActionScheduleSource.Maintenance)
+            return ActionAgendaRules.Targets(PlanTargetKind.Node, [], _Maintenances.TryGetValue(item.ScheduleId, out var m) && m.Node.Length > 0 ? [m.Node] : [], null);
+        var schedule = _Schedules.FirstOrDefault(s => s.Source == ActionScheduleSource.Planner && s.Id == item.ScheduleId);
+        return schedule is null ? new HashSet<string>() : ActionAgendaRules.Targets(schedule.TargetKind, schedule.VmIds, schedule.NodeNames, schedule.TargetId);
+    }
+
+    private ActionScheduleDto? ScheduleOf(string key) =>
+        IdOf(key) is { } id ? _Schedules.FirstOrDefault(s => s.Source == ActionScheduleSource.Planner && s.Id == id) : null;
+
+    /// <summary>Same right as the list's "Edit" menu; never in "view as" or for a paused schedule.</summary>
+    private bool CanDrag(ActionScheduleDto schedule) =>
+        schedule.Source == ActionScheduleSource.Planner && schedule.Active && _CanSchedule && !_Access.IsViewingAs
+        && _Access.CanPlan(schedule.DatacenterId);
+
+    /// <summary>Block that cannot be dragged: the reason on hover, as in the backup calendar.</summary>
+    private string FixedHint(ActionAgendaItemDto item, ActionScheduleDto? schedule) =>
+        item.Outcome is not null ? ""
+        : item.Source == ActionScheduleSource.Maintenance ? T(" · maintenance reprise : à décaler dans sa page")
+        : _Access.IsViewingAs ? T(" · « voir comme » : lecture seule")
+        : schedule is null || !CanDrag(schedule) ? T(" · lecture seule : droit de programmer manquant")
+        : "";
+
+    /// <summary>A block dropped on another time: the new schedule (once: this run; repeated: all its runs), a single window.</summary>
+    private async Task MoveAsync(PlanningMove move)
+    {
+        if (_Change is null || ScheduleOf(move.Item.Key) is not { } schedule || !CanDrag(schedule)
+            || ActionAgendaRules.Move(schedule.When, move.FromMinute, move.ToMinute, TimeZoneInfo.Local) is not { } when)
+            return;
+        var request = new ActionScheduleRequest
+        {
+            DatacenterId = schedule.DatacenterId, Name = schedule.Name, TargetKind = schedule.TargetKind, NodeNames = schedule.NodeNames, TargetId = schedule.TargetId,
+            VmIds = schedule.VmIds, Steps = schedule.Steps, When = when, Active = schedule.Active
+        };
+        if (ActionScheduleRules.Validate(request, DateTimeOffset.Now) is { } problem)
+        {
+            _Toasts.ShowError(problem);
+            return;
+        }
+
+        var (from, to) = (BackupPlannerRules.Clock(move.FromMinute, 0), BackupPlannerRules.Clock(move.ToMinute, 0));
+        var detail = when.Repeat == ActionRepeat.Once ? T("Ce seul passage : {0} → {1}, {2}", from, to, WhenLabel(when)) : T("Tous ses passages : {0} → {1}, {2}", from, to, WhenLabel(when));
+        await _Change.ShowMoveAsync(new PlannerChangeDialog.ActionMove(schedule.Id, request, MoveTarget(schedule), await PbsTargetAsync(schedule)), detail);
+    }
+
+    /// <summary>Target and arming, like the form: asked at saving, checked again at the scheduled time, passkey signature of the plan.</summary>
+    private OperationTarget MoveTarget(ActionScheduleDto schedule)
+    {
+        var dc = _Datacenters.FirstOrDefault(d => d.Id == schedule.DatacenterId);
+        return new OperationTarget(new DatacenterRef(schedule.DatacenterId, schedule.DatacenterName, dc?.Protection ?? DatacenterProtection.Production), TargetText(schedule),
+            ArmingRequired: true, Detail: T("Armement demandé à la création, revérifié à l'heure dite"), Passkey: PasskeyPlan.ForActionPlanRuns(), PasskeyJob: "plan");
+    }
+
+    /// <summary>Schedule on a PBS server: the PBS is armed with the datacenter (as in the form); null otherwise.</summary>
+    private async Task<OperationTarget?> PbsTargetAsync(ActionScheduleDto schedule)
+    {
+        if (schedule.TargetKind != PlanTargetKind.Pbs || schedule.TargetId is not { } id
+            || (await _Api.GetPbsOverviewsAsync()).Data?.FirstOrDefault(p => p.Server.Id == id)?.Server is not { } server)
+            return null;
+        return new OperationTarget(new DatacenterRef(id, server.Name, server.Protection), server.Name, EndpointKind.Pbs,
+            Passkey: PasskeyPlan.ForAudits([AuditActions.ActionScheduleCreate, AuditActions.ActionScheduleUpdate], count: 1, kind: EndpointKind.Pbs));
+    }
+
+    /// <summary>A run: "22:00 Update · 12 VMs"; color of its first action (orange if it overlaps, grey without a known duration); a click opens the schedule (or the maintenance page).</summary>
+    private PlanningAgendaItem ToItem(ActionAgendaItemDto item, bool overlap)
+    {
+        var first = item.Steps.Count > 0 ? ActionScheduleRules.Label(item.Steps[0]) : item.Title;
+        var more = item.Steps.Count > 1 ? $" +{(item.Steps.Count - 1).ToString(CultureInfo.CurrentCulture)}" : "";
+        var maintenance = item.Source == ActionScheduleSource.Maintenance;
+        var title = maintenance ? item.Title
+            : $"{first}{more} · {(item.TargetKind == PlanTargetKind.Vm ? Words.N(item.VmCount, "VM", T("VM@@pluriel")) : T(PlannableActions.TargetName(item.TargetKind)))}";
+        var (minutes, known) = MinutesOf(item);
+        var schedule = maintenance ? null : _Schedules.FirstOrDefault(s => s.Source == ActionScheduleSource.Planner && s.Id == item.ScheduleId);
+        var length = !known ? T("durée inconnue")
+            : item.Outcome is null && item.LongestMinutes is { } longest && longest > minutes ? T("≈ {0}, jusqu'à {1}", BackupPlannerRules.Duration(minutes), BackupPlannerRules.Duration(longest))
+            : $"≈ {BackupPlannerRules.Duration(minutes)}";
+        return new PlanningAgendaItem(KeyOf(item), item.At.ToLocalTime().DateTime, minutes, title)
+        {
+            Tooltip = $"{item.Title} · {item.DatacenterName} · {DisplayFormat.DateTimeMinutes(item.At)} · {length}"
+                      + (item.Steps.Count > 0 ? " · " + string.Join(" → ", item.Steps.Select(ActionScheduleRules.Label)) : "")
+                      + PassageResult(item)
+                      + (overlap ? T(" · même VM ou même nœud au même moment, ou leur sauvegarde") : "")
+                      + FixedHint(item, schedule),
+            // Duration unknown (most of them, for lack of a finished run): the color of the first action, lightened, rather than the grey of backups.
+            Color = overlap ? null : known ? ToneOf(item) : $"color-mix(in srgb, {ToneOf(item)} var(--planning-soft-mix), var(--bg-card))",
+            Tone = overlap ? PlanningTone.Warning : PlanningTone.Normal,
+            Soft = !overlap && !known,
+            Draggable = item.Outcome is null && schedule is not null && CanDrag(schedule),
+            Href = maintenance ? MaintenanceHref(item) : _Access.CanPlan(item.DatacenterId) ? item.Link ?? AppLinks.ActionPlannerEdit(item.ScheduleId) : null
+        };
+    }
+
+    private static string ToneOf(ActionAgendaItemDto item) => item.Steps.Count > 0 ? ActionPlannerForm.ToneVar(item.Steps[0]) : "var(--primary-dark)";
+
+    /// <summary>Outcome of a past run: refused (with the reason), failed or succeeded according to its job; nothing for an upcoming run.</summary>
+    private string PassageResult(ActionAgendaItemDto item) => item switch
+    {
+        { Outcome: ActionRunOutcome.Refused } => $" · {T("Refusée")}{(item.Message is { Length: > 0 } why ? " : " + why : "")}",
+        { JobState: JobState.Error } => $" · {T("Échec")}",
+        { JobState: JobState.Warning } => $" · {T("Avertissement")}",
+        { JobState: JobState.Ok } => $" · {T("Réussi")}",
+        _ => ""
+    };
+
+    /// <summary>A maintenance run opens the operation page (the wizard reopened); cancellation is in the list.</summary>
+    private string? MaintenanceHref(ActionAgendaItemDto item) =>
+        _Maintenances.TryGetValue(item.ScheduleId, out var scheduled) && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, item.DatacenterId)
+            ? MaintenanceScheduleRules.EditPath(scheduled)
+            : null;
+
+    private bool Matches(ActionScheduleDto item) =>
+        (_Source is null || ActionScheduleRules.Genre(item.Source, item.TargetKind) == _Source) && OfType(item.Source, item.TargetKind)
+        && (string.IsNullOrWhiteSpace(_Search)
+            || item.Name.Contains(_Search.Trim(), StringComparison.CurrentCultureIgnoreCase)
+            || item.VmIds.Any(id => id.ToString(CultureInfo.InvariantCulture).Contains(_Search.Trim(), StringComparison.Ordinal))
+            || (item.Source == ActionScheduleSource.Planner && T(PlannableActions.TargetName(item.TargetKind)).Contains(_Search.Trim(), StringComparison.OrdinalIgnoreCase))
+            || item.NodeNames.Any(n => n.Contains(_Search.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>Click on a cell of the week: the creation form, "once" on that day at that time.</summary>
+    private Task AddAtAsync(DateTime start)
+    {
+        _Navigation.NavigateTo(AppLinks.ActionPlannerNew(_Datacenter, null, DateOnly.FromDateTime(start), TimeOnly.FromDateTime(start)));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Click on a day of the month: the creation form, on that day at the default suggested time.</summary>
+    private Task AddOnAsync(DateOnly day)
+    {
+        _Navigation.NavigateTo(AppLinks.ActionPlannerNew(_Datacenter, null, day));
+        return Task.CompletedTask;
+    }
+
+    private Task OpenAsync(ActionScheduleDto item, bool canManage)
+    {
+        if (LinkOf(item) is { } link)
+            _Navigation.NavigateTo(link);
+        else if (canManage)
+            _Navigation.NavigateTo(AppLinks.ActionPlannerEdit(item.Id));
+        return Task.CompletedTask;
+    }
+
+    private static (string Label, string Css) StateOf(ActionScheduleDto item) => ActionScheduleRules.State(item) switch
+    {
+        ActionScheduleState.Refused => (T("Refusée"), "bad"),
+        ActionScheduleState.Done => (T("Faite"), "off"),
+        ActionScheduleState.Paused => (T("En pause"), "off"),
+        ActionScheduleState.Scheduled => (T("Programmée"), "on"),
+        _ => (T("Active"), "on")
+    };
+
+    /// <summary>"Once: 28/10 22:00", "Every Sunday 03:00", "On the 1st of each month 02:00".</summary>
+    private static string WhenLabel(ActionScheduleWhen when)
+    {
+        var time = when.Time?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? "";
+        return when.Repeat switch
+        {
+            ActionRepeat.Once => when.RunAt is { } at ? T("Une fois : {0}", at.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)) : T("Une fois"),
+            ActionRepeat.Daily => T("Chaque jour {0}", time),
+            ActionRepeat.Weekly => T("Chaque {0} {1}", ObjectList.Values(ActionPlannerForm.OrderedDays(when.Days).Select(d => CultureInfo.CurrentCulture.DateTimeFormat.GetDayName(d))), time),
+            _ => when.DayOfMonth == 1 ? T("Le 1er de chaque mois {0}", time) : T("Le {0} de chaque mois {1}", when.DayOfMonth ?? 1, time)
+        };
+    }
+
+    private async Task SetActiveAsync(ActionScheduleDto item)
+    {
+        if (_Busy)
+            return;
+        _Busy = true;
+        try
+        {
+            var active = !item.Active;
+            var done = await _Runner.RunClientAsync(Confirm(item, active ? T("Reprendre") : T("Mettre en pause"), active ? T("La programmation repart à sa prochaine heure.") : T("Elle ne part plus tant qu'on ne la reprend pas."), danger: false),
+                () => _Api.SetActionScheduleActiveAsync(item.Id, active), item.Name, active ? T("{0} : programmation reprise.", item.Name) : T("{0} : programmation en pause.", item.Name));
+            if (done is not null)
+                await LoadAsync();
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+
+    private async Task RunNowAsync(ActionScheduleDto item)
+    {
+        if (_Busy)
+            return;
+        _Busy = true;
+        try
+        {
+            var dc = _Datacenters.FirstOrDefault(d => d.Id == item.DatacenterId);
+            var target = new OperationTarget(new DatacenterRef(item.DatacenterId, item.DatacenterName, dc?.Protection ?? DatacenterProtection.Production), item.Name, ArmingRequired: true);
+            var done = await _Runner.RunClientAsync(new ConfirmDialogRequest($"{T("Exécuter maintenant")} : {item.Name}",
+                    T("La suite part tout de suite, avec vos droits ; sa prochaine heure ne change pas."), T("Exécuter maintenant"), Danger: false, Target: target),
+                () => _Api.RunActionScheduleNowAsync(item.Id), item.Name, T("{0} : lancée, suivez-la dans Opérations.", item.Name));
+            if (done is not null)
+                await LoadAsync();
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+
+    private async Task DeleteAsync(ActionScheduleDto item)
+    {
+        if (_Busy)
+            return;
+        _Busy = true;
+        try
+        {
+            var done = await _Runner.RunClientAsync(Confirm(item, T("Supprimer"), T("La programmation part dans la corbeille ; rien ne touche Proxmox."), danger: true),
+                async () =>
+                {
+                    var response = await _Api.DeleteActionScheduleAsync(item.Id);
+                    return response.Success ? ApiResponse<string>.Ok(item.Name) : ApiResponse<string>.Fail(response.Error!);
+                }, item.Name, T("{0} : programmation mise à la corbeille.", item.Name));
+            if (done is not null)
+                await LoadAsync();
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+
+    private ConfirmDialogRequest Confirm(ActionScheduleDto item, string verb, string message, bool danger)
+    {
+        var dc = _Datacenters.FirstOrDefault(d => d.Id == item.DatacenterId);
+        var target = new OperationTarget(new DatacenterRef(item.DatacenterId, item.DatacenterName, dc?.Protection ?? DatacenterProtection.Production), item.Name, ArmingRequired: false);
+        return new ConfirmDialogRequest($"{verb} : {item.Name}", message, verb, Danger: danger, Target: target);
+    }
+
+    // The displayed schedules (kind and search applied): action sequence, target, when, next run, state.
+    private string BuildCsv() => CsvExport.Build(Shown,
+    [
+        new CsvColumn<ActionScheduleDto>(T("Programmation"), NameOf),
+        new(T("Suite d'actions"), i => string.Join(" > ", i.Steps.Select(s => ActionScheduleRules.Label(s.Kind)))),
+        new(T("DC"), i => i.DatacenterName),
+        new(T("Cible"), i => i.Source == ActionScheduleSource.Planner ? TargetText(i)
+            : _Maintenances.TryGetValue(i.Id, out var targeted) && targeted.Node.Length > 0 ? targeted.Node : i.DatacenterName),
+        new(T("Quand"), i => WhenLabel(i.When)), new(T("Prochaine exécution"), i => i.NextRunAt), new(T("État"), i => StateOf(i).Label)
+    ]);
+
+    /// <summary>Name of a row: an included maintenance is called "Maintenance of pve-demo3" (its operations are below), without repeating them.</summary>
+    private string NameOf(ActionScheduleDto item) =>
+        item.Source == ActionScheduleSource.Maintenance && _Maintenances.TryGetValue(item.Id, out var scheduled) && scheduled.Node.Length > 0
+            ? MaintenancePlanner.Title(scheduled.Node, MaintenanceOperations.None)
+            : item.Name;
+
+    /// <summary>Target of a schedule: number of VMs, checked nodes, or the type re-read at the scheduled time.</summary>
+    private string TargetText(ActionScheduleDto item) => item.TargetKind switch
+    {
+        PlanTargetKind.Vm => Words.N(item.VmIds.Count, "VM", T("VM@@pluriel")),
+        PlanTargetKind.Node => ObjectList.Values(item.NodeNames),
+        _ => T(PlannableActions.TargetName(item.TargetKind))
+    };
+}

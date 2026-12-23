@@ -1,0 +1,8 @@
+.nrp-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; font-size: 0.85rem; }
+.nrp-check { display: inline-flex; align-items: center; gap: 0.35rem; }
+.nrp-ok > .bi { color: var(--success-text); }
+.nrp-wait { color: var(--text-muted); }
+.nrp-at { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.nrp-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.4rem; font-size: 0.85rem; }
+.nrp-muted { color: var(--text-muted); }
+.nrp-command { color: var(--text-primary); background: var(--bg-secondary); padding: 0.1rem 0.4rem; border-radius: var(--radius-4); }

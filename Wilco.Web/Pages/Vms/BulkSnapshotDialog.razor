@@ -1,0 +1,169 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Snapshot" of the Inventory bulk bar: a single window. The name (proposed by default: snap-YYYYMMDD-HHMM, validated as
+    Proxmox requires), "With the RAM" (running VMs only, unticked by default), an optional description, then one target card per
+    datacenter (arming). One job per datacenter, one step per VM, each through the snapshot of a single VM (rights, veto, audit, no. 41).
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="vm-dialog bsn-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <label class="form-label" for="bsn-name">@T("Nom")</label>
+        <input id="bsn-name" class="form-control" placeholder="@(ScheduleMode ? T("planif_AAAAMMJJ_HHMM") : null)" @bind="_Name" @bind:event="oninput" maxlength="40" autocomplete="off" disabled="@_Busy"/>
+        @if (NameError is { } error)
+        {
+            <div class="form-text text-danger">@error</div>
+        }
+        else
+        {
+            <div class="form-text">@T("Le même nom pour chaque VM ; une VM qui a déjà ce snapshot passe en échec, les autres continuent.")</div>
+        }
+
+        @if (!ScheduleMode)
+        {
+            <label class="form-label mt-3" for="bsn-desc">@T("Description")</label>
+            <input id="bsn-desc" class="form-control" @bind="_Description" maxlength="@ProxmoxValidator.MaxDescriptionLength" placeholder="@T("Pourquoi ce snapshot ? (facultatif)")" disabled="@_Busy"/>
+        }
+
+        @if (_RamCount > 0)
+        {
+            <div class="mt-3">
+                <label class="gdd-check pk-check">
+                    <input type="checkbox" class="form-check-input" @bind="_IncludeRam" disabled="@_Busy"/>
+                    <span class="pk-check-text">
+                        <b>@T("Avec la RAM")</b>
+                        <span class="pk-sub">@(_RamCount == _Guests.Count
+                            ? T("Le retour reprendra chaque VM là où elle en était ; plus long, plus volumineux.")
+                            : T("VM en marche seulement ({0} sur {1}) : le retour les reprendra là où elles en étaient.", _RamCount, _Guests.Count))</span>
+                    </span>
+                </label>
+            </div>
+        }
+
+        <p class="pk-note">
+            <i class="bi bi-info-circle" aria-hidden="true"></i>
+            <span>
+                @T("Une opération, une étape par VM, quelques-unes à la fois ; une VM en échec n'arrête pas les autres.")
+                @if (!string.IsNullOrEmpty(_LeftOut))
+                {
+                    <br/>@_LeftOut
+                }
+            </span>
+        </p>
+
+        <ApiErrorAlert Error="_ActionError"/>
+        @foreach (var group in _Groups.Where(_ => !ScheduleMode))
+        {
+            <OperationTargetCard @key="group.Datacenter.Id" Target="new OperationTarget(group.Datacenter, Scope(group.Guests), Detail: Names(group.Guests),
+                                                          Passkey: PasskeyPlan.ForGuestsTool(ToolIds.BulkSnapshot, group.Guests.Select(g => (g.Type, g.VmId))))"
+                                 ReadyChanged="@(ready => _Ready[group.Datacenter.Id] = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <DisabledReason Reason="@Blocker" Above="true">
+            <button type="button" class="btn btn-primary btn-cmd vm-dialog-primary" disabled="@(Blocker is not null || _Busy)" @onclick="StartAsync">
+                <i class="bi @(ScheduleMode ? "bi-check-lg" : CommandIcons.Snapshot)" aria-hidden="true"></i> @(ScheduleMode ? T("Valider l'action") : ActionLabel)
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    /// <summary>VMs of one targeted datacenter: one card (arming), one job.</summary>
+    private sealed record Group(DatacenterRef Datacenter, IReadOnlyList<GuestSummary> Guests);
+
+    private DetailDialog? _Dialog;
+    private IReadOnlyList<GuestSummary> _Guests = [];
+    private IReadOnlyList<Group> _Groups = [];
+    private string? _LeftOut;
+    private string _Name = "";
+    private string _Description = "";
+    private bool _IncludeRam;
+    private int _RamCount;
+    private bool _Busy;
+
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+    private readonly Dictionary<string, bool> _Ready = new(StringComparer.Ordinal);
+
+    /// <summary>Scheduling mode (scheduler): same fields, "Confirm the action" returns the settings instead of launching; no arming here, no dated name.</summary>
+    [Parameter]
+    public bool ScheduleMode { get; set; }
+
+    /// <summary>Scheduling: the action and its settings, returned by "Confirm the action".</summary>
+    [Parameter]
+    public EventCallback<ActionStepEdit> OnScheduled { get; set; }
+
+    /// <summary>After at least one job was launched: the page clears its selection and reads the inventory again.</summary>
+    [Parameter]
+    public EventCallback OnLaunched { get; set; }
+
+    /// <summary>
+    ///     Opens the window on the ticked VMs (templates and busy VMs already set aside by the page, <paramref name="leftOut" /> says so), with the
+    ///     datacenter of each one: name proposed by default, RAM unticked.
+    /// </summary>
+    public async Task OpenAsync(IReadOnlyList<(DatacenterRef Datacenter, IReadOnlyList<GuestSummary> Guests)> groups, string? leftOut)
+    {
+        ArgumentNullException.ThrowIfNull(groups);
+        _Groups = [.. groups.Select(g => new Group(g.Datacenter, g.Guests))];
+        _Guests = [.. _Groups.SelectMany(g => g.Guests)];
+        _RamCount = _Guests.Count(BulkSnapshotRules.RamApplies);
+        (_LeftOut, _Name, _Description, _IncludeRam, _Busy) = (leftOut, ScheduleMode ? "" : BulkSnapshotRules.DefaultName(DateTimeOffset.Now), "", false, false);
+        _Ready.Clear();
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private string Title => _Guests.Count == 1 ? T("Snapshot de {0}", _Guests[0].Name) : T("Snapshot de {0} {1}", _Guests.Count, InventoryDockerRules.GuestNoun(_Guests.Count(g => g.Type != GuestType.Lxc), _Guests.Count(g => g.Type == GuestType.Lxc)));
+
+    private string ActionLabel => _Guests.Count == 1 ? T("Créer le snapshot") : T("Créer {0} snapshots", _Guests.Count);
+
+    private string? NameError => (ScheduleMode && string.IsNullOrWhiteSpace(_Name) ? null : BulkSnapshotRules.NameError(_Name)) ?? ProxmoxValidator.Description(_Description);
+
+    /// <summary>What prevents launching, shown on hover; null when everything is ready.</summary>
+    private string? Blocker =>
+        _Access.IsViewingAs ? T("Lecture seule (voir comme)")
+        : _Guests.Count == 0 ? T("Aucune VM cochée")
+        : NameError is { } error ? error
+        : !ScheduleMode && _Groups.Any(g => !_Ready.GetValueOrDefault(g.Datacenter.Id)) ? T("Armez le datacenter en bas de la fenêtre")
+        : null;
+
+    private static string Scope(IReadOnlyList<GuestSummary> guests) => guests.Count == 1 ? guests[0].Name : T("{0} VM", guests.Count);
+
+    private static string Names(IReadOnlyList<GuestSummary> guests) => InventoryBulkRules.Names([.. guests.Select(g => g.Name)]);
+
+    private async Task StartAsync()
+    {
+        if (Blocker is not null || _Busy)
+            return;
+        if (ScheduleMode)
+        {
+            await OnScheduled.InvokeAsync(new ActionStepEdit
+            {
+                Kind = ActionStepKind.Snapshot, SnapshotName = TextRules.NullIfBlank(_Name), IncludeRam = _IncludeRam
+            });
+            if (_Dialog is not null)
+                await _Dialog.CloseAsync();
+            return;
+        }
+
+        _Busy = true;
+        _ActionError = null;
+        var name = _Name.Trim();
+        var description = TextRules.NullIfBlank(_Description);
+        var calls = _Groups.Select(g => (Name: g.Datacenter.Name, Count: g.Guests.Count, Call: (Func<Task<ApiResponse<JobDto>>>)(() => _Api.BulkSnapshotJobAsync(new BulkSnapshotRequest
+        {
+            Targets = [.. g.Guests.Select(v => new GuestTarget { DatacenterId = v.DatacenterId, VmId = v.VmId })], Name = name, Description = description,
+            IncludeRam = _IncludeRam
+        })))).ToList();
+        var result = await _Runner.RunJobsInFormAsync(calls, T("Snapshot « {0} »", name), error => _ActionError = error);
+        _Busy = false;
+        if (result is not { Succeeded: > 0 })
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnLaunched.InvokeAsync();
+    }
+}

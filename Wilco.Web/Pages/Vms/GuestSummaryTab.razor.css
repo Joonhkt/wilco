@@ -1,0 +1,345 @@
+/* Summary of a VM page: smaller access cards of the same size, resources and activity side by side (activity in 2 × 2),
+   recent tasks, notes. Tokens only (light and dark). The top tiles are in FigureRow.razor.css (shared with the node page). */
+
+/* ------------------------------------------------------------------ Access and protection */
+
+/* Row 1: IP and Cloud-init one under the other, on the left; the real space seen by the agent on the right, the same height as the two
+   stacked cards (they stretch to fill it, never any scrolling inside a card). Under 40 rem, the block goes below; without real space
+   (agent stopped), the column stays alone on the left. */
+.vm-top {
+    display: grid;
+    grid-template-columns: minmax(15rem, 22rem) minmax(0, 1fr);
+    align-items: stretch;
+    gap: 0.875rem;
+    margin-bottom: 0.875rem;
+}
+
+.vm-access.vm-access-col { flex-direction: column; flex-wrap: nowrap; align-items: stretch; margin-bottom: 0; }
+.vm-access-col > .vm-access-card { flex: 1 1 auto; }
+.vm-top-fs { display: flex; min-width: 0; }
+.vm-top-fs:empty { display: none; }
+.vm-top-fs > ::deep .gfs { flex: 1; margin: 0; }
+/* Without real space (VM without agent, stopped): no more empty column on the right, IP and Cloud-init line up side by side, cards of the same size. */
+.vm-top:has(> .vm-top-fs:empty) { grid-template-columns: minmax(0, 1fr); }
+.vm-top:has(> .vm-top-fs:empty) > .vm-access.vm-access-col {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(15rem, 22rem));
+    align-items: stretch;
+}
+/* Reduced width: the mount point ("/boot/efi") wraps rather than being cut. */
+.vm-top-fs ::deep .gfs-row { grid-template-columns: minmax(5rem, 10rem) minmax(2.5rem, 1fr) auto; gap: 0.5rem; }
+
+@container vm-sum (max-width: 39.99rem) {
+    .vm-top { grid-template-columns: minmax(0, 1fr); }
+}
+
+.vm-access {
+    --va-icon: 1.5rem;
+    /* Icon buttons of the cards: the small size (23 px). */
+    --va-tool: var(--btn-icon-h-sm);
+    display: flex;
+    flex-wrap: wrap;
+    /* Cards as wide as their content: if room is lacking, a whole card moves to the next line; a text is never cut. */
+    gap: 0.5rem;
+    margin-bottom: 0.875rem;
+}
+
+.vm-access-card {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    gap: 0.5rem;
+    min-height: 3.75rem;
+    padding: 0.5rem 0.7rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-12);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+}
+
+/* Title of the IP tile: fixed at the top; the address is centered in the remaining space, the tile keeps the height of the column. */
+.vm-ip-card { flex-wrap: nowrap; align-items: center; padding-top: 1.7rem; }
+.vm-ip-cap { position: absolute; top: 0.5rem; left: 0.7rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+
+.vm-access-button { cursor: pointer; }
+.vm-access-button:hover { border-color: var(--primary); }
+.vm-access-button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+.vm-access-icon {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--va-icon);
+    height: var(--va-icon);
+    border-radius: 50%;
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 0.8rem;
+}
+
+.vm-access-icon.on { background: var(--success-bg); color: var(--success-text); }
+.vm-access-icon.off { background: var(--badge-neutral-bg); color: var(--badge-neutral-text); }
+
+/* The text column never gets narrower than its longest word ("Boot", "QEMU agent": wrapping between words, never mid-word);
+   only IP addresses, without spaces, can still be broken anywhere. */
+.vm-access-text { flex: 0 0 auto; display: flex; flex-direction: column; }
+/* Each line of text stays on one line, in full: never "…" nor cut text. */
+.vm-access-text > *, .vm-access-line > * { white-space: nowrap; }
+.vm-access-line { display: flex; align-items: baseline; gap: 0.3rem; }
+.vm-access-line > .vm-access-flag { flex: none; }
+
+/* Tile with a pencil and a switch (Boot): less space between its elements, so that the title fits on one line without a cut word. */
+.vm-access-tight { gap: 0.5rem; }
+
+/* The tile title wraps between two words rather than being cut (neither "Démarr…", nor "Démarra / ge"). */
+.vm-access-main {
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    font-weight: 600;
+    overflow-wrap: normal;
+    word-break: normal;
+    hyphens: none;
+}
+
+/* An address (with its "/20") stays on one line; the IP card is wide enough for it. */
+.vm-ip-row .vm-access-main, .vm-access-addr .vm-access-main { overflow-wrap: normal; white-space: nowrap; }
+
+.vm-access-sub { font-size: 0.75rem; color: var(--text-muted); }
+.vm-access-muted { color: var(--text-muted); }
+
+.vm-access-flag { font-size: 0.75rem; font-weight: 600; }
+.vm-access-flag.on { color: var(--success-text); }
+.vm-access-flag.off { color: var(--text-muted); }
+.vm-access-icon.warn { background: var(--warning-bg); color: var(--warning-text); }
+.vm-access-flag.warn { color: var(--warning-text); }
+
+.vm-access-warn { color: var(--warning); font-size: 0.75rem; margin-inline-start: 0.375rem; }
+
+.vm-access-card .vm-access-copy {
+    flex: none;
+    width: var(--va-tool);
+    height: var(--va-tool);
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-7);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-size: 0.8rem;
+}
+
+.vm-access-card .vm-access-copy:hover { border-color: var(--primary); color: var(--primary-text); }
+
+.vm-access-pencil {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--va-tool);
+    height: var(--va-tool);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-7);
+    font-size: 0.8rem;
+}
+
+/* Switch (QEMU agent, Autostart): one click, then confirmation and arming. */
+.vm-switch {
+    position: relative;
+    flex: none;
+    width: 1.75rem;
+    height: 1rem;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--border-color);
+    cursor: pointer;
+    transition: background-color var(--transition-fast);
+}
+
+.vm-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-sm);
+    transition: transform var(--transition-fast);
+}
+
+.vm-switch.on { background: var(--primary); }
+.vm-switch.on::after { transform: translateX(12px); }
+.vm-switch:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.vm-switch:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Main address, "+N ▾" pill that opens the other addresses (each can be copied, "Copy all"). */
+.vm-ip-more {
+    flex: none;
+    height: 1.5rem;
+    min-height: 0;
+    padding: 0 0.5rem;
+    border: none;
+    border-radius: var(--radius-pill);
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.vm-ip-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    width: max-content;
+    min-width: 100%;
+    z-index: 21;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-lg);
+}
+
+.vm-ip-line { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.vm-ip-iface { flex: none; font-size: 0.75rem; color: var(--text-muted); }
+
+/* Two visible addresses: the public one then the agent's one, one line each, each can be copied. */
+.vm-ip-rows { gap: 0.2rem; }
+.vm-ip-row { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.vm-ip-row .vm-access-main { flex: 0 1 auto; min-width: 0; }
+.vm-ip-row .vm-access-copy { margin-left: auto; }
+
+.vm-ip-kind {
+    flex: none;
+    padding: 0 0.4rem;
+    border-radius: var(--radius-pill);
+    background: var(--badge-neutral-bg);
+    color: var(--badge-neutral-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.5;
+}
+
+.vm-ip-kind.vm-ip-public { background: var(--primary-light); color: var(--primary-text); }
+.vm-ip-address { flex: 1; font-size: 0.75rem; white-space: nowrap; }
+.vm-ip-popover .vm-ip-all { align-self: flex-start; padding: 0.1rem 0; font-size: 0.75rem; font-weight: 600; }
+
+/* ------------------------------------------------------------------ Resources and activity */
+
+.vm-pair {
+    display: flex;
+    flex-direction: column;
+    gap: 0.875rem;
+    margin-bottom: 0.875rem;
+}
+
+/* Activity, on a separate background and across the whole page width: a band on the --bg-band background that goes from one edge to
+   the other of the page area, never over the sidebar (the background is a solid shadow, which the scrolling area cuts at its edges; clip-path keeps it
+   at the height of the band). The content stays aligned on the grid of the tiles above (no side margin). The charts stay on white cards. */
+.vm-activity {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+    padding: 1.1rem 0;
+    border-radius: 0;
+    background: var(--bg-band);
+    box-shadow: 0 0 0 100vmax var(--bg-band);
+    clip-path: inset(0 -100vmax);
+}
+
+.vm-activity-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem;
+}
+
+.vm-activity h2 {
+    flex: 1;
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.vm-dot { color: var(--primary); }
+
+/* Period: pills on a grey track, the selected one in white, weight 600 (never underlined). */
+.vm-period {
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-primary);
+}
+
+.vm-period-btn {
+    height: 26px;
+    padding: 0 0.65rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.vm-period-btn:hover { color: var(--text-primary); }
+.vm-period-btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+
+.vm-period-btn.active {
+    background: var(--bg-card);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+    box-shadow: var(--shadow-sm);
+}
+
+/* Activity: four charts on one line (CPU, RAM, disk I/O, network), two by two then a single one as the panel narrows. */
+.vm-activity .vm-activity-grid { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+.vm-activity ::deep .sparkline { background: var(--bg-card); box-shadow: var(--shadow-card); border-radius: var(--radius-12); }
+.vm-activity .vm-period { background: var(--bg-card); }
+.vm-activity .vm-period-btn.active { background: var(--selected-bg); box-shadow: none; }
+
+/* Width of the page panel (.vm-sum), not of the screen: four per row from 42 rem, two from 24 rem (not on two lines too early). */
+.vm-sum { container: vm-sum / inline-size; }
+
+@container vm-sum (min-width: 24rem) {
+    .vm-activity .vm-activity-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container vm-sum (min-width: 42rem) {
+    .vm-activity .vm-activity-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@media (max-width: 639px) {
+    .vm-activity { padding: 0.9rem 0; }
+}
+
+/* Whole address ("203.0.113.10"): the line wraps rather than cutting the IP. */
+.vm-ip-row { flex-wrap: wrap; }
+.vm-ip-address { overflow: visible; text-overflow: clip; }
+
+/* Top tiles of the Summary (CPU, RAM, Network, Disks) 30% less tall: 113 px instead of 162, ring and charts reduced in proportion,
+   same height for all four; neither cut text nor overflow (at 1400 and 1920 px). Does not touch the same tiles of the node page. */
+.vm-sum ::deep .ut:not(.ut-s4):not(.is-detailed) { min-height: 113px; padding-top: 10px; }
+.vm-sum ::deep .ut:not(.ut-s4):not(.is-detailed) .ut-ring { width: 78px; height: 78px; }
+.vm-sum ::deep .ut:not(.ut-s4):not(.is-detailed) .ut-ring { --ut-s: 0.75; }
+.vm-sum ::deep .ut:not(.ut-s4):not(.is-detailed) .ut-of { bottom: 4px; }

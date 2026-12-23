@@ -1,0 +1,73 @@
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Nav
+@inject IToastService _Toasts
+@inject AccessState _Access
+
+@*
+    "Client" filter at the top of a report (Vulnerabilities, Backups, Services): the clients of the user's scope, "?client=acme"
+    in the address (several clients: "?client=acme,globex"). The chosen clients give the VMs of their pool (client page); the report only keeps those.
+*@
+@if (_Clients.Count > 0)
+{
+    <MultiSelect TValue="string" Icon="bi-buildings" Label="@T("Client")" AriaLabel="@T("Client")" AllLabel="@T("Tous les clients")" Searchable="true" KeepAll="true" Options="Options" Selected="Selected" SelectedChanged="Choose"/>
+}
+
+@code {
+    /// <summary>Codes of the chosen clients, separated by a comma ("?client="); empty: all.</summary>
+    [Parameter]
+    public string Code { get; set; } = "";
+
+    /// <summary>VMs of the chosen client, returned as soon as they are read; empty: no filter.</summary>
+    [Parameter]
+    public EventCallback<ReportClientVms?> ScopeChanged { get; set; }
+
+    private IReadOnlyList<ClientChoiceDto> _Clients = [];
+    private string _LoadedCode = "";
+
+    private string[] Codes => Code.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private IReadOnlyList<SelectOption<string>> Options => [.. _Clients.Select(c => new SelectOption<string>(c.Code, c.Name))];
+
+    private IReadOnlySet<string> Selected => Codes.ToHashSet(StringComparer.Ordinal);
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Without the Clients function, the filter is hidden: no refused call.
+        await _Access.EnsureLoadedAsync();
+        if (_Access.Has(Capabilities.ClientsView) && (await _Api.GetVisibleClientsAsync()).Data is { } clients)
+            _Clients = [.. clients.Where(c => c.Active || Codes.Contains(c.Code)).OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase)];
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedCode == Code)
+            return;
+        _LoadedCode = Code;
+        var wanted = Code;
+        if (Codes.Length == 0)
+        {
+            await ScopeChanged.InvokeAsync(null);
+            return;
+        }
+
+        // The VMs of all the chosen clients; an unreadable page (right, error): the report lacks them, but the user is warned
+        // instead of believing the client has no VM.
+        var vms = new HashSet<(string, int)>();
+        foreach (var code in Codes)
+        {
+            var response = await _Api.GetClientAsync(code);
+            if (response.Data is null)
+                _Toasts.ShowError(response.Error, T("Fiche du client illisible : le rapport est vide."));
+            else
+                vms.UnionWith(response.Data.Vms.Select(v => (response.Data.Client.DatacenterId, v.VmId)));
+        }
+
+        // Another choice of clients during the readings: only the last chosen one gives the scope of the report.
+        if (_LoadedCode != wanted)
+            return;
+        await ScopeChanged.InvokeAsync(new ReportClientVms(wanted, vms));
+    }
+
+    private void Choose(IReadOnlySet<string> codes) =>
+        _Nav.NavigateTo(_Nav.GetUriWithQueryParameter("client", codes.Count > 0 ? string.Join(',', _Clients.Where(c => codes.Contains(c.Code)).Select(c => c.Code)) : null));
+}

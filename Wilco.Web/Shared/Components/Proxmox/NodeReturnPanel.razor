@@ -1,0 +1,132 @@
+@using Wilco.Pages.Datacenters
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    Return of a node from maintenance: checks of the step (ping, SSH, Proxmox services) with the time of each, then, blocked
+    beyond the advice delay, what to open: the shell (SSH without Proxmox), the IPMI (ping without SSH), the power read through the IPMI and
+    "Power on" (no ping). The advice text is the step message; here, only the actions (existing windows, armed and audited).
+*@
+<ul class="nrp-checks">
+    @foreach (var check in Return.Checks)
+    {
+        <li class="nrp-check @(check.ReachedAt is null ? "nrp-wait" : "nrp-ok")">
+            <i class="bi @(check.ReachedAt is null ? "bi-hourglass-split" : "bi-check-circle-fill")" aria-hidden="true"></i>
+            <span>@Label(check.Check)</span>
+            @if (check.ReachedAt is { } at)
+            {
+                <span class="nrp-at">@DisplayFormat.TimeSeconds(at)</span>
+            }
+        </li>
+    }
+</ul>
+@if (Return.Hint != NodeReturnHint.None && CanMaintain)
+{
+    <div class="nrp-hint">
+        @if (Return.Hint == NodeReturnHint.Shell)
+        {
+            <button type="button" class="btn btn-cmd btn-sm act-neutral" @onclick="() => _Shell!.ShowAsync()">
+                <i class="bi bi-terminal" aria-hidden="true"></i> @T("Ouvrir le shell du nœud")
+            </button>
+            <code class="nrp-command">@NodeReturnCommand</code>
+        }
+        else if (!_Loaded)
+        {
+            <span class="nrp-muted"><LoadingSpinner Inline="true" /> @T("Lecture de l'IPMI")</span>
+        }
+        else if (_Hardware is { Card: null })
+        {
+            <span class="nrp-muted">@T("Aucune carte de gestion déclarée pour ce nœud.")</span>
+            <button type="button" class="btn btn-cmd btn-sm act-neutral" @onclick="OpenIpmiAsync">
+                <i class="bi bi-cpu" aria-hidden="true"></i> @T("Déclarer la carte")
+            </button>
+        }
+        else if (Return.Hint == NodeReturnHint.Ipmi)
+        {
+            <button type="button" class="btn btn-cmd btn-sm act-neutral" @onclick="OpenIpmiAsync">
+                <i class="bi bi-cpu" aria-hidden="true"></i> @T("Ouvrir l'IPMI")
+            </button>
+        }
+        else
+        {
+            <span class="nrp-muted">@PowerText(_Hardware?.Power ?? HostPowerState.Unknown)</span>
+            @if (_Hardware?.Power != HostPowerState.On)
+            {
+                <button type="button" class="btn btn-cmd btn-sm act-green" @onclick="OpenIpmiAsync">
+                    <i class="bi @CommandIcons.Start" aria-hidden="true"></i> @T("Allumer")
+                </button>
+            }
+        }
+    </div>
+    <NodeShellDialog @ref="_Shell" Datacenter="DatacenterRef" Node="@Return.Node"/>
+    <NodeHardwareDialog @ref="_Ipmi" Datacenter="DatacenterRef" Node="@Return.Node" OnDone="ReadHardwareAsync"/>
+}
+
+@code {
+    private NodeShellDialog? _Shell;
+    private NodeHardwareDialog? _Ipmi;
+    private NodeHardwareDto? _Hardware;
+    private bool _Loaded;
+    private NodeReturnHint _Read;
+
+    [Parameter, EditorRequired]
+    public NodeReturnDto Return { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string DatacenterName { get; set; } = "";
+
+    private const string NodeReturnCommand = "systemctl status pve-cluster pveproxy corosync";
+
+    /// <summary>Protection unknown here: the strictest one (the window reads the datacenter's arming again).</summary>
+    private DatacenterRef DatacenterRef => new(DatacenterId, DatacenterName, DatacenterProtection.Production);
+
+    /// <summary>Same rights as the shell and the IPMI of the node page ("Node maintenance").</summary>
+    private bool CanMaintain => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, DatacenterId) && !_Access.IsViewingAs;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Card and power read once per advice (ping without SSH, no ping), never on every refresh of the step.
+        if (Return.Hint is NodeReturnHint.Ipmi or NodeReturnHint.PowerAndCables && Return.Hint != _Read && CanMaintain)
+        {
+            _Read = Return.Hint;
+            await ReadHardwareAsync();
+        }
+    }
+
+    private async Task ReadHardwareAsync()
+    {
+        var response = await _Api.GetNodeHardwareAsync(DatacenterId, Return.Node);
+        // Reading refused or failed: the actions stay offered (the IPMI window says what is missing).
+        _Hardware = response.Success ? response.Data : null;
+        _Loaded = true;
+    }
+
+    private async Task OpenIpmiAsync()
+    {
+        if (_Ipmi is not null)
+            await _Ipmi.ShowAsync();
+    }
+
+    private string PowerText(HostPowerState power) => power switch
+    {
+        HostPowerState.On => T("Alimentation : allumé"),
+        HostPowerState.Off => T("Alimentation : éteint"),
+        HostPowerState.PoweringOn => T("Alimentation : démarrage"),
+        HostPowerState.PoweringOff => T("Alimentation : arrêt"),
+        _ => T("Alimentation : inconnue")
+    };
+
+    private string Label(NodeReturnCheck check) => check switch
+    {
+        NodeReturnCheck.Ping => T("Ping"),
+        NodeReturnCheck.PingTcp => T("Réponse TCP (ping impossible d'ici)"),
+        NodeReturnCheck.SshBanner => T("Port SSH ouvert"),
+        NodeReturnCheck.SshKey => T("Clé de maintenance acceptée"),
+        NodeReturnCheck.ProxmoxApi => T("pveproxy répond (8006)"),
+        NodeReturnCheck.ClusterOnline => T("En ligne dans le cluster"),
+        _ => T("Quorum du cluster")
+    };
+}

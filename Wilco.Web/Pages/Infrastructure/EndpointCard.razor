@@ -1,0 +1,208 @@
+@*
+    Connection card of a datacenter or a PBS ("Cards" view of the Infrastructure page): name and protection, actions menu, state
+    block of the last connection check (the one of the header badges: nodes or datastores, version, ping; fallback URL
+    in use, unreachable), TLS policy, entry URL, token, then the last test started here and the button that starts it; below,
+    "Check rights" (window with the rights of a PVE token, page of a PBS).
+*@
+@{
+    var isPbs = Endpoint.Kind == EndpointKind.Pbs;
+    var summary = InfrastructureRules.Summary(Endpoint, Status);
+    var tls = InfrastructureRules.Tls(Endpoint);
+    var product = isPbs ? "PBS" : "PVE";
+    var ping = summary.LatencyMs is { } ms ? $"{ms} ms" : null;
+    var details = string.Join(" · ", new[] { summary.Version is { } v ? $"{product} {v}" : null, ping }.OfType<string>());
+    var testing = Test?.IsRunning == true;
+}
+<article class="infra-card infra-card-@summary.State.ToString().ToLowerInvariant()">
+    <div class="infra-card-head">
+        <span class="infra-card-icon" aria-hidden="true"><i class="bi @(isPbs ? "bi-archive-fill" : "bi-buildings-fill")"></i></span>
+        <div class="infra-card-title">
+            <a class="infra-card-name" href="@(isPbs ? $"{AppLinks.Pbs(Endpoint.Id)}" : $"{AppLinks.Datacenter(Endpoint.Id)}")">@Endpoint.Name</a>
+            @if (Endpoint.Protection == DatacenterProtection.Production)
+            {
+                <span class="infra-protection production" title="@T("Production : lecture seule par défaut, chaque opérateur l'arme avant d'agir")">
+                    <i class="bi bi-lock-fill" aria-hidden="true"></i>@T("PRODUCTION")
+                </span>
+            }
+            else
+            {
+                <span class="infra-protection test" title="@T("Test : armé d'office, les actions ne demandent qu'une confirmation")">
+                    <i class="bi bi-flask" aria-hidden="true"></i>@T("TEST")
+                </span>
+            }
+            @if (!string.IsNullOrWhiteSpace(Endpoint.Description))
+            {
+                <span class="infra-card-description">@InfrastructureRules.KeepWordsTogether(Endpoint.Description)</span>
+            }
+        </div>
+        <EndpointMenu Endpoint="Endpoint" OnEdit="OnEdit" OnDelete="OnDelete"/>
+    </div>
+
+    <div class="infra-status" title="@StatusTitle(summary)">
+        <i class="bi @StatusIcon(summary.State) infra-status-icon" aria-hidden="true"></i>
+        <span class="infra-status-text">
+            <strong>
+                @switch (summary.Headline)
+                {
+                    case EndpointHeadline.Unchecked:
+                        <text>@T("Non vérifié")</text>
+                        break;
+                    case EndpointHeadline.Unreachable:
+                        <text>@T("Injoignable")</text>
+                        break;
+                    case EndpointHeadline.Entries:
+                        <text>@T("{0}/{1} URL", summary.Count, summary.Total)</text>
+                        break;
+                    case EndpointHeadline.Nodes:
+                        <text>@(summary.Count == summary.Total ? Words.N(summary.Total, T("nœud"), T("nœuds")) : T("{0}/{1} {2}", summary.Count, summary.Total, Words.Of(summary.Total, T("nœud"), T("nœuds"))))</text>
+                        break;
+                    case EndpointHeadline.Datastores:
+                        <text>@Words.N(summary.Count, "datastore", "datastores")</text>
+                        break;
+                    default:
+                        <text>@T("Joignable")</text>
+                        break;
+                }
+            </strong>
+            <span>
+                @if (summary.Headline == EndpointHeadline.Unchecked)
+                {
+                    <text>@T("première vérification en cours")</text>
+                }
+                else if (summary.Headline == EndpointHeadline.Unreachable)
+                {
+                    @(summary.Issue ?? T("aucune URL ne répond"))
+                }
+                else if (summary.Via is { } via)
+                {
+                    @($"via {via.Compact}{(ping is null ? "" : $" · {ping}")}")
+                }
+                else if (summary.State == InfraState.Degraded && summary.Issue is { } issue)
+                {
+                    @issue
+                }
+                else
+                {
+                    @details
+                }
+            </span>
+        </span>
+    </div>
+
+    <ul class="infra-facts">
+        <li title="@TlsTitle(tls)">
+            <i class="bi @InfrastructureRules.TlsIcon(tls) infra-fact-tls @(tls == TlsPolicy.Unverified ? "weak" : "")" aria-hidden="true"></i>
+            <span>@InfrastructureRules.TlsLabel(tls)</span>
+        </li>
+        <li title="@UrlsTitle">
+            <i class="bi bi-signpost-fill infra-fact-icon" aria-hidden="true"></i>
+            <code>@InfrastructureRules.CompactHost(Endpoint.ApiUrl)</code>
+            @if (Endpoint.FallbackUrls.Count > 0)
+            {
+                <span class="infra-fact-count">+@Endpoint.FallbackUrls.Count</span>
+            }
+        </li>
+        <li title="@(T("Jeton : {0}{1}", Endpoint.TokenId, (Endpoint.HasTokenSecret ? T(" · secret chiffré (AES-256-GCM), jamais renvoyé") : T(" · secret manquant"))))">
+            <i class="bi bi-key-fill infra-fact-icon" aria-hidden="true"></i>
+            <code>@Endpoint.TokenId</code>
+        </li>
+    </ul>
+
+    <EndpointTestResult Endpoint="Endpoint" Test="Test" OnRights="OpenRightsAsync"/>
+
+    <button type="button" class="btn btn-outline-secondary btn-cmd infra-card-test" @onclick="() => OnTest.InvokeAsync(Endpoint)" disabled="@testing">
+        @if (testing)
+        {
+            <LoadingSpinner Inline/>
+        }
+        else
+        {
+            <i class="bi bi-wifi" aria-hidden="true"></i>
+        }
+        @(Test is null ? T("Tester la connexion") : T("Retester"))
+    </button>
+    @if (isPbs)
+    {
+        <a class="btn btn-cmd infra-card-rights act-blue" href="@AppLinks.Pbs(Endpoint.Id)" title="@T("Droits du jeton sur ce PBS : sur sa fiche")">
+            <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier les droits")
+        </a>
+    }
+    else
+    {
+        <button type="button" class="btn btn-cmd infra-card-rights act-blue" @onclick="OpenRightsAsync"
+                title="@T("Ce que le jeton permet de faire, et les commandes qui corrigent ; rien n'est modifié")">
+            <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier les droits")
+        </button>
+        <TokenRightsDialog @ref="_Rights"/>
+    }
+</article>
+
+@code {
+    private TokenRightsDialog? _Rights;
+
+    [Parameter, EditorRequired]
+    public DatacenterDto Endpoint { get; set; } = null!;
+
+    /// <summary>Last connection check (header badges), null if unknown.</summary>
+    [Parameter]
+    public InfraStatusDto? Status { get; set; }
+
+    /// <summary>Last test started from the page, null if none.</summary>
+    [Parameter]
+    public EndpointTestState? Test { get; set; }
+
+    [Parameter]
+    public EventCallback<DatacenterDto> OnTest { get; set; }
+
+    [Parameter]
+    public EventCallback<DatacenterDto> OnEdit { get; set; }
+
+    [Parameter]
+    public EventCallback<DatacenterDto> OnDelete { get; set; }
+
+    /// <summary>"Check rights" (PVE datacenter): the window with the token rights.</summary>
+    private async Task OpenRightsAsync()
+    {
+        if (_Rights is not null)
+            await _Rights.OpenAsync(Endpoint);
+    }
+
+    internal static string StatusIcon(InfraState state) => state switch
+    {
+        InfraState.Up => "bi-check-circle-fill",
+        InfraState.Degraded => "bi-exclamation-triangle-fill",
+        InfraState.Down => "bi-x-octagon-fill",
+        _ => "bi-question-circle-fill"
+    };
+
+    private string StatusTitle(EndpointSummary summary)
+    {
+        if (Status?.CheckedAt is not { } at)
+            return T("Pas encore vérifié : la connexion est vérifiée à intervalle régulier (Paramètres)");
+        var parts = new List<string> { T("Vérifié à {0:HH:mm:ss}", at.ToLocalTime()) };
+        if (summary.Version is { } version)
+            parts.Add($"{(Endpoint.Kind == EndpointKind.Pbs ? T("Proxmox Backup Server") : T("Proxmox VE"))} {version}");
+        if (Status.ClusterName is { } cluster)
+            parts.Add($"cluster {cluster}");
+        if (Status.AverageLatencyMs is { } average)
+            parts.Add(T("moyenne {0} ms sur {1} min", average, Status.AverageMinutes));
+        if (Status.Reason is { } reason)
+            parts.Add(reason);
+        return string.Join(" · ", parts);
+    }
+
+    private string UrlsTitle =>
+        Endpoint.FallbackUrls.Count == 0
+            ? Endpoint.ApiUrl
+            : T("{0} · secours : {1}", Endpoint.ApiUrl, ObjectList.Values(Endpoint.FallbackUrls.Select(InfrastructureRules.CompactHost)));
+
+    private string TlsTitle(TlsPolicy tls) => tls switch
+    {
+        TlsPolicy.CaPinned => CaCertificatePem.Describe(Endpoint.TlsCaCertificate) is [var ca, ..]
+            ? T("CA épinglée : {0}, valable jusqu'au {1:dd/MM/yyyy} · tout nœud qu'elle signe, certificat renouvelé compris", ca.Subject, ca.NotAfter.ToLocalTime())
+            : T("CA épinglée : tout nœud qu'elle signe, certificat renouvelé compris"),
+        TlsPolicy.FingerprintPinned => T("Empreinte SHA-256 épinglée : seul ce certificat est accepté ({0})", Endpoint.TlsFingerprint),
+        TlsPolicy.SystemVerified => T("Certificat vérifié par les autorités du système"),
+        _ => T("Certificat accepté sans vérification")
+    };
+}

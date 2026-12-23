@@ -1,0 +1,45 @@
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+@inject AuthenticationStateProvider _Auth
+
+@* Refused page: a person without the infrastructure who lands on the home page is sent to their space. *@
+@if (_Checked)
+{
+    @* Tab title: the refused page is not rendered, nor is its title (the tab only said the application name). *@
+    <PageTitle>@T("Accès refusé - {app}")</PageTitle>
+    <AccessDeniedScreen Roles="@Roles"/>
+}
+
+@code {
+    private bool _Checked;
+
+    /// <summary>Page refused by the router: its required roles name the right to ask for.</summary>
+    [Parameter]
+    public Type? PageType { get; set; }
+
+    private string? Roles => PageType is null
+        ? null
+        : string.Join(",", PageType.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Select(a => a.Roles).OfType<string>());
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        // Person who came through OpenID or the directory, still without any right: the "waiting for rights" page.
+        if (!_Access.IsViewingAs && _Access.Current is { Grants.Count: 0 }
+            && (await _Auth.GetAuthenticationStateAsync()).User.HasClaim(c => c.Type == SignInRules.SourceClaim))
+        {
+            _Navigation.NavigateTo("/signin/pending", forceLoad: true);
+            return;
+        }
+
+        var path = "/" + _Navigation.ToBaseRelativePath(_Navigation.Uri).Split('?')[0];
+        var home = AppLinks.SpaceHome(_Access.HomeSpace);
+        if (path == "/" && home != "/")
+        {
+            _Navigation.NavigateTo(home, replace: true);
+            return;
+        }
+
+        _Checked = true;
+    }
+}

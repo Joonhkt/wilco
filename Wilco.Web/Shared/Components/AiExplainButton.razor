@@ -1,0 +1,73 @@
+@inject AiStatusState _Ai
+
+@*
+    "Explain" of a log or a failed task: the button, then the AI card in its place. When the log is about
+    a VM or a container (Target), the AI can propose an action known to wilco: "Apply the proposed solution" goes through the
+    usual confirmation (targeted datacenter, arming) and the API audits it. Nothing without AI available or the "Explain" right.
+*@
+@if (_Available && (Request is not null || Load is not null))
+{
+    <AuthorizeView Roles="@UserRoles.ExplainAlerts" Context="auth">
+        @if (_Shown is null)
+        {
+            <button type="button" class="btn btn-outline-secondary btn-sm ai-explain-btn" title="@T("Ce que dit le journal, sa cause probable, que faire (IA)")"
+                    @onclick="ShowAsync"><i class="bi bi-stars" aria-hidden="true"></i> @Label</button>
+        }
+        else
+        {
+            <div class="ai-explain-block">
+                <AiExplainCard Request="_Shown" Compact OnClose="CloseAsync" Target="Target" BeforeApply="BeforeApply"/>
+            </div>
+        }
+    </AuthorizeView>
+}
+
+@code {
+    private bool _Available;
+    private AiExplainRequest? _Shown;
+
+    /// <summary>What is to be explained (null: no button, empty log).</summary>
+    [Parameter]
+    public AiExplainRequest? Request { get; set; }
+
+    /// <summary>VM or container of the log: the proposed solution can then be applied.</summary>
+    [Parameter]
+    public AiSolutionTarget? Target { get; set; }
+
+    /// <summary>Log read on click (live stream, Docker): the request is made on what it shows at that moment; null: nothing to explain.</summary>
+    [Parameter]
+    public Func<Task<AiExplainRequest?>>? Load { get; set; }
+
+    [Parameter]
+    public string Label { get; set; } = T("Expliquer");
+
+    /// <summary>Before confirming the solution: closes the window that carries the button (log of a task), never two windows.</summary>
+    [Parameter]
+    public Func<Task>? BeforeApply { get; set; }
+
+    /// <summary>Card shown or closed: the log window widens to put it next to the log.</summary>
+    [Parameter]
+    public EventCallback<bool> ShownChanged { get; set; }
+
+    private async Task ShowAsync()
+    {
+        _Shown = Request ?? (Load is null ? null : await Load());
+        await ShownChanged.InvokeAsync(_Shown is not null);
+    }
+
+    private async Task CloseAsync()
+    {
+        _Shown = null;
+        await ShownChanged.InvokeAsync(false);
+    }
+
+    protected override async Task OnInitializedAsync() => _Available = await _Ai.IsAvailableAsync();
+
+    protected override void OnParametersSet()
+    {
+        // Another log displayed in the same component: the explanation of the previous one disappears.
+        if (_Shown is not null && Request is null && Load is null)
+            _Shown = null;
+    }
+
+}

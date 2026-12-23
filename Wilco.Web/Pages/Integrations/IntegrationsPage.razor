@@ -1,0 +1,225 @@
+@page "/integrations"
+@attribute [Authorize(Roles = UserRoles.ManageIntegrations)]
+@using System.Security.Claims
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+@inject AuthenticationStateProvider _Auth
+@inject AccessState _Access
+
+<PageTitle>@T("Intégrations - {app}")</PageTitle>
+
+<div class="integrations-header" data-row-fit="actions">
+    <h1>@T("Intégrations")<span class="integrations-dot">.</span></h1>
+    @* Never on two lines: "⋯" then icons only (TabFitMore, tab-fit.js). *@
+    <div class="nav nav-tabs integrations-tabs" role="tablist" aria-label="@T("Intégrations")" data-tab-fit>
+        <button class="nav-link @(IsJournal || IsConnectors ? "" : "active")" role="tab" aria-selected="@(IsJournal || IsConnectors ? "false" : "true")"
+                title="@T("Réglages")" aria-label="@T("Réglages")" @onclick="@(() => Select(null))" data-fit-item><i class="bi bi-sliders" aria-hidden="true"></i> <span class="tab-fit-label">@T("Réglages")</span></button>
+        <button class="nav-link @(IsJournal ? "active" : "")" role="tab" aria-selected="@(IsJournal ? "true" : "false")"
+                title="@T("Journal des notifications")" aria-label="@T("Journal")" @onclick="@(() => Select("journal"))" data-fit-item><i class="bi bi-journal-text" aria-hidden="true"></i> <span class="tab-fit-label">@T("Journal")</span></button>
+        <button class="nav-link @(IsConnectors ? "active" : "")" role="tab" aria-selected="@(IsConnectors ? "true" : "false")"
+                title="@T("Connecteurs")" aria-label="@T("Connecteurs")" @onclick="@(() => Select("connectors"))" data-fit-item><i class="bi bi-plug" aria-hidden="true"></i> <span class="tab-fit-label">@T("Connecteurs")</span></button>
+        <TabFitMore Items="@([new("settings", "Réglages", "bi-sliders"), new("journal", "Journal", "bi-journal-text"), new("connectors", "Connecteurs", "bi-plug")])"
+                    Current="@(IsJournal ? "journal" : IsConnectors ? "connectors" : "settings")" OnSelect="@((string k) => Select(k == "settings" ? null : k))"/>
+    </div>
+    @if (_Summary is { } summary)
+    {
+        <a class="integrations-summary" data-row-fit="kpi" data-rf-keep href="/integrations?tab=journal" title="@T("Notifications des {0} derniers jours, détaillées dans le journal", summary.Days)">
+            <span title="@T("envoyées")"><i class="bi bi-send-check success" aria-hidden="true"></i><strong>@DisplayFormat.Count(summary.Sent)</strong><span class="isum-label"> @T("envoyées")</span></span>
+            <span title="@(summary.Failed == 1 ? T("échec@@nombre") : T("échecs"))"><i class="bi bi-x-circle @(summary.Failed > 0 ? "danger" : "")" aria-hidden="true"></i><strong>@DisplayFormat.Count(summary.Failed)</strong><span class="isum-label"> @(summary.Failed == 1 ? T("échec@@nombre") : T("échecs"))</span></span>
+            @{ var disabled = IntegrationOverview.DisabledShown(_Integrations, summary); }
+            <span title="@IntegrationOverview.DisabledLabel(disabled)"><i class="bi bi-slash-circle" aria-hidden="true"></i><strong>@DisplayFormat.Count(disabled)</strong><span class="isum-label"> @IntegrationOverview.DisabledLabel(disabled)</span></span>
+        </a>
+    }
+</div>
+
+@if (IsJournal || IsConnectors)
+{
+    <div class="detail-tabs">
+        <div class="tab-pane-custom">
+            @if (IsJournal)
+            {
+                <NotificationJournal/>
+            }
+            else
+            {
+                <ConnectorExplorer/>
+            }
+        </div>
+    </div>
+}
+else
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_Integrations is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else
+    {
+        <section class="integrations-section" aria-label="@T("Notifications")">
+            <h2 title="@T("Un canal non configuré ne bloque jamais rien : la notification est inscrite « canal inactif » au journal")">
+                <i class="bi bi-bell" aria-hidden="true"></i> @T("Notifications")<span class="integrations-dot">.</span>
+            </h2>
+            <div class="integrations-grid tile-grid">
+                @foreach (var integration in _Integrations.Where(i => IntegrationValidator.NotificationTypes.Contains(i.Type)))
+                {
+                    <IntegrationTile @key="integration.Type" Integration="integration" Counts="@CountsOf(integration.Type)" Days="@(_Summary?.Days ?? 30)"
+                                     CurrentUserEmail="@_UserEmail" OnChanged="OnChangedAsync"
+                                     OnAssistant="@(() => OpenAssistant(IntegrationAssistant.KeyOf(integration.Type)))"/>
+                }
+            </div>
+            @* Outgoing webhooks: each one an additional sending system. *@
+            <WebhooksCard/>
+        </section>
+
+        <section class="integrations-section" aria-label="@T("Espace Clients")">
+            <h2 title="@T("Services lus avec un compte de service ; un service non réglé est seulement signalé dans l'espace Clients")">
+                <i class="bi bi-people" aria-hidden="true"></i> @T("Espace Clients")<span class="integrations-dot">.</span>
+            </h2>
+            <div class="integrations-grid tile-grid">
+                @foreach (var integration in _Integrations.Where(i => IntegrationValidator.ConnectorTypes.Contains(i.Type)))
+                {
+                    <IntegrationTile @key="integration.Type" Integration="integration" CurrentUserEmail="@_UserEmail" OnChanged="OnChangedAsync"
+                                     OnAssistant="@(() => OpenAssistant(IntegrationAssistant.KeyOf(integration.Type)))" OnMigrate="@(() => _Migration!.OpenAsync())"/>
+                }
+                @if (_CanRegistry)
+                {
+                    <RegistryTile Semaphore="@_Integrations.FirstOrDefault(i => i.Type == IntegrationType.Semaphore)"
+                                  OnAssistant="@(() => OpenAssistant(IntegrationAssistant.Registry))"/>
+                }
+            </div>
+        </section>
+
+        <section class="integrations-section" aria-label="@T("Nœuds Proxmox")">
+            <h2 title="@T("Commandes que Proxmox n'expose pas dans son API : mise à jour et maintenance HA d'un nœud")">
+                <i class="bi bi-hdd-rack" aria-hidden="true"></i> @T("Nœuds Proxmox")<span class="integrations-dot">.</span>
+            </h2>
+            <NodeSshCard/>
+        </section>
+
+        <section class="integrations-section" aria-label="@T("Reverse proxy")">
+            <h2 title="@T("Traefik et HAProxy lus par {app}, en lecture seule : leurs sites sur la page Reverse proxy")">
+                <i class="bi bi-signpost-split" aria-hidden="true"></i> @T("Reverse proxy")<span class="integrations-dot">.</span>
+            </h2>
+            <ReverseProxyCard/>
+        </section>
+
+        @* Identities: Entra ID in one button, sign-in providers and client directory, moved from Settings › Security. *@
+        @if (_CanIdentities)
+        {
+            <section class="integrations-section" id="int-identites" aria-label="@T("Identités")">
+                <h2 title="@T("Qui se connecte à {app} et au portail client : Entra ID, OpenID Connect, Active Directory, annuaire des clients")">
+                    <i class="bi bi-person-badge" aria-hidden="true"></i> @T("Identités")<span class="integrations-dot">.</span>
+                </h2>
+                <Wilco.Pages.Settings.IdentityIntegrations/>
+            </section>
+        }
+
+        <div class="integrations-legend">
+            <span><i class="bi bi-check-circle-fill success" aria-hidden="true"></i> @T("Configuré")</span>
+            <span><i class="bi bi-x-circle-fill danger" aria-hidden="true"></i> @T("Incomplet ou en échec")</span>
+            <span><i class="bi bi-dash-circle" aria-hidden="true"></i> @T("Non configuré ou désactivé")</span>
+            <span><i class="bi bi-lock" aria-hidden="true"></i> @T("Secrets chiffrés, jamais réaffichés")</span>
+        </div>
+
+        @* A single "Migrate to Gatus" window for the page (not one per tile). *@
+        <ProbeMigrationDialog @ref="_Migration"/>
+        <IntegrationAssistant @ref="_Assistant" Integrations="_Integrations" CurrentUserEmail="@_UserEmail" OnSaved="OnChangedAsync" OnClose="OnAssistantClosed" OnSwitch="OpenAssistant"/>
+    }
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
+    /// <summary>Wizard open from the start (link "/integrations?assistant=smtp", teams, odoo, semaphore, guacamole, kuma or registre).</summary>
+    [SupplyParameterFromQuery(Name = "assistant")]
+    public string? Assistant { get; set; }
+
+    private List<IntegrationDto>? _Integrations;
+    private NotificationSummaryDto? _Summary;
+    private ErrorDetail? _Error;
+    private string? _UserEmail;
+    private IntegrationAssistant? _Assistant;
+    private ProbeMigrationDialog? _Migration;
+    private string? _AssistantShown;
+
+    /// <summary>Registry tile and wizard: only for those who can read the pools and open the registry ("Client registry").</summary>
+    private bool _CanRegistry;
+
+    /// <summary>Identities (team sign-in, client directory): security settings, for those who can change the settings.</summary>
+    private bool _CanIdentities;
+
+    private bool IsJournal => Tab == "journal";
+    private bool IsConnectors => Tab == "connectors";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await _Auth.GetAuthenticationStateAsync()).User;
+        var claimed = user.FindFirst("preferred_username")?.Value ?? user.Identity?.Name;
+        _UserEmail = IntegrationOverview.TestAddress(user.FindFirst("preferred_username")?.Value, user.FindFirst(ClaimTypes.Email)?.Value) ?? claimed;
+        _CanRegistry = !_Access.IsViewingAs && UserRoles.AnyOf(user, UserRoles.ManageClientsRegistry);
+        _CanIdentities = !_Access.IsViewingAs && UserRoles.AnyOf(user, UserRoles.ManageSettings);
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        // Local account: its name is its identifier, the address is that of the account (My account), the same as for sending the test.
+        if (IntegrationOverview.TestAddress(_UserEmail) is null
+            && IntegrationOverview.TestAddress((await _Api.GetMyAccountAsync()).Data?.Email) is { } accountMail)
+            _UserEmail = accountMail;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetIntegrationsAsync();
+        _Error = response.Error;
+        _Integrations = response.Data?.ToList();
+        // The summary is a bonus: if unavailable, the tiles and the header do without it.
+        _Summary = (await _Api.GetNotificationSummaryAsync()).Data;
+    }
+
+    private NotificationChannelCountDto? CountsOf(IntegrationType type) =>
+        _Summary is { } summary && IntegrationOverview.Channel(type) is { } channel ? summary.For(channel) : null;
+
+    /// <summary>Tile updated (settings, activation, test); a test may have written to the log: the summary is read again.</summary>
+    private async Task OnChangedAsync(IntegrationDto saved)
+    {
+        if (_Integrations?.FindIndex(i => i.Type == saved.Type) is { } index and >= 0)
+            _Integrations[index] = saved;
+        if ((await _Api.GetNotificationSummaryAsync()).Data is { } summary)
+            _Summary = summary;
+    }
+
+    private void Select(string? tab) => _Navigation.NavigateTo(tab is null ? "/integrations" : $"/integrations?tab={tab}", replace: true);
+
+    /// <summary>The address says which wizard is open: the window follows it (opening, switching from one wizard to another).</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var wanted = IntegrationAssistant.Known(Assistant);
+        if (wanted == IntegrationAssistant.Registry && !_CanRegistry)
+            wanted = null;
+        if (_Assistant is null || wanted == _AssistantShown)
+            return;
+        _AssistantShown = wanted;
+        if (wanted is null)
+            await _Assistant.CloseAsync();
+        else
+            await _Assistant.OpenAsync(wanted);
+    }
+
+    private void OpenAssistant(string? key)
+    {
+        if (key is not null)
+            _Navigation.NavigateTo($"/integrations?assistant={key}", replace: true);
+    }
+
+    private void OnAssistantClosed()
+    {
+        _AssistantShown = null;
+        _Navigation.NavigateTo("/integrations", replace: true);
+    }
+}

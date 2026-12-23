@@ -1,0 +1,103 @@
+/* Transient notifications (ToastContainer). */
+
+/* Stack at the bottom right, never wider than the screen; the most recent at the bottom, closest to the task banner. The container is a
+   popover: first clear what the browser gives it by default (inset 0, auto margins, border, background). */
+.toast-container {
+    inset: auto 1rem 1rem auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    overflow: visible;
+    position: fixed;
+    z-index: 9999;
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 0.5rem;
+    width: max-content;
+    max-width: min(400px, calc(var(--vw100) - 2rem));
+}
+
+/* Above the pill of the task banner. */
+body:has(.task-tray) .toast-container { bottom: 4.25rem; }
+
+/* Wide screen: the banner, expanded (480 px, high) or collapsed with incoming lines, also occupies the corner; the stack moves to its left
+   instead of covering it. */
+@media (min-width: 900px) {
+    body:has(.task-tray:not(.collapsed)) .toast-container,
+    body:has(.task-tray-alerting) .toast-container {
+        right: calc(480px + 1.5rem);
+        bottom: 1rem;
+        max-width: min(400px, calc(var(--vw100) - 480px - 3rem));
+    }
+}
+
+/* ── One notification ───────────────────────────────────────────────────────────────────────────────────────────── */
+
+.note {
+    --note-tone: var(--info);
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    min-width: 300px;
+    padding: 1rem;
+    background: color-mix(in srgb, var(--note-tone) 30%, var(--bg-card));
+    border-radius: var(--radius-8);
+    box-shadow: var(--shadow-lg);
+}
+
+.note-success { --note-tone: var(--success); }
+.note-error { --note-tone: var(--danger); }
+.note-warning { --note-tone: var(--warning); }
+.note-info { --note-tone: var(--info); }
+
+.note-icon { flex-shrink: 0; margin-top: 0.125rem; color: var(--note-tone); font-size: 1.25rem; }
+.note-body { flex: 1; min-width: 0; }
+.note-title { margin-bottom: 0.25rem; color: var(--text-primary); font-weight: 600; }
+
+/* One object per line: the objects of a same result arrive separated by line breaks. */
+.note-text { color: var(--text-secondary); font-size: 0.875rem; white-space: pre-line; word-wrap: break-word; }
+
+/* Actions under the text: "Retry" or "Cancel" first, then "Details", on the same line. */
+.note-action {
+    margin-top: 0.375rem;
+    padding: 0;
+    color: var(--text-secondary);
+    background: none;
+    border: none;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: color var(--transition-fast);
+}
+
+.note-action:hover { color: var(--text-primary); }
+.note-action-lead { display: inline-flex; align-items: center; gap: 0.25rem; margin-right: 0.75rem; color: var(--text-primary); }
+
+.note-close {
+    flex-shrink: 0;
+    padding: 0.25rem;
+    color: var(--text-muted);
+    background: none;
+    border: none;
+    border-radius: var(--radius-4);
+    cursor: pointer;
+    transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.note-close:hover { color: var(--text-primary); background: var(--bg-secondary); }
+
+/* ── Entry and exit: the notification rises while appearing, goes back down while fading (300 ms, like the removal delay). ── */
+
+.note-in { animation: note-rise 0.3s ease-out; }
+.note-out { animation: note-sink 0.3s ease-out forwards; }
+
+@keyframes note-rise {
+    from { opacity: 0; transform: translateY(50%); }
+    to { opacity: 1; transform: none; }
+}
+
+@keyframes note-sink {
+    from { opacity: 1; transform: none; }
+    to { opacity: 0; transform: translateY(50%); }
+}

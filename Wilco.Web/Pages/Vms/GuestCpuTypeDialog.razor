@@ -1,0 +1,87 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "CPU type" window of a QEMU VM page (opened by "Change"): any type allowed by the datacenter, "host" included. For a
+    Windows VM, a note says the effect on VBS (Memory integrity): "host" leaves it activatable, any other type rules it out. Reversible: the
+    old type is set back through the same window. A single window per action (RunInFormAsync, target and arming in the window).
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Type de CPU · {0}", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <div class="vmx-section">
+            <span>@T("Actuel : {0}", _Current)</span>
+            <label class="vmx-label" for="cpu-type">@T("Type de CPU")</label>
+            <SingleSelect TValue="string" Id="cpu-type" Options="_Options" @bind-Value="_Type" Searchable="true" AriaLabel="@T("Type de CPU")"/>
+            @if (OsFamilies.Of(Guest.OsType) == OsFamily.Windows)
+            {
+                <span class="text-muted small">@(CpuTypeRules.AllowsVbs(_Type) ? T("{0} : Windows peut activer la VBS (Intégrité mémoire), plus lente.", _Type) : T("{0} : pas de VBS dans Windows, Intégrité mémoire écartée.", _Type))</span>
+            }
+            @if (_Type == "host")
+            {
+                <span class="text-muted small">@T("host : la VM ne migre à chaud que vers un nœud au CPU identique.")</span>
+            }
+            <span class="text-muted small">@T("Pris au prochain démarrage à froid. Réversible : remettez l'ancien type ici.")</span>
+        </div>
+        <ApiErrorAlert Error="_Error"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.SetCpuType))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(string.IsNullOrEmpty(_Type) || _Type == _Current)" CssClass="vm-dialog-primary" OnClick="ApplyAsync"><i class="bi bi-cpu" aria-hidden="true"></i> @T("Valider")</ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+    private string _Current = "";
+    private string _Type = "";
+    private IReadOnlyList<SelectOption<string>> _Options = [];
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Type changed: the page reads the CPU type and the VM again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Opens the window: the best type if there is one (preselected), otherwise the current type.</summary>
+    public async Task OpenAsync(GuestCpuTypeDto cpu)
+    {
+        _Busy = false;
+        (_Current, _Error) = (cpu.Current, null);
+        var options = NewVmLabelRules.CpuOptions(cpu.Choice ?? new CpuChoiceDto { Best = cpu.Better ?? cpu.Current, Hosts = cpu.Hosts, Choices = cpu.Better is null ? [] : [cpu.Better] });
+        // A current type outside the list (custom model, old type) stays visible so it can be returned to.
+        if (options.All(o => o.Value != cpu.Current))
+            options.Insert(0, new SelectOption<string>(cpu.Current, cpu.Current));
+        _Options = options;
+        _Type = cpu.Better ?? cpu.Current;
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_Busy)
+            return;
+
+        var g = Guest.Summary;
+        _Busy = true;
+        _Error = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.SetGuestCpuTypeAsync(Datacenter.Id, g.VmId, _Type), T("Type de CPU — {0}", g.Name),
+            T("Type de CPU de {0} : {1}", g.Name, _Type), error => _Error = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

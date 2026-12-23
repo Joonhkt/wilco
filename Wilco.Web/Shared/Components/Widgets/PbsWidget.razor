@@ -1,0 +1,61 @@
+@* PBS backups: usage of each datastore (and full date estimated by PBS), failed jobs. *@
+<WidgetLoad Response="Board.Data.Pbs" Context="servers">
+    @if (servers.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucun serveur PBS.")</div>
+    }
+    else
+    {
+        <ul class="dash-list dash-list-rows">
+            @foreach (var server in servers)
+            {
+                var failed = server.Jobs.Count(j => j.Failed);
+                <li class="dash-list-block">
+                    <div class="dash-row">
+                        <a class="text-reset fw-semibold" href="@($"{AppLinks.Pbs(server.Server.Id)}")">@server.Server.Name</a>
+                        @if (!server.Reachable)
+                        {
+                            <span class="badge badge-danger" title="@server.Error?.Message"><i class="bi bi-x-circle"></i> @T("injoignable")</span>
+                        }
+                        else if (failed > 0)
+                        {
+                            <span class="badge badge-danger" title="@ObjectList.Lines(server.Jobs.Where(j => j.Failed).Select(j => $"{j.Type} {j.Store}"))">
+                                <i class="bi bi-x-circle"></i> @T("{0} en échec", Words.N(failed, "job", "jobs"))
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="badge badge-success"><i class="bi bi-check-circle"></i> @T("jobs OK")</span>
+                        }
+                    </div>
+                    @* Token limited to a namespace: PBS then gives no figure, no bar at "0 %". *@
+                    @foreach (var store in server.Datastores.Where(d => d is { UsageReadable: true, Total: > 0 }))
+                    {
+                        var used = DisplayFormat.Ratio(store.Used, store.Total);
+                        <div class="dash-capacity" title="@T("{0} : {1}", store.Name, $"{DisplayFormat.Bytes(store.Used)} / {DisplayFormat.Bytes(store.Total)}")">
+                            <small class="dash-capacity-name">@store.Name</small>
+                            <span class="dash-meter-peak" role="img" aria-label="@T("{0} : {1} utilisé", store.Name, DisplayFormat.Percent(used))">
+                                <PeakBar CssClass="dash-peak" Fraction="used" Peak="store.UsedPeak"/>
+                            </span>
+                            <small>
+                                @DisplayFormat.Percent(used)
+                                @if (store.EstimatedFull is { } full)
+                                {
+                                    <span class="text-muted"> · @T("plein vers le {0}", DisplayFormat.Date(full))</span>
+                                }
+                            </small>
+                        </div>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

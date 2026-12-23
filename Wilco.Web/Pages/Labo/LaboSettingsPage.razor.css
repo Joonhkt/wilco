@@ -1,0 +1,962 @@
+/* Lab settings: life timeline, day, safeguards, where, options, quotas as tiles. Theme tokens
+   only; night and day of the "A day" band have their values in light and dark (--lr-night, --lr-day). */
+
+.lr-layout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 1.5rem;
+    margin-bottom: 1.5rem;
+}
+
+.lr-main {
+    flex: 999 1 640px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.lr-aside {
+    flex: 1 1 320px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+/* Positioned: the visually-hidden labels of the fields stay in their card instead of lengthening the page (second scrollbar). */
+.lr-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 1.1rem;
+    margin: 0;
+}
+
+.lr-title {
+    margin: 0;
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.lr-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+
+.lr-hint {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    cursor: help;
+}
+
+.lr-link {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--primary-text);
+    text-decoration: none;
+}
+
+.lr-link:hover {
+    color: var(--primary);
+}
+
+/* ------------------------------------------------------------------ Compact numeric fields placed in the timelines */
+
+.lr-life input,
+.lr-day input {
+    width: 3.25rem;
+    height: 1.875rem;
+    padding: 0 0.25rem;
+    border: 1px solid var(--input-border);
+    border-radius: var(--radius-6);
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 600;
+    text-align: center;
+}
+
+.lr-life input:focus-visible,
+.lr-day input:focus-visible {
+    outline: none;
+    border-color: var(--border-focus);
+    box-shadow: 0 0 0 3px var(--input-focus-ring);
+}
+
+.lr-life label,
+.lr-mini {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    margin: 0;
+}
+
+/* ------------------------------------------------------------------ Life of an environment */
+
+.lr-life {
+    display: flex;
+    flex-direction: column;
+}
+
+.lr-life-marks {
+    position: relative;
+    height: 4.25rem;
+}
+
+.lr-mark {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.lr-mark i {
+    font-size: 1.3rem;
+    line-height: 1;
+    color: var(--text-primary);
+}
+
+.lr-mark-center {
+    align-items: center;
+    transform: translateX(-50%);
+    color: var(--text-primary);
+}
+
+.lr-mark-edge {
+    padding-left: 0.625rem;
+}
+
+/* Creation then reminder, within the width of the lifetime. The two gaps share the space left by the labels in proportion
+   to the reminder: the reminder stays between creation and expiry, whatever the language; when narrow, its label wraps onto two
+   lines rather than overflowing. */
+.lr-life-span {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    align-items: flex-start;
+}
+
+.lr-life-span .lr-mark {
+    position: static;
+    flex: none;
+}
+
+.lr-life-span .lr-mark-center {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: 0.375rem;
+    transform: none;
+}
+
+.lr-life-span .lr-mini {
+    white-space: normal;
+    line-height: 1.1;
+}
+
+.lr-life-span .lr-mini input {
+    flex: none;
+}
+
+.lr-life-room {
+    flex: 0 0 0;
+    min-width: 0;
+}
+
+.lr-mark .lr-ico-start {
+    color: var(--primary);
+}
+
+.lr-mark .lr-ico-reminder {
+    color: var(--warning);
+}
+
+.lr-mark .lr-ico-delete {
+    color: var(--danger);
+}
+
+.lr-mini input {
+    width: 2.6rem;
+    height: 1.625rem;
+    font-size: 0.75rem;
+}
+
+.lr-life-bar {
+    display: flex;
+    height: 2.75rem;
+    border-radius: var(--radius-10);
+    overflow: hidden;
+    background: var(--bar-track);
+}
+
+.lr-life-lifetime,
+.lr-life-grace {
+    flex-grow: 0;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    font-weight: 600;
+}
+
+.lr-life-lifetime {
+    background: var(--primary-fill);
+    color: var(--on-primary);
+}
+
+.lr-life-lifetime input {
+    border-color: transparent;
+    background: var(--bg-card);
+}
+
+.lr-life-grace {
+    background: repeating-linear-gradient(135deg, var(--danger-bg) 0 6px, color-mix(in srgb, var(--danger) 22%, var(--danger-bg)) 6px 12px);
+    color: var(--danger-text);
+}
+
+.lr-life-grace input {
+    width: 2.6rem;
+}
+
+.lr-life-rest {
+    flex: 1 1 auto;
+}
+
+.lr-life-ext {
+    display: flex;
+    gap: 0;
+    height: 2.5rem;
+    margin-top: 0.625rem;
+}
+
+.lr-life-ext-label {
+    flex-grow: 0;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 0.625rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.lr-life-tile {
+    flex-grow: 0;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-width: 0;
+    border-radius: var(--radius-8);
+    border-right: 4px solid var(--bg-card);
+    background: var(--primary-light);
+    background-clip: padding-box;
+    color: var(--primary-text);
+    font-size: 0.875rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.lr-life-tile input {
+    width: 2.9rem;
+    height: 1.625rem;
+    font-size: 0.8125rem;
+}
+
+.lr-life-request {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-width: 0;
+    border: 2px dashed var(--input-border);
+    border-radius: var(--radius-8);
+    padding: 0 0.5rem;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    line-height: 1.15;
+    text-align: center;
+    text-wrap: balance;
+}
+
+.lr-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem 1.25rem;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+}
+
+.lr-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.lr-inline .form-control {
+    width: 3.5rem;
+    padding: 0.25rem 0.375rem;
+}
+
+/* ------------------------------------------------------------------ Interrupteur */
+
+.lr-switch {
+    position: relative;
+    flex: 0 0 auto;
+    width: 2.5rem;
+    height: 1.375rem;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-pill);
+    background: var(--input-border);
+    cursor: pointer;
+    transition: background-color var(--transition-fast, 0.15s);
+}
+
+.lr-switch[aria-checked="true"] {
+    background: var(--primary-fill);
+}
+
+.lr-switch:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.lr-switch:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--input-focus-ring);
+}
+
+.lr-switch-thumb {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 1rem;
+    height: 1rem;
+    border-radius: var(--radius-pill);
+    background: var(--on-primary);
+    transition: left var(--transition-fast, 0.15s);
+}
+
+.lr-switch[aria-checked="true"] .lr-switch-thumb {
+    left: calc(100% - 1rem - 3px);
+}
+
+/* ------------------------------------------------------------------ A day */
+
+.lr-day {
+    --lr-night: var(--brand-navy);
+    --lr-day: var(--bg-secondary);
+}
+
+/* Dark: bluish night, clearly distinct from the card and from the day. */
+[data-theme="dark"] .lr-day {
+    --lr-night: color-mix(in srgb, var(--primary) 35%, var(--page-bg));
+    --lr-day: var(--bg-elevated);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .lr-day {
+        --lr-night: color-mix(in srgb, var(--primary) 35%, var(--page-bg));
+        --lr-day: var(--bg-elevated);
+    }
+}
+
+.lr-day-marks {
+    position: relative;
+    height: 2.75rem;
+}
+
+.lr-day-marks-stacked {
+    height: 5.25rem;
+}
+
+.lr-day-mark {
+    position: absolute;
+    top: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    transform: translateX(-50%);
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+}
+
+.lr-day-marks-stacked .lr-day-mark-reset {
+    top: 2.5rem;
+}
+
+.lr-day-mark i {
+    font-size: 1.2rem;
+}
+
+.lr-day-mark-reset i {
+    color: var(--primary);
+}
+
+.lr-day-mark-shutdown i {
+    color: var(--brand-yellow);
+}
+
+.lr-day-bar {
+    position: relative;
+    height: 1.75rem;
+    border-radius: var(--radius-pill);
+    box-shadow: inset 0 0 0 1px var(--border-color);
+}
+
+.lr-day-knob {
+    position: absolute;
+    top: 4px;
+    width: 1.25rem;
+    height: 1.25rem;
+    margin-left: -0.625rem;
+    border: 3px solid var(--bg-card);
+    border-radius: 50%;
+    box-sizing: border-box;
+}
+
+.lr-day-knob-reset {
+    background: var(--primary);
+}
+
+.lr-day-knob-shutdown {
+    background: var(--brand-yellow);
+}
+
+.lr-day-scale {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 0.375rem;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+/* ------------------------------------------------------------------ Garde-fous */
+
+.lr-caps {
+    display: grid;
+    grid-template-columns: minmax(110px, 150px) minmax(0, 1fr) max-content; /* 3rd column = width of "GB, 0 = cluster RAM" (6.5 rem crushed it over 4 lines) */
+    align-items: center;
+    gap: 1.25rem 1rem;
+}
+
+/* One line per ceiling: its three cells fall into the grid (in a column on phone, see below). */
+.lr-cap-row {
+    display: contents;
+}
+
+.lr-cap-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lr-cap-label i {
+    color: var(--primary);
+}
+
+.lr-cap-gauge {
+    position: relative;
+    height: 0.75rem;
+}
+
+.lr-cap-track {
+    position: relative;
+    height: 100%;
+    border-radius: var(--radius-6);
+    background: var(--bar-track);
+    overflow: hidden;
+}
+
+.lr-cap-fill {
+    height: 100%;
+    border-radius: var(--radius-6);
+    transition: width 0.2s ease;
+}
+
+/* Ceiling slider: a range input placed on the bar, widened by half a thumb on each side so that 0 and 100 % fall on the
+   edges of the bar. */
+.lr-cap-range {
+    position: absolute;
+    top: -0.3125rem;
+    left: -0.6875rem;
+    width: calc(100% + 1.375rem);
+    height: 1.375rem;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    -webkit-appearance: none;
+    appearance: none;
+    cursor: pointer;
+}
+
+.lr-cap-range::-webkit-slider-runnable-track {
+    height: 1.375rem;
+    background: transparent;
+}
+
+.lr-cap-range::-moz-range-track {
+    height: 1.375rem;
+    background: transparent;
+}
+
+.lr-cap-range::-webkit-slider-thumb {
+    width: 1.375rem;
+    height: 1.375rem;
+    border: 3px solid var(--text-primary);
+    border-radius: 50%;
+    background: var(--bg-card);
+    -webkit-appearance: none;
+    appearance: none;
+    cursor: grab;
+}
+
+.lr-cap-range::-moz-range-thumb {
+    width: 1.375rem;
+    height: 1.375rem;
+    box-sizing: border-box;
+    border: 3px solid var(--text-primary);
+    border-radius: 50%;
+    background: var(--bg-card);
+    cursor: grab;
+}
+
+.lr-cap-range:focus-visible {
+    outline: none;
+}
+
+.lr-cap-range:focus-visible::-webkit-slider-thumb {
+    box-shadow: 0 0 0 3px var(--input-focus-ring);
+}
+
+.lr-cap-range:focus-visible::-moz-range-thumb {
+    box-shadow: 0 0 0 3px var(--input-focus-ring);
+}
+
+.lr-cap-knob {
+    position: absolute;
+    top: -0.3125rem;
+    width: 1.375rem;
+    height: 1.375rem;
+    margin-left: -0.6875rem;
+    border: 3px solid var(--text-primary);
+    border-radius: 50%;
+    background: var(--bg-card);
+    box-sizing: border-box;
+}
+
+.lr-cap-knob-muted {
+    border-color: var(--input-border);
+}
+
+.lr-cap-amount {
+    position: absolute;
+    top: 1.125rem;
+    transform: translateX(-50%);
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.lr-cap-input {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    margin: 0;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+}
+
+.lr-cap-input .form-control {
+    width: 4rem;
+    padding: 0.25rem 0.375rem;
+    font-weight: 600;
+}
+
+.lr-cap-same {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+/* ------------------------------------------------------------------ Where, options */
+
+.lr-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    margin: 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.lr-field .form-control {
+    font-size: 0.875rem;
+    font-weight: 400;
+    color: var(--text-primary);
+}
+
+.lr-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+}
+
+.lr-locked {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.5rem;
+    padding: 0 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-7);
+    background: var(--bg-secondary);
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--text-primary);
+    cursor: help;
+}
+
+.lr-locked i {
+    color: var(--text-muted);
+}
+
+.lr-segmented {
+    display: flex;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: var(--radius-10);
+    background: var(--bg-primary);
+}
+
+/* Short labels ("Fast", "Full", the full name in a tooltip): both choices fit on a single line in the card. */
+.lr-segmented button {
+    flex: 1 1 auto;
+    height: 2.125rem;
+    padding: 0 0.75rem;
+    white-space: nowrap;
+    border: none;
+    border-radius: var(--radius-7);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.lr-segmented button:hover {
+    color: var(--text-primary);
+}
+
+.lr-segmented button.active {
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.lr-segmented button:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--input-focus-ring);
+}
+
+.lr-warning {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--warning-text);
+    cursor: help;
+}
+
+.lr-danger {
+    color: var(--danger-text);
+    cursor: default;
+}
+
+.lr-option {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.625rem 0;
+    border-bottom: 1px solid var(--border-light);
+}
+
+.lr-option-last {
+    border-bottom: none;
+}
+
+.lr-option-icon {
+    font-size: 1.2rem;
+    color: var(--primary);
+}
+
+.lr-option-label {
+    flex: 1;
+    min-width: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+/* Blazor removes the space before the "·": it is put back here ("RDP navigateur · Labo"). */
+.lr-option-detail {
+    margin-left: 0.3em;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+.lr-option-more {
+    margin-bottom: 0.25rem;
+}
+
+/* The options follow one another as a list: no gap between a line and its complement. */
+.lr-aside .lr-card:last-child {
+    gap: 0.25rem;
+}
+
+.lr-aside .lr-card:last-child .lr-title {
+    margin-bottom: 0.5rem;
+}
+
+/* ------------------------------------------------------------------ Quotas per role */
+
+.lr-quotas {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.875rem;
+}
+
+.lr-quota-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+    gap: 1rem;
+}
+
+.lr-quota {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1.125rem;
+    border: 2px solid transparent;
+    border-radius: var(--radius-12);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+}
+
+button.lr-quota {
+    cursor: pointer;
+    transition: border-color var(--transition-fast, 0.15s);
+}
+
+button.lr-quota:hover:not(:disabled) {
+    border-color: var(--primary);
+}
+
+button.lr-quota:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--input-focus-ring);
+}
+
+button.lr-quota:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.lr-quota-default {
+    border: 2px dashed var(--border-color);
+    background: var(--bg-secondary);
+    box-shadow: none;
+}
+
+.lr-quota-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+.lr-quota-values {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.875rem;
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: var(--tile-number);
+}
+
+.lr-quota-edit {
+    border-color: var(--primary);
+}
+
+.lr-quota-fields {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem;
+}
+
+.lr-quota-fields label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.lr-quota-fields .form-control {
+    padding: 0.25rem 0.375rem;
+}
+
+.lr-quota-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+
+/* ------------------------------------------------------------------ Phone: markers as a list above the timelines */
+
+@media (max-width: 720px) {
+    .lr-life-marks,
+    .lr-day-marks,
+    .lr-day-marks-stacked {
+        position: static;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem 1rem;
+        height: auto;
+        margin-bottom: 0.625rem;
+    }
+
+    .lr-mark,
+    .lr-day-mark,
+    .lr-day-marks-stacked .lr-day-mark-reset {
+        position: static;
+        flex-direction: row;
+        align-items: center;
+        transform: none;
+        padding-left: 0;
+    }
+
+    /* Markers of the life of an environment in a 2 × 2 grid. */
+    .lr-life-marks {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .lr-life-span {
+        display: contents;
+    }
+
+    .lr-life-span .lr-mark-center {
+        margin-left: 0;
+    }
+
+    .lr-life-room {
+        display: none;
+    }
+
+    /* Bar: the lifetime gives way to the delay before deletion, which keeps its field readable; the fields keep their width
+       (narrower, Firefox cut "30" behind the arrows). */
+    .lr-life-lifetime {
+        flex-shrink: 1;
+    }
+
+    .lr-life-grace {
+        min-width: 5.25rem;
+    }
+
+    /* Extensions: one line per option, labels visible. */
+    .lr-life-ext {
+        flex-direction: column;
+        gap: 0.375rem;
+        height: auto;
+    }
+
+    .lr-life-ext-label {
+        flex-basis: auto !important;
+        justify-content: flex-start;
+        padding: 0;
+    }
+
+    .lr-life-tile,
+    .lr-life-request {
+        flex-basis: auto !important;
+        height: 2.25rem;
+        border-right: none;
+    }
+
+    .lr-caps {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .lr-cap-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: "label input" "gauge gauge";
+        align-items: center;
+        gap: 0.625rem 0.75rem;
+    }
+
+    .lr-cap-label {
+        grid-area: label;
+    }
+
+    .lr-cap-gauge {
+        grid-area: gauge;
+        margin-bottom: 0.75rem;
+    }
+
+    .lr-cap-input,
+    .lr-cap-same {
+        grid-area: input;
+    }
+}

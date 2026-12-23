@@ -1,0 +1,34 @@
+@*
+    Equivalent command of an action, folded by default, shown
+    on demand: "View the command" unfolds it, "Hide the command" folds it. The component only exists while the window is open: every
+    opening starts folded again. Same action as "See the preview" of the reverse proxy.
+*@
+<div class="fcmd">
+    <button type="button" class="btn btn-link btn-sm fcmd-toggle" aria-expanded="@(_Open ? "true" : "false")" @onclick="() => _Open = !_Open">
+        <i class="bi @(_Open ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @Label
+    </button>
+    @if (_Open)
+    {
+        <pre class="fcmd-pre"><code>@Command</code></pre>
+    }
+</div>
+
+@code {
+    private bool _Open;
+
+    /// <summary>Text of the command (several lines allowed).</summary>
+    [Parameter, EditorRequired]
+    public string Command { get; set; } = "";
+
+    /// <summary>Several commands: "View the commands".</summary>
+    [Parameter]
+    public bool Plural { get; set; }
+
+    private string Label => (_Open, Plural) switch
+    {
+        (false, false) => T("Voir la commande"),
+        (true, false) => T("Masquer la commande"),
+        (false, true) => T("Voir les commandes"),
+        _ => T("Masquer les commandes")
+    };
+}

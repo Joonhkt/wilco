@@ -1,0 +1,41 @@
+@*
+    Mark of the state of an environment ("All environments" list and its filter pills): green circle running, half circle
+    partially running, gray square off, orange triangle expired, red cross failed, blue hourglass being created or deleted.
+*@
+<span class="mark mark-@Status.ToString().ToLowerInvariant()" title="@Title" role="img" aria-label="@(Title ?? Label(Status))">
+    @switch (Status)
+    {
+        case LaboFleetStatus.Expired:
+            <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+            break;
+        case LaboFleetStatus.Failed:
+            <i class="bi bi-x-circle-fill" aria-hidden="true"></i>
+            break;
+        case LaboFleetStatus.Busy:
+            <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+            break;
+        default:
+            <span class="shape" aria-hidden="true"></span>
+            break;
+    }
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public LaboFleetStatus Status { get; set; }
+
+    /// <summary>Tooltip (otherwise the state label).</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>Label of a state, in the plural for the filter pills.</summary>
+    public static string Label(LaboFleetStatus status) => status switch
+    {
+        LaboFleetStatus.Running => T("En marche"),
+        LaboFleetStatus.Partial => T("En partie en marche"),
+        LaboFleetStatus.Stopped => T("Éteints"),
+        LaboFleetStatus.Expired => T("Expirés"),
+        LaboFleetStatus.Failed => T("En échec"),
+        _ => T("Création, suppression")
+    };
+}

@@ -1,0 +1,112 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    Windows Defender of a Windows VM: the state read by the QEMU agent, a single button according to the state ("Disable"
+    in yellow, "Re-enable" in green), the target and the arming. Without an agent or with the VM off: state unknown, what to do, button greyed out.
+    After the action, the state is read again here; tamper protection is shown in this same window.
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Windows Defender de {0}", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Fermer")">
+    <ChildContent>
+        @if (_State is null)
+        {
+            <LoadingSpinner/>
+        }
+        else
+        {
+            <div class="vmx-section">
+                <span class="defender-state defender-@_State.State.ToString().ToLowerInvariant()">
+                    <i class="bi @Icon" aria-hidden="true"></i> <strong>@Label</strong>
+                </span>
+                <span class="text-muted small">@Effect</span>
+            </div>
+        }
+        <ApiErrorAlert Error="_Error"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.PasskeyAny(Guest.Summary, AuditActions.GuestDefenderOn, AuditActions.GuestDefenderOff))" ReadyChanged="@(ready => _Ready = ready)"/>
+        <p class="defender-vbs text-muted small mb-0">
+            @T("Intégrité mémoire (VBS) : se règle par le type de CPU") (<a href="@AppLinks.Guest(Datacenter.Id, Guest.Summary.VmId)" @onclick="CloseAsync">@T("fiche de la VM")</a>)
+        </p>
+    </ChildContent>
+    <Footer>
+        @if (_State?.State == DefenderState.Disabled)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Tone="ActionTone.Green" CssClass="vm-dialog-primary" OnClick="() => SetAsync(true)"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Réactiver")</ArmedSubmit>
+        }
+        else
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_State?.State != DefenderState.Active)" Tone="ActionTone.Yellow" CssClass="vm-dialog-primary" OnClick="() => SetAsync(false)"><i class="bi bi-shield-slash" aria-hidden="true"></i> @T("Désactiver")</ArmedSubmit>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private bool _Busy;
+    private GuestDefenderDto? _State;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    private string Icon => _State?.State switch { DefenderState.Active => "bi-shield-check", DefenderState.Disabled => "bi-shield-slash", _ => "bi-shield" };
+
+    private string Label => _State?.State switch
+    {
+        DefenderState.Active => T("Protection en temps réel active"),
+        DefenderState.Disabled => T("Protection en temps réel désactivée"),
+        _ => T("État inconnu")
+    };
+
+    private string Effect => _State switch
+    {
+        { Problem: { } problem } => problem,
+        { State: DefenderState.Active, TamperProtected: true } => T("Désactiver coupe l'analyse en temps réel ; la protection contre les falsifications de Windows peut la refuser."),
+        { State: DefenderState.Active } => T("Désactiver coupe l'analyse en temps réel, jusqu'à sa reprise."),
+        { State: DefenderState.Disabled } => T("Réactiver relance l'analyse en temps réel."),
+        _ => ""
+    };
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_State, _Error, _Busy) = (null, null, false);
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        await ReadAsync();
+    }
+
+    private async Task ReadAsync()
+    {
+        var response = await _Api.GetGuestDefenderAsync(Datacenter.Id, Guest.Summary.VmId);
+        _Error = response.Error;
+        _State = response.Data ?? new GuestDefenderDto { DatacenterId = Datacenter.Id, VmId = Guest.Summary.VmId, Name = Guest.Summary.Name };
+    }
+
+    private async Task SetAsync(bool enable)
+    {
+        if (_Busy)
+            return;
+
+        var name = Guest.Summary.Name;
+        _Busy = true;
+        _Error = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.SetGuestDefenderAsync(Datacenter.Id, Guest.Summary.VmId, new GuestDefenderRequest { Enable = enable }),
+            T("Windows Defender — {0}", name), enable ? T("Defender réactivé dans {0}", name) : T("Defender désactivé dans {0}", name), error => _Error = error);
+        _Busy = false;
+        if (result is not null)
+            await ReadAsync();
+    }
+
+    private async Task CloseAsync()
+    {
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+}

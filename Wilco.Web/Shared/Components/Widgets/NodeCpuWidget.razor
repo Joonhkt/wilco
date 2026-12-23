@@ -1,0 +1,71 @@
+@*
+    Node CPU over 24 h: one curve per online node (Proxmox "day" history of each, DashboardCharts.CpuSeries computation), the peak
+    in the name read by a screen reader.
+*@
+@{
+    var dc = Board.DatacenterOf(Widget);
+    var now = DateTimeOffset.UtcNow;
+    var nodes = Board.Data.NodesOf(dc);
+    var series = nodes.Select((n, i) => (Node: n, Color: i % 8 + 1,
+        Response: Board.Data.NodeDays.GetValueOrDefault(DashboardData.NodeKey(n.DatacenterId, n.Name)))).ToList();
+}
+@if (Board.Data.Dashboard(dc) is null || (nodes.Count > 0 && series.All(s => s.Response is null)))
+{
+    <LoadingSpinner Inline/>
+}
+else if (Board.Data.Dashboard(dc) is { Success: false } failed)
+{
+    @* Failed dashboard reading: its error, never "No online node". *@
+    <ApiErrorAlert Error="failed.Error"/>
+}
+else if (nodes.Count == 0)
+{
+    <div class="chart-empty">@T("Aucun nœud en ligne.")</div>
+}
+else
+{
+    var lines = series.Select(s => (s.Node, s.Color, Points: s.Response?.Data is { } data ? DashboardCharts.CpuSeries(data, now) : [])).ToList();
+    var peak = lines.SelectMany(l => l.Points.Select(p => (l.Node, p))).OrderByDescending(x => x.p.Value).FirstOrDefault();
+    var label = peak.Node is null
+        ? T("CPU des nœuds sur 24 h, sans historique")
+        : T("CPU des nœuds sur 24 h, pic à {0} sur {1} vers {2:HH} h", DisplayFormat.WholePercent(peak.p.Value), peak.Node.Name, peak.p.Time.ToLocalTime());
+    <div class="dw-legend">
+        @foreach (var (node, color, _) in lines)
+        {
+            <span><i class="dw-line nc-@color" aria-hidden="true"></i>@node.Name</span>
+        }
+    </div>
+    <svg viewBox="0 0 @Width @Height" preserveAspectRatio="none" class="nc-svg" role="img" aria-label="@label">
+        <path d="@($"M0 {InvariantNumber.Tenths(Y(0.25))}H{Width}M0 {InvariantNumber.Tenths(Y(0.5))}H{Width}M0 {InvariantNumber.Tenths(Y(0.75))}H{Width}")" class="rt-grid"/>
+        @foreach (var (_, color, points) in lines.Where(l => l.Points.Count > 1))
+        {
+            <polyline points="@string.Join(' ', points.Select(p => $"{InvariantNumber.Tenths(X(p.Time, now))},{InvariantNumber.Tenths(Y(p.Value))}"))" class="nc-line nc-@color"/>
+        }
+    </svg>
+    <div class="rt-axis">
+        @for (var h = 24; h > 0; h -= 6)
+        {
+            <span>@now.AddHours(-h).ToLocalTime().ToString("HH", CultureInfo.InvariantCulture) h</span>
+        }
+        <span>@T("maintenant")</span>
+    </div>
+    @if (series.Any(s => s.Response is { Success: false }))
+    {
+        <span class="text-muted small"><ObjectLines Text="@T("Historique illisible : {0}", ObjectList.Below(series.Where(s => s.Response is { Success: false }).Select(s => s.Node.Name)))"/></span>
+    }
+}
+
+@code {
+    private const int Width = 600;
+    private const int Height = 180;
+
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private static double X(DateTimeOffset time, DateTimeOffset now) => Math.Clamp(1 - (now - time).TotalHours / 24, 0, 1) * Width;
+
+    private static double Y(double value) => Height - 4 - Math.Clamp(value, 0, 1) * (Height - 8);
+}

@@ -1,0 +1,100 @@
+/* Preview of a theme: everything comes from the variables set on .tp by the component (theme tokens); fallback = derived from the required tokens. */
+.tp-wrap { display: flex; flex-direction: column; gap: 0.5rem; width: 100%; max-width: 360px; }
+.tp {
+    --tp-bg: var(--bg-primary);
+    --tp-card: var(--bg-card);
+    --tp-text: var(--text-primary);
+    --tp-muted: var(--text-muted, color-mix(in srgb, var(--text-primary) 55%, transparent));
+    --tp-line: var(--border-color, color-mix(in srgb, var(--text-primary) 14%, transparent));
+    --tp-primary: var(--primary);
+    --tp-accent: var(--sidebar-accent, var(--primary));
+    --tp-data: var(--data, var(--primary));
+    --tp-number: var(--tile-number, var(--text-primary));
+    --tp-side-text: var(--sidebar-text, var(--text-secondary, color-mix(in srgb, var(--text-primary) 75%, transparent)));
+    --tp-side-active: var(--sidebar-text-active, var(--text-primary));
+    --tp-side-active-bg: var(--sidebar-active-bg, color-mix(in srgb, var(--primary) 18%, transparent));
+    --tp-side-icon: var(--sidebar-active-icon, var(--primary));
+    --tp-side-line: var(--sidebar-border, var(--tp-line));
+    /* Banner: like the interface stylesheet, sign-in navy in light mode, card colors in dark mode. */
+    --tp-hero-bg: var(--hero-bg, var(--login-hero-bg, var(--sidebar-bg)));
+    --tp-hero-text: var(--hero-text, var(--login-hero-text, var(--bg-card)));
+    --tp-hero-muted: var(--hero-muted, var(--login-hero-muted, color-mix(in srgb, var(--bg-card) 75%, transparent)));
+    --tp-hero-shape: var(--hero-shape, var(--login-shape, color-mix(in srgb, var(--bg-card) 8%, var(--tp-hero-bg))));
+    --tp-green-bg: var(--success-bg, color-mix(in srgb, var(--success, green) 16%, var(--bg-card)));
+    --tp-green: var(--success-text, var(--success, green));
+    --tp-red-bg: var(--danger-bg, color-mix(in srgb, var(--danger, red) 16%, var(--bg-card)));
+    --tp-red: var(--danger-text, var(--danger, red));
+    --tp-blue-bg: var(--btn-soft-primary-bg, color-mix(in srgb, var(--primary) 14%, var(--bg-card)));
+    --tp-blue: var(--primary-text, var(--primary));
+    --tp-r: var(--tp-radius);
+
+    display: flex;
+    width: 100%;
+    /* Never wider than its thumbnail (My account, 256 px). */
+    min-width: 0;
+    max-width: 100%;
+    aspect-ratio: 360 / 220;
+    overflow: hidden;
+    border: 1px solid var(--tp-line);
+    border-radius: var(--tp-r);
+    background: var(--tp-bg);
+    color: var(--tp-text);
+    font-family: var(--font-sans, inherit);
+    font-size: 7px;
+    line-height: 1.2;
+}
+.tp[data-mode="dark"] {
+    --tp-hero-bg: var(--hero-bg, var(--bg-card));
+    --tp-hero-text: var(--hero-text, var(--text-primary));
+    --tp-hero-muted: var(--hero-muted, var(--text-secondary, var(--tp-muted)));
+    --tp-hero-shape: var(--hero-shape, color-mix(in srgb, var(--text-primary) 5%, var(--bg-card)));
+}
+.tp i { font-size: 8px; line-height: 1; }
+.tp b { font-weight: 600; }
+.tp-side { display: flex; flex: 0 0 24%; flex-direction: column; gap: 5px; padding: 8px 6px; background: var(--sidebar-bg); border-right: 1px solid var(--tp-side-line); color: var(--tp-side-text); }
+.tp-brand { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
+.tp-dot { flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; background: var(--tp-accent); }
+.tp-wordmark { flex: 1 1 0%; height: 4px; border-radius: var(--tp-pill); background: var(--tp-side-active); opacity: 0.85; }
+.tp-nav { display: flex; align-items: center; gap: 4px; padding: 3px 4px; border-radius: var(--tp-pill); }
+.tp-bar { display: block; height: 3px; border-radius: var(--tp-pill); background: currentColor; opacity: 0.55; }
+.tp-nav.on { background: var(--tp-side-active-bg); color: var(--tp-side-active); }
+.tp-nav.on i { color: var(--tp-side-icon); }
+.tp-nav.on .tp-bar { opacity: 1; }
+.tp-main { display: flex; flex: 1 1 0%; flex-direction: column; min-width: 0; }
+.tp-head { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; margin: 6px 6px 0; padding: 6px 7px; overflow: hidden; border-radius: var(--tp-r); background: var(--tp-hero-bg); color: var(--tp-hero-text); }
+.tp-title { position: relative; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tp-title b { overflow: hidden; font-size: 0.75rem; letter-spacing: 0; white-space: nowrap; text-overflow: ellipsis; }
+.tp-crumb { color: var(--tp-hero-muted); font-size: 5.5px; letter-spacing: 0.18em; text-transform: uppercase; }
+.tp-figure { position: relative; display: flex; align-items: center; gap: 3px; flex: 0 0 auto; }
+.tp-figure i { color: var(--tp-primary); font-size: 0.75rem; }
+.tp-figure b { color: var(--tp-hero-text); font-size: 12px; }
+.tp.sober .tp-figure b { color: var(--tp-number); }
+.tp-figure span { color: var(--tp-hero-muted); font-size: 6px; }
+.tp-bub { position: absolute; top: -60%; right: -8%; width: 38%; aspect-ratio: 1 / 1; border-radius: 50%; background: var(--tp-hero-shape); }
+.tp-bub2 { top: auto; right: auto; bottom: -80%; left: 30%; width: 26%; }
+/* Plain style: white banner across the whole width, thin line below, figures in a monospace font. */
+.tp.sober .tp-head { margin: 0; padding: 8px 9px; border-bottom: 1px solid var(--tp-line); border-radius: 0; background: var(--bg-card); color: var(--tp-text); }
+.tp.sober .tp-figure b, .tp.sober .tp-crumb { font-family: var(--font-mono, monospace); }
+.tp.sober .tp-title b { letter-spacing: 0; }
+.tp.sober .tp-figure { padding-left: 6px; border-left: 1px solid var(--tp-line); }
+.tp-body { display: flex; flex: 1 1 0%; flex-direction: column; gap: 6px; min-height: 0; padding: 8px; }
+.tp-card { display: flex; flex: 1 1 0%; align-items: center; gap: 8px; min-height: 0; padding: 6px 8px; border: 1px solid var(--tp-line); border-radius: var(--tp-r); background: var(--tp-card); box-shadow: var(--shadow-card, none); }
+.tp-gauge { flex: 0 0 auto; width: 40px; height: 40px; }
+.tp-gauge circle { fill: none; stroke-width: 4; }
+.tp-gauge-track { stroke: var(--tp-line); }
+.tp-gauge-fill { stroke: var(--tp-data); stroke-linecap: butt; }
+.tp-gauge text { fill: var(--tp-number); font-size: 8px; font-weight: 600; }
+.tp-curve { flex: 1 1 0%; min-width: 0; height: 100%; max-height: 40px; }
+.tp-curve-line { fill: none; stroke: var(--tp-data); stroke-width: 1.6; vector-effect: non-scaling-stroke; }
+.tp-curve-area { fill: var(--tp-data); opacity: 0.12; }
+.tp-acts { display: flex; gap: 5px; }
+.tp-act { display: inline-flex; flex: 1 1 0%; align-items: center; justify-content: center; gap: 3px; padding: 4px 3px; border-radius: var(--tp-r); font-size: 6.5px; font-weight: 600; white-space: nowrap; }
+.tp-act.green { background: var(--tp-green-bg); color: var(--tp-green); }
+.tp-act.blue { background: var(--tp-blue-bg); color: var(--tp-blue); }
+.tp-act.red { background: var(--tp-red-bg); color: var(--tp-red); }
+.tp-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.tp-name { overflow: hidden; color: var(--text-muted); font-size: 0.8125rem; text-overflow: ellipsis; white-space: nowrap; }
+.tp-modes { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.tp-modes button { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-muted); font-size: 0.75rem; cursor: pointer; }
+.tp-modes button.active { background: var(--bg-card); color: var(--text-primary); }
+.tp-modes button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--input-focus-ring); }

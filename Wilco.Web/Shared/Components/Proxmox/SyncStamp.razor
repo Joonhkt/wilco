@@ -1,0 +1,47 @@
+@using System.Globalization
+@*
+    "Sync HH:mm" of a page read in the background (last reading served without waiting for Proxmox), the common Refresh button (refresh-btn)
+    next to the time, except when the page already has its own (PBS page: no OnRefresh), and a thin bar that slides during a re-reading.
+*@
+<span class="sync-stamp @CssClass" aria-busy="@(Loading ? "true" : "false")">
+    <span class="sync-stamp-text" title="@Title">
+        @(ReadAt is { } at
+            ? EveryMinutes is { } every
+                ? T("Synchro {0}, relu toutes les {1} min", DisplayFormat.Time(at), every)
+                : T("Synchro {0}", DisplayFormat.Time(at))
+            : Loading ? T("Lecture en cours") : T("Jamais lu"))
+    </span>
+    @if (OnRefresh.HasDelegate)
+    {
+        <RefreshButton OnClick="OnRefresh" Loading="@(Loading)" />
+    }
+    @if (Loading)
+    {
+        <span class="sync-stamp-bar" aria-hidden="true"><span></span></span>
+    }
+</span>
+
+@code {
+    /// <summary>Time of the last reading (null: not read yet).</summary>
+    [Parameter]
+    public DateTimeOffset? ReadAt { get; set; }
+
+    /// <summary>Re-reading in progress: spinning icon and sliding bar.</summary>
+    [Parameter]
+    public bool Loading { get; set; }
+
+    /// <summary>Read again now; without a delegate, no button (the page already has its Refresh).</summary>
+    [Parameter]
+    public EventCallback OnRefresh { get; set; }
+
+    /// <summary>What the time covers, on hover.</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    /// <summary>Background re-reading slower than a minute (PBS): its pace next to the time, otherwise the time looks frozen.</summary>
+    [Parameter]
+    public long? EveryMinutes { get; set; }
+}

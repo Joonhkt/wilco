@@ -1,0 +1,309 @@
+/* Operations catalogue: --ops-* tokens of proxmox.css (light and dark). */
+
+.ops-page {
+    display: flex;
+    flex-direction: column;
+    gap: 1.35rem;
+}
+
+/* Header: large title with a full stop, legend of the confirmations, actions. */
+.ops-head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+/* Phone: the title and the kept buttons exceed 361 px, the row wraps instead of going off screen. */
+@media (max-width: 575px) {
+    .ops-head[data-row-fit] { flex-wrap: wrap !important; min-width: 0; row-gap: 0.25rem; }
+    .ops-head .ops-title { flex: 1 1 auto; min-width: 0; }
+}
+
+.ops-title {
+    margin: 0;
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    line-height: 1.15;
+    color: var(--text-primary);
+}
+
+.ops-dot {
+    color: var(--brand-accent);
+}
+
+.ops-head-spacer {
+    flex: 1 1 auto;
+}
+
+.ops-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 0.9rem;
+    padding: 0.45rem 0.9rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.ops-legend > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.ops-confirm-simple { color: var(--success); }
+.ops-confirm-retype { color: var(--text-muted); }
+.ops-confirm-armed { color: var(--danger); }
+
+/* Map: five columns (template, link, button, link, place), horizontal scrolling below 900 px. */
+.ops-map {
+    padding: 1.35rem 1.6rem;
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    overflow-x: auto;
+}
+
+.ops-map-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 900px;
+}
+
+.ops-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 56px minmax(0, 1.15fr) 56px minmax(0, 0.9fr);
+    align-items: center;
+}
+
+.ops-row-head {
+    padding-bottom: 0.35rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.ops-row-head > span {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.ops-row-off {
+    opacity: 0.6;
+}
+
+.ops-separator {
+    height: 1px;
+    margin: 0.5rem 0;
+    background: var(--border-color);
+}
+
+/* Semaphore template: navy badge (outline only for a template not yet in the catalogue). */
+.ops-template {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-width: 0;
+    padding: 0.6rem 0.9rem;
+    border: 2px solid var(--ops-chip-bg);
+    border-radius: var(--radius-10);
+    background: var(--ops-chip-bg);
+    color: var(--ops-chip-text);
+    font-size: 0.8125rem;
+}
+
+.ops-template-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ops-template-id {
+    flex: 0 0 auto;
+    color: var(--ops-chip-muted);
+}
+
+.ops-template-new {
+    background: transparent;
+    color: var(--text-primary);
+}
+
+.ops-template-new .ops-template-id {
+    color: var(--text-muted);
+}
+
+/* Links between columns: line and chevron; dotted for a disabled operation or a template to propose. */
+.ops-link {
+    display: flex;
+    align-items: center;
+    padding: 0 0.25rem;
+    color: var(--ops-link);
+    font-size: 0.75rem;
+}
+
+.ops-link-line {
+    flex: 1 1 auto;
+    height: 2px;
+    background: var(--ops-link);
+}
+
+.ops-link-dashed .ops-link-line {
+    background: repeating-linear-gradient(90deg, var(--ops-link) 0 6px, transparent 6px 10px);
+}
+
+.ops-link-propose .ops-link-line {
+    background: repeating-linear-gradient(90deg, var(--ops-yellow) 0 6px, transparent 6px 10px);
+}
+
+/* Support button: card outlined in its colour, badge of the step or category, confirmation as an icon. */
+.ops-map-card {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-width: 0;
+    padding: 0.5rem 0.75rem;
+    border: 2px solid var(--ops-accent, var(--border-color));
+    border-radius: var(--radius-10);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.ops-map-card:hover {
+    background: var(--bg-hover);
+}
+
+.ops-map-card:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--input-focus-ring);
+}
+
+.ops-badge {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--ops-accent);
+    color: var(--ops-on-accent);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.ops-card-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 0.875rem;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ops-accent-teal { --ops-accent: var(--ops-teal); --ops-on-accent: var(--ops-on-light); }
+.ops-accent-warn { --ops-accent: var(--ops-yellow); --ops-on-accent: var(--ops-on-light); }
+.ops-accent-hot { --ops-accent: var(--ops-orange); --ops-on-accent: var(--ops-on-light); }
+.ops-accent-red { --ops-accent: var(--ops-red); --ops-on-accent: var(--ops-on-light); }
+.ops-accent-blue { --ops-accent: var(--primary-fill); --ops-on-accent: var(--on-primary); }
+.ops-accent-deep { --ops-accent: var(--ops-deep); --ops-on-accent: var(--on-primary); }
+
+.ops-map-card-off {
+    border-style: dashed;
+    border-color: var(--ops-link);
+}
+
+.ops-off-icon {
+    color: var(--text-muted);
+    font-size: 1.25rem;
+}
+
+/* "Propose": slot with yellow dotted lines. */
+.ops-propose {
+    justify-content: center;
+    min-height: 44px;
+    border: 2px dashed var(--ops-yellow);
+    background: var(--ops-propose-bg);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.ops-propose .bi {
+    color: var(--ops-propose-icon);
+}
+
+.ops-propose:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+}
+
+/* Where it appears. */
+.ops-place {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+    text-decoration: none;
+}
+
+a.ops-place:hover {
+    color: var(--primary-text);
+}
+
+.ops-place-muted {
+    color: var(--text-muted);
+}
+
+.ops-place-teal,
+.ops-place-hot,
+.ops-place-blue { color: var(--pill-active-text, var(--primary)); }
+.ops-place-warn { color: var(--ops-propose-icon); }
+.ops-place-deep { color: var(--ops-place-deep); }
+.ops-place-red { color: var(--danger); }
+
+.ops-empty,
+.ops-note {
+    margin: 0.25rem 0;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}
+
+.ops-empty { padding: 0.75rem; }
+
+.ops-map-foot {
+    display: flex;
+    justify-content: flex-end;
+}
+
+/* Phone: each line stacks (template, button, slot), without sideways scrolling. */
+@media (max-width: 600px) {
+    .ops-map-inner {
+        min-width: 0;
+    }
+
+    .ops-row {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0.35rem;
+        padding: 0.5rem 0;
+    }
+
+    .ops-row-head,
+    .ops-link {
+        display: none;
+    }
+}
+
+@media (max-width: 575px) {
+    .ops-map {
+        padding: 1rem;
+    }
+}

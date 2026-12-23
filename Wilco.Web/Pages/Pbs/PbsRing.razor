@@ -1,0 +1,58 @@
+@*
+    Usage ring of a PBS datastore (PBS pages): track always visible, fill colored according to
+    usage (orange at 70 %, red at 90 %), percentage in the center and, optionally, the bytes below. Usage not readable (token
+    rights): dashed ring and "?", never a false 0 %.
+*@
+<svg class="pbs-ring @(Large ? "pbs-ring-lg" : "")" viewBox="0 0 36 36" role="img" aria-label="@AriaLabel">
+    @if (Fraction is { } fraction)
+    {
+        @* The SVG <text> elements stay inside a <g>: alone in an @if block, Razor would take them for its <text> tag. *@
+        <g>
+            <circle cx="18" cy="18" r="15.9155" class="pbs-ring-track"/>
+            @if (fraction > 0)
+            {
+                <circle cx="18" cy="18" r="15.9155" class="pbs-ring-fill @DisplayFormat.UsageLevel(fraction)" transform="rotate(-90 18 18)"
+                        stroke-dasharray="@CssLength.Dash(fraction)"/>
+            }
+            <RingPeak Fraction="fraction" Peak="Peak" Stroke="3"/>
+            <text x="18" y="@(Sub is null ? "20.5" : "19")" class="pbs-ring-value">@Percent(fraction)</text>
+            @if (Sub is not null)
+            {
+                @* Long text ("29,0 TB / 32,0 TB") tightened in the hole of the ring rather than overflowing onto the stroke. *@
+                <g><text x="18" y="24.5" class="pbs-ring-sub" textLength="@(Sub.Length > 11 ? "23" : null)" lengthAdjust="spacingAndGlyphs">@Sub</text></g>
+            }
+        </g>
+    }
+    else
+    {
+        <g>
+            <circle cx="18" cy="18" r="15.9155" class="pbs-ring-unknown"/>
+            <text x="18" y="22" class="pbs-ring-question">?</text>
+        </g>
+    }
+</svg>
+
+@code {
+    /// <summary>Occupation, fraction 0..1 ; null : non lisible.</summary>
+    [Parameter]
+    public double? Fraction { get; set; }
+
+    /// <summary>Text below the percentage ("29,0 TB / 32,0 TB").</summary>
+    [Parameter]
+    public string? Sub { get; set; }
+
+    /// <summary>Maximum of the period of the maxima (fraction 0..1): dashed arc and mark after the fill (RingPeak).</summary>
+    [Parameter]
+    public double? Peak { get; set; }
+
+    /// <summary>Large ring (server page); otherwise that of the list cards.</summary>
+    [Parameter]
+    public bool Large { get; set; }
+
+    /// <summary>Name read by a screen reader ("archive 91 %").</summary>
+    [Parameter]
+    public string AriaLabel { get; set; } = "";
+
+    // Radius 15.9155: circumference 100, the dash equals the percentage.
+    internal static string Percent(double fraction) => (Math.Clamp(fraction, 0, 1) * 100).ToString("0", CultureInfo.CurrentCulture) + DisplayFormat.PercentSign;
+}

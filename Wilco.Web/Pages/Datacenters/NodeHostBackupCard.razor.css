@@ -1,0 +1,13 @@
+/* Host backup: last copy in large, grid of nights, what is kept, two buttons. */
+.hbc-last { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; }
+.hbc-when { font-size: 1.75rem; font-weight: 600; line-height: 1.1; color: var(--text-primary); }
+.hbc-problem { display: flex; gap: 0.4rem; margin: 0; font-size: 0.8125rem; color: var(--warning-text); }
+.hbc-block { display: flex; flex-direction: column; gap: 0.4rem; }
+.hbc-label, .hbc-hint { font-size: 0.75rem; color: var(--text-muted); }
+.hbc-hint { margin: 0; }
+.hbc-nights { display: flex; flex-wrap: wrap; gap: 4px; }
+.hbc-night { display: inline-block; width: 22px; height: 22px; border-radius: var(--radius-6); }
+.hbc-ok { background: var(--health-healthy); }
+.hbc-missed { background: var(--health-critical); }
+.hbc-none { background: var(--bg-secondary); }
+.hbc-actions { display: flex; flex-wrap: wrap; gap: 0.625rem; }

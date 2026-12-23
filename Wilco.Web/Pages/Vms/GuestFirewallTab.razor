@@ -1,0 +1,365 @@
+@using Wilco.Pages.Tools
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@implements IDisposable
+
+@*
+    Firewall tab of the VM page (the "Firewall disabled" state is in the tab bar):
+    the state and the policies on one line, Enable or Disable (a window: target, arming), "Add a rule" (a window: the
+    rule, the target, the arming), then the rules. The API checks again, writes under arming and audits.
+*@
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@if (_Firewall is null && _Error is null)
+{
+    <LoadingSpinner/>
+}
+else if (_Firewall is { } fw)
+{
+    var canEdit = Guest.Allows(Capabilities.VmConfig) && !_Access.IsViewingAs;
+    <div class="gfw-head">
+        <span class="badge @(fw.Enabled ? "badge-success" : "badge-secondary")">
+            <i class="bi bi-circle-fill @(fw.Enabled ? "vm-fw-on" : "vm-fw-off")" aria-hidden="true"></i> @(fw.Enabled ? T("Activé") : T("Désactivé"))
+        </span>
+        <span class="text-muted small">@T("Entrée {0} · Sortie {1}", Policy(fw.PolicyIn), Policy(fw.PolicyOut))</span>
+        @* Datacenter firewall off: Proxmox applies no rule, the VM's ones included; "Enabled" alone was lying. *@
+        @if (fw.Enabled && fw.DatacenterEnabled == false)
+        {
+            <span class="text-warning small">@T("Sans effet : pare-feu du datacenter désactivé")</span>
+        }
+        <span class="gfw-actions">
+            @if (fw.Rules.Count > 0)
+            {
+                <CsvExportButton FileName="vm-pare-feu-regles" Build="BuildCsv"/>
+            }
+            @if (canEdit)
+            {
+                <DisabledReason Reason="@Why">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(Why is not null)" @onclick="() => _RuleDialog!.ShowAsync()"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Ajouter une règle")</button>
+                </DisabledReason>
+                @* Firewall profiles: a window, several profiles combined, preview, arming. *@
+                <DisabledReason Reason="@Why">
+                    <button type="button" class="btn btn-cmd btn-sm act-blue" disabled="@(Why is not null)" @onclick="OpenProfilesAsync"><i class="bi bi-shield-lock" aria-hidden="true"></i> @T("Appliquer des profils")</button>
+                </DisabledReason>
+                <DisabledReason Reason="@Why" CssClass="why-end">
+                    <button type="button" class="btn btn-sm @(fw.Enabled ? "act-red" : "act-green")" disabled="@(Why is not null)" @onclick="() => ToggleAsync(!fw.Enabled)">
+                        <i class="bi @(fw.Enabled ? "bi-toggle-off" : "bi-toggle-on")" aria-hidden="true"></i> @(fw.Enabled ? T("Désactiver") : T("Activer"))
+                    </button>
+                </DisabledReason>
+            }
+        </span>
+    </div>
+
+    @* Profiles set on this VM: one per key read in the rule notes; "Remove from this VM" only deletes its marked rules. *@
+    @if (canEdit && _ProfileKeys.Count > 0)
+    {
+        <div class="gfw-profiles">
+            @foreach (var profileKey in _ProfileKeys)
+            {
+                <span class="gfw-profile">
+                    <span class="badge badge-secondary"><i class="bi bi-shield-lock" aria-hidden="true"></i> @ProfileName(profileKey)</span>
+                    <DisabledReason Reason="@Why">
+                        <button type="button" class="btn btn-sm act-red" disabled="@(Why is not null)" @onclick="() => RemoveProfileAsync(profileKey)"><i class="bi bi-shield-minus" aria-hidden="true"></i> @T("Retirer de cette VM")</button>
+                    </DisabledReason>
+                </span>
+            }
+        </div>
+    }
+
+    @* Firewall options: policies, MAC and IP filters, log; "Edit" opens a window (target, arming). *@
+    <section class="np-card gfw-options" aria-label="@T("Options du pare-feu")">
+        <div class="np-card-head">
+            <h2 class="np-card-title">@T("Options du pare-feu")</h2>
+            <span class="gfw-actions">
+                @if (canEdit)
+                {
+                    <DisabledReason Reason="@Why">
+                        <button type="button" class="btn btn-cmd btn-sm act-blue" disabled="@(Why is not null)" @onclick="() => _OptionsDialog!.ShowAsync(fw)"><i class="bi bi-gear" aria-hidden="true"></i> @T("Modifier")</button>
+                    </DisabledReason>
+                }
+            </span>
+        </div>
+        <dl class="gfw-options-list">
+            <dt>@T("Entrée par défaut")</dt><dd>@Policy(fw.PolicyIn)</dd>
+            <dt>@T("Sortie par défaut")</dt><dd>@Policy(fw.PolicyOut)</dd>
+            <dt>@T("Filtre MAC")</dt><dd>@(fw.MacFilter ? T("oui") : T("non"))</dd>
+            <dt>@T("Filtre IP")</dt><dd>@(fw.IpFilter ? T("oui") : T("non"))</dd>
+            <dt>@T("Journal d'entrée")</dt><dd>@(fw.LogLevelIn == "nolog" ? T("aucun") : fw.LogLevelIn)</dd>
+            <dt>@T("Journal de sortie")</dt><dd>@(fw.LogLevelOut == "nolog" ? T("aucun") : fw.LogLevelOut)</dd>
+        </dl>
+    </section>
+
+    @if (fw.Rules.Count == 0)
+    {
+        <p class="text-muted small mb-0">@T("Aucune règle.{0}", (fw.PolicyIn == "ACCEPT" ? "" : T(" Activé ainsi, tout ce qui entre serait refusé.")))</p>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-sm tool-table">
+                <thead><tr><th>@T("Active")</th><th>@T("Sens")</th><th>@T("Action")</th><th>@T("Quoi")</th><th>@T("Source → Destination")</th><th>@T("Note")</th>@if (canEdit) {<th><span class="visually-hidden">@T("Gestes")</span></th>}</tr></thead>
+                <tbody>
+                    @foreach (var rule in fw.Rules)
+                    {
+                        var current = rule;
+                        <tr class="@(rule.Enabled ? "" : "text-muted")" title="@(rule.Enabled ? null : T("Règle désactivée"))">
+                            <td>
+                                @* The box turns the rule off without deleting it, firewall enabled or not; arming requested (a window). *@
+                                <span class="form-check form-switch gfw-switch">
+                                    <input type="checkbox" class="form-check-input" role="switch" checked="@rule.Enabled" disabled="@(!canEdit || Why is not null)"
+                                           aria-label="@(T("Règle {0} active", rule.Pos + 1))" title="@(canEdit ? Why : null)"
+                                           @onclick="() => ToggleRuleAsync(current)" @onclick:preventDefault/>
+                                </span>
+                            </td>
+                            <td>@TypeText(rule)</td>
+                            <td>@ActionText(rule)</td>
+                            <td>@WhatText(rule)</td>
+                            <td>
+                                @(GuestFirewallRules.Flow(rule, T("tous")))
+                                @if (ClusterFirewallRules.OpensSshToAll(rule))
+                                {
+                                    <span class="text-warning small text-nowrap"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("SSH ouvert à tous")</span>
+                                }
+                            </td>
+                            <td>@if (FirewallProfileRules.KeyOf(rule.Comment) is { } profileKey)
+                                {
+                                    <span class="badge badge-secondary" title="@T("Posée par le profil {0}", ProfileName(profileKey))"><i class="bi bi-shield-lock" aria-hidden="true"></i> @ProfileName(profileKey)</span>
+                                    @(" ")@FirewallProfileRules.Strip(rule.Comment)
+                                }
+                                else
+                                {
+                                    @rule.Comment
+                                }</td>
+                            @if (canEdit)
+                            {
+                                <td class="gfw-row-actions">
+                                    <DisabledReason Reason="@Why">
+                                        <button type="button" class="btn btn-cmd btn-sm act-blue" disabled="@(Why is not null)"
+                                                @onclick="() => _RuleDialog!.ShowAsync(current, fw.Digest)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                                    </DisabledReason>
+                                    <DisabledReason Reason="@Why">
+                                        <button type="button" class="btn btn-sm act-red" disabled="@(Why is not null)"
+                                                @onclick="() => _DeleteDialog!.ShowAsync(current, fw.Digest)"><i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")</button>
+                                    </DisabledReason>
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (canEdit)
+        {
+            <p class="text-muted small mb-0">@T("La case « Active » coupe une règle sans la supprimer{0}", (fw.Enabled ? "." : T(", même pare-feu désactivé.")))</p>
+        }
+    }
+
+    <section class="np-card gfw-log" aria-label="@T("Journal")">
+        <div class="np-card-head">
+            <h2 class="np-card-title">@T("Journal")</h2>
+            <span class="np-note">@T("dernières lignes")</span>
+            <span class="gfw-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="LoadLogAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Relire")</button>
+            </span>
+        </div>
+        <Wilco.Pages.Datacenters.FirewallLogView Lines="_Log" Error="_LogError"/>
+    </section>
+
+    <GuestFirewallOptionsDialog @ref="_OptionsDialog" Guest="Guest" Datacenter="Datacenter" OnSaved="ChangedAsync"/>
+    <GuestFirewallRuleDialog @ref="_RuleDialog" Guest="Guest" Datacenter="Datacenter" Macros="fw.Macros" Aliases="fw.Aliases" IpSets="fw.IpSets" OnAdded="ChangedAsync"/>
+    <GuestFirewallDeleteDialog @ref="_DeleteDialog" Guest="Guest" Datacenter="Datacenter" OnDeleted="ChangedAsync"/>
+    <FirewallProfileApplyDialog @ref="_ProfilesDialog" OnApplied="AppliedAsync"/>
+}
+
+@code {
+    private GuestFirewallDto? _Firewall;
+    private Dictionary<string, string> _ProfileNames = [];
+    private ErrorDetail? _Error;
+    private GuestFirewallRuleDialog? _RuleDialog;
+    private GuestFirewallDeleteDialog? _DeleteDialog;
+    private FirewallProfileApplyDialog? _ProfilesDialog;
+    private GuestFirewallOptionsDialog? _OptionsDialog;
+    private IReadOnlyList<FirewallLogLineDto>? _Log;
+    private ErrorDetail? _LogError;
+
+    private async Task LoadLogAsync()
+    {
+        var response = await _Api.GetGuestFirewallLogAsync(Datacenter.Id, Guest.Summary.VmId);
+        (_Log, _LogError) = response.Success ? (response.Data, null) : (_Log, response.Error);
+        StateHasChanged();
+    }
+
+    private Task OpenProfilesAsync() => _ProfilesDialog!.ShowAsync(
+    [
+        new FirewallProfileTargetItem(new FirewallProfileTarget { Kind = FirewallTargetKind.Guest, DatacenterId = Datacenter.Id, VmId = Guest.Summary.VmId, GuestName = Guest.Summary.Name },
+            Guest.Summary.Name, Datacenter)
+    ]);
+
+    /// <summary>CSV of the VM's rules, as on screen.</summary>
+    private string BuildCsv() => CsvExport.Build(_Firewall?.Rules ?? [],
+    [
+        new CsvColumn<FirewallRuleDto>("#", r => r.Pos + 1),
+        new CsvColumn<FirewallRuleDto>(T("Active"), r => r.Enabled),
+        new CsvColumn<FirewallRuleDto>(T("Sens"), r => TypeText(r)),
+        new CsvColumn<FirewallRuleDto>(T("Action"), r => ActionText(r)),
+        new CsvColumn<FirewallRuleDto>(T("Quoi"), r => WhatText(r)),
+        new CsvColumn<FirewallRuleDto>(T("Source → Destination"), r => GuestFirewallRules.Flow(r, T("tous"))),
+        new CsvColumn<FirewallRuleDto>(T("Note"), r => r.Comment)
+    ]);
+
+    internal static string TypeText(FirewallRuleDto rule) =>
+        rule.Type switch { "out" => T("sortie"), "in" => T("entrée"), "group" => T("groupe de sécurité"), "forward" => T("transfert"), _ => rule.Type };
+
+    internal static string ActionText(FirewallRuleDto rule) =>
+        rule.Action switch { "ACCEPT" => T("accepter"), "DROP" => T("refuser"), "REJECT" => T("rejeter"), _ => rule.Action };
+
+    internal static string WhatText(FirewallRuleDto rule) => rule.Macro ?? ($"{rule.Proto} {rule.Dport}".Trim() is { Length: > 0 } what ? what : T("tout"));
+
+    /// <summary>"Active" box: a single window (the rule, the target, the arming); green to enable, red to turn off.</summary>
+    private async Task ToggleRuleAsync(FirewallRuleDto rule)
+    {
+        if (_Firewall is not { } fw)
+            return;
+        var g = Guest.Summary;
+        var enable = !rule.Enabled;
+        var label = enable ? T("Activer") : T("Désactiver");
+        var summary = $"{TypeText(rule)} · {ActionText(rule)} · {WhatText(rule)} · {GuestFirewallRules.Flow(rule, T("tous"))}";
+        var request = new FirewallRuleRequest
+        {
+            Type = rule.Type, Action = rule.Action, Enabled = enable, Macro = rule.Macro, Source = rule.Source, Dest = rule.Dest, Proto = rule.Proto,
+            Dport = rule.Dport, Iface = rule.Iface, Comment = rule.Comment, Digest = fw.Digest
+        };
+        var result = await _Runner.RunAsync(
+            new ConfirmDialogRequest(T("{0} la règle {1} ?", label, rule.Pos + 1), enable ? T("{0}. Elle s'applique aussitôt.", summary) : T("{0}. Coupée sans être supprimée.", summary),
+                T("{0} la règle", label), Danger: !enable, Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.Firewall)), Tone: enable ? ActionTone.Green : ActionTone.Red),
+            () => _Api.UpdateGuestFirewallRuleAsync(Datacenter.Id, g.VmId, rule.Pos, request), T("Règle {0} {1} — {2}", rule.Pos + 1, (enable ? T("activée") : T("désactivée")), g.Name));
+        if (result is not null)
+            await ChangedAsync();
+    }
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Reason for greying out the actions (lock, shutdown or start in progress), like the rest of the page.</summary>
+    [Parameter]
+    public string? BusyReason { get; set; }
+
+    /// <summary>Firewall changed: the page is read again (tab pill).</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private string? Why => BusyReason;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        await LoadLogAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetGuestFirewallAsync(Datacenter.Id, Guest.Summary.VmId);
+        (_Firewall, _Error) = response.Success ? (response.Data, null) : (_Firewall, response.Error);
+        // The pill of a rule carries the profile's NAME (its key is only an identifier); profile deleted or unreadable: the key, for lack of better.
+        if (_Firewall?.Rules.Any(r => FirewallProfileRules.KeyOf(r.Comment) is not null) == true)
+        {
+            var profiles = await _Api.GetFirewallProfilesAsync();
+            if (profiles.Success && profiles.Data is not null)
+                _ProfileNames = profiles.Data.ToDictionary(p => p.Key, p => p.Name);
+        }
+        StateHasChanged();
+    }
+
+    /// <summary>Keys of the profiles with a marked rule set on the VM (the order of the rules).</summary>
+    private IReadOnlyList<string> _ProfileKeys => [.. (_Firewall?.Rules ?? []).Select(r => FirewallProfileRules.KeyOf(r.Comment)).OfType<string>().Distinct()];
+
+    /// <summary>"Remove from this VM": a single window (profile, target, arming); only the marked rules of this profile go, those written by hand stay.</summary>
+    private async Task RemoveProfileAsync(string profileKey)
+    {
+        var g = Guest.Summary;
+        var count = _Firewall?.Rules.Count(r => FirewallProfileRules.KeyOf(r.Comment) == profileKey) ?? 0;
+        var name = ProfileName(profileKey);
+        var result = await _Runner.RunAsync(
+            new ConfirmDialogRequest(T("Retirer le profil {0} de {1} ?", name, g.Name),
+                $"{Words.Of(count, T("{0} règle de ce profil sera supprimée.", count), T("{0} règles de ce profil seront supprimées.", count))} {T("Les règles écrites à la main et celles des autres profils restent.")}",
+                T("Retirer le profil"), Danger: true, Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.FirewallProfileRemove)), Tone: ActionTone.Red),
+            () => _Api.RemoveFirewallProfileFromGuestAsync(profileKey, Datacenter.Id, g.VmId), T("Profil {0} retiré de {1}", name, g.Name));
+        if (result is not null)
+            await ChangedAsync();
+    }
+
+    private string ProfileName(string key) => _ProfileNames.GetValueOrDefault(key, key);
+
+    private readonly CancellationTokenSource _Follow = new();
+
+    /// <summary>
+    ///     Profiles launched: the job writes in the background, the tab would read again before it ("No rule" under "9 rules"); so it
+    ///     follows each job (read every second, two minutes at most) and reads again when it is finished.
+    /// </summary>
+    private async Task AppliedAsync(FirewallProfileJobsDto launched)
+    {
+        await ChangedAsync();
+        try
+        {
+            foreach (var id in launched.Jobs.Select(j => j.Id))
+            {
+                for (var i = 0; i < 120 && !_Follow.IsCancellationRequested; i++)
+                {
+                    await Task.Delay(1000, _Follow.Token);
+                    if ((await _Api.GetJobAsync(id, _Follow.Token)).Data is { IsFinished: true })
+                        break;
+                }
+            }
+
+            await InvokeAsync(ChangedAsync);
+        }
+        catch (OperationCanceledException)
+        {
+            // Tab left: nothing to read again.
+        }
+    }
+
+    public void Dispose()
+    {
+        _Follow.Cancel();
+        _Follow.Dispose();
+    }
+
+    /// <summary>After a change: the tab and the page (tab pill) are read again.</summary>
+    private async Task ChangedAsync()
+    {
+        await LoadAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private static string Policy(string policy) => policy switch
+    {
+        "ACCEPT" => T("acceptée"),
+        "REJECT" => T("rejetée"),
+        _ => T("refusée")
+    };
+
+    /// <summary>Enable or disable: a single window (target, arming); enabling without an inbound rule warns that everything would be refused.</summary>
+    private async Task ToggleAsync(bool enable)
+    {
+        var g = Guest.Summary;
+        var label = enable ? T("Activer") : T("Désactiver");
+        var noInbound = enable && _Firewall is { PolicyIn: not "ACCEPT" } fw && GuestFirewallRules.AcceptsNoInbound(fw.Rules);
+        // Datacenter firewall off: nothing will be refused, the VM's rule has no effect; say so rather than "everything will be refused".
+        var noEffect = enable && _Firewall is { DatacenterEnabled: false };
+        noInbound &= !noEffect;
+        var message = enable
+            ? noEffect ? T("Sans effet tant que le pare-feu du datacenter est désactivé : rien n'est filtré.")
+            : noInbound ? T("Aucune règle n'accepte d'entrée : tout ce qui entre sera refusé. Ajoutez d'abord les règles utiles.") : T("Les règles ci-dessous s'appliquent aussitôt.")
+            : T("Plus aucun filtrage de la VM par Proxmox.");
+        var result = await _Runner.RunAsync(
+            new ConfirmDialogRequest(T("{0} le pare-feu de {1} ?", label, g.Name), message, label, Danger: !enable || noInbound,
+                Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.Firewall)), Tone: enable ? ActionTone.Green : ActionTone.Red),
+            () => _Api.SetGuestFirewallAsync(Datacenter.Id, g.VmId, enable), T("Pare-feu {0} — {1}", (enable ? T("activé") : T("désactivé")), g.Name));
+        if (result is not null)
+            await ChangedAsync();
+    }
+}

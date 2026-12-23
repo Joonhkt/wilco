@@ -1,0 +1,64 @@
+/* Stopped Ceph services: one line per service, its cause in plain words, the button that fixes it on the right, the log one click away. */
+
+.cfp {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0 0 1.25rem;
+}
+
+.cfp-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.7rem 1rem;
+    border-radius: var(--radius-12);
+    background: var(--danger-bg);
+    color: var(--danger-text);
+}
+
+/* Node in application maintenance: the stop is expected, it is not a failure. */
+.cfp-row.cfp-expected {
+    background: var(--info-bg);
+    color: var(--info-text);
+}
+
+.cfp-icon {
+    flex: none;
+    font-size: 1.25rem;
+}
+
+.cfp-main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 12rem;
+    font-size: 0.8125rem;
+}
+
+.cfp-name {
+    font-size: 0.9375rem;
+}
+
+.cfp-row .btn {
+    flex: none;
+}
+
+.cfp-journal summary {
+    cursor: pointer;
+}
+
+.cfp-journal pre {
+    margin: 0.5rem 0 0;
+    padding: 0.5rem 0.75rem;
+    max-height: 10rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    border-radius: var(--radius-8);
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+}

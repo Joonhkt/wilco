@@ -1,0 +1,12 @@
+.rh-table { margin: 0; }
+.rh-row { cursor: pointer; }
+.rh-row:hover td, .rh-row:focus-visible td { background: var(--bg-hover); }
+.rh-num { text-align: right; white-space: nowrap; color: var(--text-muted); }
+.rh-head { margin: 0.25rem 0 0.75rem; }
+.rh-back { padding: 0; margin-bottom: 0.25rem; }
+.rh-counters { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin-bottom: 0.75rem; color: var(--text-muted); }
+.rh-value { font-weight: 600; color: var(--text-primary); }
+.rh-failed, .rh-critical, .rh-uncovered, .rh-error { color: var(--danger-text); }
+.rh-high, .rh-late, .rh-updates, .rh-unread { color: var(--warning-text); }
+.rh-protected, .rh-uptodate, .rh-none { color: var(--success-text); }
+.rh-tools { display: flex; justify-content: flex-end; margin-bottom: 0.25rem; }

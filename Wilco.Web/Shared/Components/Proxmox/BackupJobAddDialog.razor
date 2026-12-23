@@ -1,0 +1,118 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Add to" a scheduled backup: a single window, opened from the page of an uncovered VM
+    or from the uncovered VMs of a datacenter. The backups that can take them as squares when there are
+    several (the datacenter's one ticked by default), what this does not change, the target and the arming, then Add. The rest of the
+    backup is unchanged (BackupCoverageRules.WithGuests); audit and operation number on the API side.
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Job is null ? "" : T("Ajouter à {0}", BackupPlannerRules.Name(_Job)))" CssClass="bja-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Job is { } job)
+        {
+            var name = BackupPlannerRules.Name(job);
+            <p class="bja-message"><ObjectLines Text="@Words.TightQuotes(Message(job, name))"/></p>
+            @if (_Candidates.Count > 1)
+            {
+                <PickSquares Label="@T("Sauvegarde programmée")" CssClass="bja-choices">
+                    @foreach (var candidate in _Candidates)
+                    {
+                        <PickSquare Icon="bi-calendar-check" Name="@BackupPlannerRules.Name(candidate)" Hint="@Hint(candidate)" Selected="@(candidate.Id == job.Id)"
+                                    OnClick="() => _Job = candidate"/>
+                    }
+                </PickSquares>
+            }
+            <p class="bja-note">@Words.TightQuotes(Unchanged(job, name))</p>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("Sauvegardes"), Passkey: PasskeyPlan.ForAudits([AuditActions.BackupJob], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Job is null)" CssClass="btn-cmd" OnClick="AddAsync">
+            <i class="bi @CommandIcons.Backup" aria-hidden="true"></i> @T("Ajouter")
+        </ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private IReadOnlyList<BackupJobDto> _Candidates = [];
+    private IReadOnlyList<GuestSummary> _Guests = [];
+    private BackupJobDto? _Job;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Added: the scheduled backups are read again.</summary>
+    [Parameter]
+    public EventCallback<BackupJobsDto> OnSaved { get; set; }
+
+    /// <summary>Opens the window for these VMs; the first backup offered is ticked (BackupCoverageRules.Candidates).</summary>
+    public async Task ShowAsync(IReadOnlyList<BackupJobDto> candidates, IReadOnlyList<GuestSummary> guests)
+    {
+        _Busy = false;
+        (_Candidates, _Guests, _Job, _Busy) = (candidates, guests, candidates.FirstOrDefault(), false);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private string Message(BackupJobDto job, string name)
+    {
+        var when = BackupJobRules.Schedule(job.Schedule);
+        if (job.NextRun is { } next)
+            when = T("{0}, prochain : {1}", when, T("{0:ddd d MMM} à {0:HH:mm}", next.ToLocalTime()));
+        var names = ObjectList.Below(_Guests.Select(g => g.Name));
+        return _Guests.Count == 1
+            ? T("Sauvegardée au prochain passage de « {1} » ({2}) : {0}", names, name, when)
+            : T("Sauvegardées au prochain passage de « {1} » ({2}) : {0}", names, name, when);
+    }
+
+    /// <summary>"The rest of "backup-nightly" does not change: its 18 other VMs, its schedule, its storage, its retention." ("its other VM" for only one)</summary>
+    private static string Unchanged(BackupJobDto job, string name) => job.Selection == BackupSelection.VmIds
+        ? job.VmIds.Count == 0
+            ? T("Le reste de « {0} » ne change pas : son horaire, son stockage, sa rétention.", name)
+            : job.VmIds.Count == 1
+                ? T("Le reste de « {0} » ne change pas : son autre VM, son horaire, son stockage, sa rétention.", name)
+                : T("Le reste de « {0} » ne change pas : ses {1} autres VM, son horaire, son stockage, sa rétention.", name, job.VmIds.Count)
+        : T("Le reste de « {0} » ne change pas : ses autres VM, son horaire, son stockage, sa rétention.", name);
+
+    private static string Hint(BackupJobDto job) =>
+        string.Join(" · ", new[] { BackupJobRules.Schedule(job.Schedule), job.Storage, job.Node is { } node ? T("sur {0}", node) : null }
+            .Where(s => !string.IsNullOrEmpty(s)));
+
+    // The job is read again just before sending: a change made in the meantime by someone else (schedule, storage, VMs) is not overwritten.
+    private async Task<ApiResponse<BackupJobsDto>> SaveCurrentAsync(string jobId)
+    {
+        var fresh = await _Api.GetBackupJobsAsync(Datacenter.Id);
+        if (fresh.Data is null)
+            return ApiResponse<BackupJobsDto>.Fail(fresh.Error ?? new ErrorDetail { Code = "", Message = T("Sauvegardes programmées illisibles") });
+        if (fresh.Data.Jobs.FirstOrDefault(j => j.Id == jobId) is not { } current)
+            return ApiResponse<BackupJobsDto>.Fail(new ErrorDetail { Code = "", Message = T("Cette sauvegarde programmée n'existe plus.") });
+        return await _Api.SaveBackupJobAsync(Datacenter.Id, jobId, BackupCoverageRules.WithGuests(current, _Guests.Select(g => g.VmId)));
+    }
+
+    private async Task AddAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Job is not { } job || _Guests.Count == 0)
+            return;
+        var name = BackupPlannerRules.Name(job);
+        _Busy = true;
+        var saved = await _Runner.RunClientInFormAsync(() => SaveCurrentAsync(job.Id),
+            T("Ajout à {0}", name), T("{0} à {1}@@ajout à une tâche", Words.N(_Guests.Count, T("VM ajoutée"), T("VM ajoutées")), name));
+        _Busy = false;
+        if (saved is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync(saved);
+    }
+}

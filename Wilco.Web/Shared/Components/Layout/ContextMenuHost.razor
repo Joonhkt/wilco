@@ -1,0 +1,196 @@
+@implements IDisposable
+@inject ContextMenuService _Menu
+@inject AccessState _Access
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject NavigationManager _Navigation
+@inject IJSRuntime _Js
+@inject HubService _Hub
+
+@*
+    Right-click menu (VM, node, storage, datacenter), one for the whole application: placed at the click point, kept inside the window and
+    driven by keyboard by hover-menus.js (arrows, Escape); a click or right-click elsewhere closes it. Pages only say what is
+    targeted (ContextMenuService); items and rights: ContextMenuRules. Actions go through the same confirmation as the VM page,
+    in their colours (green start, red shut down, blue restart); on a VM checked among several, they apply to all of them.
+*@
+@if (_Shown is { } shown)
+{
+    <div class="ctx-backdrop" @onclick="_Menu.Close" @oncontextmenu="_Menu.Close" @oncontextmenu:preventDefault="true"></div>
+    <div @ref="_Element" class="ctx-menu" role="menu" aria-label="@shown.Menu.Title" tabindex="-1" style="@Position(shown.Request)"
+         @oncontextmenu:preventDefault="true">
+        <div class="ctx-menu-head" aria-hidden="true"><i class="bi @shown.Menu.Icon"></i><span>@shown.Menu.Title</span></div>
+        @foreach (var item in shown.Menu.Items)
+        {
+            @if (item.Kind == ContextMenuKind.Separator)
+            {
+                <span class="vm-more-separator" role="separator"></span>
+            }
+            else if (item.Href is null || !item.Enabled)
+            {
+                <button type="button" class="vm-more-item @item.ToneCss" role="menuitem" tabindex="-1" disabled="@(!item.Enabled)" title="@item.Disabled"
+                        @onclick="() => RunAsync(shown.Request.Target, item)">
+                    <i class="bi @item.Icon" aria-hidden="true"></i> @item.Label
+                </button>
+            }
+            else if (item.Kind == ContextMenuKind.External)
+            {
+                <a class="vm-more-item" role="menuitem" tabindex="-1" href="@item.Href" target="_blank" rel="noopener" @onclick="_Menu.Close">
+                    <i class="bi @item.Icon" aria-hidden="true"></i> @item.Label
+                </a>
+            }
+            else
+            {
+                <a class="vm-more-item" role="menuitem" tabindex="-1" href="@item.Href" @onclick="_Menu.Close">
+                    <i class="bi @item.Icon" aria-hidden="true"></i> @item.Label
+                </a>
+            }
+        }
+    </div>
+}
+
+@code {
+    private ElementReference _Element;
+    private DotNetObjectReference<ContextMenuHost>? _Self;
+    private (ContextMenuRequest Request, ContextMenu Menu)? _Shown;
+    private bool _PendingOpen;
+    private bool _Opened;
+
+    // Proxmox interface of each datacenter ("Open in Proxmox" link), read on the first right-click, read again after a change of rights or
+    // of datacenters (addition, modified address).
+    private Dictionary<string, DatacenterDto>? _Datacenters;
+
+    protected override void OnInitialized()
+    {
+        _Menu.Changed += OnMenuChanged;
+        _Access.Changed += ForgetDatacenters;
+        _Hub.DatacentersChanged += ForgetDatacenters;
+        _Navigation.LocationChanged += OnLocationChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_PendingOpen && _Shown is { } shown)
+        {
+            _PendingOpen = false;
+            _Opened = true;
+            _Self ??= DotNetObjectReference.Create(this);
+            await _Js.TryVoidAsync("contextMenu.open", _Element, shown.Request.X, shown.Request.Y, _Self);
+        }
+        else if (_Opened && _Shown is null)
+        {
+            _Opened = false;
+            await _Js.TryVoidAsync("contextMenu.release");
+        }
+    }
+
+    /// <summary>Escape, scrolling, window resized or left (hover-menus.js).</summary>
+    [JSInvokable]
+    public void CloseFromScript() => _Menu.Close();
+
+    private void OnMenuChanged() => _ = InvokeAsync(ShowAsync);
+
+    private async Task ShowAsync()
+    {
+        if (_Menu.Current is not { } request)
+        {
+            _Shown = null;
+            StateHasChanged();
+            return;
+        }
+
+        await _Access.EnsureLoadedAsync();
+        _Datacenters ??= await LoadDatacentersAsync();
+        if (!ReferenceEquals(_Menu.Current, request))
+            return;
+        var menu = Build(request.Target);
+        if (menu.Items.Count == 0)
+        {
+            _Menu.Close();
+            return;
+        }
+
+        _Shown = (request, menu);
+        _PendingOpen = true;
+        StateHasChanged();
+    }
+
+    private ContextMenu Build(ContextMenuTarget target) => target switch
+    {
+        GuestMenuTarget g => ContextMenuRules.Guest(g.Guest, ProxmoxUi(g.Datacenter.Id), capability => CanOnGuest(g.Guest, capability), _Access.IsViewingAs,
+            g.Migrate is not null),
+        NodeMenuTarget n => ContextMenuRules.Node(n.DatacenterId, n.Node, ProxmoxUi(n.DatacenterId), capability => CanOnDatacenter(n.DatacenterId, capability),
+            _Access.IsViewingAs),
+        StorageMenuTarget s => ContextMenuRules.Storage(s.DatacenterId, s.Node, s.Storage, ProxmoxUi(s.DatacenterId),
+            capability => CanOnDatacenter(s.DatacenterId, capability)),
+        SelectionMenuTarget selection => selection.Menu,
+        DatacenterMenuTarget d => ContextMenuRules.Datacenter(d.DatacenterId, d.Name, ProxmoxUi(d.DatacenterId), capability => CanOnDatacenter(d.DatacenterId, capability),
+            _Access.IsViewingAs),
+        _ => throw new ArgumentOutOfRangeException(nameof(target), target, null)
+    };
+
+    /// <summary>The function on this VM (its datacenter, its pool or its VMID); unreadable rights: offered (the API decides).</summary>
+    private bool CanOnGuest(GuestSummary guest, string capability) =>
+        _Access.Current is not { } access || AccessRules.AllowsGuest(access.Grants, capability, guest.DatacenterId, guest.VmId, guest.Pool);
+
+    /// <summary>"See the infrastructure": the datacenter read in full; another function: on this datacenter (or on everything).</summary>
+    private bool CanOnDatacenter(string datacenterId, string capability) => capability == Capabilities.Infrastructure
+        ? _Access.ReadsWholeDatacenter(datacenterId)
+        : _Access.Current is { } access && JobAccessRules.OnDatacenter(access.Grants, capability, datacenterId);
+
+    private string? ProxmoxUi(string datacenterId) =>
+        _Datacenters?.GetValueOrDefault(datacenterId) is { } dc && WebLinks.HasUi(dc) ? WebLinks.Ui(dc) : null;
+
+    private async Task<Dictionary<string, DatacenterDto>?> LoadDatacentersAsync()
+    {
+        var response = await _Api.GetDatacentersAsync();
+        return response is { Success: true, Data: { } list } ? list.DistinctBy(d => d.Id).ToDictionary(d => d.Id, StringComparer.Ordinal) : null;
+    }
+
+    private async Task RunAsync(ContextMenuTarget target, ContextMenuItem item)
+    {
+        _Menu.Close();
+        if (target is SelectionMenuTarget selection)
+        {
+            await selection.Run(item);
+            return;
+        }
+
+        if (target is not GuestMenuTarget { Datacenter: var datacenter, Guest: var guest } guestTarget)
+            return;
+        if (item.Command == ContextMenuRules.MigrateCommand && guestTarget.Migrate is { } migrate)
+        {
+            await migrate(guest);
+            return;
+        }
+
+        if (item is { Kind: ContextMenuKind.Power, Power: { } action })
+            await Wilco.Pages.Vms.VmDetail.RunPowerAsync(_Runner, _Api, datacenter, guest, action);
+        else if (item.Kind == ContextMenuKind.Console)
+            await OpenConsoleAsync(guest);
+    }
+
+    /// <summary>Console in a separate window, like the inventory button; window blocked by the browser: the page opens here.</summary>
+    private async Task OpenConsoleAsync(GuestSummary guest)
+    {
+        var id = guest.VmId.ToString(CultureInfo.InvariantCulture);
+        var url = $"/vm-console/{Uri.EscapeDataString(guest.DatacenterId)}/{id}";
+        if (!await _Js.InvokeAsync<bool>("consoleWindow.open", url, $"console-{guest.DatacenterId}-{id}"))
+            _Navigation.NavigateTo(url);
+    }
+
+    private static string Position(ContextMenuRequest request) =>
+        string.Create(CultureInfo.InvariantCulture, $"left:calc({request.X:0.#}px / var(--ui-scale));top:calc({request.Y:0.#}px / var(--ui-scale))");
+
+    private void ForgetDatacenters() => _Datacenters = null;
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => _Menu.Close();
+
+    public void Dispose()
+    {
+        _Menu.Changed -= OnMenuChanged;
+        _Access.Changed -= ForgetDatacenters;
+        _Hub.DatacentersChanged -= ForgetDatacenters;
+        _Navigation.LocationChanged -= OnLocationChanged;
+        _Self?.Dispose();
+    }
+}

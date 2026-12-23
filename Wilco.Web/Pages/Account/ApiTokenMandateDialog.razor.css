@@ -1,0 +1,44 @@
+/* "Give a mandate": stacked fields, step in small print, information boxes. Theme tokens only. */
+
+.mandate-sub { font-size: 0.8125rem; color: var(--text-muted); }
+
+.mandate-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin-bottom: 0.75rem;
+}
+
+.mandate-days {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.mandate-days .form-control { width: 6rem; }
+.mandate-days-error { font-size: 0.8125rem; color: var(--danger-text); }
+
+.mandate-step {
+    margin-left: 0.5rem;
+    font-size: 0.75rem;
+    font-weight: 400;
+    color: var(--text-muted);
+}
+
+.mandate-info,
+.mandate-cover {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-12);
+    font-size: 0.875rem;
+}
+
+.mandate-info { background: var(--info-bg); margin: 0 0 0.75rem; }
+.mandate-cover { border: 1px solid var(--border-color); margin-bottom: 0.75rem; }
+.mandate-cover .mandate-ok {
+    padding: 0.125rem 0.5rem;
+    border-radius: var(--radius-12);
+    font-size: 0.75rem; margin-left: auto; background: var(--success-bg); color: var(--success-text); }

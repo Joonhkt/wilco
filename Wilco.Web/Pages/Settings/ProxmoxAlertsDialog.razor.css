@@ -1,0 +1,17 @@
+/* "Proxmox alerts" window: colored notes, test mail checkbox. Theme tokens only. */
+.pad-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--radius-8);
+    font-size: 0.8125rem;
+}
+
+.pad-info { background: var(--info-bg); color: var(--info-text); }
+.pad-warn { background: var(--warning-bg); color: var(--warning-text); }
+.pad-bad { background: var(--danger-bg); color: var(--danger-text); }
+
+.pad-check { display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; }
+.pad-check span { display: flex; flex-direction: column; }
+.pad-check small { color: var(--text-muted); }

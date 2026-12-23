@@ -1,0 +1,1077 @@
+/* ==========================================================================
+   wilco — common styling of the interface, all in tokens.
+   Loaded last (after proxmox.css and Wilco.Web.styles.css): it refines the base of
+   proxmox.css. All colors are tokens defined in theme.css ("Habillage wilco" section, light theme, then dark); component rules only use variables.
+
+   - Font: that of the theme (--font-sans token); without a theme, system fonts (Segoe UI and its fallbacks).
+   - Buttons of the site: 7px corners, weight 600, air around the text, no icon before the label (rule kept by
+     ButtonIconsTests); primary solid in the orange accent, secondary grey with navy text, tertiary text only; the arrow after the
+     text of a link that leads elsewhere slides on hover.
+   - Navy sidebar in both themes; almost black neutral dark theme (cards a step lighter), orange as accent; grey background in light mode, rounded white cards, tabs as pills (active on
+     very light orange), big figures of the tiles in navy 700.
+   - Selection never underlined: every selected, active or current state takes a rounded light orange background and a weight of 600.
+   ========================================================================== */
+
+/* ------------------------------------------------------------------ Typographie */
+
+/* The scale goes down one step (15 px instead of 16, respecting the browser setting),
+   which keeps the density of the tables; all sizes of the interface are in rem and follow. */
+html {
+    font-size: 93.75%;
+}
+
+body {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+}
+
+h1, h2, .h1, .h2 { font-weight: 600; letter-spacing: var(--tracking-title); }
+h3, h4, h5, h6, .h3, .h4, .h5, .h6 { font-weight: 600; }
+b, strong { font-weight: 600; }
+
+code, kbd, pre, samp { font-family: var(--font-mono); }
+
+a { color: var(--primary-text); }
+/* Never any underline, even on hover (the base sets one): the color is enough. */
+a:hover { color: var(--primary); text-decoration: none; }
+
+::selection {
+    background-color: var(--primary-light);
+    color: var(--text-primary);
+}
+
+.breadcrumb-item a { color: var(--primary-text); }
+
+/* ------------------------------------------------------------------ Boutons */
+
+/* Only two sizes of text button: normal (40 px) and small (34 px), --btn-h and --btn-h-sm tokens (the
+   text buttons must have enough height). Icon-only buttons keep 34 px and 30 px (--btn-icon-h, --btn-icon-h-sm,
+   picked up by --btn-icon-height depending on the context). A minimum height
+   rather than padding alone: the button (inline-flex) centers its text and icon. btn-lg, dialog footers and page
+   headers take the normal size; btn-sm, tables and compact toggles the small one. */
+:root {
+    /* Root at 15 px (93.75 %, above): 2.5rem was only 37.5 px; true 40 and 34 px, browser setting followed. */
+    --btn-h: calc(40rem / 15);
+    --btn-h-sm: calc(34rem / 15);
+    --btn-icon-h: calc(34rem / 15);
+    --btn-icon-h-sm: calc(30rem / 15);
+    /* Icon square of a page header (Refresh, "⋯", CSV export): a single layout for all pages. */
+    --btn-icon-h-page: calc(38rem / 15);
+    /* Lists, buttons and fields of a filter bar: the height of the Inventory, everywhere. */
+    --filter-h: 2rem;
+    /* Pills of a view choice (Inventory, Registry, Docker, Permissions › Objects…): a single height. */
+    --pill-h: calc(30rem / 15);
+    /* Big buttons of the pages (na-btn: power, node actions, bulk bars): minimum width and height. */
+    --na-btn-w: 6.125rem;
+    --na-btn-h: 3.5rem;
+}
+
+.btn {
+    --btn-height: var(--btn-h);
+    --btn-icon-height: var(--btn-icon-h);
+    min-height: var(--btn-height);
+    gap: 0.4rem;
+    padding: 0.4rem 0.75rem;
+    font-size: 0.8125rem;
+    font-weight: var(--btn-weight, 600);
+    line-height: 1.45;
+    border-radius: var(--radius-7);
+    box-shadow: none;
+    transition: background-color var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), transform var(--dur-press) var(--ease-out);
+}
+
+.btn-sm {
+    --btn-height: var(--btn-h-sm);
+    --btn-icon-height: var(--btn-icon-h-sm);
+    padding: 0.3rem 0.6rem;
+    font-size: 0.75rem;
+    border-radius: var(--radius-7);
+}
+
+.btn-lg {
+    --btn-height: var(--btn-h);
+    --btn-icon-height: var(--btn-icon-h);
+    padding: 0.4rem 1.2rem;
+    font-size: 0.8125rem;
+    border-radius: var(--radius-7);
+}
+
+.dialog-footer .btn {
+    --btn-height: var(--btn-h);
+    --btn-icon-height: var(--btn-icon-h);
+    padding: 0.4rem 1.1rem;
+}
+
+/* Small icon before the label of a button (command or not): at the size and on the line of the text (same line height: the
+   button's centering aligns them like in a sentence), never squashed when the label wraps. */
+.btn > .bi:first-child {
+    flex-shrink: 0;
+}
+
+.btn:disabled,
+.btn.disabled {
+    opacity: 0.5;
+}
+
+/* A link styled as a button is not underlined on hover (the base underlines links). */
+a.btn:hover,
+a.btn:focus {
+    text-decoration: none;
+}
+
+/* Keyboard focus outline only: no ring after a click, like on the site. */
+.btn:focus:not(:focus-visible) { outline: none; }
+.btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+/* Primary: solid orange accent, darker on hover (without gradient, shadow or offset). */
+.btn-primary,
+.header-actions .btn-primary {
+    background: var(--primary-fill);
+    border: 1px solid var(--primary-fill);
+    color: var(--on-primary);
+    box-shadow: none;
+}
+
+.btn-primary:hover:not(:disabled),
+.header-actions .btn-primary:hover:not(:disabled) {
+    background: var(--primary-fill-hover);
+    border-color: var(--primary-fill-hover);
+    color: var(--on-primary);
+    filter: none;
+    box-shadow: none;
+    transform: none;
+}
+
+/* Secondary: grey, navy text, orange text on hover. */
+.btn-secondary,
+.btn-outline-secondary,
+.btn-outline-light {
+    background: var(--btn-secondary-bg);
+    border: 1px solid var(--btn-secondary-border);
+    color: var(--btn-secondary-text);
+}
+
+.btn-secondary:hover:not(:disabled),
+.btn-outline-secondary:hover:not(:disabled),
+.btn-outline-light:hover:not(:disabled) {
+    background: var(--btn-secondary-hover-bg);
+    border-color: var(--btn-secondary-border);
+    color: var(--btn-secondary-hover-text);
+}
+
+/* Pressed: a hair darker than hover if the theme gives btn-press-bg, the hover otherwise. */
+.btn-secondary:active:not(:disabled),
+.btn-outline-secondary:active:not(:disabled),
+.btn-outline-light:active:not(:disabled) {
+    background: var(--btn-press-bg, var(--btn-secondary-hover-bg));
+}
+
+/* Placed on the grey page background (header actions): white. */
+.breadcrumb-row .btn-secondary,
+.breadcrumb-row .btn-outline-secondary,
+.page-header .btn-outline-secondary,
+.page-header .btn-secondary {
+    background: var(--btn-secondary-on-page);
+}
+
+.breadcrumb-row .btn-secondary:hover:not(:disabled),
+.breadcrumb-row .btn-outline-secondary:hover:not(:disabled),
+.page-header .btn-outline-secondary:hover:not(:disabled),
+.page-header .btn-secondary:hover:not(:disabled) {
+    background: var(--btn-on-page-hover-bg, var(--btn-secondary-on-page));
+}
+
+/* Orange outline: very light orange pill, orange text (active tab). */
+.btn-outline-primary {
+    background: var(--btn-soft-primary-bg);
+    border: 1px solid var(--btn-soft-primary-bg);
+    color: var(--primary-text);
+}
+
+.btn-outline-primary:hover:not(:disabled) {
+    background: var(--btn-soft-primary-hover-bg);
+    border-color: var(--btn-soft-primary-hover-bg);
+    color: var(--primary-text);
+}
+
+/* States: danger solid red; warning wilco yellow with navy text; success dark green (readable white text). */
+.btn-danger {
+    background: var(--btn-danger-bg);
+    border: 1px solid var(--btn-danger-bg);
+    color: var(--on-primary);
+    box-shadow: none;
+}
+
+.btn-danger:hover:not(:disabled) {
+    background: var(--btn-danger-hover-bg);
+    border-color: var(--btn-danger-hover-bg);
+    color: var(--on-primary);
+    filter: none;
+    box-shadow: none;
+}
+
+.btn-warning {
+    background: var(--btn-warning-bg);
+    border: 1px solid var(--btn-warning-bg);
+    color: var(--btn-warning-text);
+    box-shadow: none;
+}
+
+.btn-warning:hover:not(:disabled) {
+    background: var(--btn-warning-hover-bg);
+    border-color: var(--btn-warning-hover-bg);
+    color: var(--btn-warning-text);
+    filter: none;
+    box-shadow: none;
+}
+
+.btn-success {
+    background: var(--btn-success-bg);
+    border: 1px solid var(--btn-success-bg);
+    color: var(--on-primary);
+    box-shadow: none;
+}
+
+.btn-success:hover:not(:disabled) {
+    background: var(--btn-success-hover-bg);
+    border-color: var(--btn-success-hover-bg);
+    color: var(--on-primary);
+    filter: none;
+    box-shadow: none;
+}
+
+/* State outlines: tinted pill, solid on hover. */
+.btn-outline-danger {
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-bg);
+    color: var(--danger-text);
+}
+
+.btn-outline-danger:hover:not(:disabled) {
+    background: var(--btn-danger-bg);
+    border-color: var(--btn-danger-bg);
+    color: var(--on-primary);
+}
+
+.btn-outline-warning {
+    background: var(--warning-bg);
+    border: 1px solid var(--warning-bg);
+    color: var(--warning-text);
+}
+
+.btn-outline-warning:hover:not(:disabled) {
+    background: var(--btn-warning-bg);
+    border-color: var(--btn-warning-bg);
+    color: var(--btn-warning-text);
+}
+
+/* Tertiary: text only, orange, without background or underline. */
+.btn-link {
+    padding-left: 0.35rem;
+    padding-right: 0.35rem;
+    background: transparent;
+    border-color: transparent;
+    color: var(--primary-text);
+}
+
+.btn-link:hover:not(:disabled) {
+    color: var(--primary);
+    text-decoration: none;
+}
+
+/* Link button (tertiary): text only, it follows the line instead of imposing the height of a button. */
+.btn.btn-link {
+    min-height: 0;
+}
+
+/* Icon only: square layout, as high as the neighboring buttons (title and aria-label carry the name). */
+.btn.btn-icon {
+    min-width: var(--btn-icon-height);
+    min-height: var(--btn-icon-height);
+    padding: 0.3rem;
+}
+.btn.btn-icon > .bi { font-size: 0.9rem; }
+
+.btn-link.btn-icon {
+    min-width: 0;
+    min-height: 0;
+    padding: 0.25rem 0.35rem;
+}
+
+/* Button attached to a field (show the secret, remove a URL): the height of the field, which it extends. */
+.input-group > .btn {
+    min-height: 0;
+}
+
+/* Icon followed by a counter (VMs to recover, row of the hosts table): as tight as an icon alone. */
+.btn.icon-count {
+    min-height: var(--btn-icon-height);
+    padding-left: 0.55rem;
+    padding-right: 0.6rem;
+}
+
+/* Arrow after the text of a link that leads elsewhere: it slides on hover, like on the site. */
+.btn > .bi-arrow-right:last-child,
+.btn > .bi-arrow-up-right:last-child,
+.btn > .bi-download:last-child,
+.btn > .bi-chevron-down:last-child {
+    transition: transform 0.3s ease;
+}
+
+.btn:hover > .bi-arrow-right:last-child { transform: translateX(3px); }
+.btn:hover > .bi-arrow-up-right:last-child { transform: translate(2px, -2px); }
+.btn:hover > .bi-download:last-child { transform: translateY(2px); }
+
+/* In a table: small (34 px) to keep the row height, without being squashed. */
+.table .btn-sm {
+    --btn-height: var(--btn-h-sm);
+    --btn-icon-height: var(--btn-icon-h-sm);
+}
+
+/* Header of a page (datacenter, node, PBS, VM): all its buttons of the same size, the normal one. */
+.sheet-head .btn,
+.sheet-head .btn-sm {
+    --btn-height: var(--btn-h);
+    --btn-icon-height: var(--btn-icon-h);
+}
+
+.table .btn-sm:not(.btn-icon):not(.btn-link):not(.icon-count) {
+    padding: 0.25rem 0.65rem;
+}
+
+.table .btn-sm.btn-icon {
+    padding: 0.25rem;
+}
+
+/* Toggle of a dashboard widget (per team / per profile): compact as in a table. */
+.dash-switch .btn-sm {
+    --btn-height: var(--btn-h-sm);
+    --btn-icon-height: var(--btn-icon-h-sm);
+    --btn-icon-height: var(--btn-icon-h-sm);
+    padding: 0.25rem 0.65rem;
+}
+
+/* Arming state (badge of the header actions): the height of the neighboring buttons. */
+.arm-toggle {
+    min-height: var(--btn-h);
+}
+
+/* Reconnection to the server (Blazor window): buttons of the site. */
+.reconnect-modal-btn {
+    min-height: var(--btn-h);
+    padding: 0.45rem 1.1rem;
+    border-color: var(--primary-fill);
+    border-radius: var(--radius-7);
+    background: var(--primary-fill);
+    color: var(--on-primary);
+    font-weight: 600;
+}
+
+.reconnect-modal-btn:hover {
+    border-color: var(--primary-fill-hover);
+    background: var(--primary-fill-hover);
+}
+
+/* Arming state: badge with the corners of the site; armed on production, solid red readable in dark as in light. */
+.arm-toggle { border-radius: var(--radius-7); }
+
+.arm-toggle.armed {
+    background: var(--btn-danger-bg);
+    border-color: var(--btn-danger-bg);
+    color: var(--on-primary);
+}
+
+/* Elements that put white text on the accent: the accent of backgrounds (AA in dark mode). */
+.dropdown-item:active,
+.form-check-input:checked {
+    background-color: var(--primary-fill);
+    border-color: var(--primary-fill);
+    color: var(--on-primary);
+}
+
+/* ------------------------------------------------------------------ Onglets en pastilles */
+
+.nav.nav-tabs {
+    gap: 0.25rem;
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.nav.nav-tabs .nav-link,
+.detail-tabs .nav.nav-tabs .nav-link {
+    margin: 0;
+    padding: 0.5rem 1.1rem;
+    border: none;
+    border-radius: var(--tab-radius, var(--radius-pill));
+    background: transparent;
+    color: var(--text-muted);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.nav.nav-tabs .nav-link:hover,
+.nav.nav-tabs .nav-link:focus-visible {
+    background: var(--tab-hover-bg);
+    color: var(--text-primary);
+}
+
+.nav.nav-tabs .nav-link.active,
+.nav.nav-tabs .nav-link.active:hover {
+    background: var(--tab-active-bg);
+    color: var(--tab-active-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.detail-tabs {
+    border-radius: var(--radius-10);
+}
+
+/* Tabs of the dashboard, of the help, of the inventory datacenters and of the nodes: white bar, pills. */
+.dashboard-tabs,
+.dc-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    padding: 0.3rem;
+    border: none;
+    border-radius: var(--tab-bar-radius, var(--radius-pill));
+    background: var(--tab-bar-bg);
+    box-shadow: var(--shadow-card);
+}
+
+.tab-btn,
+.dc-tab {
+    margin: 0;
+    padding: 0.45rem 1.1rem;
+    border: none;
+    border-radius: var(--tab-radius, var(--radius-pill));
+    background: transparent;
+    color: var(--text-muted);
+    font-weight: 500;
+}
+
+.tab-btn:hover,
+.dc-tab:hover {
+    background: var(--tab-hover-bg);
+    color: var(--text-primary);
+    text-decoration: none;
+}
+
+.tab-btn.tab-active,
+.dc-tab.active,
+.dc-tab.active:hover {
+    background: var(--tab-active-bg);
+    color: var(--tab-active-text);
+    border: none;
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.dc-tab.active .dc-tab-count {
+    background: var(--bg-card);
+    color: var(--tab-active-text);
+}
+
+/* Menus of the administration and help pages (table of contents): entry at weight 500 like the tabs, active one as a very light orange
+   pill at weight 600 (the menu becomes a tab bar on tablet: the letter spacing compensates for the widening). */
+.admin-menu-item,
+.help-menu-item {
+    border-radius: var(--radius-7);
+    font-weight: 500;
+}
+
+.admin-menu-item.active,
+.admin-menu-item.active:hover,
+.help-menu-item.active,
+.help-menu-item.active:hover {
+    background: var(--tab-active-bg);
+    color: var(--tab-active-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+/* Space selector of the sidebar: segmented button, the active one in solid orange. */
+.space-switcher { border-color: var(--sidebar-border); border-radius: var(--radius-9); }
+.space-tab { border-radius: var(--radius-7); }
+.space-tab.active,
+.space-tab.active:hover { background: var(--primary-fill); color: var(--on-primary); }
+
+/* Version of the tool, at the bottom of the navy sidebar. */
+.app-version { color: var(--sidebar-section); }
+
+/* ------------------------------------------------------------------ Selection: light background and weight 600, never any underline */
+
+/* No selected, active or current state is underlined, neither on hover nor on focus: it is signaled by a rounded light orange background
+   and a weight of 600 (--selected-* tokens). Links in running text (help, documentation) keep their underline on hover. */
+.active,
+.active:hover,
+.active:focus,
+.selected,
+.selected:hover,
+.selected:focus,
+.tab-active,
+.tab-active:hover,
+.current,
+.current:hover,
+[aria-current]:not([aria-current="false"]),
+[aria-current]:not([aria-current="false"]):hover,
+[aria-current]:not([aria-current="false"]):focus,
+[aria-selected="true"],
+[aria-selected="true"]:hover {
+    text-decoration: none;
+}
+
+/* Navigation (tabs, menus, pagination): no underline on hover either. */
+.nav-link:hover,
+.nav-link:focus,
+.tab-btn:hover,
+.dc-tab:hover,
+.page-link:hover,
+.dropdown-item:hover,
+.admin-menu-item:hover,
+.help-menu-item:hover,
+.space-tab:hover {
+    text-decoration: none;
+}
+
+/* Active page of the pagination and active entry of a menu: same pill as the application tabs. */
+
+.page-item.active .page-link,
+.dropdown-item.active {
+    border-color: var(--selected-bg);
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.page-item.active .page-link { border-radius: var(--radius-7); }
+
+/* Ctrl+K palette: active entry (keyboard or hover) on a light orange background, label at weight 600. */
+.palette-item.active { background: var(--selected-bg); }
+
+.palette-item.active .palette-label,
+.palette-item.active > i {
+    color: var(--selected-text);
+}
+
+.palette-item.active .palette-label {
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+/* List of people, groups and roles (Permissions page): chosen item on a light orange background, name in orange (already at weight 600). */
+.rights-item.active { background: var(--selected-bg); }
+.rights-item.active .rights-item-text > strong { color: var(--selected-text); }
+
+/* ------------------------------------------------------------------ Cards and tiles */
+
+.card,
+.card-section,
+.form-section,
+.empty-state,
+.info-card,
+.dash-widget,
+.px-stat-card {
+    border-radius: var(--radius-10);
+}
+
+.dash-widget-title,
+.px-section-title,
+.dialog-header h3 { font-weight: 600; }
+
+.px-section-title i { color: var(--primary); }
+
+/* Tile: big very bold figure, discreet label (without capitals: more readable). */
+.px-stat-card {
+    gap: 0.85rem;
+    padding: 1.1rem 1.25rem;
+}
+
+.px-stat-icon {
+    border-radius: 50%;
+    background: var(--primary-light);
+    color: var(--primary);
+}
+
+.px-stat-value {
+    font-size: var(--tile-figure-size);
+    font-weight: 600;
+    color: var(--tile-number);
+    letter-spacing: var(--tracking-title);
+    font-variant-numeric: tabular-nums;
+}
+
+.px-stat-label {
+    font-size: 0.75rem;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+}
+
+.dash-hero-value,
+.ceph-capacity-percent {
+    font-weight: 600;
+    color: var(--tile-number);
+    letter-spacing: -0.01em;
+}
+
+/* ------------------------------------------------------------------ Tableaux */
+
+.table > thead th {
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--text-secondary);
+    background-color: var(--table-header-bg);
+}
+
+/* Page table (not the compact .table-sm of dialogs): the look of the Inventory list (SortableTable .data-table): header in the card
+   color, 13 px bold grey, same cell margins. Tables of a dialog or of a dense row keep .table-sm. */
+.table:not(.table-sm) > thead th {
+    padding: 0.75rem 1rem;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+    background-color: var(--bg-card);
+}
+.table:not(.table-sm) > tbody > tr > td { padding: 0.875rem 1rem; }
+
+/* ------------------------------------------------------------------ Badges (petites pastilles) */
+
+.badge {
+    padding: 0.3em 0.6em;
+    font-weight: 600;
+    border-radius: var(--radius-5);
+}
+
+/* Dark text of the state tints: AA on their background, in light as in dark. */
+.badge-success { color: var(--success-text) !important; }
+.badge-danger, .badge-error { color: var(--danger-text) !important; }
+.badge-warning { color: var(--warning-text) !important; }
+.badge-info { color: var(--info-text) !important; }
+.bg-primary.badge { color: var(--primary-text) !important; }
+
+.badge-secondary,
+.bg-secondary.badge {
+    background-color: var(--badge-neutral-bg) !important;
+    color: var(--badge-neutral-text) !important;
+}
+
+/* ------------------------------------------------------------------ Formulaires */
+
+.form-control,
+.form-select {
+    border-color: var(--input-border);
+    border-radius: var(--radius-7);
+}
+
+/* Field border of constant width, focus ring as an outline: the border keeps its 1 px (only its color changes),
+   the ring is an outline outside the field, so nothing moves on focus; the outline remains visible in forced contrast, unlike a shadow. */
+.form-control:focus,
+.form-select:focus {
+    border-color: var(--border-focus);
+    box-shadow: none;
+    outline: 3px solid var(--input-focus-ring);
+    outline-offset: 0;
+}
+
+.form-control-sm { border-radius: var(--radius-6); }
+
+/* A field placed on the line of a text button has its height (40 px). */
+.form-control:not(.form-control-sm),
+.form-select:not(.form-select-sm) { min-height: var(--btn-h); }
+
+/* A small field has the height of a btn-sm (34 px, --btn-h-sm): the button placed next to it (backup, snapshot, permission grants) no longer sticks out. */
+.form-control-sm,
+.form-select-sm { min-height: var(--btn-h-sm); }
+
+.form-label { font-weight: 500; }
+
+/* Button attached to a field (show the secret, remove a URL): it extends the field. */
+.input-group > .btn:last-child:not(:first-child) {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+}
+
+.input-group-text {
+    border-color: var(--input-border);
+}
+
+.input-group-text:first-child {
+    border-top-left-radius: var(--radius-7);
+    border-bottom-left-radius: var(--radius-7);
+}
+
+/* ------------------------------------------------------------------ Dialogs */
+
+/* The confirmation, detail and error dialogs take the same corner radius in their isolated stylesheet. */
+.form-dialog {
+    border-radius: var(--radius-12);
+}
+
+/* ------------------------------------------------------------------ Header */
+
+.palette-trigger {
+    border-color: var(--bg-secondary);
+    border-radius: var(--radius-7);
+    background: var(--bg-secondary);
+}
+
+.palette-trigger:hover {
+    border-color: var(--input-border);
+    background: var(--bg-card);
+}
+
+/* ------------------------------------------------------------------ Sign-in (Local mode) and pages outside the application */
+
+/* The form stays light in both themes (contrast with the navy slide): its tokens are brought back to the light
+   values there, fields, alerts and button included. */
+.login-side,
+.login-card {
+    --bg-card: var(--login-panel-bg);
+    --bg-input: var(--login-panel-bg);
+    --bg-elevated: var(--login-panel-bg);
+    --bg-secondary: var(--login-panel-soft);
+    --text-primary: var(--login-panel-text);
+    --text-secondary: var(--login-panel-secondary);
+    --text-muted: var(--login-panel-muted);
+    --border-color: var(--login-panel-border);
+    --input-border: var(--login-panel-input-border);
+    --border-focus: var(--login-panel-focus);
+    --input-focus-ring: var(--login-panel-focus-ring);
+    --primary: var(--login-panel-focus);
+    --primary-text: var(--login-panel-link);
+    --primary-fill: var(--login-button-bg);
+    --primary-fill-hover: var(--login-button-hover-bg);
+    --danger: var(--login-danger);
+    --danger-bg: var(--login-danger-bg);
+    --danger-text: var(--login-danger-text);
+    --warning: var(--login-warning);
+    --warning-bg: var(--login-warning-bg);
+    --warning-text: var(--login-warning-text);
+    color: var(--text-primary);
+}
+
+/* Error and password change: light card centered on the navy. */
+.login-body { background: var(--login-hero-bg); }
+.login-card { background: var(--login-panel-bg); border-color: transparent; border-radius: var(--radius-12); }
+
+/* Sign-in: split slide, form on the left, spaces on the navy on the right. */
+.login-body.login-split-body { display: block; padding: 0; }
+
+.login-split { display: flex; flex-wrap: wrap; min-height: var(--vh100); }
+
+.login-side {
+    position: relative;
+    flex: 1 1 480px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 3rem 4.5rem;
+    background: var(--login-panel-bg);
+    overflow: hidden;
+}
+
+.login-side::before,
+.login-side::after {
+    content: "";
+    position: absolute;
+    background: var(--login-panel-soft);
+    pointer-events: none;
+}
+
+.login-side::before { left: -140px; top: -160px; width: 360px; height: 360px; border-radius: 50%; }
+.login-side::after { left: -100px; bottom: -220px; width: 520px; height: 380px; border-radius: 260px; }
+
+.login-side .login-brand { position: relative; z-index: 1; margin: 0; }
+.login-side .login-logo { width: 56px; height: 56px; }
+
+.login-content {
+    position: relative;
+    z-index: 1;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1.25rem;
+    width: min(420px, 100%);
+    margin: 2.5rem 0;
+}
+
+/* Spaced uppercase kicker above the large title with the orange dot. */
+.login-heading { display: flex; flex-direction: column; gap: 0.6rem; }
+.login-kicker { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.3em; text-transform: uppercase; color: var(--text-muted); }
+.login-title { margin: 0; font-size: 2.75rem; font-weight: 600; line-height: 1.05; }
+.login-dot { color: var(--login-panel-focus); }
+
+/* Alert: solid icon, without a border, 10px corners like the fields. */
+.login-side .login-alert { display: flex; align-items: center; gap: 0.75rem; margin: 0; padding: 0.75rem 0.9rem; border: 0; border-radius: var(--radius-10); font-size: 0.9rem; font-weight: 500; }
+.login-alert > i { flex-shrink: 0; font-size: 1.1rem; }
+
+/* Fields with an icon: the frame carries the border and focus ring, the field itself is transparent; built-in eye button. */
+.login-form { gap: 1rem; }
+.login-field { display: flex; flex-direction: column; gap: 0.4rem; }
+.login-field > label { font-size: 0.85rem; font-weight: 600; }
+
+.login-input {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 3.25rem;
+    padding: 0 0.375rem 0 0.9rem;
+    border: 1px solid var(--input-border);
+    border-radius: var(--radius-10);
+    background: var(--bg-input);
+    color: var(--text-muted);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.login-input:focus-within { border-color: var(--border-focus); outline: 4px solid var(--input-focus-ring); outline-offset: 0; }
+.login-input > i { flex-shrink: 0; font-size: 1rem; }
+
+.login-input input {
+    flex: 1;
+    min-width: 0;
+    height: 3rem;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.95rem;
+    font-weight: 500;
+}
+
+/* Browser autofill: keep the background of the frame. */
+.login-input input:-webkit-autofill { -webkit-box-shadow: 0 0 0 100px var(--bg-input) inset; -webkit-text-fill-color: var(--text-primary); }
+
+.login-reveal {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 2.5rem;
+    height: 2.5rem;
+    border: 0;
+    border-radius: var(--radius-8);
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.login-reveal:hover { color: var(--text-primary); }
+.login-reveal:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+
+.login-submit { min-height: 3.375rem; margin-top: 0.4rem; font-size: 1rem; }
+
+.login-mode { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; color: var(--text-muted); }
+.login-mode > i { color: var(--primary-text); }
+
+.login-hero {
+    position: relative;
+    flex: 1 1 480px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 3.5rem;
+    padding: 3rem 5rem;
+    background: var(--login-hero-bg);
+    color: var(--login-hero-text);
+    overflow: hidden;
+}
+
+.login-shape { position: absolute; border-radius: 50%; background: var(--login-shape); pointer-events: none; }
+.login-shape-1 { right: -180px; top: -200px; width: 520px; height: 520px; }
+.login-shape-2 { left: -120px; top: 45%; width: 640px; height: 360px; border-radius: 180px; }
+.login-shape-3 { right: -150px; bottom: -170px; width: 420px; height: 420px; background: var(--login-shape-deep); }
+.login-shape-4 { right: -60px; bottom: 70px; width: 170px; height: 170px; background: var(--login-shape-blue); }
+
+/* Large logo (graduations visible from 128 px), above the three spaces. */
+.login-hero-logo { position: relative; width: 168px; height: 168px; }
+
+.login-spaces { position: relative; display: flex; flex-direction: column; gap: 3rem; margin: 0; padding: 0; list-style: none; }
+.login-spaces li { display: flex; align-items: center; gap: 2rem; }
+.login-spaces i { font-size: 3rem; line-height: 1; }
+.login-spaces span { display: flex; flex-direction: column; gap: 0.25rem; font-size: 1rem; font-weight: 600; color: var(--login-hero-muted); }
+.login-spaces strong { font-size: 2.1rem; font-weight: 600; line-height: 1.1; }
+.login-space-infra { color: var(--login-accent-infra); }
+.login-space-labo { color: var(--login-accent-labo); }
+.login-space-clients { color: var(--login-accent-clients); }
+
+@media (max-width: 899px) {
+    .login-side { padding: 2rem 1.25rem; }
+    .login-title { font-size: 2.1rem; }
+    .login-hero { padding: 2rem 1.25rem; gap: 2rem; }
+    .login-hero-logo { width: 128px; height: 128px; }
+    .login-spaces { gap: 1.25rem; }
+    .login-spaces li { gap: 1rem; }
+    .login-spaces i { font-size: 2rem; }
+    .login-spaces strong { font-size: 1.4rem; }
+}
+
+/* ------------------------------------------------------------------ Phone */
+
+@media (max-width: 639px) {
+    /* Less air on the sides, same height (touch target): the minimum heights do not change. */
+    .btn { padding-left: 1.1rem; padding-right: 1.1rem; }
+    .btn-sm { padding-left: 0.8rem; padding-right: 0.8rem; }
+    .btn-lg { padding-left: 1.4rem; padding-right: 1.4rem; }
+    .dialog-footer .btn { padding-left: 1.2rem; padding-right: 1.2rem; }
+    .btn.btn-icon { padding: 0.3rem; }
+    .btn-link { padding-left: 0.35rem; padding-right: 0.35rem; }
+    .btn.icon-count { padding-left: 0.55rem; padding-right: 0.6rem; }
+
+    /* The tab bars scroll instead of going onto several lines. */
+    .dashboard-tabs,
+    .dc-tabs {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: thin;
+    }
+
+    .tab-btn,
+    .dc-tab { flex: 0 0 auto; padding: 0.4rem 0.85rem; }
+
+    .nav.nav-tabs { padding: 0.4rem 0.5rem; }
+    .nav.nav-tabs .nav-link,
+    .detail-tabs .nav.nav-tabs .nav-link { padding: 0.45rem 0.85rem; }
+
+    /* Dialog footers: the buttons wrap rather than overflow. */
+    .dialog-footer { flex-wrap: wrap; }
+}
+
+/* Motion: a pressed button or pill sinks a little (160 ms). Not on a disabled button, nor on a link in text. */
+.btn:active:not(:disabled):not(.disabled),
+.na-btn:active:not(:disabled):not(.disabled),
+.dk-pill:active:not(:disabled),
+button.report-pill:active:not(:disabled),
+button.infra-pill:active:not(:disabled),
+button.arm-toggle:active:not(:disabled),
+button.na-small:active:not(:disabled),
+button.inv-view-pill:active:not(:disabled),
+.stats-seg button:active:not(:disabled),
+button.select-btn:active:not(:disabled),
+a.infra-pill:active { transform: scale(0.97); }
+
+.dk-pill,
+button.report-pill,
+.na-btn,
+button.infra-pill,
+button.arm-toggle,
+button.na-small,
+button.inv-view-pill,
+.stats-seg button,
+button.select-btn,
+a.infra-pill { transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out); }
+
+.slide-seg .report-pill:active { transform: none; }
+
+/* Motion: a "…" or context menu opens from its button (anchored origin, from 0.95 and transparent, never scale(0));
+   a dialog appears at the center, a little more slowly. The keyframes only have "from": the final state remains that of the component rule. */
+@keyframes menu-in { from { opacity: 0; transform: scale(0.95); } }
+@keyframes dialog-in { from { opacity: 0; transform: scale(0.96); } }
+@keyframes backdrop-in { from { opacity: 0; } }
+
+.vm-more-menu { transform-origin: top right; animation: menu-in var(--dur-fast) var(--ease-out); }
+.pw-menu { transform-origin: top right; animation: menu-in var(--dur-fast) var(--ease-out); }
+.bottom-bar .pw-menu { transform-origin: bottom right; }
+.dropdown-menu.show,
+.ctx-menu { transform-origin: top left; animation: menu-in var(--dur-fast) var(--ease-out); }
+
+dialog[open] { animation: dialog-in var(--dur-base) var(--ease-out); }
+dialog[open]::backdrop { animation: backdrop-in var(--dur-base) var(--ease-out); }
+
+/* Keyboard focus: the outline appears right away, without transition, on everything clickable; :where() keeps a
+   zero specificity, so a component's own outline (button, tab, pill) wins. */
+:where(a[href], button, input, select, textarea, summary, [role="button"], [role="menuitem"], [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+}
+
+:focus-visible { transition-duration: 0s !important; }
+
+/* Reduced motion: transitions and animations almost instantaneous, a single iteration. Only the loading indicator
+   (.app-spinner) is excluded: it stops itself (proxmox.css: reduced motion = still). */
+@media (prefers-reduced-motion: reduce) {
+    *:not(.app-spinner):not(.app-spinner *),
+    *:not(.app-spinner):not(.app-spinner *)::before,
+    *:not(.app-spinner):not(.app-spinner *)::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}
+
+/* Weights from 400 to 600 only: neither 700 nor more, anywhere; the default bold of tags (b, strong, th, dt) is 600. */
+b, strong, th, dt, .fw-bold, .fw-semibold { font-weight: 600; }
+
+/* A title and its count: no "·" between the two, the count is a discreet text next to the title. */
+.title-count { margin-inline-start: 0.5rem; color: var(--text-muted); font-weight: 400; }
+
+/* Tab counters as discreet text, not a badge: the figure alone, without background; severity is still told by the text color. */
+.sheet-tab-badge, .dc-tab-count, .inv-kind-count { padding: 0; border-radius: 0; background: transparent; color: var(--text-muted); font-weight: 400; }
+.sheet-tab-badge-ok { color: var(--success-text); }
+.sheet-tab-badge-warning { color: var(--warning-text); }
+.sheet-tab-badge-critical { color: var(--danger-text); }
+.sheet-tab.active .sheet-tab-badge { color: inherit; }
+
+/* Optical alignment: an icon placed at the edge of a button looks farther than the text; we bring it closer to the edge. */
+.btn > .bi:first-child:not(:only-child), .btn > svg:first-child:not(:only-child) { margin-inline-start: -0.1875rem; }
+.btn > .bi:last-child:not(:only-child), .btn > svg:last-child:not(:only-child) { margin-inline-end: -0.1875rem; }
+
+/* Nothing animates on what refreshes every second: load bars, gauges and rings change value without transition, otherwise they chase the figures. */
+:is(.usage-bar-fill, .gauge-value, .node-bar-fill, .nl-peak, .peak-fill, .dash-meter-fill, .dcmap-fill, .meter-fill, .meter-rail > i, .ring-fill, .usage-ring-fill, .dcmap-ring-fill) { transition: none; }
+
+/* Click area of at least 40 px, invisible halo: the small icon buttons keep their size on screen, but their clickable area extends to 40 x 40 px
+   (centered transparent pseudo-element). :where() keeps a zero specificity: a button already positioned or styled by its component wins. */
+:where(.btn-icon, .dash-icon-btn, .dash-size-btn, .dialog-close-btn, .mobile-menu-btn) { position: relative; }
+:where(.btn-icon, .dash-icon-btn, .dash-size-btn, .dialog-close-btn, .mobile-menu-btn)::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 40px);
+    height: max(100%, 40px);
+    transform: translate(-50%, -50%);
+}
+
+/* Clear-cut borders if the system wants more contrast: "more contrast" hardens the lines, fields and cards
+   (same tokens, mixed with the text); "forced colors" (Windows high contrast) gives a full border back to the controls that were only distinguished by their background or shadow. */
+@media (prefers-contrast: more) {
+    html:root {
+        --border-color: color-mix(in srgb, var(--text-muted) 75%, var(--bg-card));
+        --border-light: color-mix(in srgb, var(--text-muted) 45%, var(--bg-card));
+        --input-border: var(--text-muted);
+    }
+    .btn-outline-secondary, .btn-secondary, .card, .dropdown-menu, dialog { border-color: var(--border-color); }
+}
+@media (forced-colors: active) {
+    .btn, .form-control, .form-select, .card, .dropdown-menu, dialog, .badge, .sheet-tab, .select-btn { border: 1px solid ButtonBorder; }
+    .btn:disabled, .btn.disabled { border-color: GrayText; color: GrayText; }
+}
+
+/* Figures right-aligned, 16 px between columns: a column of figures (text-end) uses fixed-width figures, so units
+   and decimal points fall on the same vertical; at least 16 px (1 rem) on each side of a figure cell, even in a small table. */
+.table :is(td, th).text-end { font-variant-numeric: tabular-nums; padding-inline: 1rem; }
+.table-sm :is(td, th).text-end { padding-inline: 1rem; }
+.table :is(td, th).text-end + :is(td, th) { padding-inline-start: 1rem; }
+
+/* Greyed-out button: three signals and the reason: reduced opacity, "forbidden" cursor (the button receives hover, otherwise the cursor and tooltip would never
+   show), disabled or aria-disabled attribute (screen readers, keyboard); the reason is the button's tooltip (title), set by the screen.
+   A link styled as a button (.disabled class without attribute) keeps pointer-events: none, a link can only be disabled that way. */
+.btn:disabled { opacity: 0.5; cursor: not-allowed; pointer-events: auto; }
+.btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+a.btn.disabled { pointer-events: none; }
+
+/* ------------------------------------------------------------------ Filled search and filters */
+
+/* Filled fields: background set by ThemeCss.FieldRules when the theme gives field-bg; here the placeholder text and magnifier (field-* tokens, fallback: the previous look). */
+.search-wrapper .form-control::placeholder { font-style: var(--field-placeholder-style, normal); }
+.search-wrapper > i { color: var(--field-icon, var(--text-muted)); }
+

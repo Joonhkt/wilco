@@ -1,0 +1,599 @@
+﻿@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IJSRuntime _Js
+
+@*
+    "Restore" from PBS › Content: a single window. Reminder of the backup, datacenter that restores it
+    (if several write to this datastore), two squares on one line: "Take its place" (same number; replacing the
+    machine if it still exists, recreating it if its number is free) or "New VM" (number of your choice), node, start, then the targeted datacenter and its arming at the bottom. Even a deleted VM can be restored, to a new VM.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Restaurer")" CssClass="vm-dialog" CloseLabel="@T("Annuler")" OnClose="_Reads.Cancel">
+    <ChildContent>
+        @if (_Snapshot is { } snapshot)
+        {
+            <div class="vmx-recall">
+                <i class="bi bi-archive" aria-hidden="true"></i>
+                <span>
+                    <strong>@PbsOperationRules.Label(snapshot.BackupType, snapshot.BackupId)@(GuestName is { } name ? $" · {name}" : "")@(_Deleted ? T(" (supprimée)") : "")</strong>
+                    <small>@DisplayFormat.DateTime(snapshot.Time) · @DisplayFormat.Bytes(snapshot.Size)</small>
+                    @if (SizeLine is { } sizeLine)
+                    {
+                        <small class="pr-recall-size"><i class="bi bi-cpu" aria-hidden="true"></i> @sizeLine</small>
+                    }
+                </span>
+            </div>
+
+            @if (_Writers.Count > 1)
+            {
+                <div class="vmx-section">
+                    <span class="vmx-label" id="pr-dc">@T("Datacenter")</span>
+                    <PickSquares LabelledBy="pr-dc" CssClass="vmx-squares">
+                        @foreach (var w in _Writers)
+                        {
+                            <PickSquare Name="@w.DatacenterName" Hint="@w.Storage" Selected="@(_Writer?.DatacenterId == w.DatacenterId)"
+                                        OnClick="() => ChooseAsync(w)"/>
+                        }
+                    </PickSquares>
+                </div>
+            }
+
+            <ApiErrorAlert Error="_Error" OnRetry="LoadOptionsAsync"/>
+            @if (_Options is null && _Error is null)
+            {
+                <LoadingSpinner/>
+            }
+            else if (_Options is { } options)
+            {
+                <div class="vmx-section">
+                    <span class="vmx-label" id="pr-place">@T("Où restaurer")</span>
+                    <div class="pr-places">
+                        <PickSquares LabelledBy="pr-place" Inline>
+                            <PickSquare Icon="bi-arrow-return-left" Name="@T("Reprendre sa place")" Hint="@SamePlaceHint" Detail="@SamePlaceDetail" Selected="@_SamePlace"
+                                        Disabled="@(SamePlaceRefusal is not null)" DisabledReason="@SamePlaceRefusal" OnClick="ChooseSamePlace"/>
+                            <PickSquare Icon="bi-plus-square" Name="@T("Nouvelle VM")" Hint="@T("N° au choix")" Selected="@(!_SamePlace)"
+                                        Disabled="@(!options.CanCreate)" DisabledReason="@(options.CanCreate ? null : T("Création des VM non permise sur ce datacenter"))"
+                                        OnClick="ChooseNewVm"/>
+                        </PickSquares>
+                        @if (!_SamePlace)
+                        {
+                            @* The number of the new VM right next to the square, narrow (a field cannot go inside a button). *@
+                            <div class="pr-mode-new">
+                                <label class="pr-vmid-hash" for="pr-vmid">@T("N°")</label>
+                                <input id="pr-vmid" class="form-control form-control-sm pr-vmid" type="number" min="@NewVmRules.MinVmId" max="@NewVmRules.MaxVmId" @bind="_NewVmId" @bind:event="oninput"/>
+                            </div>
+                        }
+                    </div>
+                    @if (!_SamePlace && VmIdError is { } vmIdError)
+                    {
+                        <small class="text-danger">@vmIdError</small>
+                    }
+                    else if (!_SamePlace && PbsRestoreRules.VmIdWarning(_NewVmId, _Snapshot?.BackupType == "ct" ? GuestType.Lxc : GuestType.Qemu, _PbsGroups) is { } groupWarning)
+                    {
+                        <small class="text-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @groupWarning</small>
+                    }
+                </div>
+
+                @if (!_InPlace)
+                {
+                    <div class="vmx-section">
+                        <label class="vmx-label" for="pr-name">@T("Nom")</label>
+                        <input id="pr-name" class="form-control" @bind="_Name" @bind:event="oninput" maxlength="63" autocomplete="off"/>
+                        @if (NameError is { } nameError)
+                        {
+                            <small class="text-danger">@nameError</small>
+                        }
+                        else if (_Options is { } named && GuestNameRules.Suggestion(_Name, named.UsedNames) is { } nextName)
+                        {
+                            @* Name already taken: warned, not blocked (two VMs may have the same name); the next free one in one click. *@
+                            <small class="text-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("« {0} » existe déjà.", _Name.Trim())
+                                <button type="button" class="btn btn-link btn-sm p-0 align-baseline" @onclick="() => _Name = nextName">@T("Prendre {0}", nextName)</button></small>
+                        }
+                        @if (!LocationOpen)
+                        {
+                            <button type="button" class="btn btn-link btn-sm pr-place-link" @onclick="OpenLocationAsync">
+                                <i class="bi bi-hdd" aria-hidden="true"></i> @T("Choisir le disque et le nœud")
+                            </button>
+                        }
+                    </div>
+                    @* Location: node and disks collapsed (summary "node · storage"); opens by default when the node or the disk blocks. *@
+                    <div class="vmx-section pr-location" id="pr-location">
+                        <button type="button" class="pr-location-head" aria-expanded="@(LocationOpen ? "true" : "false")" aria-controls="pr-location-body"
+                                @onclick="ToggleLocation">
+                            <i class="bi bi-geo-alt" aria-hidden="true"></i>
+                            <span class="vmx-label">@T("Emplacement")</span>
+                            @if (!LocationOpen)
+                            {
+                                <span class="pr-location-summary">@PbsRestoreRules.LocationSummary(_Node, _TargetStorage, T("stockages d'origine"))</span>
+                            }
+                            <i class="bi @(LocationOpen ? "bi-chevron-up" : "bi-chevron-down") ms-auto" aria-hidden="true"></i>
+                        </button>
+                        @if (LocationOpen)
+                        {
+                            <div id="pr-location-body" class="pr-location-body">
+                    @* Node as small squares like New VM: the original host first (preselected), free RAM, the recommended one marked. *@
+                    <div>
+                        <span class="vmx-label" id="pr-node">@T("Nœud")</span>
+                        <PickSquares LabelledBy="pr-node" CssClass="vmx-squares">
+                            @foreach (var node in options.NodeLoads)
+                            {
+                                <PickSquare Icon="bi-hdd-rack-fill" Name="@node.Name" Hint="@T("{0} de RAM libre", DisplayFormat.Bytes(node.MemFree))"
+                                            Detail="@NodeMark(node.Name)" Selected="@(_Node == node.Name)" OnClick="() => ChooseNode(node.Name)"/>
+                            }
+                        </PickSquares>
+                        @if (options.Nodes.Count == 0)
+                        {
+                            <small class="text-danger">@T("Aucun nœud en ligne hors maintenance.")</small>
+                        }
+                    </div>
+                    <div>
+                        <span class="vmx-label" id="pr-storage">@T("Disques sur")</span>
+                        <PickSquares LabelledBy="pr-storage" CssClass="vmx-squares">
+                            @* Original absent from the chosen node (local disk of another node): Proxmox would fail, grayed out with its reason. *@
+                            <PickSquare Name="@T("Stockages d'origine")" Hint="@T("Ceux de la sauvegarde")" Selected="@(_TargetStorage.Length == 0)" OnClick="@(() => _TargetStorage = "")"
+                                        Disabled="@(MissingOrigins.Count > 0)" DisabledReason="@(MissingOrigins.Count > 0 ? T("{0} absent de {1}", ObjectList.Values(MissingOrigins), _Node) : null)"/>
+                            @foreach (var s in NodeStorages)
+                            {
+                                <StorageSquare Storage="s" Hint="@StorageSquare.FreeLocalText(s)" Selected="@(_TargetStorage == s.Storage)"
+                                               OnClick="() => _TargetStorage = s.Storage"/>
+                            }
+                        </PickSquares>
+                    </div>
+                            </div>
+                        }
+                    </div>
+                }
+
+                @* Copy: network cards disconnected by default, it starts without taking the original's IP; unchecked next to
+                   the original, "Start afterwards" is unchecked and grayed out, with the reason. *@
+                <div class="vmx-section pr-options">
+                    <span class="vmx-label" id="pr-options">@T("Options")</span>
+                    <PickSquares LabelledBy="pr-options" CssClass="pr-opt-squares" Multi>
+                        @if (!_InPlace)
+                        {
+                            <PickSquare Multi Icon="@(CommandIcons.NicUnplug + " nic-state-off")" Name="@T("Carte réseau débranchée")" Hint="@T("Démarre sans conflit d'IP")" Selected="@_LinkDown"
+                                        Title="@T("La copie démarre sans conflit d'adresse IP ; à rebrancher ensuite (fiche de la VM, Ressources, Réseau)")"
+                                        OnClick="() => _LinkDown = !_LinkDown"/>
+                            <PickSquare Multi Icon="bi-shuffle" Name="@T("Régénérer les adresses MAC")" Hint="@T("Cartes neuves")" Selected="@_RegenerateMac"
+                                        Title="@T("Le système verra des cartes réseau neuves : leurs adresses IP sont à refaire")"
+                                        OnClick="() => _RegenerateMac = !_RegenerateMac"/>
+                        }
+                        <PickSquare Multi Icon="bi-play-circle" Name="@T("Démarrer après la restauration")" Selected="@StartAfter"
+                                    Disabled="@(StartRefusal is not null)" DisabledReason="@StartRefusal" OnClick="() => (_StartAfter, _Live) = (!_StartAfter, false)"/>
+                        @if (LiveAllowed)
+                        {
+                            @* Start during the copy: the VM runs right away on the PBS backup, the disks are copied behind. *@
+                            <PickSquare Multi Icon="bi-lightning-charge" Name="@T("Démarrer pendant la copie")" Hint="@T("Disponible tout de suite")" Selected="@Live"
+                                        Disabled="@(StartRefusal is not null)" DisabledReason="@StartRefusal" OnClick="() => (_Live, _StartAfter) = (!_Live, false)"/>
+                        }
+                    </PickSquares>
+                    @if (!_InPlace && _RegenerateMac)
+                    {
+                        <span class="form-text text-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Nouvelles cartes réseau pour le système : les IP fixes seront à refaire.")</span>
+                    }
+                </div>
+
+                <div class="vmx-section">
+                    <label class="vmx-label" for="pr-limit">@T("Limite de débit")</label>
+                    <div class="vmx-inline">
+                        <input id="pr-limit" type="number" min="1" max="10240" class="form-control vmx-number @(LimitError is null ? "" : "is-invalid")" placeholder="@T("aucune")" @bind="_Limit" @bind:event="oninput"/>
+                        <span class="text-muted small">@T("Mo/s")</span>
+                        @if (LimitError is not null)
+                        {
+                            <span class="text-danger small" role="alert">@LimitError</span>
+                        }
+                    </div>
+                </div>
+
+                @if (_InPlace && options.Existing is { } target)
+                {
+                    <div class="vmx-note" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                        <span class="vmx-note-text">
+                            @T("{0}{1} va {2}remplacée par cette sauvegarde : ce qui a été écrit depuis le {3} sera perdu.", target.Name, (target.IsPaused ? T(", en pause,") : ""), (target.IsRunning || target.IsPaused ? T("d'abord être arrêtée, puis ") : T("être ")), DisplayFormat.DayAt(snapshot.Time))
+                        </span>
+                    </div>
+                }
+                else if (StartRefusal is { } startRefusal)
+                {
+                    <div class="vmx-note" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                        <span class="vmx-note-text">@startRefusal</span>
+                    </div>
+                }
+
+                @if (options.KeyRefused)
+                {
+                    @* Storage with a key, unencrypted backup: Proxmox would refuse; said beforehand, path through a temporary storage without a key,
+                       otherwise grayed out with the path by hand. *@
+                    <div class="vmx-note" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                        <span class="vmx-note-text">@Messages.PbsRestore_KeyRefused</span>
+                    </div>
+                    @if (!_InPlace)
+                    {
+                        <div class="vmx-section">
+                            <span class="vmx-label" id="pr-keyless">@T("Sans clé")</span>
+                            <PickSquares LabelledBy="pr-keyless" CssClass="pr-opt-squares" Multi>
+                                <PickSquare Multi Icon="bi-unlock" Name="@Messages.PbsRestore_KeylessChoice" Selected="@Keyless"
+                                            Disabled="@(options.KeylessRefusal is not null)" DisabledReason="@options.KeylessRefusal" OnClick="() => _Keyless = !_Keyless"/>
+                            </PickSquares>
+                        </div>
+                    }
+                }
+
+                @* Number already taken at restore time: the next free one, to use in one click. *@
+                <ApiErrorAlert Error="_ActionError"/>
+                @if (_FreeVmId > 0 && PbsRestoreRules.IsVmIdTaken(_ActionError, _NewVmId))
+                {
+                    <button type="button" class="btn btn-cmd btn-sm" @onclick="TakeFreeVmId">
+                        <i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Prendre le n° {0}", _FreeVmId)
+                    </button>
+                }
+
+                @if (_Datacenter is { } dc)
+                {
+                    <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(dc, Scope, Passkey: PasskeyPlan.ForAudits([AuditActions.Restore, AuditActions.BackupFileRestore], count: 1))" ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <DisabledReason Reason="@(CanRun ? null : Blocker)" Above="true">
+            <button type="button" class="btn btn-cmd vmx-btn-restore vm-dialog-primary" disabled="@(!CanRun)" @onclick="RestoreAsync">
+                <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @RestoreLabel
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private PbsSnapshotDto? _Snapshot;
+    private PbsGroupDto? _Group;
+    private IReadOnlyList<PbsWriterDto> _Writers = [];
+    private PbsWriterDto? _Writer;
+    private PbsRestoreOptionsDto? _Options;
+    private DatacenterRef? _Datacenter;
+    private ErrorDetail? _Error;
+    private ErrorDetail? _ActionError;
+    private int _FreeVmId;
+    private bool _SamePlace;
+    private bool _Deleted;
+    private string _Node = "";
+    private string _Name = "";
+    private string _TargetStorage = "";
+    private bool _StartAfter;
+
+    /// <summary>Reason that grays out "Start afterwards": a copy (not in its place) whose original still exists; null otherwise.</summary>
+    private string? StartRefusal => _InPlace ? null : PbsRestoreRules.StartAfterRefusal(_Options?.Existing, _LinkDown && !Keyless);
+
+    // Storage with a key, unencrypted backup: restore only through the temporary storage without a key, if possible.
+    private bool _Keyless;
+    private bool Keyless => _Keyless && !_InPlace && _Options is { KeyRefused: true, KeylessRefusal: null };
+    private bool KeyBlocks => _Options is { KeyRefused: true } && !Keyless;
+
+    /// <summary>Proposed name: that of the backup, otherwise the known name of the machine, otherwise "vm-104"; never a suffix.</summary>
+    private string ProposedName => _Options is { } o && _Snapshot is { } s
+        ? PbsRestoreRules.ProposedName(o.BackupName, GuestName ?? o.Existing?.Name, s.BackupId, s.BackupType == "ct" ? GuestType.Lxc : GuestType.Qemu)
+        : "";
+
+    private bool _LinkDown = true;
+    private bool _RegenerateMac;
+
+    /// <summary>"Start afterwards" sent: never for a copy whose original still exists.</summary>
+    private bool StartAfter => _StartAfter && StartRefusal is null;
+
+    // Start during the copy and rate limit: VM from a PBS backup only for the former.
+    private bool _Live;
+    private int? _Limit;
+    private bool LiveAllowed => _Snapshot is { } snap && snap.BackupType == "vm" && _FileVolId.Length == 0;
+    private bool Live => _Live && LiveAllowed && StartRefusal is null;
+    private string? LimitError => RestoreOptionsRules.Refusal(false, _Limit, true, null);
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public string ServerId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Store { get; set; } = "";
+
+    private string? GuestName => _Group?.Match.Name;
+
+    /// <summary>"Take its place" on a machine that still exists: it is replaced by the backup.</summary>
+    private bool _InPlace => _SamePlace && InPlaceOffered;
+
+    /// <summary>Number of the backed-up machine; null: unreadable number.</summary>
+    private int? OriginalVmId => int.TryParse(_Snapshot?.BackupId, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var id) ? id : null;
+
+    /// <summary>The machine no longer exists and its number is free in the cluster: "Take its place" recreates it under this number (the proposed
+    /// number is its own).</summary>
+    private bool NumberFree => _Options is { Existing: null } o && OriginalVmId is { } id && o.NextVmId == id;
+
+    /// <summary>Why "Take its place" is grayed out; null when it is allowed (machine to replace, or number free to recreate it).</summary>
+    private string? SamePlaceRefusal =>
+        _Options is not { } o ? null
+        : _CopyOnly && o.Existing is { } kept ? T("{0} existe encore : utiliser « Restaurer en écrasant »", kept.Name)
+        : InPlaceOffered || (NumberFree && o.CanCreate) ? null
+        : o.Existing is { } existing ? T("Remplacer {0} n'est pas permis avec vos droits", existing.Name)
+        : OriginalVmId is { } id ? (NumberFree ? T("Création des VM non permise sur ce datacenter") : T("Le n° {0} est repris par une autre machine", id))
+        : T("Cette sauvegarde n'a pas de n° de machine");
+
+    private string? SamePlaceHint => OriginalVmId is { } id ? T("N° {0}", id) : null;
+
+    private string? SamePlaceDetail => InPlaceOffered ? T("Remplace {0}", _Options!.Existing!.Name) : NumberFree ? T("Recrée la VM sous ce n°") : null;
+
+    /// <summary>Number of the new VM sent: that of the backup for "Take its place" on a deleted VM, otherwise that of the field.</summary>
+    private int NewVmId => _SamePlace && !_InPlace && OriginalVmId is { } id ? id : _NewVmId;
+
+    private void ChooseSamePlace()
+    {
+        if (_SamePlace)
+            return;
+        _SamePlace = true;
+        // A deleted VM that takes its place gets its name back; the copy keeps the proposed one.
+        if (!_InPlace && _Options is { BackupName.Length: > 0 } o)
+            _Name = o.BackupName;
+    }
+
+    private void ChooseNewVm()
+    {
+        if (!_SamePlace)
+            return;
+        _SamePlace = false;
+        _Name = _Options is null ? _Name : ProposedName;
+    }
+
+    /// <summary>"In its place": the same machine (same number, same name) and the right to restore it.</summary>
+    private bool InPlaceOffered => !_CopyOnly && _Options is { Existing: not null, CanRestoreInPlace: true };
+
+    /// <summary>Mark of a node square: "original host" (the machine still runs there), "recommended" (the most free RAM), both; empty otherwise.</summary>
+    private string? NodeMark(string node)
+    {
+        var marks = new List<string>(2);
+        if (node == _Options?.OriginNode)
+            marks.Add(T("nœud d'origine"));
+        if (node == PbsRestoreRules.RecommendedNode(_Options?.NodeLoads ?? []))
+            marks.Add(T("conseillé"));
+        return marks.Count == 0 ? null : string.Join(" · ", marks);
+    }
+
+    private IEnumerable<StorageSummary> NodeStorages => (_Options?.Storages ?? []).Where(s => s.Node == _Node);
+
+    /// <summary>Original storages absent from the chosen node: "Original storages" is not possible there.</summary>
+    private IReadOnlyList<string> MissingOrigins => PbsRestoreRules.MissingOrigins(_Options?.OriginStorages ?? [], _Options?.Storages ?? [], _Node);
+
+    /// <summary>Proposed storage: the original storages if they are all on the node, otherwise the freest of the node.</summary>
+    private string DefaultStorage => MissingOrigins.Count == 0 ? "" : NodeStorages.FirstOrDefault()?.Storage ?? "";
+
+    private string? NameError => _Name.Length == 0 ? null : ProxmoxValidator.GuestName(_Name);
+
+    /// <summary>The button states the choice: "Restore to a new VM", or "Replace web1" ("Stop and replace web1" if it is running).</summary>
+    private string RestoreLabel => _InPlace && _Options?.Existing is { } existing
+        ? (existing.IsRunning || existing.IsPaused ? T("Arrêter et remplacer {0}", existing.Name) : T("Remplacer {0}", existing.Name))
+        : T("Restaurer vers une nouvelle VM");
+
+    private string Scope => _InPlace && _Options?.Existing is { } g
+        ? VmDetailLabelRules.Scope(g)
+        : T("nouvelle {0} {1} « {2} » sur {3}", (_Snapshot?.BackupType == "ct" ? "CT" : "VM"), NewVmId, _Name, _Node);
+
+    /// <summary>What blocks the button, said on hover; null when everything is ready.</summary>
+    private string? Blocker =>
+        _Options is null ? null
+        : !_InPlace && _Options.Nodes.Count == 0 ? T("Aucun nœud en ligne hors maintenance")
+        : !_InPlace && NameError is { } nameError ? nameError
+        : !_InPlace && _TargetStorage.Length == 0 && MissingOrigins.Count > 0 ? T("{0} absent de {1}", ObjectList.Values(MissingOrigins), _Node)
+        : KeyBlocks ? Messages.PbsRestore_KeyRefused
+        : !_Ready ? T("Armez le datacenter en bas de la fenêtre")
+        : null;
+
+    private bool CanRun => _Options is not null && !_Busy && _Ready && !_Access.IsViewingAs && LimitError is null && !KeyBlocks
+                           && (_InPlace || (_Node.Length > 0 && NameError is null && VmIdError is null && (_TargetStorage.Length > 0 || MissingOrigins.Count == 0)));
+
+    private int _NewVmId;
+    private IReadOnlySet<int> _PbsGroups = new HashSet<int>();
+
+    // Location: collapsed by default; opened by default when the node or the disk blocks (no node, original absent).
+    private bool _LocationOpen;
+    private bool _ScrollToLocation;
+
+    private bool LocationOpen => _LocationOpen || (_Options is { } o && PbsRestoreRules.LocationNeedsAttention(o.Nodes.Count, _TargetStorage, MissingOrigins.Count));
+
+    private void ToggleLocation() => _LocationOpen = !LocationOpen;
+
+    private void OpenLocationAsync() => (_LocationOpen, _ScrollToLocation) = (true, true);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_ScrollToLocation)
+            return;
+        _ScrollToLocation = false;
+        await _Js.TryVoidAsync("scrollHelper.scrollToElement", "pr-location");
+    }
+
+    /// <summary>"2 vCPU · 4 GB of RAM" of the backed-up machine; null when the configuration does not give them.</summary>
+    private string? SizeLine => _Options is not { } o ? null
+        : (o.Cores, o.MemoryMb) switch
+        {
+            ({ } c, { } m) => $"{c} vCPU · {T("{0} de RAM", NewLxcRules.MemoryText((int)Math.Min(m, int.MaxValue)))}",
+            ({ } c, null) => $"{c} vCPU",
+            (null, { } m) => T("{0} de RAM", NewLxcRules.MemoryText((int)Math.Min(m, int.MaxValue))),
+            _ => null
+        };
+
+    private string? VmIdError => !_SamePlace && _NewVmId is < NewVmRules.MinVmId or > NewVmRules.MaxVmId ? Messages.Clone_VmIdRange : null;
+
+    // Server and datastore of the current restore: those of the parameters, or those given on opening (VM page, one PBS per row).
+    private string _ServerId = "";
+    private string _Store = "";
+
+    // Archive from a file storage (directory, NAS): same window, same choices, "backup-restore" API; empty: PBS backup.
+    private string _FileVolId = "";
+
+    // NAS archive opened from the page of an existing VM: copy only (the original never changes through this window).
+    private bool _CopyOnly;
+
+    /// <summary>
+    ///     Opens the window on an archive from a file storage: <paramref name="snapshot" /> describes the machine (type, number, time, size),
+    ///     the datacenter is the one that restores.
+    /// </summary>
+    /// <param name="snapshot">Machine of the archive (type, number, time, size).</param>
+    /// <param name="group">Group of the machine.</param>
+    /// <param name="writer">Datacenter and storage of the archive.</param>
+    /// <param name="volId">Volume of the archive.</param>
+    /// <param name="copyOnly">
+    ///     From the Backups tab of an existing VM: copy only, "Take its place" grayed out with the path
+    ///     ("Restore by overwriting" of the row).
+    /// </param>
+    public async Task ShowFileAsync(PbsSnapshotDto snapshot, PbsGroupDto group, PbsWriterDto writer, string volId, bool copyOnly = false)
+    {
+        (_FileVolId, _CopyOnly) = (volId, copyOnly);
+        await OpenAsync(snapshot, group, [writer]);
+    }
+
+    public Task ShowAsync(PbsSnapshotDto snapshot, PbsGroupDto group, IReadOnlyList<PbsWriterDto> writers) =>
+        ShowAsync(snapshot, group, writers, ServerId, Store);
+
+    /// <summary>Opens the window on a given server and datastore (Backups tab of the VM page: those of the row).</summary>
+    public async Task ShowAsync(PbsSnapshotDto snapshot, PbsGroupDto group, IReadOnlyList<PbsWriterDto> writers, string serverId, string store)
+    {
+        (_ServerId, _Store, _FileVolId, _CopyOnly) = (serverId, store, "", false);
+        await OpenAsync(snapshot, group, PbsRestoreRules.Writers(writers, store, snapshot.Namespace, group.Match.DatacenterId));
+    }
+
+    /// <summary>Reading of the options replaced (other backup, other datacenter, window closed): the older one is never applied.</summary>
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private async Task OpenAsync(PbsSnapshotDto snapshot, PbsGroupDto group, IReadOnlyList<PbsWriterDto> writers)
+    {
+        (_ActionError, _FreeVmId) = (null, 0);
+        (_Snapshot, _Group, _Options, _Error, _SamePlace, _StartAfter, _Busy, _Ready, _LinkDown, _LocationOpen) = (snapshot, group, null, null, false, false, false, false, true, false);
+        (_Live, _Limit, _Keyless) = (false, null, false);
+        _Writers = writers;
+        _Writer = _Writers.FirstOrDefault();
+        _Deleted = group.Match.Kind == PbsMatchKind.Orphan;
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        await LoadOptionsAsync();
+    }
+
+    private async Task ChooseAsync(PbsWriterDto writer)
+    {
+        if (_Writer?.DatacenterId == writer.DatacenterId)
+            return;
+        (_Writer, _Options, _Error, _SamePlace) = (writer, null, null, false);
+        await LoadOptionsAsync();
+    }
+
+    private async Task LoadOptionsAsync()
+    {
+        var ct = _Reads.Renew();
+        if (_Snapshot is not { } snapshot || _Writer is not { } writer)
+            return;
+        var fileVolId = _FileVolId;
+        var optionsTask = fileVolId.Length > 0
+            ? _Api.GetFileRestoreOptionsAsync(writer.DatacenterId, writer.Storage, fileVolId)
+            : _Api.GetPbsRestoreOptionsAsync(writer.DatacenterId, _ServerId, _Store, snapshot.Namespace, snapshot.BackupType, snapshot.BackupId,
+                snapshot.Time);
+        var dcTask = _Api.GetDatacenterAsync(writer.DatacenterId);
+        var response = await optionsTask;
+        var dc = await dcTask;
+        // Reopened on another backup of the same group (same datacenters offered): only the displayed backup identifies the reading.
+        if (ct.IsCancellationRequested || _Writer != writer || !ReferenceEquals(_Snapshot, snapshot) || fileVolId != _FileVolId)
+            return;
+        (_Options, _Error) = response.Success ? (response.Data, (ErrorDetail?)null) : ((PbsRestoreOptionsDto?)null, response.Error);
+        _Node = _Options?.Nodes.FirstOrDefault() ?? "";
+        (_Name, _TargetStorage, _Keyless) = (ProposedName, "", false);
+        _TargetStorage = DefaultStorage;
+        _NewVmId = _Options is { FirstFreeVmId: > 0 } free ? free.FirstFreeVmId : _Options?.NextVmId ?? 0;
+        _PbsGroups = _Options?.PbsGroupIds.ToHashSet() ?? [];
+        // A deleted VM whose number is free takes its place by default (under its name); a VM that still exists is never replaced without
+        // it being chosen; without "VM creation", only its place is offered.
+        _SamePlace = _Options is { CanCreate: false } || (NumberFree && SamePlaceRefusal is null);
+        if (_SamePlace && !_InPlace && _Options is { BackupName.Length: > 0 } named)
+            _Name = named.BackupName;
+        // Network card disconnected by default only if the original still exists (otherwise the copy would never come back up on the network).
+        _LinkDown = _Options?.Existing is not null;
+        _RegenerateMac = false;
+        _Datacenter = new DatacenterRef(writer.DatacenterId, writer.DatacenterName, dc.Data?.Protection ?? DatacenterProtection.Production);
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void ChooseNode(string? node)
+    {
+        _Node = node ?? "";
+        if (NodeStorages.All(s => s.Storage != _TargetStorage))
+            _TargetStorage = DefaultStorage;
+    }
+
+    /// <summary>Reads the first free number of the cluster again after a "number already taken" refusal.</summary>
+    private async Task ReadFreeVmIdAsync(PbsSnapshotDto snapshot, PbsWriterDto writer)
+    {
+        var response = _FileVolId.Length > 0
+            ? await _Api.GetFileRestoreOptionsAsync(writer.DatacenterId, writer.Storage, _FileVolId)
+            : await _Api.GetPbsRestoreOptionsAsync(writer.DatacenterId, _ServerId, _Store, snapshot.Namespace, snapshot.BackupType, snapshot.BackupId, snapshot.Time);
+        if (response.Success && response.Data is { } fresh)
+            _FreeVmId = fresh.FirstFreeVmId > 0 ? fresh.FirstFreeVmId : fresh.NextVmId;
+    }
+
+    // "Take number X" applies to a new VM: "Take its place" (which keeps the original number) is left first.
+    private void TakeFreeVmId()
+    {
+        ChooseNewVm();
+        (_NewVmId, _ActionError, _FreeVmId) = (_FreeVmId, null, 0);
+    }
+
+    /// <summary>Restores: in its place through the restore of the VM page (name, stop, rights checked again), otherwise to the new VM.</summary>
+    private async Task RestoreAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Snapshot is not { } snapshot || _Options is not { } options || _Writer is not { } writer)
+            return;
+        // Options of another backup (previous reading left over): never restore a volume other than the one displayed.
+        if (!PbsRestoreRules.Matches(options, snapshot, _FileVolId))
+        {
+            _ActionError = new ErrorDetail { Code = ApiErrorCodes.ValidationError, Message = T("La fenêtre a changé de sauvegarde : rouvrez-la.") };
+            return;
+        }
+
+        _Busy = true;
+        (_ActionError, _FreeVmId) = (null, 0);
+        OperationResult? result;
+        if (_InPlace && options.Existing is { } g)
+        {
+            result = await _Runner.RunInFormAsync(() => _Api.RestoreBackupAsync(options.DatacenterId, g.VmId,
+                    new RestoreRequest { VolId = options.VolId, ConfirmName = g.Name, StartAfter = _StartAfter && !Live, StopFirst = g.IsRunning || g.IsPaused,
+                        LiveRestore = Live, BwlimitMbps = _Limit }),
+                T("Restauration — {0}", g.Name));
+        }
+        else
+        {
+            var request = new PbsRestoreRequest
+            {
+                Storage = writer.Storage, BackupType = snapshot.BackupType, BackupId = snapshot.BackupId, Time = snapshot.Time, Node = _Node,
+                NewVmId = NewVmId, StartAfter = StartAfter && !Live, Name = _Name, TargetStorage = _TargetStorage, LinkDown = _LinkDown, RegenerateMac = _RegenerateMac,
+                VolId = _FileVolId, LiveRestore = Live, BwlimitMbps = _Limit, Keyless = Keyless
+            };
+            result = await _Runner.RunInFormAsync(() => _FileVolId.Length > 0
+                    ? _Api.RestoreFileToNewAsync(options.DatacenterId, request)
+                    : _Api.RestorePbsToNewAsync(options.DatacenterId, _ServerId, _Store, snapshot.Namespace, request),
+                T("Restauration — {0}", (_Name.Length > 0 ? _Name : $"VM {NewVmId}")), onError: error => _ActionError = error);
+            if (result is null && PbsRestoreRules.IsVmIdTaken(_ActionError, NewVmId))
+                await ReadFreeVmIdAsync(snapshot, writer);
+        }
+
+        _Busy = false;
+        if (result is not null && _Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+}

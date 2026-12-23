@@ -1,0 +1,81 @@
+/* "Create the token in Proxmox" help of the datacenter wizard: collapsed info box, numbered steps. */
+
+.dth {
+    padding: 0.5rem 0.75rem;
+    margin-bottom: 0;
+}
+
+.dth > summary {
+    cursor: pointer;
+    font-weight: 500;
+    color: var(--text-primary);
+}
+
+.dth-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+}
+
+.dth-segmented {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: var(--radius-10);
+    background: var(--bg-secondary);
+}
+
+.dth-segmented button {
+    flex: 1 1 auto;
+    height: 2.125rem;
+    border: none;
+    border-radius: var(--radius-7);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.dth-segmented button:hover {
+    color: var(--text-primary);
+}
+
+.dth-segmented button.active {
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.dth-segmented button:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--input-focus-ring);
+}
+
+@media (max-width: 576px) {
+    .dth-fields {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.dth-steps {
+    margin: 0.5rem 0 0;
+    padding-left: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.dth-steps > li::marker {
+    color: var(--text-muted);
+    font-weight: 500;
+}
+
+.dth-step-title {
+    font-weight: 500;
+    color: var(--text-primary);
+    margin-bottom: 0.25rem;
+}

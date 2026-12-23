@@ -1,0 +1,176 @@
+@*
+    "Free" a full storage (storage-full), in the "Set up" window: diagnosis at the top (usage, threshold, space to
+    free), old backups grouped by VM with their checkboxes (API preselection: the oldest, just enough), total and
+    usage afterwards live, kept backups (the most recent of each VM, protected) on one grey line, the list in one click.
+*@
+<div class="rc">
+    <div class="rc-head">
+        <div>
+            <strong>@Reclaim.Storage</strong>
+            <small>@Reclaim.Node · @(Reclaim.Backups ? T("stockage de sauvegardes") : T("disques de VM"))</small>
+        </div>
+        <span class="rc-badge">@T("{0} plein", DisplayFormat.Percent(Today))</span>
+    </div>
+    @if (Reclaim.Items.Count == 0)
+    {
+        @if (Reclaim.Backups)
+        {
+            <p>@T("Aucune ancienne sauvegarde à supprimer sur ce stockage.")</p>
+            <p class="text-muted">@T("Il ne reste que des sauvegardes gardées (la plus récente de chaque VM, les protégées) : elles ne sont jamais proposées.")</p>
+        }
+        else
+        {
+            <p>@T("Aucune ancienne sauvegarde à libérer sur ce stockage : il est rempli par des disques de VM.")</p>
+            <p class="text-muted">@T("Déplacez des disques vers un autre stockage avec l'outil « Déplacer les disques ».")</p>
+        }
+    }
+    else
+    {
+        <p class="rc-need">
+            @T("Occupé : {0} sur {1}.", DisplayFormat.Bytes(Reclaim.Used), DisplayFormat.Bytes(Reclaim.Total))
+            @if (Reclaim.Need > 0)
+            {
+                @(" ")@T("Pour repasser sous {0} %, il faut libérer au moins", Reclaim.WarningPercent) <strong>@DisplayFormat.Bytes(Reclaim.Need)</strong>@(".")
+            }
+        </p>
+        <div class="rc-bar" role="img" aria-label="@T("Occupé après : {0}", DisplayFormat.Percent(After))">
+            <span class="rc-bar-freed" style="width: @Css(Today)"></span>
+            <span class="rc-bar-after @(Enough ? "" : "rc-bar-short")" style="width: @Css(After)"></span>
+            <span class="rc-bar-mark" style="left: @Css(Reclaim.WarningPercent / 100.0)" title="@T("seuil {0} %", Reclaim.WarningPercent)"></span>
+        </div>
+        <div class="rc-legend">
+            <span>@T("Occupé après :") <strong>@DisplayFormat.Percent(After)</strong></span>
+            <span>@T("Libéré :") <strong>@DisplayFormat.Bytes(Freed)</strong></span>
+            <span>@T("Aujourd'hui :") @DisplayFormat.Percent(Today)</span>
+        </div>
+        <div class="rc-title">
+            <div>
+                <strong>@T("Anciennes sauvegardes à supprimer")</strong>
+                <small>@T("Les plus anciennes d'abord, juste assez pour passer sous le seuil.")</small>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ClearAsync" disabled="@(Checked.Count == 0)"><i class="bi bi-x-square" aria-hidden="true"></i> @T("Tout décocher")</button>
+        </div>
+        <div class="rc-list">
+            @foreach (var group in Groups)
+            {
+                <div class="rc-group">
+                    <strong>@Vm(group.First())</strong>
+                    <small>@T("{0} supprimables · {1}", group.Count(), DisplayFormat.Bytes(group.Sum(b => b.Size)))</small>
+                </div>
+                @foreach (var backup in group)
+                {
+                    <label class="rc-row">
+                        <input type="checkbox" checked="@Checked.Contains(backup.VolId)" @onchange="e => ToggleAsync(backup.VolId, e.Value is true)"/>
+                        <span>@When(backup.CTime)</span>
+                        <small class="text-muted">@Age(backup.CTime)</small>
+                        <span class="rc-size">@DisplayFormat.Bytes(backup.Size)</span>
+                    </label>
+                }
+            }
+        </div>
+        @if (Reclaim.Kept.Count > 0)
+        {
+            <div class="rc-kept">
+                <span><strong>@Words.N(Reclaim.Kept.Count, T("sauvegarde gardée"), T("sauvegardes gardées"))</strong>@T(" : ")@KeptLine. @T("Elles ne sont jamais proposées.")</span>
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _ShowKept = !_ShowKept"><i class="bi @(_ShowKept ? "bi-eye-slash" : "bi-eye")" aria-hidden="true"></i> @(_ShowKept ? T("Masquer") : T("Voir"))</button>
+            </div>
+            @if (_ShowKept)
+            {
+                <ul class="rc-kept-list">
+                    @foreach (var backup in Reclaim.Kept)
+                    {
+                        <li><span>@Vm(backup) · @When(backup.CTime)</span><small>@Reason(backup)</small><span class="rc-size">@DisplayFormat.Bytes(backup.Size)</span></li>
+                    }
+                </ul>
+            }
+        }
+        <p class="rc-total @(Enough ? "" : "rc-total-short")">
+            <strong>@T("{0} {1} : {2}", Checked.Count, Words.Of(Checked.Count, T("cochée"), T("cochées")), DisplayFormat.Bytes(Freed))</strong>
+            @if (Enough)
+            {
+                @($" {T("Le stockage passe à {0}", DisplayFormat.Percent(After))}")
+            }
+            else
+            {
+                @($" {T("Pas assez : le stockage restera à {0} (seuil {1} %)", DisplayFormat.Percent(After), Reclaim.WarningPercent)}")
+            }
+        </p>
+    }
+</div>
+
+@code {
+    private bool _ShowKept;
+
+    [Parameter, EditorRequired]
+    public HealthFixReclaimDto Reclaim { get; set; } = null!;
+
+    /// <summary>Checked volumes (API preselection at first), held by the window which sends them back with the action.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlySet<string> Checked { get; set; } = new HashSet<string>();
+
+    [Parameter]
+    public EventCallback<IReadOnlySet<string>> CheckedChanged { get; set; }
+
+    private long Freed => Reclaim.Items.Where(b => Checked.Contains(b.VolId)).Sum(b => b.Size);
+    private double Today => StorageReclaimRules.After(Reclaim.Used, Reclaim.Total, 0);
+    private double After => StorageReclaimRules.After(Reclaim.Used, Reclaim.Total, Freed);
+    private bool Enough => Freed >= Reclaim.Need;
+
+    /// <summary>Groups by VM, in the order of their oldest backup; within a group, the oldest first.</summary>
+    private IEnumerable<IGrouping<int?, ReclaimBackupDto>> Groups => Reclaim.Items.GroupBy(b => b.VmId);
+
+    private string KeptLine
+    {
+        get
+        {
+            var latest = Reclaim.Kept.Count(b => b.Kept == StorageReclaimRules.KeptLatest);
+            var parts = new List<string>();
+            if (latest > 0)
+                parts.Add(T("la plus récente de chaque VM ({0})", latest));
+            if (Reclaim.Kept.Count(b => b.Kept == StorageReclaimRules.KeptProtected) is > 0 and var shielded)
+                parts.Add(T("{0} protégées", shielded));
+            if (Reclaim.Kept.Count(b => b.Kept == StorageReclaimRules.KeptOrphan) is > 0 and var orphans)
+                parts.Add(T("{0} sans VM connue", orphans));
+            return string.Join(T(" et "), parts);
+        }
+    }
+
+    private string Reason(ReclaimBackupDto backup) => backup.Kept switch
+    {
+        StorageReclaimRules.KeptLatest => T("la plus récente"),
+        StorageReclaimRules.KeptProtected => T("protégée"),
+        _ => T("sans VM connue")
+    };
+
+    private string Vm(ReclaimBackupDto backup) =>
+        backup.VmId is { } id ? (backup.Name is { Length: > 0 } name ? $"VM {id} · {name}" : $"VM {id}") : T("VM inconnue");
+
+    private static string When(long ctime) =>
+        DateTimeOffset.FromUnixTimeSeconds(ctime).ToLocalTime().ToString("dd/MM/yyyy HH:mm", CultureInfo.CurrentCulture);
+
+    private string Age(long ctime)
+    {
+        var days = (int)(DateTimeOffset.UtcNow - DateTimeOffset.FromUnixTimeSeconds(ctime)).TotalDays;
+        return days switch
+        {
+            < 1 => T("aujourd'hui"),
+            < 31 => T("il y a {0} j", days),
+            < 365 => T("il y a {0} mois", days / 30),
+            _ => T("il y a {0} an(s)", days / 365)
+        };
+    }
+
+    private static string Css(double ratio) => (Math.Clamp(ratio, 0, 1) * 100).ToString("0.#", CultureInfo.InvariantCulture) + "%";
+
+    private async Task ToggleAsync(string volId, bool on)
+    {
+        var next = new HashSet<string>(Checked, StringComparer.Ordinal);
+        if (on)
+            next.Add(volId);
+        else
+            next.Remove(volId);
+        await CheckedChanged.InvokeAsync(next);
+    }
+
+    private Task ClearAsync() => CheckedChanged.InvokeAsync(new HashSet<string>(StringComparer.Ordinal));
+}

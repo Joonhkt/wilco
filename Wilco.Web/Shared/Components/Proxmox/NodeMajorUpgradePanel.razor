@@ -1,0 +1,192 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+
+@*
+    "Upgrade to 9" in a node's maintenance: only for a node whose version has an upgrade
+    in the rules (8 → 9; 9 → 10 hidden, nothing is shown). Cluster prerequisites (versions, Ceph Squid, no other maintenance),
+    pve8to9 (PASS / WARN / FAIL, raw text under "Details"), third-party repositories accepted or refused one by one. "Confirm" is mandatory (readings of
+    the maintenance, nothing is written), valid for the configured delay; "Run" only after that, cluster name typed, target and arming.
+*@
+@if (_State is { From: not null } state)
+{
+    <section class="mw-card mu" aria-label="@T("Monter de version")">
+        <h2 class="mu-title"><i class="bi bi-box-arrow-in-up" aria-hidden="true"></i> @T("Monter en {0}", state.To ?? "")
+            <span class="mu-sub">@T("{0} → {1}, un nœud à la fois", state.From, state.To ?? "")</span>
+        </h2>
+        <ul class="mu-lines">
+            @foreach (var line in state.Prerequisites)
+            {
+                <li class="mu-@line.Status.ToString().ToLowerInvariant()" @key="line.Label">
+                    <i class="bi @Icon(line.Status)" aria-hidden="true"></i> <b>@line.Label</b> <span>@line.Detail</span>
+                </li>
+            }
+        </ul>
+        @if (state.Pve8to9 is { Lines.Count: > 0 } report)
+        {
+            <details class="mu-report">
+                <summary>@T("pve8to9 : {0} bonnes, {1} avertissements, {2} échecs", report.Passed, report.Warnings, report.Failures)</summary>
+                <ul class="mu-lines">
+                    @foreach (var line in report.Lines.Where(l => l.Status is Pve8to9Status.Warn or Pve8to9Status.Fail))
+                    {
+                        <li class="mu-@(line.Status == Pve8to9Status.Fail ? "blocking" : "warning")">
+                            <i class="bi @(line.Status == Pve8to9Status.Fail ? "bi-x-circle" : "bi-exclamation-circle")" aria-hidden="true"></i> <span>@line.Text</span>
+                        </li>
+                    }
+                </ul>
+                <pre class="mu-raw">@string.Join('\n', report.Raw)</pre>
+            </details>
+        }
+        @if (state.Repos.Count > 0)
+        {
+            <p class="mu-label">@T("Dépôts tiers : coupés pendant la montée, puis rendus pour {0} si acceptés", state.To ?? "")</p>
+            <ul class="mu-lines">
+                @foreach (var repo in state.Repos)
+                {
+                    <li @key="repo.Name">
+                        @if (repo.CanKeep)
+                        {
+                            <input type="checkbox" class="form-check-input" checked="@_Keep.Contains(repo.Name)" @onchange="e => ToggleKeep(repo.Name, e.Value is true)"
+                                   aria-label="@repo.Name"/>
+                        }
+                        <b>@repo.Name</b> <span>@repo.Proposed</span>
+                        <i>@(repo.CanKeep ? (_Keep.Contains(repo.Name) ? T("accepté") : T("refusé, reste coupé")) : T("dans sources.list : reste coupé"))</i>
+                    </li>
+                }
+            </ul>
+        }
+        <p class="mw-hint">@T("Évacuer · pve8to9 relu · dépôts · dist-upgrade · redémarrer · version, quorum et Ceph relus · VM ramenées. Le premier échec arrête tout ; le cluster reste en versions mêlées.")</p>
+        <p class="mw-blocked mu-noreturn"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i>
+            @T("Point de non-retour : un nœud passé en {0} ne redescend pas. Gardez la console IPMI sous la main.", state.To ?? "")</p>
+        @if (state.Blocked is { } blocked)
+        {
+            <p class="mw-blocked"><i class="bi bi-shield-exclamation" aria-hidden="true"></i> @blocked</p>
+        }
+        <ApiErrorAlert Error="_ActionError"/>
+        @if (_Access.CanOnDatacenter(Capabilities.NodesMaintenance, Datacenter.Id))
+        {
+            <div class="mu-actions">
+                <button class="btn btn-cmd btn-secondary" @onclick="ValidateAsync" disabled="@(_Busy || state.Blocked is not null)" title="@T("Lectures de la maintenance, rien n'est fait")">
+                    @if (_Busy)
+                    {
+                        <LoadingSpinner Inline="true"/>
+                    }
+                    else
+                    {
+                        <i class="bi bi-clipboard-check" aria-hidden="true"></i>
+                    } @T("Valider")
+                </button>
+                @if (state.ValidatedAt is { } at)
+                {
+                    <span class="mu-ok"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("Validé à {0}", at.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.CurrentCulture))</span>
+                }
+            </div>
+            @if (_Simulation is { } simulation)
+            {
+                <MaintenanceSimulation Simulation="simulation"/>
+            }
+            @if (state.ValidatedAt is not null)
+            {
+                <label class="mu-confirm-label" for="mu-confirm">@T("Tapez") <strong>@Datacenter.Name</strong> @T("pour confirmer :")</label>
+                <input id="mu-confirm" type="text" class="form-control mu-confirm" @bind="_Confirm" @bind:event="oninput" autocomplete="off" spellcheck="false"/>
+                <OperationTargetCard Target="new OperationTarget(Datacenter, Node, Passkey: PasskeyPlan.ForCodes([OperationCodes.NodeMajorUpgrade]))" ReadyChanged="@(ready => _Ready = ready)"/>
+                <DisabledReason Reason="@LaunchBlocker" Above="true">
+                    <button class="btn btn-lg btn-cmd btn-danger" @onclick="StartAsync" disabled="@(LaunchBlocker is not null || _Busy)">
+                        <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Lancer la montée de {0}", Node)
+                    </button>
+                </DisabledReason>
+            }
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    private NodeMajorUpgradeDto? _State;
+    private ClusterSimulationDto? _Simulation;
+    private readonly HashSet<string> _Keep = new(StringComparer.Ordinal);
+    private (string, string)? _Loaded;
+    private ErrorDetail? _ActionError;
+    private string? _Confirm;
+    private bool _Ready;
+    private bool _Busy;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_Loaded == (Datacenter.Id, Node))
+            return;
+        _Loaded = (Datacenter.Id, Node);
+        (_State, _Simulation, _ActionError, _Confirm) = (null, null, null, null);
+        _Keep.Clear();
+        // Read-only (pve8to9, repositories): a node without a planned upgrade shows nothing.
+        var response = await _Api.GetNodeMajorUpgradeAsync(Datacenter.Id, Node);
+        if (_Loaded != (Datacenter.Id, Node))
+            return;
+        _State = response.Data;
+        foreach (var repo in _State?.Repos.Where(r => r.CanKeep) ?? [])
+            _Keep.Add(repo.Name);
+    }
+
+    private NodeMajorUpgradeRequest Request => new() { KeepRepos = [.. _Keep], Confirm = _Confirm?.Trim() };
+
+    private string? LaunchBlocker =>
+        _Access.IsViewingAs ? T("Lecture seule (voir comme)")
+        : _State?.Blocked is { } blocked ? blocked
+        : _State?.ValidatedAt is null ? T("« Valider » d'abord")
+        : _State.ValidUntil is { } until && DateTimeOffset.UtcNow > until ? T("Validation expirée : « Valider » de nouveau")
+        : !string.Equals(_Confirm?.Trim(), Datacenter.Name, StringComparison.Ordinal) ? T("Tapez « {0} » pour confirmer", Datacenter.Name)
+        : !_Ready ? T("Armez le datacenter")
+        : null;
+
+    private void ToggleKeep(string name, bool on)
+    {
+        if (on)
+            _Keep.Add(name);
+        else
+            _Keep.Remove(name);
+    }
+
+    private static string Icon(DistCheckStatus status) => status switch
+    {
+        DistCheckStatus.Ok => "bi-check-circle",
+        DistCheckStatus.Warning => "bi-exclamation-circle",
+        _ => "bi-x-circle"
+    };
+
+    private async Task ValidateAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        _ActionError = null;
+        var response = await _Api.ValidateNodeMajorUpgradeAsync(Datacenter.Id, Node, Request);
+        _Busy = false;
+        if (response is { Success: true, Data: { } state })
+            (_State, _Simulation) = (state, state.Simulation);
+        else
+            _ActionError = response.Error;
+    }
+
+    private async Task StartAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (LaunchBlocker is not null)
+            return;
+        _Busy = true;
+        _ActionError = null;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.StartNodeMajorUpgradeAsync(Datacenter.Id, Node, Request), T("Monter en {0}", _State?.To ?? ""), null,
+            error => _ActionError = error);
+        _Busy = false;
+        if (job is not null)
+            _Navigation.NavigateTo(JobRules.PagePath(job.Id));
+    }
+}

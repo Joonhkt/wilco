@@ -1,0 +1,964 @@
+@page "/health"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@using Entities.Settings
+@implements IDisposable
+@using Wilco.Pages.Ceph
+@using Wilco.Pages.Infrastructure
+@using Wilco.Pages.Vms
+@inject RouteResolver _Routes
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+@inject HubService _Hub
+@inject ViewAsState _ViewAs
+@inject NavigationManager _Navigation
+@inject PublicSettingsState _Settings
+@inject AccessState _Access
+@inject IToastService _Toasts
+
+<PageTitle>@T("Santé - {app}")</PageTitle>
+
+@*
+    Two views on the last result of the checks (never rerun on opening): the summary (by default: one ring per
+    datacenter and PBS server, the most serious points) and the list (filters on the left, points grouped by severity, checks not
+    done, history). "/health?view=list" opens the list, "/health?dc=…" the list limited to one block (links from the other screens).
+    Each point of the list can be ignored ("Ignore…", operations role): it then leaves the counters and goes into the collapsed
+    "Ignored" section, from which "Re-enable" brings it back.
+    The header (last and next check, rerun, counters by severity) is shared by both views; its navy panel stays so
+    in both themes, like the login page.
+*@
+@{
+    var report = _Report;
+    var status = _Status ?? report?.Status;
+    List<HealthFindingDto> scoped = report is null ? [] : Scoped(report).ToList();
+    // The search (list) bounds everything: top counters, "To handle first", "The other N" and the list (same source).
+    var searched = HealthPageRules.Searched(scoped, _Search);
+    var now = DateTimeOffset.Now;
+    var list = report is { Sections.Count: > 0 };
+}
+
+<div class="health-page">
+    <section class="health-hero" aria-label="@T("État des vérifications")">
+        <div class="health-hero-main">
+            <span class="health-hero-shape" aria-hidden="true"></span>
+            <h1>@T("Santé")<span class="health-dot">.</span></h1>
+            @if (status is not null)
+            {
+                <div class="health-facts">
+                    @if (HealthPageRules.LastChecked(status.LastFull?.FinishedAt, report?.Sections) is { } newest)
+                    {
+                        @* The most recent of the checks (complete or of a single block): same time as the re-checked block. *@
+                        var last = status.LastFull;
+                        var duration = newest.FromFull && last is not null ? $" · {HealthText.Duration(last.DurationSeconds ?? 0)}" : "";
+                        <span class="health-fact" title="@(last is null ? null : T("Dernière vérification complète : {0}, {1}", HealthText.Trigger(last.Trigger, last.RequestedBy, MayName(last.RequestedBy)), HealthText.Duration(last.DurationSeconds ?? 0)))">
+                            <i class="bi bi-check-circle-fill health-fact-done" aria-hidden="true"></i>
+                            <span><span class="health-fact-label">@T("Dernière")</span> <strong>@HealthText.Short(newest.At)</strong>@duration</span>
+                        </span>
+                    }
+                    else
+                    {
+                        <span class="health-fact">
+                            <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                            <span>@T("Aucune vérification terminée")</span>
+                        </span>
+                    }
+                    @if (status.NextRunAt is { } next)
+                    {
+                        <span class="health-fact" title="@T("Prochaine vérification automatique (toutes les {0} h)", status.IntervalHours)">
+                            <i class="bi bi-clock-history" aria-hidden="true"></i>
+                            <span><span class="health-fact-label">@T("Prochaine")</span> @HealthText.Short(next)</span>
+                        </span>
+                    }
+                    @* Clients: their alerts have their page; one line and a link to Clients › Alerts. *@
+                    @if (_ClientsFact is { } clientsFact)
+                    {
+                        <span class="health-fact">
+                            <i class="bi bi-buildings health-fact-clients" aria-hidden="true"></i>
+                            <span>
+                                <span class="health-fact-label">@T("Clients")</span> <strong>@Words.N(clientsFact.Alerts, T("alerte"), T("alertes"))</strong>
+                                @if (clientsFact.Incidents > 0)
+                                {
+                                    @(" · ")@T("{0} en incident", clientsFact.Incidents)
+                                }
+                                · <a class="health-fact-link" href="@AppLinks.ClientsAlerts">@T("Voir les alertes")<i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+                            </span>
+                        </span>
+                    }
+                </div>
+                @if (HealthText.Progress(status, MayName) is { } progress)
+                {
+                    <div class="health-progress" role="status">
+                        <span class="health-progress-text">@if (report is not null) { <LoadingSpinner Inline/> } else { <i class="bi bi-hourglass-split" aria-hidden="true"></i> }<span>@progress</span></span>
+                        <div class="health-progress-bar" aria-hidden="true"><div class="health-progress-fill" style="width:@CssLength.Percent(HealthText.ProgressFraction(status))"></div></div>
+                    </div>
+                }
+            }
+            <button type="button" class="btn btn-primary btn-lg btn-cmd health-hero-refresh" @onclick="() => RefreshAsync(null)" disabled="@(_Sending || Busy(null) || ReadOnly || NoRefresh)"
+                    aria-busy="@(Busy(null) ? "true" : "false")"
+                    title="@(ReadOnly ? T("Lecture seule (voir comme)") : NoRefresh ? T("Vos VM seulement : relancer demande le datacenter entier (page Droits).") : Busy(null) ? T("Vérification en cours") : T("Relance toutes les vérifications sur les datacenters et serveurs PBS que vous voyez (rejoint celle en cours)"))">
+                @if (Busy(null) && report is not null) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> } @T("Relancer les vérifications")
+            </button>
+        </div>
+
+        <div class="health-hero-panel">
+            <span class="health-shape health-shape-top" aria-hidden="true"></span>
+            <span class="health-shape health-shape-bottom" aria-hidden="true"></span>
+            <span class="health-shape health-shape-deep" aria-hidden="true"></span>
+            <span class="health-shape health-shape-blue" aria-hidden="true"></span>
+            @if (report is { Sections.Count: > 0 })
+            {
+                @foreach (var severity in _Order)
+                {
+                    var count = searched.Count(f => f.Severity == severity);
+                    var pressed = list && HealthOverview.IsOnly(_SeverityFilter, severity);
+                    <button type="button" data-tone="none" class="health-count sev-@Css(severity)" aria-pressed="@(pressed ? "true" : "false")" @onclick="() => ShowOnly(severity)"
+                            title="@(pressed ? T("Montrer toutes les gravités") : T("Ne montrer que les {0}", Plural(severity).ToLowerInvariant()))">
+                        <i class="bi @Icon(severity)" aria-hidden="true"></i>
+                        <span class="health-count-text"><strong>@count</strong><span>@((count == 1 ? Singular(severity) : Plural(severity)).ToLowerInvariant())</span></span>
+                    </button>
+                }
+            }
+            else if (report is not null)
+            {
+                <p class="health-hero-empty">
+                    @(report.Status.LastFull is not null ? T("Aucun datacenter ni serveur PBS vérifié.")
+                      : status?.Running == true ? T("Première vérification en cours")
+                      : T("Aucune vérification faite pour l'instant : « Relancer les vérifications » la lance tout de suite."))
+                </p>
+            }
+        </div>
+    </section>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_Notice is not null)
+    {
+        <div class="alert alert-info"><i class="bi bi-info-circle"></i> @_Notice</div>
+    }
+
+    @if (report is null)
+    {
+        @* Instant loading: the frame right away (To handle first, checked blocks, list), each part with its own spinner. *@
+        @if (_Error is null)
+        {
+            <section class="health-priorities" aria-labelledby="health-priorities-title" aria-busy="true">
+                <div class="health-section-head">
+                    <h2 id="health-priorities-title">@T("À traiter d'abord")<span class="health-dot sev-critical">.</span></h2>
+                </div>
+                @* A single spinner for the whole page; the other parts wait in grey, without a spinner. *@
+                <SectionLoad Ready="false"/>
+            </section>
+            <section class="health-blocks health-blocks-pending" aria-label="@T("Blocs vérifiés")" aria-busy="true"><SectionLoad Ready="false" Quiet="true"/></section>
+            <div class="health-list-layout" aria-busy="true">
+                <aside class="health-filters" aria-label="@T("Filtres")"><SectionLoad Ready="false" Quiet="true"/></aside>
+                <section class="health-points" aria-label="@T("Points à traiter")"><SectionLoad Ready="false" Quiet="true"/></section>
+            </div>
+        }
+    }
+    else if (HealthPageRules.UnknownBlock(report, _Dc))
+    {
+        @* "?dc=xyz": a block that does not exist is not "Nothing to report" (falsely reassuring). *@
+        <div class="empty-state"><i class="bi bi-question-circle"></i><p>@string.Format(System.Globalization.CultureInfo.CurrentCulture, Entities.Resources.Messages.Ui_Route_DatacenterUnknown, _Dc)</p></div>
+    }
+    else
+    {
+        @if (report.Sections.Count > 0)
+        {
+            <div class="health-toolbar">
+                @if (list)
+                {
+                    <label class="health-search">
+                        <i class="bi bi-search" aria-hidden="true"></i>
+                        <span class="visually-hidden">@T("Rechercher dans les points")</span>
+                        <input type="search" placeholder="@T("VM, nœud, titre")" @bind="_Search" @bind:event="oninput"/>
+                    </label>
+                    <CsvExportButton FileName="sante-points" Build="BuildCsv"/>
+                }
+            </div>
+        }
+
+        @* A single view. "To handle first" at the top, the other points below (without repeating the top ones), then
+           the checked blocks. *@
+            var priorities = HealthOverview.Priorities(searched, _PriorityPoints, f => f.DatacenterName is { } dcName && _Production.Contains(dcName));
+            var rest = HealthOverview.Rest(searched, priorities);
+            @* Search without result: a single message, that of the list below, not "To handle first" above. *@
+            @if (report.Sections.Count > 0 && !(scoped.Count > 0 && searched.Count == 0))
+            {
+                <section class="health-priorities" aria-labelledby="health-priorities-title">
+                    <div class="health-section-head">
+                        <h2 id="health-priorities-title">@T("À traiter d'abord")<span class="health-dot sev-critical">.</span></h2>
+                        @if (rest.Count > 0)
+                        {
+                            <a class="health-all-link" href="/health#health-list" @onclick="ScrollToListAsync" @onclick:preventDefault title="@T("{0} points à traiter en tout ; les points ignorés sont comptés à part, plus bas", priorities.Count + rest.Count)">@(rest.Count == 1 ? T("L'autre point") : T("Les {0} autres", rest.Count)) <i class="bi bi-arrow-down" aria-hidden="true"></i></a>
+                        }
+                    </div>
+                    @if (priorities.Count == 0)
+                    {
+                        <div class="empty-state"><i class="bi bi-emoji-smile"></i><p>@T("Rien à signaler.")</p></div>
+                    }
+                    @foreach (var finding in priorities)
+                    {
+                        <article class="health-priority sev-@Css(finding.Severity) @Focus(finding)" id="@HealthOverview.Anchor(finding.Key)">
+                            <span class="health-priority-icon"><i class="bi @Icon(finding.Severity)" role="img" aria-label="@Singular(finding.Severity)"></i></span>
+                            <div class="health-priority-text">
+                                @* Datacenter in the family line: at the same place on all cards. *@
+                                <span class="health-category">@finding.Category@(string.IsNullOrEmpty(finding.DatacenterName) ? "" : $" · {finding.DatacenterName}")</span>
+                                <button type="button" class="health-row-title health-row-toggle" aria-expanded="@(_Details.Contains(finding) ? "true" : "false")"
+                                        @onclick="() => ToggleDetail(finding)" title="@T("Voir le détail")">@finding.Title</button>
+                                @ClientPill(finding)
+                                @OtherAccountsLine(finding)
+                            </div>
+                            <span class="health-priority-actions">
+                                @* No longer repeated in the list below: the list's "Explain" and "Ignore…" come here. *@
+                                @if (_AiAvailable)
+                                {
+                                    <button type="button" class="btn btn-outline-secondary btn-sm health-quiet" aria-expanded="@(_Explained.ContainsKey(finding) ? "true" : "false")"
+                                            @onclick="() => ToggleExplain(finding)" title="@T("Ce que dit l'alerte et sa cause probable (IA)")"><i class="bi bi-stars" aria-hidden="true"></i> @T("Expliquer")</button>
+                                }
+                                @if (CanIgnore(finding))
+                                {
+                                    <button type="button" class="btn btn-outline-secondary btn-sm health-quiet" @onclick="() => _IgnoreDialog!.ShowAsync(finding)"
+                                            title="@T("Sortir ce point des compteurs pour un temps (raison, durée) : il passe dans « Ignorées »")"><i class="bi bi-bell-slash" aria-hidden="true"></i> @T("Ignorer")</button>
+                                }
+                                @* First simple solution (HealthSolutionRules): old SSH key script, VM without a backup, token rights, certificate. *@
+                                @Solution(finding, false)
+                                @if (finding.InventoryLink is not null)
+                                {
+                                    <a class="btn btn-primary" href="@finding.InventoryLink" title="@T("Inventaire limité à ces VM, toutes sélectionnées")">@T("Sélectionner ces VM") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+                                }
+                                else if (finding.Link is not null && !CanUpdateScript(finding) && !GoReplacesLink(finding))
+                                {
+                                    <a class="btn btn-outline-secondary btn-sm health-quiet" href="@finding.Link">@HealthText.LinkLabel(finding.Link) <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+                                }
+                            </span>
+                        </article>
+                        @if (_Details.Contains(finding))
+                        {
+                            @Detail(finding)
+                        }
+                        @if (_Explained.TryGetValue(finding, out var priorityAsk))
+                        {
+                            <div class="health-ai"><AiExplainCard Request="priorityAsk" OnClose="() => _Explained.Remove(finding)" Target="@HealthTarget(finding)" Node="@AiSolutionRules.NodeOf(finding)"/></div>
+                        }
+                    }
+                </section>
+            }
+            @if (report.Sections.Count > 0 || report.NotChecked.Count > 0)
+            {
+                <section class="health-blocks" aria-label="@T("Blocs vérifiés")">
+                    @foreach (var section in report.Sections)
+                    {
+                        var arcs = HealthOverview.RingArcs(section.Critical, section.Warnings, section.Infos, HealthPageRules.Circumference, HealthPageRules.RingGap);
+                        var title = BlockTitle(section);
+                        <div class="health-block @(section.Error is not null ? "health-block-failed" : "")">
+                            <a class="health-ring" href="@BlockLink(section.Id)" title="@title" aria-label="@title">
+                                <svg viewBox="0 0 84 84" aria-hidden="true">
+                                    @if (arcs.Count == 0)
+                                    {
+                                        <circle cx="42" cy="42" r="34" class="@(section.Error is null ? "health-ring-clear" : "health-ring-track")"/>
+                                    }
+                                    else
+                                    {
+                                        <circle cx="42" cy="42" r="34" class="health-ring-track"/>
+                                        @foreach (var arc in arcs)
+                                        {
+                                            <circle cx="42" cy="42" r="34" class="health-ring-arc sev-@Css(arc.Severity)" transform="rotate(-90 42 42)"
+                                                    stroke-dasharray="@Number(arc.Length) @Number(HealthPageRules.Circumference)" stroke-dashoffset="@Number(arc.DashOffset)"/>
+                                        }
+                                    }
+                                </svg>
+                                <span class="health-ring-center">
+                                    @if (section.Critical + section.Warnings > 0)
+                                    {
+                                        @* Points to look at: alerts and warnings, same count as the datacenter card and page *@
+                                        <strong>@(section.Critical + section.Warnings)</strong>
+                                    }
+                                    else if (arcs.Count > 0)
+                                    {
+                                        <i class="bi bi-info-lg sev-info" aria-hidden="true"></i>
+                                    }
+                                    else if (section.Error is not null)
+                                    {
+                                        <i class="bi bi-exclamation-octagon sev-critical" aria-hidden="true"></i>
+                                    }
+                                    else
+                                    {
+                                        <i class="bi bi-check-lg sev-ok" aria-hidden="true"></i>
+                                    }
+                                </span>
+                            </a>
+                            <div class="health-block-body">
+                                <strong class="health-block-name" title="@section.Name"><i class="bi @HealthPageRules.KindIcon(section.Kind) health-kind" role="img" aria-label="@HealthPageRules.KindName(section.Kind)" title="@HealthPageRules.KindName(section.Kind)"></i> @section.Name</strong>
+                                <span class="health-block-meta"
+                                      title="@T("Vérifié le {0} ({1}, {2})", HealthText.When(section.FinishedAt), HealthText.Trigger(section.Trigger, section.RequestedBy, MayName(section.RequestedBy)), HealthText.Duration(section.DurationSeconds))">
+                                    @HealthText.Stamp(section.FinishedAt, now) · @HealthText.Duration(section.DurationSeconds)
+                                    @if (section.Skipped.Count > 0)
+                                    {
+                                        <span class="health-block-skipped" title="@T("Vérifications non faites (vue liste)")">
+                                            @Words.N(section.Skipped.Count, T("non faite"), T("non faites"))
+                                        </span>
+                                    }
+                                </span>
+                                @if (section.Error is not null)
+                                {
+                                    <span class="health-block-error" title="@section.Error">@T("Vérification impossible")</span>
+                                }
+                                @* Block reduced to the VMs of a limited account: the rerun targets the whole datacenter, no button. *@
+                                @if (section.Kind == HealthSectionKind.Pbs || _Access.ReadsWholeDatacenter(section.Id))
+                                {
+                                <button type="button" data-tone="none" class="btn btn-icon refresh-btn health-block-refresh" @onclick="() => RefreshAsync(section.Id)"
+                                        disabled="@(_Sending || Busy(section.Id) || ReadOnly)" title="@(ReadOnly ? T("Lecture seule (voir comme)") : Busy(section.Id) ? T("Vérification en cours") : T("Revérifier {0}", section.Name))"
+                                        aria-label="@T("Revérifier {0}", section.Name)">
+                                    @if (Busy(section.Id)) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> }
+                                </button>
+                                }
+                            </div>
+                        </div>
+                    }
+                    @foreach (var target in report.NotChecked)
+                    {
+                        <div class="health-block health-block-pending">
+                            <span class="health-ring" title="@T("{0} : pas encore vérifié (ajouté depuis la dernière vérification)", target.Name)">
+                                <svg viewBox="0 0 84 84" aria-hidden="true"><circle cx="42" cy="42" r="34" class="health-ring-pending"/></svg>
+                                <span class="health-ring-center"><i class="bi bi-hourglass-split" aria-hidden="true"></i></span>
+                            </span>
+                            <div class="health-block-body">
+                                <strong class="health-block-name" title="@target.Name">@target.Name</strong>
+                                <span class="health-block-meta">@T("Pas encore vérifié")</span>
+                                @* Same guard as the checked blocks: an account reduced to VMs does not start the check of the whole datacenter. *@
+                                @if (target.Kind == HealthSectionKind.Pbs || _Access.ReadsWholeDatacenter(target.Id))
+                                {
+                                <button type="button" data-tone="none" class="btn btn-icon refresh-btn health-block-refresh" @onclick="() => RefreshAsync(target.Id)"
+                                        disabled="@(_Sending || Busy(target.Id) || ReadOnly)" title="@(ReadOnly ? T("Lecture seule (voir comme)") : Busy(target.Id) ? T("Vérification en cours") : T("Vérifier {0} maintenant", target.Name))"
+                                        aria-label="@T("Vérifier {0} maintenant", target.Name)">
+                                    @if (Busy(target.Id)) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> }
+                                </button>
+                                }
+                            </div>
+                        </div>
+                    }
+                </section>
+            }
+            @if (list)
+            {
+                var visible = Filtered(rest).ToList();
+                var bySeverity = Filtered(scoped, bySeverity: false).ToList();
+                @* Families counted on the same points as severity and blocks, "To handle first" included. *@
+                var categories = CategoryOptions(scoped);
+                var skipped = ScopedSkipped(report).ToList();
+                <div class="health-list-layout" id="health-list">
+                    <aside class="health-filters" aria-label="@T("Filtres")">
+                        <fieldset>
+                            <legend>@T("Gravité")</legend>
+                            @foreach (var severity in _Order)
+                            {
+                                <label class="health-option">
+                                    <input type="checkbox" checked="@SelectionRules.Matches(_SeverityFilter, severity)" disabled="@HealthOverview.IsLastChecked(_SeverityFilter, severity, _Order)"
+                                           @onchange="() => _SeverityFilter = HealthOverview.ToggleChecked(_SeverityFilter, severity, _Order)"/>
+                                    <i class="bi @Icon(severity) sev-@Css(severity)" aria-hidden="true"></i>
+                                    <span class="health-option-label">@Plural(severity)</span>
+                                    <strong>@bySeverity.Count(f => f.Severity == severity)</strong>
+                                </label>
+                            }
+                        </fieldset>
+                        <fieldset>
+                            <legend>@T("Bloc")</legend>
+                            <label class="health-option @(_Dc is null ? "selected" : "")">
+                                <input type="radio" name="health-block" checked="@(_Dc is null)" @onchange="() => Show(list: true, dc: null)"/>
+                                <span class="health-option-label">@T("Tous")</span>
+                                <span class="health-option-count">@HealthPageRules.Searched(report.Findings, _Search).Count</span>
+                            </label>
+                            @foreach (var section in report.Sections)
+                            {
+                                var selected = _Dc == section.Id;
+                                <label class="health-option @(selected ? "selected" : "")" title="@BlockTitle(section)">
+                                    <input type="radio" name="health-block" checked="@selected" @onchange="() => Show(list: true, dc: section.Id)"/>
+                                    <i class="bi @HealthPageRules.KindIcon(section.Kind) health-kind" role="img" aria-label="@HealthPageRules.KindName(section.Kind)" title="@HealthPageRules.KindName(section.Kind)"></i>
+                                    <span class="health-option-label">@section.Name</span>
+                                    @if (section.Error is not null)
+                                    {
+                                        <i class="bi bi-exclamation-octagon-fill sev-critical" role="img" aria-label="@T("Vérification impossible")"></i>
+                                    }
+                                    else if (section.Findings.Count == 0)
+                                    {
+                                        <i class="bi bi-check-lg sev-ok" role="img" aria-label="@T("Rien à signaler")"></i>
+                                    }
+                                    else
+                                    {
+                                        <span class="health-option-count">@HealthPageRules.Searched(section.Findings, _Search).Count</span>
+                                    }
+                                </label>
+                            }
+                        </fieldset>
+                        @if (categories.Count > 0)
+                        {
+                            var values = categories.Select(c => c.Value).ToList();
+                            <fieldset>
+                                <legend>@T("Famille")</legend>
+                                @foreach (var category in categories)
+                                {
+                                    <label class="health-option health-option-compact">
+                                        <input type="checkbox" checked="@SelectionRules.Matches(_Categories, category.Value)"
+                                               disabled="@HealthOverview.IsLastChecked(_Categories, category.Value, values)"
+                                               @onchange="() => _Categories = HealthOverview.ToggleChecked(_Categories, category.Value, values)"/>
+                                        <span class="health-option-label">@category.Label</span>
+                                        <span class="health-option-count">@category.Count</span>
+                                    </label>
+                                }
+                            </fieldset>
+                        }
+                    </aside>
+    
+                    <div class="health-list-main">
+                        @* Without a point, "To handle first" (above, as soon as there is a block) already says "Nothing to report": not twice. *@
+                        @if (scoped.Count == 0)
+                        {
+                            @if (report.Sections.Count == 0)
+                            {
+                                <div class="empty-state"><i class="bi bi-emoji-smile"></i><p>@T("Rien à signaler.")</p></div>
+                            }
+                        }
+                        else if (searched.Count == 0)
+                        {
+                            <div class="empty-state"><i class="bi bi-funnel"></i><p>@T("Aucun point ne correspond aux filtres.")</p></div>
+                        }
+                        else if (rest.Count == 0)
+                        {
+                            <div class="empty-state"><i class="bi bi-check2-all"></i><p>@T("Aucun autre point.")</p></div>
+                        }
+                        else if (visible.Count == 0)
+                        {
+                            <div class="empty-state"><i class="bi bi-funnel"></i><p>@T("Aucun point ne correspond aux filtres.")</p></div>
+                        }
+                        else
+                        {
+                            <section class="health-points" aria-label="@T("Points à traiter")">
+                                @foreach (var group in visible.GroupBy(f => f.Severity).OrderByDescending(g => g.Key))
+                                {
+                                    <h2 class="health-group sev-@Css(group.Key)"><i class="bi @Icon(group.Key)" aria-hidden="true"></i> @Plural(group.Key) · @group.Count()</h2>
+                                    @foreach (var row in HealthGrouping.Rows(group))
+                                    {
+                                    @* Points of the same type: a single line that says their number; a click shows each one, with its action. *@
+                                    @if (row.IsGroup)
+                                    {
+                                        var groupOpen = GroupOpen(row);
+                                        <div class="health-row health-row-group sev-@Css(row.First.Severity)">
+                                            <span class="health-category"><span>@row.First.Category</span></span>
+                                            <div class="health-row-main">
+                                                <button type="button" class="health-row-title health-row-toggle" aria-expanded="@(groupOpen ? "true" : "false")"
+                                                        @onclick="() => ToggleGroup(row)" title="@T("Voir chaque point")"><i class="bi @(groupOpen ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @HealthGrouping.Title(row)</button>
+                                            </div>
+                                            <span class="health-row-dc">@row.First.DatacenterName</span>
+                                            <span class="health-row-actions">
+                                                @* Fix through node maintenance: the existing wizard, "The whole cluster", for this datacenter (same right as the tool). *@
+                                                @if (HealthGrouping.OffersDatacenterMaintenance(row) && row.First.Key is { } groupKey && _SectionOf.TryGetValue(groupKey, out var groupDc)
+                                                     && !ReadOnly && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, groupDc))
+                                                {
+                                                    <a class="btn btn-sm btn-cmd rf-keep-label @ActionTones.Css(ActionTone.Navy)" href="@MaintenancePlanner.WizardPath(groupDc, MaintenancePlanner.ClusterChoice)"
+                                                       title="@T("Ouvre l'assistant de maintenance de tout le cluster, un nœud après l'autre : mises à jour et redémarrage")">
+                                                        <i class="bi bi-wrench-adjustable" aria-hidden="true"></i> @T("Maintenance de tout le datacenter")
+                                                    </a>
+                                                }
+                                            </span>
+                                        </div>
+                                    }
+                                    @foreach (var finding in row.IsGroup && !GroupOpen(row) ? Array.Empty<HealthFindingDto>() : row.Findings)
+                                    {
+                                        <div class="health-row @(row.IsGroup ? "health-row-member" : "") sev-@Css(finding.Severity) @Focus(finding)" id="@HealthOverview.Anchor(finding.Key)">
+                                            <span class="health-category">
+                                                <span>@finding.Category</span>
+                                                @if (HealthText.Term(finding.Check) is { } term)
+                                                {
+                                                    <span class="health-term" title="@T("Le terme exact")">@term</span>
+                                                }
+                                            </span>
+                                            <div class="health-row-main">
+                                                @* A click on the event shows its detail; the concerned page is the button on the right. *@
+                                                <button type="button" class="health-row-title health-row-toggle" aria-expanded="@(_Details.Contains(finding) ? "true" : "false")"
+                                                        @onclick="() => ToggleDetail(finding)" title="@T("Voir le détail")">@finding.Title</button>
+                                                @ClientPill(finding)
+                                                @OtherAccountsLine(finding)
+                                                @* Manual command: collapsed by default, a click shows it with "Copy". *@
+                                                @if (HealthText.Command(finding.Check) is { } command)
+                                                {
+                                                    var commandShown = _Commands.Contains(finding);
+                                                    <button type="button" class="health-fold" aria-expanded="@(commandShown ? "true" : "false")" @onclick="() => ToggleCommand(finding)">
+                                                        <i class="bi @(commandShown ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @(commandShown ? T("Masquer la commande") : T("Commande"))
+                                                    </button>
+                                                    @if (commandShown)
+                                                    {
+                                                        <div class="health-command"><code>@command</code><CopyButton Text="@command" Compact Title="@T("Copier la commande")"/></div>
+                                                    }
+                                                }
+                                                @if (finding.Items.Count > 0)
+                                                {
+                                                    var expanded = _Expanded.Contains(finding);
+                                                    var hidden = expanded ? 0 : Math.Max(0, finding.Items.Count - _VisibleItems);
+                                                    <div class="health-chips">
+                                                        @foreach (var item in finding.Items.Take(finding.Items.Count - hidden))
+                                                        {
+                                                            @if (item.Link is not null)
+                                                            {
+                                                                <a class="health-chip @(item.Detail is null ? "" : "health-chip-long")" href="@item.Link" title="@item.Note">@item.Label
+                                                                    @if (item.Detail is not null)
+                                                                    {
+                                                                        <span class="health-chip-detail">@item.Detail</span>
+                                                                    }
+                                                                </a>
+                                                                @if (OperationNumber.PagePath(item.OperationNumber) is { } itemOperation)
+                                                                {
+                                                                    <a class="health-client-pill" href="@itemOperation" title="@T("Ouvrir l'opération")">@T("Opération")</a>
+                                                                }
+                                                                @if (!_Access.ClientsHidden && item is { ClientCode: { } itemCode, ClientName: { } itemClient })
+                                                                {
+                                                                    <a class="health-client-pill" href="@AppLinks.Client(itemCode)" title="@T("Fiche du client")">@itemClient</a>
+                                                                }
+                                                            }
+                                                            else
+                                                            {
+                                                                <span class="health-chip @(item.Detail is null ? "" : "health-chip-long")" title="@item.Note">@item.Label
+                                                                    @if (item.Detail is not null)
+                                                                    {
+                                                                        <span class="health-chip-detail">@item.Detail</span>
+                                                                    }
+                                                                </span>
+                                                            }
+                                                        }
+                                                        @if (hidden > 0)
+                                                        {
+                                                            <button type="button" class="health-chip health-chip-more" @onclick="() => _Expanded.Add(finding)"
+                                                                    title="@T("Montrer les {0} autres", hidden)">+@hidden</button>
+                                                        }
+                                                    </div>
+                                                }
+                                            </div>
+                                            <span class="health-row-dc">@finding.DatacenterName</span>
+                                            <span class="health-row-actions" data-row-fit="actions" data-rf-reserve>
+                                                @if (finding.InventoryLink is not null)
+                                                {
+                                                    <a class="btn btn-secondary btn-sm" data-rf-fold-first href="@finding.InventoryLink" title="@T("Sélectionner ces VM (inventaire limité à ces VM, toutes cochées)")"
+                                                       aria-label="@T("Sélectionner ces VM")"><i class="bi bi-hdd-stack" aria-hidden="true"></i> @T("Sélectionner")</a>
+                                                }
+                                                @if (_AiAvailable)
+                                                {
+                                                    var open = _Explained.ContainsKey(finding);
+                                                    <button type="button" class="btn btn-outline-secondary btn-sm health-quiet" data-rf-fold-first aria-expanded="@(open ? "true" : "false")"
+                                                            @onclick="() => ToggleExplain(finding)" title="@T("Ce que dit l'alerte et sa cause probable (IA)")"><i class="bi bi-stars" aria-hidden="true"></i> @T("Expliquer")</button>
+                                                }
+                                                @if (CanIgnore(finding))
+                                                {
+                                                    <button type="button" class="btn btn-outline-secondary btn-sm health-quiet health-row-ignore" data-rf-fold-first @onclick="() => _IgnoreDialog!.ShowAsync(finding)"
+                                                            title="@T("Sortir ce point des compteurs pour un temps (raison, durée) : il passe dans « Ignorées »")"><i class="bi bi-bell-slash" aria-hidden="true"></i> @T("Ignorer")</button>
+                                                }
+                                                @Solution(finding, true)
+                                                @if (CephCleanupRules.IsSpaceCheck(CephCleanupCheck(finding.Check)) && finding.Key is { } spaceKey && _SectionOf.TryGetValue(spaceKey, out var spaceDc)
+                                                     && !ReadOnly && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, spaceDc))
+                                                {
+                                                    <a class="btn btn-secondary btn-sm act-green" data-rf-fold-first href="@AppLinks.CephCleanup(spaceDc)"
+                                                       title="@T("Faire de la place : qui prend la place, gestes proposés avec leur risque")"><i class="bi bi-trash3" aria-hidden="true"></i> @T("Nettoyer")</a>
+                                                }
+                                                @if (finding.Link is not null && !CanUpdateScript(finding) && !GoReplacesLink(finding))
+                                                {
+                                                    <a class="btn btn-outline-secondary btn-sm btn-icon health-quiet health-row-see" data-rf-fold-first data-rf-tail href="@finding.Link" title="@HealthText.LinkLabel(finding.Link)"
+                                                       aria-label="@HealthText.LinkLabel(finding.Link)"><i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+                                                }
+                                            </span>
+                                        </div>
+                                        @* Stopped OSD or monitor out of quorum: its cause in plain words and the button that fixes it, under the point. *@
+                                        @if (CephRescueRules.IsRescueCheck(finding.Check) && finding.Key is { } rescueKey && _SectionOf.TryGetValue(rescueKey, out var rescueDc)
+                                             && !ReadOnly && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, rescueDc))
+                                        {
+                                            <CephFailuresPanel DatacenterId="@rescueDc"/>
+                                        }
+                                        @if (_Details.Contains(finding))
+                                        {
+                                            @Detail(finding)
+                                        }
+                                        @if (_Explained.TryGetValue(finding, out var ask))
+                                        {
+                                            <div class="health-ai"><AiExplainCard Request="ask" OnClose="() => _Explained.Remove(finding)" Target="@HealthTarget(finding)" Node="@AiSolutionRules.NodeOf(finding)"/></div>
+                                        }
+                                    }
+                                    }
+                                }
+                            </section>
+                        }
+    
+                        @IgnoredSection(report)
+    
+                    </div>
+                </div>
+                        @if (skipped.Count > 0 || _History is { Count: > 0 })
+                        {
+                            <div class="health-list-bottom @(skipped.Count == 0 || _History is not { Count: > 0 } ? "health-list-bottom-single" : "")">
+                                @if (skipped.Count > 0)
+                                {
+                                    <section class="health-card" aria-label="@T("Vérifications non faites")">
+                                        <div class="health-card-head">
+                                            <i class="bi bi-skip-forward-fill health-card-icon" aria-hidden="true"></i>
+                                            <strong>@T("Non faites · {0}", skipped.Count)</strong>
+                                            <CopyButton Text="@string.Join(Environment.NewLine, skipped)" Compact Title="@T("Copier la liste")"/>
+                                        </div>
+                                        <ul class="health-skipped">
+                                            @foreach (var line in skipped)
+                                            {
+                                                <li>@line</li>
+                                            }
+                                        </ul>
+                                    </section>
+                                }
+                                @if (_History is { Count: > 0 } history)
+                                {
+                                    <section class="health-card" aria-label="@T("Dernières vérifications")">
+                                        <div class="health-card-head">
+                                            <i class="bi bi-clock-history health-card-icon" aria-hidden="true"></i>
+                                            <strong>@T("Dernières vérifications")</strong>
+                                        </div>
+                                        <div class="table-responsive">
+                                            <table class="health-history">
+                                                <thead>
+                                                <tr>
+                                                    <th scope="col">@T("Début")</th>
+                                                    <th scope="col">@T("Déclencheur")</th>
+                                                    <th scope="col">@T("Portée")</th>
+                                                    <th scope="col">@T("Durée")</th>
+                                                    <th scope="col" title="@T("Critiques")"><i class="bi bi-x-octagon-fill sev-critical" aria-hidden="true"></i> <span class="health-history-label">@T("Critiques")</span></th>
+                                                    <th scope="col" title="@T("Avertissements")"><i class="bi bi-exclamation-triangle-fill sev-warning" aria-hidden="true"></i> <span class="health-history-label">@T("Avertissements")</span></th>
+                                                    <th scope="col" title="@T("Informations")"><i class="bi bi-info-circle-fill sev-info" aria-hidden="true"></i> <span class="health-history-label">@T("Informations")</span></th>
+                                                    <th scope="col" title="@T("Blocs dont la vérification a été impossible")"><i class="bi bi-skip-forward-fill health-card-icon" aria-hidden="true"></i> <span class="health-history-label">@T("Impossibles")</span></th>
+                                                </tr>
+                                                </thead>
+                                                <tbody>
+                                                @foreach (var run in history.Take(5))
+                                                {
+                                                    <tr>
+                                                        <td class="text-nowrap" title="@DisplayFormat.DateTime(run.StartedAt)">@HealthText.Short(run.StartedAt)</td>
+                                                        <td>@HealthText.Trigger(run.Trigger, run.RequestedBy, MayName(run.RequestedBy))</td>
+                                                        <td>@(run.Targets is null ? T("Tout") : ObjectList.Values(run.Targets.Select(t => t.Name)))</td>
+                                                        <td class="text-nowrap">@HealthText.Duration(run.DurationSeconds ?? 0)</td>
+                                                        <td class="@(run.Critical > 0 ? "health-history-strong" : "")">@run.Critical</td>
+                                                        <td>@run.Warnings</td>
+                                                        <td>@run.Infos</td>
+                                                        <td>@run.Errors</td>
+                                                    </tr>
+                                                }
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </section>
+                                }
+                            </div>
+                        }
+            }
+            else
+            {
+                @IgnoredSection(report)
+            }
+    }
+</div>
+
+<HealthIgnoreDialog @ref="_IgnoreDialog" CanIgnoreEverywhere="@CanIgnoreEverywhere" OnChanged="LoadAsync"/>
+<SshScriptDialog @ref="_SshScript"/>
+<BackupJobAddDialog @ref="_BackupAdd" Datacenter="@(_BackupDc ?? _NoDc)" OnSaved="LoadAsync"/>
+<GuestBackupLauncher @ref="_BackupNow"/>
+<TokenRightsDialog @ref="_TokenRights"/>
+<HealthRamDialog @ref="_RamDialog" OnChanged="LoadAsync"/>
+<HealthIoCapDialog @ref="_IoDialog" OnChanged="LoadAsync"/>
+<HealthFixDialog @ref="_FixDialog" OnDiagnosed="OnDiagnosed" AiAvailable="_AiAvailable" CanAct="@CanFix" CanActPbs="@CanFixPbs"/>
+<HealthReplicateDialog @ref="_Replicate"/>
+<HealthMigrationDialog @ref="_Migration"/>
+<HealthPbsMuteDialog @ref="_PbsMute"/>
+<NetworkAlignDialog @ref="_NetworkAlign"/>
+
+@code {
+    /// <summary>Sentence of the other accounts without 2FA, visible under the point: the diagnosis is read in the background, nothing until it is
+    /// there.</summary>
+    private RenderFragment OtherAccountsLine(HealthFindingDto finding) => __builder =>
+    {
+        var diagnosis = finding.Key is { } key ? _Diagnoses.GetValueOrDefault(key) : null;
+        if (HealthSolutionRules.OtherAccountsNote(diagnosis, CanFix && HealthSolutionRules.RowGestureOf(diagnosis) != HealthSolutionRules.RowGesture.Blocked) is { } note)
+        {
+            <span class="health-others-note"><i class="bi bi-info-circle" aria-hidden="true"></i> @note</span>
+        }
+    };
+
+    /// <summary>Pill of a VM's client, to its page; nothing for a point that does not target a client's VM.</summary>
+    private RenderFragment ClientPill(HealthFindingDto finding) => __builder =>
+    {
+        if (!_Access.ClientsHidden && finding is { ClientCode: { } code, ClientName: { } name })
+        {
+            <a class="health-client-pill" href="@AppLinks.Client(code)" title="@T("Fiche du client")">@name</a>
+        }
+    };
+
+    /// <summary>
+    ///     Detail of an event: what it says in full, where, all its objects, and the buttons (concerned page, VM to select); nothing
+    ///     changes page without a click on a button.
+    /// </summary>
+    private RenderFragment Detail(HealthFindingDto finding) => __builder =>
+    {
+        <div class="health-detail" role="region" aria-label="@T("Détail : {0}", finding.Title)">
+            <p class="health-detail-text">@(finding.Detail ?? finding.Title)</p>
+            <span class="health-detail-where">@finding.Category@(finding.DatacenterName is { Length: > 0 } dc ? $" · {dc}" : "")</span>
+            @if (finding.Items.Count > 0)
+            {
+                <div class="health-chips">
+                    @foreach (var item in finding.Items)
+                    {
+                        @if (item.Link is not null)
+                        {
+                            <a class="health-chip @(item.Detail is null ? "" : "health-chip-long")" href="@item.Link" title="@item.Note">@item.Label
+                                @if (item.Detail is not null)
+                                {
+                                    <span class="health-chip-detail">@item.Detail</span>
+                                }
+                            </a>
+                        }
+                        else
+                        {
+                            <span class="health-chip @(item.Detail is null ? "" : "health-chip-long")" title="@item.Note">@item.Label
+                                @if (item.Detail is not null)
+                                {
+                                    <span class="health-chip-detail">@item.Detail</span>
+                                }
+                            </span>
+                        }
+                    }
+                </div>
+            }
+            <div class="health-detail-actions">
+                @if (finding.Link is not null)
+                {
+                    <a class="btn btn-secondary btn-sm" href="@finding.Link"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @HealthText.LinkLabel(finding.Link)</a>
+                }
+                @if (finding.InventoryLink is not null)
+                {
+                    <a class="btn btn-secondary btn-sm" href="@finding.InventoryLink"><i class="bi bi-check2-square" aria-hidden="true"></i> @T("Sélectionner ces VM")</a>
+                }
+                <button type="button" class="btn btn-link btn-sm" @onclick="() => _Details.Remove(finding)">@T("Fermer")</button>
+            </div>
+        </div>
+    };
+
+    /// <summary>
+    ///     First simple solution of a point (HealthSolutionRules): a button in the color of its verb, next to "Explain" and "Ignore",
+    ///     which opens the existing window with the target of the point (a single window: arming and audit are its own). Nothing in "view as"
+    ///     nor without the right for the action.
+    /// </summary>
+    private RenderFragment Solution(HealthFindingDto finding, bool small) => __builder =>
+    {
+        @* Point kept from an earlier check (datacenter or PBS unreachable): actions suspended, the time of its data stated. *@
+        if (HealthUnreachableRules.StaleReason(finding) is { } stale)
+        {
+            <span class="hp-why">@stale</span>
+            return;
+        }
+        var size = small ? "btn-sm " : "";
+        if (CanSolve(finding, out var solution) && solution is not null)
+        {
+            var label = T(solution.Label);
+            var hint = T(solution.Hint);
+            @* A VM not yet in a job stays without a copy until the night: "Back up now" first, the action that fixes
+               the point right away, "Add to a job" next, folded into "⋯" when space runs short. *@
+            var hasAlso = CanAlso(finding, out var also) && also is not null;
+            if (hasAlso)
+            {
+                @AlsoButton(finding, also!, size)
+            }
+            if (HealthSolutionRules.IsRebalance(finding.Check) && finding.Key is { } rebalanceKey && _Diagnoses.GetValueOrDefault(rebalanceKey) is { Blocker: not null } refused)
+            {
+                @* The tool has nothing to move: same computation as it (API), action greyed out and its reason in the app tooltip. *@
+                <DisabledReason Reason="@refused.Blocker">
+                    <button type="button" class="btn @(size)btn-cmd rf-keep-label @ActionTones.Css(solution.Tone)" disabled>
+                        <i class="bi @solution.Icon" aria-hidden="true"></i> @label
+                    </button>
+                </DisabledReason>
+                @* The reason also in plain text (by finger, without hover, the greyed-out button would say nothing). *@
+                <span class="hp-why">@refused.Blocker</span>
+            }
+            else if (IsLinkKind(solution) && GoOf(finding) is { } go)
+            {
+                <a class="btn @(size)btn-cmd rf-keep-label @ActionTones.Css(solution.Tone)" data-rf-keep="@(!hasAlso)" href="@go.Url" title="@hint">
+                    <i class="bi @solution.Icon" aria-hidden="true"></i> @label
+                </a>
+            }
+            else
+            {
+                <button type="button" class="btn @(size)btn-cmd rf-keep-label @ActionTones.Css(solution.Tone)" data-rf-keep="@(!hasAlso)" title="@hint" @onclick="() => SolveAsync(finding, solution)">
+                    <i class="bi @solution.Icon" aria-hidden="true"></i> @label
+                </button>
+            }
+        }
+        else if (CanAlso(finding, out var alone) && alone is not null)
+        {
+            @* Without the right to add to a job (maintenance): "Back up now" alone, for those who back up VMs. *@
+            @AlsoButton(finding, alone, size)
+        }
+        else if (HealthSolutionRules.Explanation(finding.Check) is not null && !HealthSolutionRules.IsInformationOnly(finding.Check))
+        {
+            @* No more instruction to the person: the button, with the verb of the action, opens the diagnosis and the action wilco does.
+               Verb only if the diagnosis (read in the background) offers a feasible action; otherwise discreet "Explain", the reason as a
+               tooltip. *@
+            var diagnosis = finding.Key is { } diagnosed ? _Diagnoses.GetValueOrDefault(diagnosed) : null;
+            var gesture = HealthSolutionRules.RowGestureOf(diagnosis);
+            var settled = HealthSolutionRules.SettleOf(finding.Check, finding.Items);
+            if (settled is not null && CanFixOn(finding) && gesture != HealthSolutionRules.RowGesture.ExplainOnly)
+            {
+                var settle = HealthSolutionRules.RowSolutionOf(settled, diagnosis);
+                var blocked = gesture == HealthSolutionRules.RowGesture.Blocked;
+                @* Without the maintenance key, "Set up root 2FA" fails: the realm action, which does not need it, goes first (the other folds into "⋯"). *@
+                var secondFirst = diagnosis is { NoMaintenanceKey: true } && HealthSolutionRules.SecondGestureOf(finding.Check) is not null;
+                if (secondFirst && HealthSolutionRules.SecondGestureOf(finding.Check) is { } first)
+                {
+                    @SecondGestureButton(finding, first, size)
+                }
+                @* Greyed-out button: the reason (network not found, node off…) in the app tooltip, visible on hover and focus. *@
+                if (blocked && ReleaseRamLink(finding) is { } release)
+                {
+                    @* No VM of the node has room elsewhere: "Free the RAM" of the node (existing tool, its window opens on this node), the reason as a tooltip.
+*@
+                    <a class="btn @(size)btn-cmd rf-keep-label @ActionTones.Css(ActionTone.Green)" data-rf-keep href="@release"
+                       title="@($"{diagnosis?.Blocker} {T("Reprend la RAM que les VM du nœud n'utilisent plus (outil Libérer la RAM des hôtes)")}".Trim())">
+                        <i class="bi bi-memory" aria-hidden="true"></i> @T("Libérer la RAM")
+                    </a>
+                }
+                else
+                {
+                    <DisabledReason Reason="@(blocked ? diagnosis?.Blocker : null)">
+                        <button type="button" class="btn @(size)btn-cmd rf-keep-label @ActionTones.Css(settle.Tone)" disabled="@blocked" title="@(blocked ? null : diagnosis?.Blocker ?? T(settle.Hint))" @onclick="() => OpenFixAsync(finding)">
+                            <i class="bi @settle.Icon" aria-hidden="true"></i> @T(settle.Label)
+                        </button>
+                    </DisabledReason>
+                }
+                @if (!secondFirst && HealthSolutionRules.SecondGestureOf(finding.Check) is { } second)
+                {
+                    @SecondGestureButton(finding, second, size)
+                }
+            }
+            else if (gesture == HealthSolutionRules.RowGesture.ExplainOnly || settled is null || !CanFixOn(finding) || !_AiAvailable)
+            {
+                @* Point without an action: "Explain" alone, the window (and the tooltip) say why; with AI, "Explain" is already on the line. *@
+                <button type="button" class="btn @(size)btn-outline-secondary health-quiet" data-rf-fold-first title="@(diagnosis?.Blocker ?? diagnosis?.Cause ?? T("Pourquoi ce point compte"))" @onclick="() => OpenFixAsync(finding)">
+                    <i class="bi bi-info-circle" aria-hidden="true"></i> @(_AiAvailable ? T("Pourquoi") : T("Expliquer"))
+                </button>
+            }
+        }
+
+        @* Health actions on the node's VMs: "Reduce RAM" next to "Rebalance RAM", "Cap I/O" next to "Migrate". *@
+        if (finding.Check == RamAssignedRules.HealthCheck || finding.Check == HealthSolutionRules.IoWaitCheck)
+        {
+            var isRam = finding.Check == RamAssignedRules.HealthCheck;
+            var canVmConfig = !ReadOnly && finding.Key is { } vmKey && _SectionOf.TryGetValue(vmKey, out var vmDc) && _Access.CanInDatacenter(Capabilities.VmConfig, vmDc);
+            var reason = canVmConfig ? null
+                : ReadOnly ? T("Lecture seule (voir comme)") : T("Le droit « Configurer une VM » est nécessaire.");
+            <DisabledReason Reason="@reason">
+                <button type="button" class="btn @(size)btn-cmd rf-keep-label @ActionTones.Css(ActionTone.Yellow)" disabled="@(!canVmConfig)"
+                        title="@(reason ?? (isRam ? T("Réduire la RAM attribuée des VM d'après leur pic des 30 derniers jours") : T("Plafonner le débit et les opérations d'un disque de la VM qui sature")))"
+                        @onclick="() => OpenVmGestureAsync(finding, isRam)">
+                    <i class="bi @(isRam ? "bi-memory" : "bi-speedometer2")" aria-hidden="true"></i> @(isRam ? T("Réduire la RAM") : T("Plafonner les E/S"))
+                </button>
+            </DisabledReason>
+        }
+
+        @* Other actions next to the first one: ZFS replication, rerun of a migration, silent PBS. *@
+        if (finding.Key is { } extraKey && _SectionOf.TryGetValue(extraKey, out var extraId) && !ReadOnly)
+        {
+            if (finding.Check == "capacity-not-relocatable" && CanFix && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, extraId)
+                && HealthSolutionRules.VmIds(finding.Items.Select(i => i.Link)) is { Count: > 0 } replicable)
+            {
+                <button type="button" class="btn @(size)btn-cmd rf-keep-label @ActionTones.Css(ActionTone.Blue)" title="@T("Copie les disques ZFS sur un autre nœud, à intervalle régulier : les VM ne bougent pas")" @onclick="() => _Replicate!.ShowAsync(extraId, replicable)">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Répliquer vers un autre nœud")
+                </button>
+            }
+            else if (finding.Check == "tasks-failed" && _Diagnoses.GetValueOrDefault(extraKey) is { Migrations: > 0 } && _Ui.InAny(UserRoles.MigrateVm)
+                     && _Access.CanOnDatacenter(Capabilities.VmMigrate, extraId))
+            {
+                <button type="button" class="btn @(size)btn-cmd rf-keep-label @ActionTones.Css(ActionTone.Violet)" title="@T("Relance la migration en échec, vers la cible lue dans son journal")" @onclick="() => _Migration!.ShowAsync(extraId)">
+                    <i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Relancer la migration")
+                </button>
+            }
+            else if (finding.Check == "pbs-unreachable" && CanFixPbs)
+            {
+                <button type="button" class="btn @(size)btn-cmd rf-keep-label @ActionTones.Css(ActionTone.Yellow)" title="@T("Relance le service du PBS par la clé SSH de maintenance")" @onclick='() => _PbsMute!.ShowAsync(extraId, "service")'>
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Relancer le service")
+                </button>
+                <button type="button" class="btn @(size)btn-cmd rf-keep-label @ActionTones.Css(ActionTone.Green)" title="@T("Allume le serveur par sa carte de gestion (IPMI, Redfish)")" @onclick='() => _PbsMute!.ShowAsync(extraId, "power")'>
+                    <i class="bi bi-power" aria-hidden="true"></i> @T("Allumer")
+                </button>
+            }
+        }
+    };
+
+    /// <summary>Second action of a backup point ("Back up now"): first on the line, never folded.</summary>
+    /// <summary>Second action of the line: same "Set up" window, opened on this choice; the API says what blocks it.</summary>
+    private RenderFragment SecondGestureButton(HealthFindingDto finding, HealthSolutionRules.SecondGesture second, string size) => __builder =>
+    {
+        <button type="button" class="btn @(size)btn-cmd rf-keep-label @ActionTones.Css(second.Tone)" title="@T(second.Hint)" @onclick="() => OpenFixAsync(finding, second.Choice)">
+            <i class="bi @second.Icon" aria-hidden="true"></i> @T(second.Label)
+        </button>
+    };
+
+    private RenderFragment AlsoButton(HealthFindingDto finding, HealthSolution also, string size) => __builder =>
+    {
+        <button type="button" class="btn @(size)btn-cmd rf-keep-label @ActionTones.Css(also.Tone)" data-rf-keep title="@T(also.Hint)" @onclick="() => SolveAsync(finding, also)">
+            <i class="bi @also.Icon" aria-hidden="true"></i> @T(also.Label)
+        </button>
+    };
+
+    /// <summary>
+    ///     Collapsed "Ignored (n)" section: each current decision (alert, who, when, reason, comment, until when) and
+    ///     "Re-enable". A decision whose alert has disappeared stays listed (it would apply if the alert came back).
+    /// </summary>
+    private RenderFragment IgnoredSection(HealthReportDto report) => __builder =>
+    {
+        var shown = HealthPageRules.IgnoredShown(report, _Dc, _SeverityFilter, _Categories, CategoryOptions(Scoped(report).ToList()).Select(c => c.Value).ToList(), _Search, Regle);
+        if (shown.Count == 0)
+            return;
+        <details class="health-card health-ignored" open="@(Regle is not null)">
+            <summary class="health-card-head">
+                <i class="bi bi-bell-slash health-card-icon" aria-hidden="true"></i>
+                <strong>@T("Ignorées · {0}", shown.Count)</strong>
+                <i class="bi bi-chevron-down health-ignored-chevron" aria-hidden="true"></i>
+            </summary>
+            <ul class="health-ignored-list">
+                @foreach (var ignored in shown)
+                {
+                    var decision = ignored.Decision;
+                    var title = ignored.Findings.Count == 1 ? ignored.Findings[0].Title : decision.Title;
+                    @* Family in the reader's language when the alert is there (that of the decision is kept in French). *@
+                    var category = ignored.Findings.Count > 0 ? ignored.Findings[0].Category : decision.Category;
+                    <li id="@RuleAnchor(decision.Id)" class="health-ignored-row sev-@Css(decision.Severity) @(Regle == decision.Id.ToString(CultureInfo.InvariantCulture) ? "health-focus" : "")">
+                        <div class="health-ignored-main">
+                            <span class="health-category">@category</span>
+                            <strong class="health-ignored-title">@(decision.Scope == HealthIgnoreScope.Check ? T("Partout : {0} ({1} de ce type)", category, Words.N(ignored.Findings.Count, T("alerte"), T("alertes"))) : title)</strong>
+                            <span class="health-ignored-meta">
+                                @(decision.SectionName ?? T("Tous les blocs")) · @HealthAlertRules.ReasonLabel(decision.Reason) · @HealthAlertRules.IgnoredSince(decision)
+                                · @HealthAlertRules.AgeText(decision, DateTimeOffset.Now)
+                                · @HealthAlertRules.DecisionUntil(decision)
+                                @if (HealthAlertRules.IgnoredNote(decision, ignored.Findings.Count) is { } note)
+                                {
+                                    <text> · @note</text>
+                                }
+                            </span>
+                            @if (decision.Comment is { } comment)
+                            {
+                                <span class="health-ignored-comment">« @comment »</span>
+                            }
+                        </div>
+                        @if (CanReactivate(decision))
+                        {
+                            @if (HealthAlertRules.NeedsReview(decision, DateTimeOffset.Now))
+                            {
+                                <button type="button" class="btn btn-sm @ActionTones.Css(ActionTone.Yellow)" disabled="@(_Sending || _Reactivating.Contains(decision.Id))" @onclick="() => ReactivateAsync(decision)"
+                                        title="@T("Règle ancienne, sans fin : l'alerte compte de nouveau dès maintenant, pour voir si elle est toujours justifiée")"><i class="bi bi-eye" aria-hidden="true"></i> @T("Revoir")</button>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-cmd btn-sm act-green" disabled="@(_Sending || _Reactivating.Contains(decision.Id))" @onclick="() => ReactivateAsync(decision)"
+                                        title="@T("L'alerte compte de nouveau dès maintenant")"><i class="bi bi-bell" aria-hidden="true"></i> @T("Réactiver")</button>
+                            }
+                        }
+                    </li>
+                }
+            </ul>
+        </details>
+    };
+}

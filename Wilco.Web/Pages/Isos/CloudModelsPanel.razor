@@ -1,0 +1,381 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IToastService _Toasts
+@inject HubService _Hub
+
+@*
+    "Templates" tab of the ISO and images page: one row per tracked image (Settings › Cloud-init
+    templates: offered images), one column per datacenter; each cell gives the template number and its state (up to date, image older than
+    the last one published, absent, number taken). An absent or outdated cell is created or refreshed in one click (window: target and arming
+    of its datacenter, a job). An outdated template that has VMs as linked clones is not refreshed ("linked clones" cell, the old one kept).
+    "Other templates": the templates outside the tracked images (former Cloud-init templates tab), what uses them, "Complete" if something
+    is missing. At the bottom: automatic refresh and "a single place" (Lab and New VM take their templates here).
+*@
+@if (_Columns is null)
+{
+    <LoadingSpinner/>
+}
+else if (_Columns.Count == 0 || Images.Count == 0)
+{
+    <div class="empty-state">
+        <i class="bi bi-layers"></i>
+        <p>@(_Columns.Count == 0 ? T("Aucun datacenter lisible.") : T("Aucune image suivie : Paramètres › Cloud-init."))</p>
+    </div>
+}
+else
+{
+    <section class="mcm-card" aria-label="@T("Modèles par datacenter")">
+        <div class="mcm-scroll">
+            <table class="mcm-table">
+                <thead>
+                <tr>
+                    <th>@T("Image")</th>
+                    @foreach (var column in _Columns)
+                    {
+                        <th>@column.Datacenter?.Name</th>
+                    }
+                    <th>@T("Servi à")</th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var image in Images)
+                {
+                    <tr @key="image.Id">
+                        <td>
+                            <span class="mcm-image">@image.Label</span>
+                            <span class="mcm-hint">@(image.Published is { } published ? T("image du {0:dd/MM}", published) : T("date inconnue"))</span>
+                        </td>
+                        @foreach (var column in _Columns)
+                        {
+                            var cell = column.Cells.FirstOrDefault(c => c.ImageId == image.Id);
+                            <td>@Cell(column, image, cell)</td>
+                        }
+                        <td><span class="mcm-hint">@UsedBy(image)</span></td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+        <div class="mcm-actions">
+            <CsvExportButton FileName="modeles-cloud-init" Build="BuildImagesCsv"/>
+            @if (_Access.Has(Capabilities.SettingsManage))
+            {
+                <a class="btn btn-secondary btn-sm" href="/settings?p=operations.modeles.images"><i class="bi bi-image" aria-hidden="true"></i> @T("Ajouter une image")</a>
+            }
+            @if (_Columns.FirstOrDefault(CanWrite)?.Datacenter is { } readyDc)
+            {
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _ReadyDialog!.OpenAsync(readyDc)"><i class="bi bi-magic" aria-hidden="true"></i> @T("Préparer un modèle prêt à l'emploi")</button>
+            }
+            @if (FirstStale is { } stale)
+            {
+                <button type="button" class="btn btn-cmd btn-secondary btn-sm" disabled="@_Busy" @onclick="() => OpenAsync(stale.Column, stale.Image, stale.Cell)">
+                    <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Rafraîchir {0} sur {1}", stale.Image.Label, stale.Column.Datacenter?.Name)
+                </button>
+            }
+        </div>
+        @if (_Columns.Any(c => c.Cells.Any(cell => cell.State == CloudModelState.Linked)))
+        {
+            <span class="mcm-hint">@T("Clones liés : rafraîchissement refusé, Proxmox ne supprime pas un modèle dont des VM dépendent ; l'ancien est gardé.")</span>
+        }
+    </section>
+
+    @if (Others.Count > 0)
+    {
+        <section class="mcm-card mcm-others" aria-label="@T("Autres modèles")">
+            <div class="mcm-others-head">
+                <strong>@T("Autres modèles")</strong>
+                <CsvExportButton FileName="autres-modeles" Build="BuildOthersCsv"/>
+            </div>
+            <div class="mcm-scroll">
+                <table class="mcm-table">
+                    <thead>
+                    <tr><th>@T("Modèle")</th><th>@T("Datacenter")</th><th>@T("État")</th><th>@T("Servi à")</th></tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var (column, other) in Others)
+                    {
+                        var template = other.Template;
+                        <tr @key="@($"{column.Datacenter?.Id}-{template.VmId}")">
+                            <td>
+                                <a class="mcm-image mcm-link" href="@AppLinks.Guest(column.Datacenter?.Id ?? "", template.VmId)">@template.Name</a>
+                                <span class="mcm-hint">@T("n° {0} · {1}{2}", template.VmId, template.Node, (template.Windows ? T(" · Windows") : ""))</span>
+                            </td>
+                            <td>@column.Datacenter?.Name</td>
+                            <td>
+                                @if (template.Ready)
+                                {
+                                    <span class="mcm-cell mcm-ok"><span class="mcm-dot" aria-hidden="true"></span>@T("prêt")</span>
+                                }
+                                else if (CanWrite(column))
+                                {
+                                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_Busy" title="@Missing(template)" @onclick="() => FixAsync(column, template)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Compléter")</button>
+                                }
+                                else
+                                {
+                                    <span class="mcm-cell mcm-none" title="@Missing(template)">@T("incomplet")</span>
+                                }
+                            </td>
+                            <td><span class="mcm-hint">@OtherUsedBy(column, other)</span></td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+
+    var first = _Columns[0];
+    <div class="mcm-grid">
+        <section class="mcm-card mcm-auto">
+            <span class="form-check form-switch mcm-switch">
+                <input type="checkbox" class="form-check-input" role="switch" checked="@first.AutoRefresh" aria-label="@T("Rafraîchis seuls")"
+                       disabled="@(_Busy || !_Access.Has(Capabilities.SettingsManage) || _Access.IsViewingAs)" @onchange="ToggleAutoAsync"/>
+            </span>
+            <span class="mcm-text">
+                <strong>@(first.AutoRefresh && first.NextRefresh is { } next ? T("Rafraîchis seuls, chaque {0} à {1:HH:mm}", next.ToString("dddd", Culture), next) : T("Rafraîchis d'un clic seulement"))</strong>
+                <span class="mcm-hint">@T("Image plus récente : téléchargée, modèle recréé sous le même n°, l'ancien gardé {0}.", Words.N(first.KeepDays, T("jour"), T("jours")))</span>
+                @if (first.AutoRefresh && _Columns.Any(c => c.Datacenter?.Protection == DatacenterProtection.Production))
+                {
+                    <span class="mcm-hint">@T("Production : rafraîchi d'un clic, avec l'armement.")</span>
+                }
+            </span>
+        </section>
+        <section class="mcm-card mcm-one">
+            <strong>@T("Un seul endroit")</strong>
+            <span class="mcm-hint">@T("Le Labo et Nouvelle VM prennent leurs modèles ici. Une case « Créer » crée le modèle d'un clic, avec la cible et l'armement de son datacenter.")</span>
+        </section>
+    </div>
+}
+
+<ReadyTemplateDialog @ref="_ReadyDialog"/>
+
+<DetailDialog @ref="_Dialog" Title="@DialogTitle" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Selected is { } selected)
+        {
+            <p class="mcm-what">
+                @if (selected.Cell?.State == CloudModelState.Stale)
+                {
+                    <text>@T("Image {0} téléchargée, modèle recréé sous le n° {1} ; l'ancien gardé {2} sous un autre n°.", (selected.Image.Published is { } p ? T("du {0:dd/MM}", p) : T("la plus récente")), selected.Image.VmId, Words.N(selected.Column.KeepDays, T("jour"), T("jours")))</text>
+                }
+                else
+                {
+                    <text>@T("Image téléchargée sur un nœud conseillé, modèle créé sous le n° {0}.", selected.Image.VmId)</text>
+                }
+            </p>
+        }
+        <OperationTargetCard @ref="_TargetCard" Target="Target" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Selected is null)" CssClass="vm-dialog-primary" OnClick="StartAsync">
+            <i class="bi @(_Selected?.Cell?.State == CloudModelState.Stale ? "bi-arrow-clockwise" : "bi-image")" aria-hidden="true"></i> @(_Selected?.Cell?.State == CloudModelState.Stale ? T("Rafraîchir") : T("Créer"))
+        </ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private static CultureInfo Culture => CultureInfo.CurrentCulture;
+
+    private sealed record Selection(CloudModelColumnDto Column, CloudModelImageDto Image, CloudModelCellDto? Cell);
+
+    private List<CloudModelColumnDto>? _Columns;
+    private DetailDialog? _Dialog;
+    private ReadyTemplateDialog? _ReadyDialog;
+    private OperationTargetCard? _TargetCard;
+    private Selection? _Selected;
+    private bool _Ready;
+    private bool _Busy;
+
+    /// <summary>Datacenters of the page (the ISO and images selector); each column is read separately.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DatacenterDto> Datacenters { get; set; } = [];
+
+    private IReadOnlyList<CloudModelImageDto> Images => _Columns?.FirstOrDefault()?.Images ?? [];
+
+    /// <summary>Other templates of each datacenter (outside the tracked images), with their column.</summary>
+    private IReadOnlyList<(CloudModelColumnDto Column, CloudModelOtherDto Other)> Others =>
+        [.. (_Columns ?? []).SelectMany(c => c.Others.Select(o => (c, o)))];
+
+    private string DialogTitle => _Selected is { } s ? T("{0} le modèle {1}", (s.Cell?.State == CloudModelState.Stale ? T("Rafraîchir") : T("Créer")), s.Image.Label) : T("Modèle");
+
+    private OperationTarget? Target =>
+        _Selected?.Column.Datacenter is { } d ? new OperationTarget(d, T("Modèle {0} (n° {1})", _Selected.Image.Label, _Selected.Image.VmId), Passkey: PasskeyPlan.ForTool(ToolIds.CloudModel)) : null;
+
+    /// <summary>First outdated cell that can be refreshed: the button below the table.</summary>
+    private Selection? FirstStale =>
+        (from image in Images
+         from column in _Columns ?? []
+         let cell = column.Cells.FirstOrDefault(c => c.ImageId == image.Id)
+         where cell?.State == CloudModelState.Stale && CanWrite(column)
+         select new Selection(column, image, cell)).FirstOrDefault();
+
+    private bool CanWrite(CloudModelColumnDto column) =>
+        column.Datacenter is { } d && _Access.CanOnDatacenter(Capabilities.VmCreate, d.Id) && !_Access.IsViewingAs;
+
+    private string _LoadedFor = "";
+
+    protected override void OnInitialized() => _Hub.JobUpdated += OnJobUpdated;
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+
+    /// <summary>End of a template creation or refresh (manual or automatic): the table is read again.</summary>
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.Tool == ToolIds.CloudModel && job.IsFinished)
+            _ = InvokeAsync(async () =>
+            {
+                await LoadAsync();
+                StateHasChanged();
+            });
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Read again only when the list of datacenters changes (the page redraws often).
+        var key = string.Join(',', Datacenters.Select(d => d.Id));
+        if (key == _LoadedFor && _Columns is not null)
+            return;
+        _LoadedFor = key;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var reads = await Task.WhenAll(Datacenters.Select(d => _Api.GetCloudModelsAsync(d.Id)));
+        // Unreadable datacenter (rights, unreachable): its column is not shown.
+        _Columns = [.. reads.Where(r => r.Data is not null).Select(r => r.Data!)];
+    }
+
+    private RenderFragment Cell(CloudModelColumnDto column, CloudModelImageDto image, CloudModelCellDto? cell) => cell?.State switch
+    {
+        CloudModelState.UpToDate =>
+            @<span class="mcm-cell mcm-ok" title="@($"{cell.Name} · {cell.Node}")"><span class="mcm-dot" aria-hidden="true"></span>@T("{0} · à jour", cell.VmId)</span>,
+        CloudModelState.Stale when CanWrite(column) =>
+            @<button type="button" class="mcm-cell mcm-new" disabled="@_Busy" title="@T("Rafraîchir")" @onclick="() => OpenAsync(column, image, cell)">
+                <span class="mcm-dot" aria-hidden="true"></span>@T("{0} · image du {1}", cell.VmId, (cell.ImageDate?.ToString("dd/MM", Culture) ?? "?"))
+            </button>,
+        CloudModelState.Stale =>
+            @<span class="mcm-cell mcm-new"><span class="mcm-dot" aria-hidden="true"></span>@T("{0} · image du {1}", cell.VmId, (cell.ImageDate?.ToString("dd/MM", Culture) ?? "?"))</span>,
+        CloudModelState.Taken =>
+            @<span class="mcm-cell mcm-none" title="@(T("N° {0} pris par {1} : libérez-le, ou retirez l'image dans les Paramètres", cell.VmId, cell.Name))">@T("n° pris")</span>,
+        CloudModelState.Linked =>
+            @<span class="mcm-cell mcm-none" title="@(T("Rafraîchissement refusé : {0} clones liés s'appuient sur {1} ; l'ancien est gardé", cell.LinkedClones, cell.Name))">
+                <span class="mcm-dot" aria-hidden="true"></span>@T("{0} · clones liés", cell.VmId)
+            </span>,
+        _ when CanWrite(column) =>
+            @<button type="button" class="mcm-cell mcm-none" disabled="@_Busy" title="@T("Pas encore de modèle sur ce datacenter : le créer")" @onclick="() => OpenAsync(column, image, cell)">@T("Créer")</button>,
+        _ => @<span class="mcm-cell mcm-none">@T("absent")</span>
+    };
+
+    private static string CellText(CloudModelCellDto? cell) => cell?.State switch
+    {
+        CloudModelState.UpToDate => T("{0} · à jour", cell.VmId),
+        CloudModelState.Stale => T("{0} · image du {1}", cell.VmId, cell.ImageDate?.ToString("dd/MM", Culture) ?? "?"),
+        CloudModelState.Taken => T("n° pris"),
+        CloudModelState.Linked => T("{0} · clones liés", cell.VmId),
+        _ => T("absent")
+    };
+
+    // The image by datacenter grid: one row per image, the state of the template on each datacenter.
+    private string BuildImagesCsv()
+    {
+        var columns = new List<CsvColumn<CloudModelImageDto>>
+        {
+            new(T("Image"), i => i.Label), new(T("Date de l'image"), i => i.Published)
+        };
+        columns.AddRange((_Columns ?? []).Select(column => new CsvColumn<CloudModelImageDto>(column.Datacenter?.Name ?? "", i => CellText(column.Cells.FirstOrDefault(c => c.ImageId == i.Id)))));
+        columns.Add(new(T("Servi à"), UsedBy));
+        return CsvExport.Build(Images, columns);
+    }
+
+    private string BuildOthersCsv() => CsvExport.Build(Others,
+    [
+        new CsvColumn<(CloudModelColumnDto Column, CloudModelOtherDto Other)>(T("Modèle"), o => o.Other.Template.Name), new(T("N° de la VM"), o => o.Other.Template.VmId),
+        new(T("Nœud"), o => o.Other.Template.Node), new(T("Datacenter"), o => o.Column.Datacenter?.Name),
+        new(T("État"), o => o.Other.Template.Ready ? T("prêt") : T("incomplet")), new(T("Servi à"), o => OtherUsedBy(o.Column, o.Other))
+    ]);
+
+    private string UsedBy(CloudModelImageDto image)
+    {
+        var labo = _Columns?.Any(c => c.Labo) == true && image.LaboModels > 0
+            ? Words.Of(image.LaboModels, T("{0} profil du Labo · ", image.LaboModels), T("{0} profils du Labo · ", image.LaboModels))
+            : "";
+        return labo + T("Nouvelle VM");
+    }
+
+    /// <summary>What uses another template: Lab profiles, and New VM if it is ready.</summary>
+    private static string OtherUsedBy(CloudModelColumnDto column, CloudModelOtherDto other)
+    {
+        var parts = new List<string>();
+        if (column.Labo && other.LaboModels > 0)
+            parts.Add(Words.Of(other.LaboModels, T("{0} profil du Labo", other.LaboModels), T("{0} profils du Labo", other.LaboModels)));
+        if (other.Template.Ready)
+            parts.Add(T("Nouvelle VM"));
+        return parts.Count == 0 ? T("rien") : string.Join(" · ", parts);
+    }
+
+    /// <summary>What a template is missing to be used by New VM.</summary>
+    private static string Missing(CloudTemplateDto template) => T("Manque : {0}", MissingParts(template));
+
+    private static string MissingParts(CloudTemplateDto template) => ObjectList.Values(new[]
+    {
+        template.CloudInitDrive ? null : T("le lecteur cloud-init"), template.Agent ? null : T("l'agent QEMU"),
+        template.Windows || template.SerialConsole ? null : T("la console série")
+    }.OfType<string>());
+
+    /// <summary>"Complete": adds what is missing (drive, agent, serial console); one confirmation, datacenter and template restated.</summary>
+    private async Task FixAsync(CloudModelColumnDto column, CloudTemplateDto template)
+    {
+        if (column.Datacenter is not { } d)
+            return;
+        var missing = MissingParts(template);
+        _Busy = true;
+        var result = await _Runner.RunAsync(
+            new ConfirmDialogRequest(string.Format(CultureInfo.CurrentCulture, Messages.Ui_CloudTemplate_FixTitle, template.Name),
+                string.Format(CultureInfo.CurrentCulture, Messages.Ui_CloudTemplate_FixMessage, missing, template.Name), Messages.Ui_CloudTemplate_Fix,
+                Target: new OperationTarget(d, T("Modèle {0} « {1} »", template.VmId, template.Name), Passkey: PasskeyPlan.ForTool(ToolIds.CloudModel))),
+            () => _Api.FixCloudTemplateAsync(d.Id, template.VmId), T("Modèle — {0}", template.Name));
+        _Busy = false;
+        if (result is not null)
+            await LoadAsync();
+    }
+
+    private async Task OpenAsync(CloudModelColumnDto column, CloudModelImageDto image, CloudModelCellDto? cell)
+    {
+        _Selected = new Selection(column, image, cell);
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task StartAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Selected is not { Column.Datacenter: { } datacenter } selected)
+            return;
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.StartCloudModelAsync(datacenter.Id, selected.Image.Id),
+            T("Modèle — {0} ({1})", selected.Image.Label, datacenter.Name));
+        _Busy = false;
+        if (job is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        _Selected = null;
+    }
+
+    private async Task ToggleAutoAsync(ChangeEventArgs e)
+    {
+        _Busy = true;
+        var response = await _Api.SaveSettingAsync("operations.modeles.rafraichir", e.Value is true ? "true" : "false");
+        _Busy = false;
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, T("Réglage non enregistré"));
+        await LoadAsync();
+    }
+}

@@ -1,0 +1,430 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject IJSRuntime _Js
+@inject PublicSettingsState _Settings
+@inject AccessState _Access
+@inject NavigationManager _Nav
+@using Entities.Settings
+
+@*
+    "Task" window: in place of "Operation" and "Log", a single window opened from Tasks, My
+    tasks, the end toast and the end of a job. On the left the page (number, object, function, datacenter, start, result, host, links), on the right
+    the Proxmox log (UPID, progress, read again live while it runs, "Explain" under a failure). Without a number (started in Proxmox): neither
+    number nor operation link; log erased or refused: stated in its place, the page stays. Phone: the page, then the log below.
+    Closed with Escape as with the button: @onclose stops the re-reading of the log.
+    "Log" mode: ShowJournalAsync opens the same window on the own log of a job, a subtask or a step
+    (timestamp, decisions, summarised outputs), read again live while the job runs; the UPID of a started task opens its Proxmox log.
+*@
+<dialog @ref="_DialogRef" class="form-dialog task-log-dialog task-window @(_Wide ? "tw-wide" : "")" @onclose="OnClosed">
+    <header class="dialog-header">
+        <h3>
+            @if (_JournalMode)
+            {
+                <i class="bi bi-journal-text" aria-hidden="true"></i> @_JournalTitle
+            }
+            else
+            {
+                <i class="bi bi-terminal" aria-hidden="true"></i> @(Shown is null ? T("Tâche") : TaskDisplay.Title(Shown))
+            }
+            @if (!_JournalMode && Shown is not null && !Session.Missing)
+            {
+                <TaskStateBadge State="@Session.State" ExitStatus="@Shown.ExitStatus" Outcome="@(Shown.OperationNumber is not null)"/>
+            }
+        </h3>
+        <button type="button" class="dialog-close-btn" @onclick="CloseAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
+    </header>
+    <div class="dialog-content">
+        @if (_JournalMode)
+        {
+            <section class="tw-log jl" aria-label="@T("Journal")">
+                <h4 class="tw-label">
+                    <i class="bi bi-journal-text" aria-hidden="true"></i> @T("Journal")
+                    @if (_Journal is { Running: true })
+                    {
+                        <span class="tw-live"><i class="bi bi-broadcast" aria-hidden="true"></i> @T("en direct")</span>
+                    }
+                </h4>
+                @if (_JournalError)
+                {
+                    <div class="tw-empty">
+                        <i class="bi bi-shield-exclamation" aria-hidden="true"></i>
+                        <strong>@T("Journal non lisible")</strong>
+                    </div>
+                }
+                else if (_Journal is null)
+                {
+                    <LoadingSpinner/>
+                }
+                else if (_Journal.Lines.Count == 0)
+                {
+                    <div class="tw-empty">
+                        <i class="bi bi-journal" aria-hidden="true"></i>
+                        <strong>@T("Rien n'est encore écrit")</strong>
+                        <p>@T("Le journal se remplit dès que l'étape démarre.")</p>
+                    </div>
+                }
+                else
+                {
+                    <ol class="jl-lines task-log tw-pre follow-output">
+                        @foreach (var line in _Journal.Lines)
+                        {
+                            <li class="jl-line jl-@line.Kind.ToString().ToLowerInvariant()">
+                                <span class="jl-time">@(line.At is { } at ? DisplayFormat.TimeSeconds(at) : "")</span>
+                                @if (line.StepLabel.Length > 0)
+                                {
+                                    <span class="jl-step">@line.StepLabel</span>
+                                }
+                                <span class="jl-text">@line.Text</span>
+                                @if (line.Upid is { Length: > 0 } upid)
+                                {
+                                    <button type="button" class="btn btn-link btn-sm p-0 jl-upid" title="@T("Journal de la tâche Proxmox ({0})", upid)"
+                                            @onclick="() => OpenUpidAsync(upid, line.StepLabel)"><code>@upid</code></button>
+                                }
+                            </li>
+                        }
+                    </ol>
+                }
+            </section>
+        }
+        else if (Shown is { } task)
+        {
+            var progress = Session.Progress;
+            <div class="tw-body">
+                <section class="tw-card" aria-label="@T("Opération")">
+                    <h4 class="tw-label"><i class="bi bi-hash" aria-hidden="true"></i> @T("Opération")</h4>
+                    @if (task.OperationNumber is { Length: > 0 } number)
+                    {
+                        <OperationNo Number="@number"/>
+                    }
+                    <dl class="tw-facts">
+                        @if (task.OperationNumber is null)
+                        {
+                            <dt>@T("N°")</dt>
+                            <dd>@T("aucun : lancée dans Proxmox")</dd>
+                        }
+                        <dt>@T("Objet")</dt>
+                        <dd>@TaskWindowRules.Object(task)</dd>
+                        <dt>@T("Fonction")</dt>
+                        <dd>@TaskWindowRules.Function(task)</dd>
+                        <dt>@T("Datacenter")</dt>
+                        <dd>@TaskWindowRules.Datacenter(task)</dd>
+                        <dt>@T("Lancée")</dt>
+                        <dd>
+                            @DisplayFormat.DateAt(task.StartedAt)
+                            <small>@T("par {0}, {1}", TaskDisplay.Who(task), OperationCatalog.Ago(task.StartedAt, DateTimeOffset.UtcNow, TimeZoneInfo.Local))</small>
+                        </dd>
+                        <dt>@T("Résultat")</dt>
+                        <dd class="@(Session.State is TaskState.Error ? "tw-failed" : "")">
+                            @TaskWindowRules.Result(task, Session.State, progress?.Fraction, DateTimeOffset.UtcNow)
+                            @if (Cause is { } cause)
+                            {
+                                <small>@cause</small>
+                            }
+                        </dd>
+                        @if (task.Node.Length > 0)
+                        {
+                            <dt>@T("Nœud")</dt>
+                            <dd>@task.Node</dd>
+                        }
+                    </dl>
+                    <div class="tw-links">
+                        <a href="@TaskTargets.EndpointHref(task)" title="@TaskTargets.EndpointTitle(task)" @onclick="CloseAsync"><i class="bi bi-buildings" aria-hidden="true"></i> @task.DatacenterName</a>
+                        @if (TaskTargets.NodeHref(task) is { } nodeHref)
+                        {
+                            <a href="@nodeHref" title="@TaskTargets.NodeTitle(task)" @onclick="CloseAsync"><i class="bi bi-hdd-rack" aria-hidden="true"></i> @task.Node</a>
+                        }
+                        @if (TaskTargets.Of(task) is { } target)
+                        {
+                            <a href="@target.Href" title="@target.Title" @onclick="CloseAsync"><i class="bi @target.Icon" aria-hidden="true"></i> @target.Label</a>
+                        }
+                        @if (task.JobId is { } jobId)
+                        {
+                            <AuthorizeView Roles="@UserRoles.ReadInventory">
+                                <a href="@JobRules.PagePath(jobId)" @onclick="CloseAsync" title="@T("Cette tâche est une étape d'une opération")"><i class="bi bi-diagram-3" aria-hidden="true"></i> @(task.JobTitle ?? T("Voir l'opération"))</a>
+                            </AuthorizeView>
+                        }
+                    </div>
+                </section>
+                <section class="tw-log" aria-label="@T("Journal Proxmox")">
+                    <h4 class="tw-label">
+                        <i class="bi bi-terminal" aria-hidden="true"></i> @T("Journal Proxmox")
+                        @if (Session.State == TaskState.Running && TaskWindowRules.HasLog(task))
+                        {
+                            <span class="tw-live"><i class="bi bi-broadcast" aria-hidden="true"></i> @T("en direct")</span>
+                        }
+                    </h4>
+                    @if (!TaskWindowRules.HasLog(task))
+                    {
+                        <div class="tw-empty">
+                            <i class="bi bi-cpu" aria-hidden="true"></i>
+                            <strong>@T("Pas de journal Proxmox")</strong>
+                            <p>@T("L'agent invité de la VM a fait le travail : la fiche, à gauche, dit ce qui a été fait.")</p>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="task-upid"><code>@(task.UpidText ?? task.Upid)</code></div>
+                        <TaskProgressBar Progress="progress" TaskType="@task.Type" CssClass="task-log-progress"/>
+                        @if (Session.Missing)
+                        {
+                            <div class="tw-empty">
+                                <i class="bi bi-file-earmark-x" aria-hidden="true"></i>
+                                <strong>@T("Journal effacé par Proxmox")</strong>
+                                <p>@T("Proxmox ne garde les journaux des tâches qu'un temps. La fiche reste : elle vient du journal d'audit.")</p>
+                            </div>
+                        }
+                        else if (Session.Error is { } error)
+                        {
+                            <div class="tw-empty">
+                                <i class="bi bi-shield-exclamation" aria-hidden="true"></i>
+                                <strong>@T("Journal non lisible")</strong>
+                                <p>@error.Message</p>
+                            </div>
+                        }
+                        else if (Session.Log is { } log)
+                        {
+                            @* Widened window: the explanation and its solutions to the right of the log. *@
+                            <div class="tw-log-pair">
+                                <pre class="task-log tw-pre follow-output">@foreach (var line in log.Lines){<span class="@(IsErrorLine(line) ? "tw-line-error" : null)">@line@("\n")</span>}</pre>
+                                @* "Explain": finished task; on a VM, the suggested solution can be applied (confirmation, arming, audit). *@
+                                @if (log.State != TaskState.Running)
+                                {
+                                    @* The suggested solution closes this window first: its confirmation never opens on top (a single window). *@
+                                    <AiExplainButton @key="task.Upid" Request="@AiSolutionRules.ForTask(task, log.Lines)" Target="@AiSolutionRunner.ForTask(task)"
+                                                     BeforeApply="CloseAsync" ShownChanged="shown => _Wide = shown"/>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <LoadingSpinner/>
+                        }
+                    }
+                </section>
+            </div>
+        }
+    </div>
+    <footer class="dialog-footer">
+        @if (_JournalMode)
+        {
+            @if (_Journal is { Lines.Count: > 0 })
+            {
+                <CopyButton GetText="JournalText" Label="@T("Copier le journal")" Title="@T("Copier le journal de cet élément, pour un ticket")"/>
+            }
+            <span class="tw-foot-gap"></span>
+            <button type="button" class="btn btn-secondary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+        }
+        else
+        {
+        @if (Shown?.OperationNumber is { Length: > 0 } copied)
+        {
+            <CopyButton @key="@($"no-{copied}")" Text="@copied" Label="@T("Copier le n°")" Title="@T("N° de l'opération, à donner au support")"/>
+        }
+        @if (Session.Log is not null && Shown is not null)
+        {
+            <CopyButton @key="Shown.Upid" GetText="Session.CopyText" Label="@T("Copier le journal")"
+                        Title="@T("Copier l'en-tête de la tâche (type, cible, nœud, statut, début, UPID) puis son journal, pour un ticket")"/>
+        }
+        @if (Shown is not null && TaskWindowRules.HasLog(Shown))
+        {
+            <CopyButton @key="@($"lien-{Shown.Upid}")" Text="@_Nav.ToAbsoluteUri(TaskLinks.Href(Shown.DatacenterId, Shown.Upid)).ToString()" Label="@T("Copier le lien")"
+                        Title="@T("Adresse de cette tâche, à coller dans un ticket")"/>
+        }
+        <span class="tw-foot-gap"></span>
+        @if (Session.CanStop)
+        {
+            @* Task of a PBS: the API requires "Operate the PBS servers", and the arming offered is the server's. Started by another
+               identity than the token (vzdump backup…), PBS also requires Sys.Modify on /system/tasks: without it, button disabled.
+               Without the role: greyed out, the reason on hover. *@
+            <AuthorizeView Roles="@Session.StopRoles">
+                <Authorized>
+                    <span title="@Session.StopTitle">
+                        <button type="button" class="btn btn-outline-danger btn-cmd" @onclick="Session.StopAsync" disabled="@(Session.StopMissing is not null)">
+                            <i class="bi bi-stop-circle" aria-hidden="true"></i> @T("Interrompre")
+                        </button>
+                    </span>
+                </Authorized>
+                <NotAuthorized>
+                    <DisabledReason Reason="@T("Interrompre une tâche demande la fonction « Interrompre les tâches »")" Above="true">
+                        <button type="button" class="btn btn-outline-danger btn-cmd" disabled><i class="bi bi-stop-circle" aria-hidden="true"></i> @T("Interrompre")</button>
+                    </DisabledReason>
+                </NotAuthorized>
+            </AuthorizeView>
+        }
+        <button type="button" class="btn btn-secondary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+        }
+    </footer>
+</dialog>
+
+@code {
+    private ElementReference _DialogRef;
+
+    // Live log: the last line stays in view, unless the person scrolls up to read.
+    protected override Task OnAfterRenderAsync(bool firstRender) => _Opened ? FollowOutput.StickAsync(_Js) : Task.CompletedTask;
+
+    // The window is open (wilco log or task): switching from one to the other does not reopen it.
+    private bool _Opened;
+    private bool _Disposed;
+    private TaskLogSession? _Session;
+
+    private TaskLogSession Session => _Session ??= new TaskLogSession(_Api, _Dialogs, _Toasts, _Settings, _Access, InvokeAsync,
+        () => _ = InvokeAsync(StateHasChanged));
+
+    private TaskDto? Shown => Session.Task;
+
+    /// <summary>Cause of a failure in plain words: the error line of the log, otherwise Proxmox's end status.</summary>
+    private string? Cause => Session.State is TaskState.Error or TaskState.Warning && Shown is { } task
+        ? (Session.Log is { } log ? TaskDisplay.Cause(log.Lines) : null) ?? TaskDisplay.Problem(task with { State = Session.State, ExitStatus = Session.Log?.ExitStatus ?? task.ExitStatus })
+        : null;
+
+    /// <summary>Error line of the log, in red ("ERROR:", "TASK ERROR:").</summary>
+    private static bool IsErrorLine(string line) =>
+        line.Contains("ERROR:", StringComparison.Ordinal) || line.StartsWith("error", StringComparison.OrdinalIgnoreCase);
+
+    // "Log" mode: the wilco log of a job, a subtask or a step, read again while the job runs.
+    private bool _JournalMode;
+    private JobJournalDto? _Journal;
+    private bool _JournalError;
+    private string _JournalTitle = "";
+    private string _JournalJobId = "";
+    private JobDto? _JournalJob;
+    private int? _JournalStep;
+    private int? _JournalPhase;
+    private Timer? _JournalTimer;
+    private int _JournalOpening;
+
+    /// <summary>Text copied for a ticket: title, then one line per entry (time, step, text).</summary>
+    private string JournalText() => _Journal is null ? "" : JobJournal.CopyText(_JournalTitle, _Journal);
+
+    /// <summary>
+    ///     Opens the wilco log of <paramref name="job" />: that of the step <paramref name="step" />, or of the subtask
+    ///     <paramref name="phase" />, otherwise of the whole job. Read again at the pace of the task log while the job runs.
+    /// </summary>
+    public async Task ShowJournalAsync(JobDto job, JobStepDto? step = null, JobPhaseDto? phase = null)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        Session.Close();
+        StopJournalTimer();
+        var opening = Interlocked.Increment(ref _JournalOpening);
+        _JournalMode = true;
+        _Journal = null;
+        _JournalError = false;
+        _JournalJob = job;
+        _JournalJobId = job.Id;
+        _JournalStep = step?.Index;
+        _JournalPhase = step is null ? phase?.Index : null;
+        _JournalTitle = step is not null ? step.Label : phase is not null ? phase.Label : job.Title;
+        StateHasChanged();
+        if (!_Opened)
+            await _Js.TryVoidAsync("dialogHelper.showModal", _DialogRef);
+        _Opened = true;
+        await LoadJournalAsync(opening);
+        var period = TimeSpan.FromSeconds(Math.Max(1, await _Settings.GetIntegerAsync(TasksSettings.LogRefreshSeconds)));
+        if (_Disposed || opening != _JournalOpening || !_JournalMode)
+            return;
+        StopJournalTimer();
+        _JournalTimer = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            if (_Journal is { Running: true } && opening == _JournalOpening)
+                await LoadJournalAsync(opening);
+        }), null, period, period);
+    }
+
+    /// <summary>The log of a job seen in a list (job history): the summary is enough, the rest comes from the API.</summary>
+    public Task ShowJournalAsync(JobSummaryDto summary)
+    {
+        ArgumentNullException.ThrowIfNull(summary);
+        return ShowJournalAsync(new JobDto
+        {
+            Id = summary.Id, Tool = summary.Tool, Title = summary.Title, DatacenterId = summary.DatacenterId, DatacenterName = summary.DatacenterName,
+            RequestedBy = summary.RequestedBy, StartedAt = summary.StartedAt
+        });
+    }
+
+    private async Task LoadJournalAsync(int opening)
+    {
+        var response = await _Api.GetJobJournalAsync(_JournalJobId, _JournalStep, _JournalPhase);
+        if (opening != _JournalOpening || !_JournalMode)
+            return;
+        if (response.Data is { } journal)
+        {
+            _Journal = journal;
+            _JournalError = false;
+        }
+        else if (_Journal is null)
+            _JournalError = true;
+        StateHasChanged();
+    }
+
+    /// <summary>The UPID of a task started by the step: its Task window (page and Proxmox log) takes the place of the wilco log.</summary>
+    private async Task OpenUpidAsync(string upid, string stepLabel)
+    {
+        if (_JournalJob is not { } job)
+            return;
+        // The job's real step (state, end): a new step would show "in progress" even for an old task.
+        var step = job.Steps.FirstOrDefault(s => s.Upid == upid)
+                   ?? new JobStepDto { Label = stepLabel.Length > 0 ? stepLabel : job.Title, Upid = upid, StartedAt = JobJournal.UpidStart(upid) };
+        var task = JobRules.StepTask(job, step);
+        if (task is null)
+            return;
+        LeaveJournal();
+        await ShowAsync(task);
+    }
+
+    private void StopJournalTimer()
+    {
+        _JournalTimer?.Dispose();
+        _JournalTimer = null;
+    }
+
+    /// <summary>Leaves "Log" mode (closing, or switching to the window of a Proxmox task).</summary>
+    private void LeaveJournal()
+    {
+        StopJournalTimer();
+        Interlocked.Increment(ref _JournalOpening);
+        _JournalMode = false;
+        _Journal = null;
+    }
+
+    public async Task ShowAsync(TaskDto task)
+    {
+        LeaveJournal();
+        _Wide = false;
+        // The task is set (and rendered) before the window opens; its log arrives afterwards (none without a UPID: the guest agent).
+        var opening = TaskWindowRules.HasLog(task) ? Session.OpenAsync(task) : Session.ShowWithoutLogAsync(task);
+        if (!_Opened)
+            await _Js.TryVoidAsync("dialogHelper.showModal", _DialogRef);
+        _Opened = true;
+        await opening;
+    }
+
+    private async Task CloseAsync()
+    {
+        _Opened = false;
+        _Wide = false;
+        LeaveJournal();
+        Session.Close();
+        await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+    }
+
+    /// <summary>Native closing (Escape): no more re-reading of the log.</summary>
+    private void OnClosed()
+    {
+        _Opened = false;
+        _Wide = false;
+        LeaveJournal();
+        Session.Close();
+    }
+
+    /// <summary>Explanation shown: widened window, log on the left, explanation and solutions on the right.</summary>
+    private bool _Wide;
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        StopJournalTimer();
+        _Session?.Dispose();
+    }
+}

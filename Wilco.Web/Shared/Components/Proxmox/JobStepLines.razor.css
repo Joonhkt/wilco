@@ -1,0 +1,11 @@
+/* Steps of a job followed in place: ticked in green, running in blue, upcoming in grey, failed in red. */
+.jsl { display: flex; flex-direction: column; gap: 0.45rem; margin: 0; padding: 0.75rem 1rem; border-radius: var(--radius-10); background: var(--bg-secondary); list-style: none; font-size: 0.8125rem; }
+.jsl li { display: flex; align-items: baseline; gap: 0.5rem; color: var(--text-primary); }
+.jsl li > .bi { flex: none; }
+.jsl li > span { min-width: 0; overflow-wrap: anywhere; }
+.jsl small { flex: none; margin-left: auto; color: var(--text-muted); font-size: 0.75rem; white-space: nowrap; }
+.jsl-done > .bi { color: var(--success); }
+.jsl-run > ::deep .jsl-spin { flex: none; font-size: 0.85rem; color: var(--primary); }
+.jsl-todo { color: var(--text-muted) !important; }
+.jsl-failed > .bi { color: var(--danger); }
+.jsl-failed span { color: var(--danger-text); }

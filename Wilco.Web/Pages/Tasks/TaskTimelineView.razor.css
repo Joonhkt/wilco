@@ -1,0 +1,289 @@
+/* Task timeline: node name on the left, track on the right (graduations, operations in a dashed frame, task bars, "now"
+   marker); log of the chosen task below, in two columns. */
+
+.frise,
+.frise-log {
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.frise { padding: 1.1rem 1.4rem 0.9rem; }
+
+.frise-line {
+    display: grid;
+    grid-template-columns: 170px minmax(0, 1fr);
+    align-items: center;
+}
+
+.frise-head {
+    align-items: end;
+    padding-bottom: 0.5rem;
+}
+
+.frise-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 0.9rem;
+    padding-right: 0.75rem;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.frise-legend > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+.frise-swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+}
+
+.frise-axis {
+    position: relative;
+    height: 18px;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.frise-tick,
+.frise-now-label {
+    position: absolute;
+    bottom: 0;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.frise-now-label {
+    z-index: 1;
+    padding: 0 0.25rem;
+    background: var(--bg-card);
+    color: var(--primary-text);
+    font-weight: 600;
+}
+
+.frise-group {
+    padding: 0.7rem 0 0.25rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.frise-group > a {
+    color: var(--text-muted);
+    text-decoration: none;
+}
+
+.frise-group > a:hover { color: var(--primary-text); }
+
+.frise-row { border-top: 1px solid var(--border-subtle); }
+
+.frise-node {
+    overflow: hidden;
+    padding-right: 0.75rem;
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    text-decoration: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+a.frise-node:hover { color: var(--primary-text); }
+
+.frise-track { position: relative; }
+
+.frise-grid {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--border-subtle);
+}
+
+.frise-now {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 3;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--primary);
+    pointer-events: none;
+}
+
+/* Operation (job) occupying the node: dashed frame, its title at the top left, link to its page. */
+.frise-job {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    z-index: 1;
+    display: flex;
+    align-items: flex-start;
+    gap: 0.35rem;
+    min-width: 6px;
+    overflow: hidden;
+    padding: 0.15rem 0.5rem;
+    border: 1px dashed var(--primary);
+    border-radius: var(--radius-8);
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.frise-job > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.frise-job:hover { color: var(--primary-text); border-style: solid; }
+
+.frise-job-waiting {
+    border-color: var(--warning);
+    background: var(--warning-bg);
+    color: var(--warning-text);
+}
+
+.frise-job-waiting:hover { color: var(--warning-text); }
+
+/* Bar of a task: the color of its state; hover, focus and chosen task circled. */
+.frise-bar {
+    position: absolute;
+    z-index: 2;
+    min-width: 4px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-4);
+    cursor: pointer;
+}
+
+.frise-bar:hover,
+.frise-bar:focus-visible,
+.frise-bar.selected {
+    z-index: 4;
+    outline: 2px solid var(--text-primary);
+    outline-offset: 1px;
+}
+
+.frise-running { background: var(--primary); }
+.frise-ok { background: var(--success); }
+.frise-warning { background: var(--brand-yellow); }
+.frise-error { background: var(--danger); }
+
+.frise-empty,
+.frise-hint {
+    margin: 0.75rem 0 0;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+}
+
+/* Log of the chosen task. */
+.frise-log {
+    display: grid;
+    grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
+    gap: 1.4rem;
+    margin-top: 1.25rem;
+    padding: 1.1rem 1.4rem;
+}
+
+.frise-log-facts {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    min-width: 0;
+}
+
+.frise-log-title {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-width: 0;
+}
+
+.frise-log-title > b { font-size: 1.05rem; overflow-wrap: anywhere; }
+
+.frise-log-type {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.frise-log-grid {
+    display: grid;
+    grid-template-columns: 90px minmax(0, 1fr);
+    gap: 0.25rem 0.6rem;
+    margin: 0;
+    font-size: 0.8125rem;
+}
+
+.frise-log-grid > dt {
+    font-weight: 400;
+    color: var(--text-muted);
+}
+
+.frise-log-grid > dd {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.frise-log-grid a { text-decoration: none; }
+
+.frise-log-job {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    width: fit-content;
+    max-width: 100%;
+    padding: 0.1rem 0.65rem;
+    border-radius: var(--radius-pill);
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.frise-log-job > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.frise-log-upid {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    word-break: break-all;
+}
+
+.frise-log-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.25rem;
+}
+
+.frise-log-body { min-width: 0; }
+
+.frise-log-pre {
+    max-height: 360px;
+    margin: 0;
+    overflow: auto;
+    padding: 0.9rem 1rem;
+    border-radius: var(--radius-12);
+    background: var(--code-bg);
+    color: var(--code-text);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+@media (max-width: 767px) {
+    .frise { padding: 0.75rem; }
+    .frise-line { grid-template-columns: 96px minmax(0, 1fr); }
+    .frise-legend { gap: 0.2rem 0.5rem; }
+    .frise-log { grid-template-columns: minmax(0, 1fr); padding: 0.75rem; }
+}

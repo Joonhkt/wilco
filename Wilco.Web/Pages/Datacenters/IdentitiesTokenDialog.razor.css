@@ -1,0 +1,2 @@
+.idt-field { display: flex; flex-direction: column; gap: 0.25rem; margin: 0 0 0.75rem; font-size: 0.8125rem; }
+.idt-field > span { font-weight: 600; color: var(--text-secondary); }

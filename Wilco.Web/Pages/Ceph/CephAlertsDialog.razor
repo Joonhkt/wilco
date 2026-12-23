@@ -1,0 +1,174 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Clean up the alerts" (Ceph page, no. 32·91), a single window per action: first what will be cleaned (the recent daemon crashes
+    that Ceph has not archived yet, with daemon, node and date; the past BlueStore slowdowns, muted non-sticky
+    for the lifetime of the alert, only if no slowdown is in progress), then what stays displayed afterwards (a still active alert is never
+    hidden: OSD down, degraded PGs… with its reason), then the target and the arming at the bottom (OperationTargetCard). The API rereads
+    the crashes before archiving and only archives those seen here, with the maintenance SSH key; nothing is deleted. Rules:
+    CephCrashRules.
+    "Clear past events" (no. 32·92): all the transient alerts of CephEventRules (slow disk, slow network, reads to
+    redo), each with the exact command run, shown before acting.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="cad" Title="@T("Effacer les événements passés")" TitleIcon="bi-bandaid" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Open)
+        {
+            @if (_State is not { } state)
+            {
+                @if (_Error is null)
+                {
+                    <LoadingSpinner/>
+                }
+            }
+            else
+            {
+                @if (state.Crashes.Count > 0)
+                {
+                    <p class="cad-intro">@T("Ces plantages passés de démons seront archivés : Ceph ne s'en alerte plus. Rien n'est supprimé, et un démon qui replante revient dans les alertes.")</p>
+                    <ul class="cad-list">
+                        @foreach (var crash in state.Crashes)
+                        {
+                            <li class="cad-row">
+                                <span class="cad-icon"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i></span>
+                                <span class="cad-text">
+                                    <strong>@crash.Daemon</strong>
+                                    <small>@(string.IsNullOrEmpty(crash.Node) ? "" : crash.Node + " · ")@(crash.At is { } at ? DisplayFormat.DateTime(at) : T("date inconnue"))</small>
+                                </span>
+                            </li>
+                        }
+                    </ul>
+                    <FoldedCommand Plural Command="@string.Join('\n', state.Crashes.Select(c => CephEventRules.CrashCommand(c.Id)))"/>
+                }
+                @if (state.SlowOps.Count > 0)
+                {
+                    <p class="cad-intro">@T("Ces alertes passagères seront masquées pendant {0} : Ceph les réaffiche d'elles-mêmes si ça recommence. Rien n'est supprimé.", CephPastAlertRules.Duration(state.MuteSeconds))</p>
+                    <ul class="cad-list">
+                        @foreach (var check in state.SlowOps)
+                        {
+                            <li class="cad-row">
+                                <span class="cad-icon"><i class="bi bi-hourglass-bottom" aria-hidden="true"></i></span>
+                                <span class="cad-text">
+                                    <strong>@T(CephWords.Check(check.Code))</strong>
+                                    @if (CephPastAlertRules.Osds(check) is { Count: > 0 } osds)
+                                    {
+                                        <small>@ObjectList.Values(osds)</small>
+                                    }
+                                </span>
+                            </li>
+                        }
+                    </ul>
+                    <FoldedCommand Plural Command="@string.Join('\n', state.SlowOps.Select(c => CephEventRules.MuteCommand(c.Code, state.MuteSeconds / 3_600)))"/>
+                }
+                @if (state.Blocked is { } blocked)
+                {
+                    <div class="alert @(state.Crashes.Count == 0 && state.CanClean == false && state.Node is not null ? "alert-info" : "alert-warning")">
+                        <i class="bi bi-info-circle" aria-hidden="true"></i>
+                        <div>@blocked</div>
+                    </div>
+                }
+                @if (state.Remaining.Count > 0)
+                {
+                    <p class="cad-intro"><i class="bi bi-eye" aria-hidden="true"></i> @T("Ces alertes restent affichées : elles sont encore actives, effacer n'y touche pas.")</p>
+                    <ul class="cad-list">
+                        @foreach (var check in state.Remaining)
+                        {
+                            <li class="cad-row cad-row-keep">
+                                <span class="cad-icon"><i class="bi @(check.Severity == "HEALTH_ERR" ? "bi-x-octagon" : "bi-exclamation-triangle")" aria-hidden="true"></i></span>
+                                <span class="cad-text">
+                                    <strong>@T(CephWords.Check(check.Code))</strong>
+                                    <small lang="en">@check.Message@(check.Muted ? " · " + T("en sourdine") : "")</small>
+                                </span>
+                            </li>
+                        }
+                    </ul>
+                }
+                @if (state.CanClean)
+                {
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("Ceph"), Passkey: PasskeyPlan.ForAudits([AuditActions.CephCrash, AuditActions.CephSetup], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_State is not { CanClean: true })" OnClick="RunAsync">
+            <i class="bi bi-bandaid" aria-hidden="true"></i> @SubmitLabel()
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CephAlertsDto? _State;
+    private ErrorDetail? _Error;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Crashes archived: the page rereads Ceph.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_Open, _Ready, _Busy, _State, _Error) = (true, false, false, null, null);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await ReadAsync(ct);
+    }
+
+    private Task LoadAsync() => ReadAsync(_Reads.Renew());
+
+    private async Task ReadAsync(CancellationToken ct)
+    {
+        _Error = null;
+        var response = await _Api.GetCephAlertsAsync(Datacenter.Id);
+        if (ct.IsCancellationRequested)
+            return;
+        (_State, _Error) = (response.Data, response.Error);
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_State is not { CanClean: true } state)
+            return;
+        _Busy = true;
+        var result = await _Runner.RunClientInFormAsync(
+            () => _Api.CleanCephAlertsAsync(Datacenter.Id, new CephAlertsCleanRequest { Ids = [.. state.Crashes.Select(c => c.Id)], Codes = [.. state.SlowOps.Select(c => c.Code)] }), T("Effacer les événements passés"), T("Événements passés effacés."));
+        _Busy = false;
+        if (result is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+
+    /// <summary>The button says what it does: archive the crashes only, otherwise clear past events.</summary>
+    private string SubmitLabel() => _State is { Crashes.Count: > 0, SlowOps.Count: 0 } s
+        ? T("Archiver {0}", Words.N(s.Crashes.Count, T("plantage"), T("plantages")))
+        : T("Effacer les événements passés");
+
+    private void OnClosed()
+    {
+        _Reads.Cancel();
+        (_Open, _State) = (false, null);
+    }
+}

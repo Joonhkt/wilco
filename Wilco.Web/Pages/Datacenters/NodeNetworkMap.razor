@@ -1,0 +1,148 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Network of a node as a diagram, read from left to right: cards (green dot: active), bonds (mode), bridges and VLANs (address or allowed
+    VLAN). Read-only; the full table (gateways, MTU, comments) is in the Network view.
+*@
+<section class="np-card np-network" aria-label="@T("Réseau")">
+    <div class="np-card-head">
+        <h2 class="np-section-title">@T("Réseau")</h2>
+        <a class="np-more" href="@AppLinks.Node(Detail.Datacenter.Id, Detail.Node.Summary.Name, "network")"
+           title="@T("Tableau des interfaces : adresses, passerelles, ports, MTU, commentaires")">@T("Détail") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+    </div>
+    @if (!Detail.Node.Summary.Online)
+    {
+        <p class="text-muted small mb-0">@T("Nœud hors ligne : son réseau n'est pas lisible.")</p>
+    }
+    else if (_Error is not null)
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    }
+    else if (_Map is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (_Map.Boxes.Count == 0)
+    {
+        <p class="text-muted small mb-0">@T("Aucune interface.")</p>
+    }
+    else
+    {
+        var map = _Map;
+        var height = map.Rows * RowHeight;
+        var rows = map.Boxes.ToDictionary(b => b.Name, StringComparer.Ordinal);
+        <div class="np-net" style="@($"height:{NodePlanRules.Svg(height)}px")" role="img" aria-label="@Label(map)">
+            <svg viewBox="0 0 100 @NodePlanRules.Svg(height)" preserveAspectRatio="none" aria-hidden="true">
+                @foreach (var link in map.Links)
+                {
+                    var from = rows[link.From];
+                    var to = rows[link.To];
+                    var x1 = Left(from.Column) + Width(from.Column);
+                    var x2 = Left(to.Column);
+                    var y1 = Y(from.Row);
+                    var y2 = Y(to.Row);
+                    var middle = (x1 + x2) / 2;
+                    <path d="@($"M{NodePlanRules.Svg(x1)} {NodePlanRules.Svg(y1)} C{NodePlanRules.Svg(middle)} {NodePlanRules.Svg(y1)} {NodePlanRules.Svg(middle)} {NodePlanRules.Svg(y2)} {NodePlanRules.Svg(x2)} {NodePlanRules.Svg(y2)}")"></path>
+                }
+            </svg>
+            @foreach (var box in map.Boxes)
+            {
+                var iface = box.Interface;
+                <div class="np-iface np-iface-@box.Column.ToString().ToLowerInvariant() @(iface.Active ? "" : "np-iface-down")"
+                     style="@BoxStyle(box)" title="@Title(iface)">
+                    @if (box.Column == NetworkColumn.Ports)
+                    {
+                        <span class="np-iface-state @(iface.Active ? "np-on" : iface.Exists == false ? "np-off" : "np-idle")" aria-hidden="true"></span>
+                    }
+                    <span class="np-iface-text">
+                        <b>@box.Name@(box.Column == NetworkColumn.Bridges && Comment(iface) is { } comment ? $" · {comment}" : "")</b>
+                        @if (box.Detail is { } detail)
+                        {
+                            <small>@detail</small>
+                        }
+                    </span>
+                </div>
+            }
+        </div>
+        @if (map.Boxes.Where(b => b.Interface.Type == "vnet").Select(b => b.Name).ToList() is { Count: > 0 } vnets)
+        {
+            @* The "vnet" bridges come from SDN: a title, so that they are not taken for bridges of the node. *@
+            <p class="text-muted small mb-0 np-net-vnets"><ObjectLines Text="@T("VNets SDN : {0}", ObjectList.Below(vnets))"/></p>
+        }
+    }
+</section>
+
+@code {
+    private const double RowHeight = 52;
+
+    private NetworkMap? _Map;
+    private ErrorDetail? _Error;
+    private int? _LoadedKey;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Changes on the page's Refresh button: the network is read again.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    /// <summary>Network reading started with the page, taken if it is for this re-reading.</summary>
+    [Parameter]
+    public NodePrefetch? Prefetch { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == ReloadKey)
+            return;
+        _LoadedKey = ReloadKey;
+        await ReadAsync(Prefetch?.Take<IReadOnlyList<NodeInterfaceDto>>(NodePrefetch.Network, Detail.Datacenter.Id, Detail.Node.Summary.Name, ReloadKey));
+    }
+
+    private Task LoadAsync() => ReadAsync(null);
+
+    private async Task ReadAsync(Task<ApiResponse<IReadOnlyList<NodeInterfaceDto>>>? prefetched)
+    {
+        if (!Detail.Node.Summary.Online)
+            return;
+        var response = await (prefetched ?? _Api.GetNodeNetworkAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name));
+        if (response.Success && response.Data is { } interfaces)
+            (_Map, _Error) = (NetworkLayout.Build(interfaces), null);
+        else
+            _Error = response.Error;
+    }
+
+    // Columns in % of the width: cards, bonds, bridges (the widest: address).
+    private static double Left(NetworkColumn column) => column switch
+    {
+        NetworkColumn.Ports => 0,
+        NetworkColumn.Bonds => 34,
+        _ => 66
+    };
+
+    private static double Width(NetworkColumn column) => column == NetworkColumn.Bridges ? 34 : 22;
+
+    private static double Y(double row) => row * RowHeight + RowHeight / 2;
+
+    private static string BoxStyle(NetworkBox box) => string.Create(CultureInfo.InvariantCulture,
+        $"left:{Left(box.Column):0.##}%;width:{Width(box.Column):0.##}%;top:{Y(box.Row):0.##}px");
+
+    /// <summary>Short comment of a bridge ("Ceph and migrations"): its first line, if it is brief.</summary>
+    private static string? Comment(NodeInterfaceDto iface) =>
+        iface.Comments?.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() is { Length: > 0 and <= 24 } line
+            ? line
+            : null;
+
+    private static string Title(NodeInterfaceDto iface) =>
+        string.Join(" · ", new[]
+        {
+            iface.Name, iface.Type, iface.Active ? T("active") : iface.Exists == false ? T("absente") : T("inactive"), iface.Cidr, iface.Gateway is null ? null : T("passerelle {0}", iface.Gateway),
+            iface.BondMode, iface.Slaves.Count > 0 ? T("membres {0}", ObjectList.Values(iface.Slaves)) : null,
+            iface.BridgePorts.Count > 0 ? T("ports {0}", ObjectList.Values(iface.BridgePorts)) : null, iface.Mtu is { } mtu ? $"MTU {mtu}" : null,
+            iface.Comments?.Trim() is { Length: > 0 } comments ? comments : null
+        }.OfType<string>());
+
+    private static string Label(NetworkMap map) =>
+        string.Join(Words.Semicolon, map.Boxes.Where(b => b.Column == NetworkColumn.Bridges)
+            .Select(b => T("{0}{1} porté par ", b.Name, (b.Detail is null ? "" : $" {b.Detail}")) +
+                         $"{ObjectList.Values(map.Links.Where(l => l.To == b.Name).Select(l => l.From).DefaultIfEmpty(T("rien")))}"));
+}

@@ -1,0 +1,129 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    "Connect" a reverse proxy: its level in plain words (Read, Read and written, or what is missing), the choice "Read-only" or "Read and
+    write", then the action in the same window (target, arming and button of ReverseProxyAccountInstall): put in place as root by the QEMU
+    agent of its VM, or a command to paste then "Check"; the action buttons are in the footer, next to "Close". Read-only while {app}
+    writes: "Remove write access".
+*@
+<ArmedDialog @ref="_Dialog" Title="@T("Connecter {0}", _Reading?.Proxy.Name)" TitleIcon="bi-plug" CssClass="rpa-dialog" CloseLabel="@T("Fermer")">
+    <ChildContent>
+        @if (_Reading is { } reading)
+        {
+            var proxy = reading.Proxy;
+            <p class="rpa-state @(Level.Ok ? "rpa-state-ok" : "rpa-state-ko")" role="status">
+                <i class="bi @(Level.Ok ? "bi-check-circle-fill" : "bi-exclamation-triangle-fill")" aria-hidden="true"></i>
+                <strong>@Level.Text</strong>
+                @if (Level.Missing is { Length: > 0 } missing)
+                {
+                    <span>@missing</span>
+                }
+            </p>
+            <div class="rpc-choice" role="radiogroup" aria-label="@T("Niveau")">
+                <button type="button" role="radio" aria-checked="@(_Write ? "false" : "true")" class="@(_Write ? "" : "active")" disabled="@(Loading || (!CanRead && _Writes != true))" @onclick="() => Choose(false)">@T("Lecture seule")</button>
+                <button type="button" role="radio" aria-checked="@(_Write ? "true" : "false")" class="@(_Write ? "active" : "")" disabled="@(Loading || !CanWrite)" @onclick="() => Choose(true)">@T("Lecture et écriture")</button>
+            </div>
+            @if (Loading)
+            {
+                <LoadingSpinner/>
+            }
+            else if (Step is { } step)
+            {
+                <ReverseProxyAccountInstall @ref="_Install" @key="@($"{_Opened}|{step}")" Proxy="proxy" Step="step" Reading="reading" OnInstalled="InstalledAsync" OnFooterChanged="@(() => StateHasChanged())"/>
+            }
+            else
+            {
+                <p class="rpa-state rpa-state-ok" role="status"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Déjà à ce niveau : rien à faire.")</p>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @* The action buttons (install, remove, Check) next to "Close". *@
+        @if (_Install is { Live: true } && _Reading is not null && !Loading && Step is not null)
+        {
+            @_Install.FooterButtons
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private ReverseProxyAccountInstall? _Install;
+    private ReverseProxyReadingDto? _Reading;
+    private ReverseProxyEditOptionsDto? _Options;
+    private bool? _Writes;
+    private bool _Write;
+    private bool _Chosen;
+    private int _Opened;
+
+    /// <summary>Right to "Try" (Integrations): read-only.</summary>
+    [Parameter]
+    public bool CanRead { get; set; }
+
+    /// <summary>Right to write the proxy's sites: read and write, remove write access.</summary>
+    [Parameter]
+    public bool CanWrite { get; set; }
+
+    /// <summary>Level changed: the page re-reads the proxy.</summary>
+    [Parameter]
+    public EventCallback<string> OnChanged { get; set; }
+
+    /// <summary>The level is being read: the choice stays closed, the user's click would not be kept.</summary>
+    private bool Loading => _Writes is null && CanWrite;
+
+    private bool Read => _Reading?.State == ReverseProxyReadState.Read;
+
+    /// <summary>The level in plain words: "Read and written", "Read", or what is missing.</summary>
+    private (bool Ok, string Text, string? Missing) Level =>
+        !Read ? (false, T("Non lu"), _Reading?.Error)
+        : _Writes == true ? (true, T("Lu et écrit"), null)
+        : (true, T("Lu"), CanWrite && _Options?.WhyNot is { Length: > 0 } why ? T("écriture : {0}", why) : null);
+
+    /// <summary>
+    ///     The action for the choice: read-only (remove write access if {app} writes and reads), read and write; null if already done. Written
+    ///     but "Not read": reading first (without the right to read, only the removal). HAProxy read-only stays offered as long as it
+    ///     is not read; Traefik read through its API has nothing to put in place.
+    /// </summary>
+    private ReverseProxyAccountStep? Step =>
+        _Write ? (_Writes == true && Read ? null : ReverseProxyAccountStep.ReadWrite)
+        : _Writes == true && (Read || !CanRead) ? ReverseProxyAccountStep.RemoveWrite
+        : Read ? null
+        : ReverseProxyAccountStep.Read;
+
+    /// <summary>Opens the proxy window: level read (SSH test of the write account, nothing written), choice on the current level.</summary>
+    public async Task ShowAsync(ReverseProxyReadingDto reading)
+    {
+        (_Reading, _Options, _Writes, _Write, _Chosen) = (reading, null, CanWrite ? null : false, false, false);
+        _Opened++;
+        await _Dialog.ShowAsync();
+        StateHasChanged();
+        await ReadLevelAsync();
+    }
+
+    private void Choose(bool write) => (_Write, _Chosen) = (write, true);
+
+    private async Task ReadLevelAsync()
+    {
+        if (_Reading is null || !CanWrite)
+            return;
+        var options = await _Api.GetReverseProxySiteOptionsAsync(_Reading.Proxy.Id, null);
+        _Options = options?.Data ?? new ReverseProxyEditOptionsDto { WhyNot = options?.Error?.Message };
+        _Writes = _Options.Writable;
+        if (!_Chosen)
+            _Write = _Writes == true || !CanRead;
+        StateHasChanged();
+    }
+
+    /// <summary>Action done: the reading and the level re-read, the page re-reads the proxy.</summary>
+    private async Task InstalledAsync()
+    {
+        if (_Reading is null)
+            return;
+        var id = _Reading.Proxy.Id;
+        _Chosen = false;
+        if (CanRead && (await _Api.ReadReverseProxyAsync(id)).Data is { } reading)
+            _Reading = reading;
+        await ReadLevelAsync();
+        await OnChanged.InvokeAsync(id);
+    }
+}

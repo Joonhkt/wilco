@@ -1,0 +1,2 @@
+/* Above the link that covers the list line: the icon can be clicked. */
+.hide-op { position: relative; z-index: 1; flex: none; display: inline-flex; }

@@ -1,0 +1,109 @@
+@inject AccessState _Access
+@inject IToastService _Toasts
+@implements IDisposable
+@inject IJSRuntime _Js
+
+@*
+    Main button of an armed action window: greyed (three signals and its reason in a tooltip) as long as the target is not ready
+    (OperationTargetCard, ReadyChanged), during the submission (Busy) and always in "view as" (read-only; the API refuses anyway).
+    An invalid input or a missing choice (Blocked) does NOT grey the button: it stays active, the click runs nothing, says why
+    (the reason, or Title) and focuses the first field in error. A button that really cannot be run is greyed.
+    The wait (Busy, or the current click) is declared to the window (DialogBusyScope): beyond 2 s, it shows the large loading
+    indicator in place of the body, with BusyText below if given; below that, nothing changes.
+    Button color from the action table (ActionTones.ConfirmButton); the content (icon and label) comes from the window.
+*@
+<button @ref="_Button" type="button" class="btn @ActionTones.ConfirmButton(Tone) @CssClass" disabled="@(!Ready || Busy || Unavailable || _Access.IsViewingAs)"
+        title="@(Title ?? (_Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly : !Ready ? T("Complétez d'abord la confirmation de la cible, en haut de la fenêtre.") : null))" @onclick="ClickAsync">@ChildContent</button>
+
+@code {
+    /// <summary>The target is ready (armed, or without arming): ReadyChanged of the OperationTargetCard.</summary>
+    [Parameter]
+    public bool Ready { get; set; }
+
+    /// <summary>The action is in progress.</summary>
+    [Parameter]
+    public bool Busy { get; set; }
+
+    /// <summary>Short text under the large indicator when the wait exceeds 2 s ("Purging kernels"); without it, no text.</summary>
+    [Parameter]
+    public string? BusyText { get; set; }
+
+    /// <summary>Waiting state of the window that carries this button (DetailDialog, ArmedDialog, ConfirmDialog); null outside a window.</summary>
+    [CascadingParameter]
+    public DialogBusyScope? BusyScope { get; set; }
+
+    /// <summary>Really nothing to do (no possible target): greyed button, its reason (Title) in a tooltip.</summary>
+    [Parameter]
+    public bool Unavailable { get; set; }
+
+    /// <summary>Reason specific to the window (invalid input, nothing chosen, VM locked).</summary>
+    [Parameter]
+    public bool Blocked { get; set; }
+
+    /// <summary>Color of the action (Delete: red); neutral by default (blue button of the windows).</summary>
+    [Parameter]
+    public ActionTone Tone { get; set; } = ActionTone.Neutral;
+
+    /// <summary>Added classes (btn-cmd…).</summary>
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public EventCallback OnClick { get; set; }
+
+    /// <summary>Refused click (Blocked): the window can then show its errors under the fields (validated on click).</summary>
+    [Parameter]
+    public EventCallback OnBlocked { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private bool _Running;
+    private bool _Disposed;
+    private ElementReference _Button;
+
+    protected override void OnParametersSet() => ReportBusy();
+
+    // Button removed during its own click (the wizard moves to the next step): the click's "finally" does not declare the wait again
+    // for a vanished component, otherwise the large indicator would stay on the window forever.
+    private void ReportBusy()
+    {
+        if (!_Disposed)
+            BusyScope?.Set(this, Busy || _Running, BusyText);
+    }
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        BusyScope?.Set(this, false);
+    }
+
+    /// <summary>Double-click: the second one arrives before the browser has greyed the button (Busy); it does not run the current action again.</summary>
+    private async Task ClickAsync()
+    {
+        if (_Running)
+            return;
+        if (Blocked)
+        {
+            // Validate on click: say why, run nothing, and the first field in error takes the focus.
+            _Toasts.ShowWarning(Title ?? T("Corrigez ou complétez les champs signalés, puis relancez."));
+            await OnBlocked.InvokeAsync();
+            await _Js.TryVoidAsync("formHelper.focusFirstInvalid", _Button);
+            return;
+        }
+        _Running = true;
+        ReportBusy();
+        try
+        {
+            await OnClick.InvokeAsync();
+        }
+        finally
+        {
+            _Running = false;
+            ReportBusy();
+        }
+    }
+}

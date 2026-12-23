@@ -1,0 +1,8 @@
+/* Logs: read-only datacenters to arm with one code, one per line. */
+.la-note { margin: 0 0 0.6rem; color: var(--text-muted); font-size: 0.8125rem; }
+.la-list { list-style: none; margin: 0 0 1rem; padding: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+.la-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; }
+.la-row .la-note { margin: 0; }
+.la-ok i { color: var(--success); }
+.la-ko i { color: var(--danger); }
+.la-off { color: var(--text-muted); }

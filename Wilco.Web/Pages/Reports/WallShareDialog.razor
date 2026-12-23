@@ -1,0 +1,166 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject NavigationManager _Nav
+@inject AccessState _Access
+@inject PublicSettingsState _PublicSettings
+@using Entities.Settings
+
+@*
+    Share a wall: a display-only link for the TV, without sign-in, revocable. The full link (token after "#") and
+    its QR code are shown only at creation; afterwards only its name remains, with its creation, last reading and expiry.
+    Create and revoke: the right to configure walls (the API checks it again and audits it, numbers 9471 and 9473).
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Partager : {0}", Wall.Title)" TitleIcon="bi-share" CssClass="ws-dialog" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Created is { } created)
+        {
+            var url = Url(created.Token);
+            <div class="ws-new">
+                <div class="ws-qr" aria-hidden="true">@((MarkupString)(QrCode.Encode(url)?.ToSvg() ?? ""))</div>
+                <div class="ws-new-text">
+                    <code class="ws-url">@url</code>
+                    <span class="text-muted small">@T("Scannez avec la télé ou un navigateur, ou copiez le lien. Il ne sera plus affiché.")</span>
+                    <CopyButton Text="@url" Label="@T("Copier le lien")"/>
+                </div>
+            </div>
+        }
+        <ul class="ws-facts">
+            <li><strong>@T("Affichage seul.")</strong> @T("Aucun menu, aucun bouton, aucun geste possible.")</li>
+            <li><strong>@T("Lié à ce mur.")</strong> @T("Le lien ne donne accès à rien d'autre dans {app}.")</li>
+            <li><strong>@T("Valable {0}.", Words.N(_Days, T("jour"), T("jours")))</strong> @T("Réglable dans Paramètres. Un lien révoqué s'arrête à la relecture suivante de la télé.")</li>
+        </ul>
+        <h3 class="ws-subtitle">@T("Liens actifs de ce mur")</h3>
+        @if (_Links.Count == 0)
+        {
+            <p class="text-muted small">@T("Aucun lien actif.")</p>
+        }
+        else
+        {
+            <ul class="ws-links">
+                @foreach (var link in _Links)
+                {
+                    <li class="ws-link">
+                        <div class="ws-link-main">
+                            <strong>@link.Label</strong>
+                            <span class="text-muted small">
+                                @T("Créé le {0}", link.CreatedAt.ToLocalTime().ToString("dd/MM", CultureInfo.CurrentCulture))
+                                · @(link.LastSeenAt is { } seen ? T("vu {0}", OperationCatalog.Ago(seen, DateTimeOffset.UtcNow, TimeZoneInfo.Local)) : T("jamais vu"))
+                                · @T("expire le {0}", link.ExpiresAt.ToLocalTime().ToString("dd/MM/yyyy", CultureInfo.CurrentCulture))
+                            </span>
+                        </div>
+                        <button type="button" class="btn btn-sm btn-cmd @(_ConfirmRevoke == link.Id ? "btn-danger" : "act-red")" disabled="@(_Busy || _Access.IsViewingAs)"
+                                title="@(_Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly : T("La télé s'arrête à sa relecture suivante ; le lien ne se retrouve plus."))" @onclick="() => RevokeAsync(link)">
+                            <i class="bi bi-x-octagon" aria-hidden="true"></i> @(_ConfirmRevoke == link.Id ? T("Confirmer la révocation") : T("Révoquer"))
+                        </button>
+                    </li>
+                }
+            </ul>
+        }
+        <div class="ws-create">
+            <input type="text" class="form-control form-control-sm" maxlength="@WallLinkRules.MaxLabel" placeholder="@T("Nom du lien, par exemple Télé salle serveurs")"
+                   aria-label="@T("Nom du lien")" value="@_Label" @onchange="e => _Label = e.Value?.ToString() ?? string.Empty"/>
+            <button type="button" class="btn btn-primary btn-sm" disabled="@(_Busy || _Access.IsViewingAs)" title="@(_Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly : null)" @onclick="CreateAsync"><i class="bi bi-qr-code" aria-hidden="true"></i> @T("Nouveau lien")</button>
+        </div>
+    </ChildContent>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private IReadOnlyList<WallLinkDto> _Links = [];
+    private WallLinkCreatedDto? _Created;
+    private string _Label = "";
+    private bool _Busy;
+    // Revoke: the first click arms (the button becomes "Confirm revocation"), the second revokes.
+    private long? _ConfirmRevoke;
+    private long _Days = SettingRules.DefaultInteger(DashboardSettings.WallLinkDays);
+
+    /// <summary>The shared wall.</summary>
+    [Parameter, EditorRequired]
+    public WallDto Wall { get; set; } = null!;
+
+    /// <summary>A link created or revoked: the list of walls recounts its screens.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        _Created = null;
+        _Label = "";
+        if ((await _PublicSettings.GetValuesAsync()) is { } values)
+            _Days = SettingRules.IntegerOf(DashboardSettings.WallLinkDays, values);
+        await LoadAsync();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private string Url(string token) => _Nav.BaseUri.TrimEnd('/') + WallLinkRules.PublicPath + "#" + token;
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetWallLinksAsync(Wall.Name);
+        if (response.Data is { } links)
+            _Links = links;
+        else
+            _Toasts.ShowError(response.Error, T("Liens non lus."));
+    }
+
+    private async Task CreateAsync()
+    {
+        // Double click: the second arrives before the button is greyed out (two links, one of them never shown).
+        if (_Busy)
+            return;
+        _Busy = true;
+        try
+        {
+            var response = await _Api.CreateWallLinkAsync(Wall.Name, new WallLinkCreateRequest(_Label.Trim()));
+            if (response.Data is { } created)
+            {
+                _Created = created;
+                _Label = "";
+                await LoadAsync();
+                await OnChanged.InvokeAsync();
+            }
+            else
+                _Toasts.ShowError(response.Error, T("Lien non créé."));
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+
+    private async Task RevokeAsync(WallLinkDto link)
+    {
+        if (_Busy)
+            return;
+
+        if (_ConfirmRevoke != link.Id)
+        {
+            _ConfirmRevoke = link.Id;
+            return;
+        }
+
+        _ConfirmRevoke = null;
+        _Busy = true;
+        try
+        {
+            var response = await _Api.RevokeWallLinkAsync(Wall.Name, link.Id);
+            if (response.Success)
+            {
+                if (_Created?.Link.Id == link.Id)
+                    _Created = null;
+                await LoadAsync();
+                await OnChanged.InvokeAsync();
+            }
+            else
+                _Toasts.ShowError(response.Error, T("Lien non révoqué."));
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+
+    private void OnClosed() => (_Created, _ConfirmRevoke) = (null, null);
+}

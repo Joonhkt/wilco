@@ -1,0 +1,120 @@
+@inject IJSRuntime _Js
+
+@*
+    Preview of a theme: a mini screen of about 360 × 220 px (left bar, top of page with title and key figure, card with gauge and
+    curve, three action buttons) drawn with the CSS variables of the theme itself, before applying it. A single component, for Settings ›
+    Interface and My account. The values come from ThemePreviewDto.Tokens (never copied here); a token that the theme does not set is reset
+    to zero so that the page's stylesheet does not get mixed in. The small light / dark button only changes the preview.
+*@
+@if (Theme is not null)
+{
+    var preview = Dark ? Theme.Dark : Theme.Light;
+    <div class="tp-wrap">
+        <div class="tp @(preview.Sober ? "sober" : "")" style="@Style(preview)" role="img" aria-label="@T("Aperçu du thème {0}", Theme.Name)" data-mode="@(Dark ? "dark" : "light")">
+            <span class="tp-side">
+                <span class="tp-brand"><span class="tp-dot"></span><span class="tp-wordmark"></span></span>
+                @foreach (var (icon, width, on) in _Nav)
+                {
+                    <span class="tp-nav @(on ? "on" : "")"><i class="bi bi-@icon" aria-hidden="true"></i><span class="tp-bar" style="width:@(width)%"></span></span>
+                }
+            </span>
+            <span class="tp-main">
+                <span class="tp-head">
+                    @if (preview.Bubble is not null)
+                    {
+                        <span class="tp-bub"></span>
+                        <span class="tp-bub tp-bub2"></span>
+                    }
+                    <span class="tp-title"><span class="tp-crumb">@T("Aperçu")</span><b>@T("Tableau de bord")</b></span>
+                    <span class="tp-figure"><i class="bi bi-hdd-rack" aria-hidden="true"></i><b>12</b><span>@T("Serveurs")</span></span>
+                </span>
+                <span class="tp-body">
+                    <span class="tp-card">
+                        <svg class="tp-gauge" viewBox="0 0 36 36" aria-hidden="true">
+                            <circle class="tp-gauge-track" cx="18" cy="18" r="14"/>
+                            <circle class="tp-gauge-fill" cx="18" cy="18" r="14" pathLength="100" stroke-dasharray="68 100" transform="rotate(-90 18 18)"/>
+                            <text x="18" y="21" text-anchor="middle">68%</text>
+                        </svg>
+                        <svg class="tp-curve" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true">
+                            <path class="tp-curve-area" d="M0,28 C12,24 20,30 32,20 S52,14 64,18 S86,6 100,8 L100,36 L0,36 Z"/>
+                            <path class="tp-curve-line" d="M0,28 C12,24 20,30 32,20 S52,14 64,18 S86,6 100,8"/>
+                        </svg>
+                    </span>
+                    <span class="tp-acts">
+                        <span class="tp-act green"><i class="bi bi-play-fill" aria-hidden="true"></i>@T("Démarrer")</span>
+                        <span class="tp-act blue"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>@T("Redémarrer")</span>
+                        <span class="tp-act red"><i class="bi bi-power" aria-hidden="true"></i>@T("Éteindre")</span>
+                    </span>
+                </span>
+            </span>
+        </div>
+        <div class="tp-foot">
+            <span class="tp-name">@Theme.Name</span>
+            <span class="tp-modes" role="radiogroup" aria-label="@T("Aperçu")">
+                <button type="button" role="radio" aria-checked="@(Dark ? "false" : "true")" class="@(Dark ? "" : "active")" title="@T("Clair")" aria-label="@T("Clair")"
+                        @onclick="() => Choose(false)"><i class="bi bi-sun-fill" aria-hidden="true"></i></button>
+                <button type="button" role="radio" aria-checked="@(Dark ? "true" : "false")" class="@(Dark ? "active" : "")" title="@T("Sombre")" aria-label="@T("Sombre")"
+                        @onclick="() => Choose(true)"><i class="bi bi-moon-stars-fill" aria-hidden="true"></i></button>
+            </span>
+        </div>
+    </div>
+}
+
+@code {
+    private static readonly (string Icon, int Width, bool On)[] _Nav =
+    [
+        ("speedometer2", 62, true), ("hdd-rack", 48, false), ("box", 56, false), ("shield-check", 44, false), ("gear", 38, false)
+    ];
+
+    private bool _Touched;
+
+    /// <summary>The theme to draw (null: nothing).</summary>
+    [Parameter]
+    public ThemeDto? Theme { get; set; }
+
+    /// <summary>Mode shown; on first display, the page's.</summary>
+    public bool Dark { get; private set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        try
+        {
+            var dark = await _Js.InvokeAsync<bool>("themeManager.isDark");
+            if (!_Touched && dark != Dark)
+            {
+                Dark = dark;
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException or JSDisconnectedException)
+        {
+            // No browser (prerender, closed circuit): the preview stays light.
+        }
+    }
+
+    private void Choose(bool dark)
+    {
+        _Touched = true;
+        Dark = dark;
+    }
+
+    /// <summary>
+    ///     Variables of the preview: the theme tokens, each checked a second time; those it does not set are reset (initial) so that
+    ///     the page's stylesheet does not take precedence. The corner radius is the theme's, scaled down to the mini screen.
+    /// </summary>
+    private static string Style(ThemePreviewDto preview)
+    {
+        var css = new System.Text.StringBuilder();
+        foreach (var token in ThemeTokens.PreviewTokens)
+        {
+            css.Append("--").Append(token).Append(':');
+            css.Append(preview.Tokens.TryGetValue(token, out var value) && ThemeTokens.IsValidValue(token, value) ? value : "initial").Append(';');
+        }
+
+        var radius = Math.Clamp(preview.ThemeRadius, 0, ThemeTokens.MaxRadius);
+        css.Append(CultureInfo.InvariantCulture, $"--tp-radius:{radius * 0.4:0.##}px;--tp-pill:{(radius >= ThemeCss.PillFrom ? "999px" : (radius * 0.4).ToString("0.##", CultureInfo.InvariantCulture) + "px")}");
+        return css.ToString();
+    }
+}

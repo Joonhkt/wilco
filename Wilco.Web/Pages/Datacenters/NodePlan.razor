@@ -1,0 +1,548 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject ContextMenuService _Menu
+@inject NavigationManager _Navigation
+@inject PublicSettingsState _Settings
+@inject AccessState _Access
+
+@*
+    Summary of a node: "Now" as tiles (CPU, RAM, system disk, VMs; CPU, RAM, network and system open
+    their stat in the panel, VMs the node's inventory), the characteristics (narrower, kernel and disks on one line each) and the busiest
+    VMs (CPU and RAM side by side, at their highest
+    over the period of the maxima), the cluster and network as diagrams, then the load over the chosen period. The disk tiles are in
+    the Storages tab.
+*@
+@{
+    var d = Detail;
+    var s = d.Node.Summary;
+    var guests = d.Guests.Where(g => !g.IsTemplate).OrderBy(g => g.VmId).ToList();
+    var running = guests.Count(g => g.IsRunning);
+    var members = d.Members.Count > 0 ? d.Members : d.ClusterNodes.Select(n => new ClusterMemberDto { Name = n, Online = n == s.Name && s.Online }).ToList();
+    var spots = NodePlanRules.ClusterLayout(members.Select(m => m.Name).ToList(), s.Name);
+    var online = members.Count(m => m.Online);
+    // Member node: its nodes only in the plan, but the quorum counts the whole cluster.
+    var (quorumOnline, quorumTotal) = d.QuorumTotal > 0 ? (d.QuorumOnline, d.QuorumTotal) : (online, members.Count);
+}
+
+@{
+    var st = d.Status;
+    // Offline or without statistics: "—" rather than 0 % (NodePlanRules.Now).
+    var (cpuFraction, memUsed, memTotal, threads) = NodePlanRules.Now(s, st);
+    double? memFraction = memUsed is { } used ? DisplayFormat.Ratio(used, memTotal) : null;
+    // Breakdown of the RAM tooltip: footprint of the VMs on the host (allocated RAM), the rest for the system, cache and Ceph.
+    // Breakdown only if the scope covers the datacenter: otherwise the VMs not visible would fall into "system, cache and Ceph".
+    var wholeDatacenter = DashboardReads.ReadsWholeDatacenter(_Access.Current?.Grants, d.Datacenter.Id);
+    (long Guests, long Others) memSplit(long nodeUsed) => GuestHostMemoryRules.NodeSplit(nodeUsed, guests.Select(GuestHostMemoryRules.Footprint));
+    var containers = guests.Count(g => g.Type == GuestType.Lxc);
+    var allocated = guests.Where(g => g.IsRunning).Sum(g => g.CpuCores);
+    var topCpu = NodePlanRules.TopCpu(guests, 5);
+    var topRam = NodePlanRules.TopRam(guests, 5);
+}
+
+@* Live: CPU (and I/O delay), RAM, Network and System disk follow the live readings, with their curve of the
+   last 5 minutes; a click on a curve opens the detail. Without a reading (node offline, first subscription): the figures of the page. *@
+<LiveScope Targets="_LiveTargets" Context="live">
+    @{
+        var dcId = d.Datacenter.Id;
+        var samples = live.Samples(dcId);
+        var end = live.End(dcId);
+        var frozen = live.DownSince(dcId) is not null;
+        var cpuLine = LivePlot.Node(samples, s.Name, m => m.Cpu);
+        var ioLine = LivePlot.Node(samples, s.Name, m => m.IoWait);
+        var memLine = LivePlot.Node(samples, s.Name, LivePlot.MemoryRatio);
+        var inLine = LivePlot.Node(samples, s.Name, m => m.NetIn);
+        var outLine = LivePlot.Node(samples, s.Name, m => m.NetOut);
+        var readLine = LivePlot.Node(samples, s.Name, m => m.DiskRead);
+        var writeLine = LivePlot.Node(samples, s.Name, m => m.DiskWrite);
+        // Live curve displayed: the big figure and the fill are the average of the last minutes (setting), the 24 h max stays.
+        var averageWindow = TimeSpan.FromMinutes(_AverageMinutes);
+        var netNow = LivePlot.Sum(LivePlot.Last(inLine), LivePlot.Last(outLine));
+        var diskNow = LivePlot.Sum(LivePlot.Last(readLine), LivePlot.Last(writeLine));
+        var request = new LiveDetailRequest(LiveTarget.ForNode(dcId, s.Name), s.Name, d.Datacenter.Name);
+        var shows = cpuLine.Any(p => p.Value is not null);
+        var waitNow = frozen ? null : LivePlot.Last(ioLine);
+    }
+    @* Same row as a VM page (FigureRow): CPU, RAM, Network, Disks as 4 tiles of the same size; CPU and RAM as UsageTile (ring
+       average and max, disk of the last readings, "of 16 threads"), click: the stat in the panel on the right. 2nd row, same tiles: disk
+       IOPS, VMs, I/O delay, 30-day availability. VM/system breakdown of the RAM: in its tooltip. *@
+    <FigureRow Label="@T("Maintenant")">
+        @{
+            var cpuLast = frozen ? null : LivePlot.Last(cpuLine) ?? cpuFraction;
+            var memLast = frozen ? null : LivePlot.Last(memLine) ?? memFraction;
+            var cpuPeakShown = cpuFraction is null ? null : (double?)UsagePeak.ShownRead(s.CpuPeak, cpuLast);
+            var memPeakShown = memFraction is null ? null : (double?)UsagePeak.ShownRead(s.MemPeak, memLast);
+            var cpuAvg = shows && !frozen ? UsageTileMath.Average(cpuLine, end, averageWindow) : null;
+            var memAvg = shows && !frozen ? UsageTileMath.Average(memLine, end, averageWindow) : null;
+        }
+        <StatsEntry Request="@SlideRequest("cpu")" Title="@T("Toutes les statistiques du CPU")">
+        <UsageTile Label="CPU" Current="cpuLast" Average="cpuAvg" Peak="cpuPeakShown" PeakHours="_PeakHours" Style="_TileStyle" ShowDetails="_TileDetails" Threads="threads"
+                   Samples="@(shows ? UsageTileMath.RecentPoints(cpuLine, UsageTileMath.DiscRecentCount) : null)" Warning="_Warning" Critical="_Critical" Frozen="frozen"
+                   ShowArcFloor="false" NowDotOnHover="true" RecentCount="UsageTileMath.DiscRecentCount"/>
+        </StatsEntry>
+        <StatsEntry Request="@SlideRequest("ram")" Title="@T("Toutes les statistiques de la RAM")">
+        <UsageTile Label="RAM" Current="memLast" Average="memAvg" Peak="memPeakShown" PeakHours="_PeakHours" Style="_TileStyle" ShowDetails="_TileDetails"
+                   Samples="@(shows ? UsageTileMath.RecentPoints(memLine, UsageTileMath.DiscRecentCount) : null)" Warning="_Warning" Critical="_Critical" Frozen="frozen"
+                   TotalBytes="memTotal" Caption="@(memUsed is { } usedMem
+                                ? (wholeDatacenter
+                                    ? T("VM {0}, système, cache et Ceph {1}", DisplayFormat.Bytes(memSplit(usedMem).Guests), DisplayFormat.Bytes(memSplit(usedMem).Others))
+                                    : T("{0} utilisés", DisplayFormat.Bytes(usedMem)))
+                                : null)"
+                   ShowArcFloor="false" NowDotOnHover="true" RecentCount="UsageTileMath.DiscRecentCount"
+                   Corner="@(_Ram is { ShowButton: true } ram ? RamCorner(ram) : null)"/>
+        </StatsEntry>
+        @* Network of the node, inbound and outbound; Proxmox only gives it per minute. *@
+        @{ var (netValue, netUnit) = LiveFormat.Split(frozen ? "—" : LiveFormat.Or(netNow, LiveFormat.Rate)); }
+        <StatsEntry Request="@SlideRequest("net")" Title="@T("Toutes les statistiques du réseau")">
+        <StatCard Icon="bi-diagram-3" Value="@netValue" Label="@(netUnit.Length == 0 ? T("Réseau") : T("Réseau · {0}", netUnit))" CssClass="vm-figure vm-figure-info"
+                  Title="@T("Entrant et sortant, relus à la minute (Proxmox ne donne pas plus fin pour un nœud)")">
+            <Chart>
+                @if (shows)
+                {
+                    <LiveSpark Tag="false" Points="inLine" Second="outLine" End="end" Format="LiveFormat.Rate" Label="@T("entrant")" SecondLabel="@T("sortant")" Frozen="frozen"/>
+                }
+            </Chart>
+        </StatCard>
+        </StatsEntry>
+        @if (st is { RootTotal: > 0 })
+        {
+            <StatsEntry Request="@SlideRequest("root")" Title="@T("Toutes les statistiques du disque système")">
+            <StatCard Icon="bi-device-hdd" Value="@DisplayFormat.CompactPercent(DisplayFormat.Ratio(st.RootUsed, st.RootTotal))" CssClass="vm-figure vm-figure-info"
+                      Label="@(T("Système · {0}", DisplayFormat.Bytes(st.RootTotal)))"
+                      Title="@(T("{0} utilisés sur {1} · E/S : somme de celles des VM du nœud", DisplayFormat.Bytes(st.RootUsed), DisplayFormat.Bytes(st.RootTotal)))"
+                      Fraction="@(shows ? null : DisplayFormat.Ratio(st.RootUsed, st.RootTotal))" Marker="@(shows ? null : d.Marks.StorageWarningPercent / 100.0)"
+                      MarkerTitle="@(T("alerte à {0} %", d.Marks.StorageWarningPercent))"
+                      ChartNote="@(shows ? T("E/S {0}", frozen ? "—" : LiveFormat.Or(diskNow, LiveFormat.Rate)) : null)">
+                <Chart>
+                    @if (shows)
+                    {
+                        <LiveSpark Tag="false" Points="readLine" Second="writeLine" End="end" Format="LiveFormat.Rate" Label="@T("lecture@@débit")" SecondLabel="@T("écriture")"
+                                   Frozen="frozen"/>
+                    }
+                </Chart>
+            </StatCard>
+            </StatsEntry>
+        }
+    </FigureRow>
+    @* Non-Ceph storage (read over SSH on the node, Proxmox gives neither IOPS nor latency for ZFS or LVM): IOPS of its disks; the detail gives
+       IOPS, throughput and wait per pool or volume. Without iostat on the node: the tile says so in plain words (and on hover), without a
+       curve. *@
+    @{
+        var ioRead = LiveStoragePlot.Total(samples, m => m.ReadOps, s.Name);
+        var ioWrite = LiveStoragePlot.Total(samples, m => m.WriteOps, s.Name);
+        var ioBytesRead = LiveStoragePlot.Total(samples, m => m.ReadBytes, s.Name);
+        var ioBytesWrite = LiveStoragePlot.Total(samples, m => m.WriteBytes, s.Name);
+        var ioShows = ioRead.Any(p => p.Value is not null);
+        var noIostat = LiveStoragePlot.MissingIostat(samples, s.Name).Count > 0;
+        var ioFailed = LiveStoragePlot.IostatFailures(samples, s.Name).FirstOrDefault();
+        var ioNow = frozen ? null : LivePlot.Sum(LivePlot.Last(ioRead), LivePlot.Last(ioWrite));
+        var ioBytes = LivePlot.Sum(LivePlot.Last(ioBytesRead), LivePlot.Last(ioBytesWrite));
+    }
+    <FigureRow Label="@T("Le nœud")">
+        @if (ioShows || noIostat)
+        {
+            var (ioValue, _) = LiveFormat.Split(frozen || !ioShows ? "—" : LiveFormat.Or(ioNow, LiveFormat.Iops));
+            @* Like CPU, RAM and network: the tile opens the disk stat in the panel (I/O pressure, or system disk without it); the detail per pool stays
+on the click on the curve, the Storages tab in the Disks block further down. *@
+            <StatsEntry Request="@SlideRequest("iops")" Title="@T("Toutes les statistiques des disques")">
+            <StatCard Icon="bi-speedometer2" Value="@ioValue" Label="@T("Disques · IOPS")" CssClass="vm-figure vm-figure-info"
+                      Title="@(ioShows ? T("E/S des disques du nœud : IOPS, débit et attente par pool ou volume, lus sur le nœud") : ioFailed is not null ? T("Le script de maintenance n'a pas pu installer sysstat sur le nœud : {0}", ioFailed) : T("iostat absent du nœud : la mise à jour du script de maintenance installe sysstat"))"
+                      ChartNote="@(ioShows ? LiveFormat.Or(frozen ? null : ioBytes, LiveFormat.Rate) : null)"
+                      Note="@(ioShows ? null : ioFailed is not null ? T("sysstat pas installé : {0}", ioFailed) : T("iostat absent du nœud : mettre à jour le script"))">
+                <Chart>
+                    @if (ioShows)
+                    {
+                        <LiveSpark Tag="false" Points="ioRead" Second="ioWrite" End="end" Format="LiveFormat.Iops" Label="@T("lecture@@débit")" SecondLabel="@T("écriture")"
+                                   Frozen="frozen" OnOpen="() => live.OpenAsync(request)"/>
+                    }
+                </Chart>
+            </StatCard>
+            </StatsEntry>
+        }
+        @* Processor I/O delay (before: in the tooltip of the CPU tile): its curve of the last 5 minutes. *@
+        <StatsEntry Request="@SlideRequest("io")" Title="@T("Toutes les statistiques de l'attente E/S")">
+        <StatCard Icon="bi-hourglass-split" Value="@(shows ? LiveFormat.Or(waitNow, LiveFormat.Percent) : "—")" Label="@T("Attente E/S")" CssClass="vm-figure vm-figure-info"
+                  Title="@T("Part du temps où le processeur attend les disques")">
+            <Chart>
+                @if (shows)
+                {
+                    <LiveSpark Tag="false" Points="ioLine" End="end" Format="LiveFormat.Percent" Label="@T("attente E/S")" Frozen="frozen"/>
+                }
+            </Chart>
+        </StatCard>
+        </StatsEntry>
+        @* Someone who only sees part of the node reads its total (others counted, never named) and their share. *@
+        @{ var tile = NodePlanRules.GuestsTile(s, wholeDatacenter, guests.Count, running); }
+        <StatCard Icon="bi-display" Value="@InventoryFigures.GuestsText(tile.Total)" Label="@(tile.Mine is { } mine ? T("dont {0} à vous · {1} en marche", mine, tile.Running) : T("{0} en marche", tile.Running))" CssClass="vm-figure vm-figure-info"
+                  Title="@(T("{0}vCPU {1} / {2} · inventaire du nœud", (containers > 0 ? T("dont {0} CT · ", containers) : ""), allocated, threads))" OnClick="() => Open(null)"/>
+        @* Availability over 30 days (SLA): node online, maintenance excluded. *@
+        <AvailabilityTile Id="@d.Datacenter.Id" Kind="AvailabilityKind.Node" Node="@s.Name" CssClass="vm-figure vm-figure-info"/>
+    </FigureRow>
+</LiveScope>
+
+<div class="np-row">
+    <section class="np-card np-specs" aria-label="@T("Caractéristiques")">
+        <h2 class="np-section-title">@T("Caractéristiques")</h2>
+        <dl class="np-specs-list">
+            @if (st?.CpuModel is { } model)
+            {
+                <dt>@T("Processeur")</dt>
+                <dd><b>@(st.Sockets > 1 ? $"{st.Sockets} × " : "")@model</b><small>@T("{0} cœurs · {1} threads", st.Cores, st.Threads)</small></dd>
+            }
+            @if (st?.NoKvm == true)
+            {
+                <dt>@T("Virtualisation")</dt>
+                <dd><b class="text-danger" title="@T("Ce nœud ne virtualise pas (VT-x ou AMD-V absent ou coupé dans le BIOS) : aucune VM n'y démarre, un conteneur si.")">@T("KVM absent")</b></dd>
+            }
+            <dt>@T("Mémoire")</dt>
+            <dd><b>@DisplayFormat.Bytes(memTotal)</b></dd>
+            <dt>@T("Système")</dt>
+            <dd>
+                @T("Proxmox VE {0}", (st?.PveVersion ?? d.Node.PveVersion ?? "?"))
+                @if ((d.Node.RunningKernel ?? st?.KernelRelease) is { } kernel)
+                {
+                    <small title="@T("Noyau en service")">@T("noyau {0}", kernel)</small>
+                }
+                @if (d.Subscription is { } subscription)
+                {
+                    <small>@(subscription.Active ? T("abonnement {0}", subscription.Level ?? subscription.ProductName) + (subscription.NextDueDate is { } due ? $" · {due:MM/yyyy}" : "") : T("sans abonnement"))</small>
+                }
+            </dd>
+            @if (_Disks is { DisksError: null, Disks.Count: > 0 } disks)
+            {
+                <dt>@T("Disques")</dt>
+                <dd><a href="@ViewHref("storage")" title="@T("Disques, SMART, ZFS et LVM-thin : onglet Stockages")">@NodePlanRules.DiskSummary(disks.Disks)</a></dd>
+            }
+            @if (st?.BootMode is { } boot)
+            {
+                <dt>@T("Démarrage")</dt>
+                <dd>@boot</dd>
+            }
+            @if (d.Ceph is { Installed: true })
+            {
+                <dt>@T("Ceph")</dt>
+                <dd><a href="@ViewHref("disks")">@T("OSD et rôles du nœud")</a></dd>
+            }
+        </dl>
+    </section>
+
+    @* Busiest VMs (step 3): live (top 5 by CPU and by RAM, read with the node) as long as the node responds; otherwise
+       the maxima of the period. *@
+    <LiveScope Targets="_LiveTargets" Context="topLive">
+        @{
+            var liveTop = LiveTops.Latest(topLive.Samples(d.Datacenter.Id), s.Name);
+        }
+        <section class="np-card np-top-vms" aria-label="@T("VM les plus chargées")">
+            <div class="np-card-head">
+                <h2 class="np-section-title">@T("VM les plus chargées")</h2>
+                <span class="np-note">@(liveTop is null ? T("max {0} h", _PeakHours) : T("maintenant"))</span>
+            </div>
+            @if (liveTop is not null)
+            {
+                if (LiveTops.Cpu(liveTop).Count == 0 && LiveTops.Ram(liveTop).Count == 0)
+                {
+                    <p class="text-muted small mb-0">@(wholeDatacenter ? T("Aucune VM en marche sur ce nœud.") : T("Aucune de vos VM en marche sur ce nœud."))</p>
+                }
+                else
+                {
+                    <LiveTopVms DatacenterId="@d.Datacenter.Id" Top="liveTop"/>
+                }
+            }
+            else if (topCpu.Count == 0)
+            {
+                <p class="text-muted small mb-0">@(wholeDatacenter ? T("Aucune VM en marche sur ce nœud.") : T("Aucune de vos VM en marche sur ce nœud."))</p>
+            }
+            else
+            {
+                <div class="np-top-lists">
+                    <div class="np-top-list">
+                        <span class="np-top-title">@T("CPU")</span>
+                        @foreach (var (guest, value, ratio) in topCpu)
+                        {
+                            <a class="np-top-row" href="@AppLinks.Guest(d.Datacenter.Id, guest.VmId)" title="@(T("Fiche de {0}", guest.Name))">
+                                <span class="np-top-name">@guest.Name</span>
+                                <span class="usage-bar-mini"><span class="usage-bar-fill usage-progress" style="width:@CssLength.Percent(ratio)"></span></span>
+                                <b>@T("{0} / {1} vCPU", value.ToString("0.#", CultureInfo.CurrentCulture), guest.CpuCores)</b>
+                            </a>
+                        }
+                    </div>
+                    <div class="np-top-list">
+                        <span class="np-top-title">@T("RAM")</span>
+                        @foreach (var (guest, value, ratio) in topRam)
+                        {
+                            <a class="np-top-row" href="@AppLinks.Guest(d.Datacenter.Id, guest.VmId)" title="@(T("Fiche de {0}", guest.Name))">
+                                <span class="np-top-name">@guest.Name</span>
+                                <span class="usage-bar-mini"><span class="usage-bar-fill usage-warning" style="width:@CssLength.Percent(ratio)"></span></span>
+                                <b>@DisplayFormat.Bytes((long)value) / @DisplayFormat.Bytes(guest.MemTotal)</b>
+                            </a>
+                        }
+                    </div>
+                </div>
+            }
+        </section>
+    </LiveScope>
+</div>
+
+@* Set up the host: SSH key, script, IPMI, firmwares; one state and one action per line. *@
+<NodeSetupCard Detail="Detail" SshScripts="SshScripts" OnSshScript="OnSshScript" OpenSetting="OpenSetting"/>
+
+<div class="np-row np-row-map">
+    <section class="np-card np-cluster" aria-label="@T("Cluster")">
+        <div class="np-card-head">
+            <h2 class="np-section-title">@T("Cluster")</h2>
+            @if (d.ClusterName is null)
+            {
+                <span class="np-chip" title="@T("Nœud seul, sans cluster corosync")">@T("nœud isolé")</span>
+            }
+            else
+            {
+                <span class="np-chip @(d.Quorate switch { true => "np-chip-ok", false => "np-chip-danger", _ => "" })"
+                      title="@(T("{0} : {1}{2} en ligne sur {3}", d.ClusterName, (d.Quorate == false ? T("pas de quorum, ") : ""), Words.N(quorumOnline, T("nœud"), T("nœuds")), quorumTotal))">
+                    @(d.Quorate == false ? T("sans quorum") : $"quorum {quorumOnline}/{quorumTotal}")
+                </span>
+            }
+        </div>
+        <div class="np-map" role="img" aria-label="@MapLabel(members, s.Name, d.Datacenter.Name)">
+            <svg viewBox="0 0 @NodePlanRules.Svg(NodePlanRules.MapWidth) @NodePlanRules.Svg(NodePlanRules.MapHeight)" aria-hidden="true">
+                @foreach (var (from, to) in NodePlanRules.ClusterLinks(spots.Count))
+                {
+                    <line x1="@NodePlanRules.Svg(spots[from].X)" y1="@NodePlanRules.Svg(spots[from].Y)" x2="@NodePlanRules.Svg(spots[to].X)" y2="@NodePlanRules.Svg(spots[to].Y)"></line>
+                }
+            </svg>
+            @foreach (var spot in spots)
+            {
+                var member = members.First(m => m.Name == spot.Name);
+                var master = spot.Name == d.HaMasterNode;
+                var style = MapStyle(spot);
+                @if (spot.Current)
+                {
+                    <span class="np-node np-node-current" style="@style" title="@(T("{0} (ce nœud){1}", spot.Name, (master ? T(" · maître HA") : "")))"
+                          @oncontextmenu="e => _Menu.ShowNode(e, d.Datacenter.Id, spot.Name)" @oncontextmenu:preventDefault="true">
+                        <i class="bi bi-hdd-network-fill" aria-hidden="true"></i>
+                        @if (master)
+                        {
+                            <i class="bi bi-star-fill np-node-master" title="@T("Maître HA (CRM)")" aria-hidden="true"></i>
+                        }
+                        <span class="np-node-name" style="@NameStyle(spot)">@spot.Name</span>
+                    </span>
+                }
+                else
+                {
+                    <a class="np-node" style="@style" href="@NodeHref(spot.Name)"
+                       @oncontextmenu="e => _Menu.ShowNode(e, d.Datacenter.Id, spot.Name)" @oncontextmenu:preventDefault="true"
+                       title="@($"{spot.Name} · {(member.Online ? T("en ligne") : T("hors ligne"))}{(master ? T(" · maître HA") : "")}")">
+                        <i class="bi bi-hdd-network-fill" aria-hidden="true"></i>
+                        <span class="np-node-state @(member.Online ? "np-on" : "np-off")" aria-hidden="true"></span>
+                        @if (master)
+                        {
+                            <i class="bi bi-star-fill np-node-master" aria-hidden="true"></i>
+                        }
+                        <span class="np-node-name" style="@NameStyle(spot)">@spot.Name</span>
+                    </a>
+                }
+            }
+        </div>
+        <div class="np-chips">
+            @if (d.Ceph is { Installed: true } ceph)
+            {
+                var level = CephHealthLevel.Of(ceph);
+                <a class="np-chip @CephChip(level)" href="@AppLinks.Ceph(d.Datacenter.Id)"
+                   title="@(T("Ceph : {0}{1}", (ceph.Health is null ? T("illisible") : CephHealthLevel.Word(level)), (ceph.Capacity is { } capacity ? T(", {0} utilisé", DisplayFormat.Percent(capacity.UsedRatio)) : "")))">
+                    <i class="bi @CephHealthLevel.Icon(level)" aria-hidden="true"></i> @T("Ceph : {0}", CephHealthLevel.Word(level))
+                </a>
+            }
+            @if (d.Node.LrmState is { } lrm)
+            {
+                <span class="np-chip @HaChip(lrm)" title="@(T("Agent HA local (LRM) : {0}{1}", NodesTable.LrmLabel(lrm), (d.Node.HaMaster ? T(" ; ce nœud est maître HA (CRM)") : "")))">
+                    <i class="bi bi-shield-fill-check" aria-hidden="true"></i> @T("HA{0}", (lrm == "maintenance" ? " maintenance" : ""))
+                </span>
+            }
+            @if (d.Node.RebootRequired)
+            {
+                <a class="np-chip np-chip-warning" href="@ViewHref("updates")"
+                   title="@(T("Noyau {0} installé, {1} en service : redémarrer le nœud après l'avoir vidé", d.Node.InstalledKernel, d.Node.RunningKernel))">
+                    <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("Redémarrage")
+                </a>
+            }
+            else if (d.Node.KernelUpdatePending)
+            {
+                <a class="np-chip np-chip-info" href="@ViewHref("updates")" title="@T("Un nouveau noyau est dans les mises à jour en attente")">
+                    <i class="bi bi-clock" aria-hidden="true"></i> @T("Nouveau noyau")
+                </a>
+            }
+        </div>
+    </section>
+
+    <NodeNetworkMap Detail="d" ReloadKey="ManualKey" Prefetch="Prefetch"/>
+</div>
+
+<NodePlanLoad Detail="d" ReloadKey="ReloadKey" Prefetch="Prefetch"/>
+
+<NodeRecentTasks Detail="d" ReloadKey="ReloadKey"/>
+
+@code {
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    // Live subscription: this node, as long as it is online.
+    private IReadOnlyList<LiveTarget> _LiveTargets = [];
+
+    /// <summary>Changes at each re-reading of the page: load and services read again.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    /// <summary>Changes on the Refresh button: network and disks read again.</summary>
+    [Parameter]
+    public int ManualKey { get; set; }
+
+    /// <summary>Block readings started with the page (services, load, network, disks); each block reads by itself without them.</summary>
+    [Parameter]
+    public NodePrefetch? Prefetch { get; set; }
+
+    /// <summary>Script of the hosts' SSH key ("SSH key" line), null as long as it is not read: the line is not shown.</summary>
+    [Parameter]
+    public NodeSshScriptHostsDto? SshScripts { get; set; }
+
+    /// <summary>"Update the script": the page opens the shared window; null without the right (button absent).</summary>
+    [Parameter]
+    public Func<Task>? OnSshScript { get; set; }
+
+    /// <summary>Line of Set up the host whose window opens on arrival ("repos", "clock", "dns"), null otherwise.</summary>
+    [Parameter]
+    public string? OpenSetting { get; set; }
+
+    /// <summary>Period of the maxima ("24 h max"), set in Settings.</summary>
+    private int _PeakHours = 24;
+
+    /// <summary>Duration of the live average ("Live average" setting).</summary>
+    private int _AverageMinutes = 5;
+
+    /// <summary>Warning and critical thresholds of the CPU and RAM tiles, style chosen in My account (like the VM page).</summary>
+    private double _Warning = 70;
+    private double _Critical = 90;
+    private UsageTileStyle _TileStyle = UsageTileStyles.Default;
+    private bool _TileDetails;
+
+    /// <summary>Disks of the node ("Disks" line of the characteristics), read again on the Refresh button; null as long as they are not
+    /// read.</summary>
+    private NodeDisksDto? _Disks;
+
+    private int? _DisksKey;
+    private string? _DisksNode;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if ((await _Settings.GetValuesAsync()) is { } values)
+        {
+            _PeakHours = (int)SettingRules.IntegerOf(InterfaceSettings.PeakHours, values);
+            _AverageMinutes = LiveAverage.Minutes(SettingRules.IntegerOf(DirectSettings.AverageMinutes, values));
+            _Warning = SettingRules.IntegerOf(FicheVmSettings.UsageWarningPercent, values);
+            _Critical = Math.Max(_Warning, SettingRules.IntegerOf(FicheVmSettings.UsageCriticalPercent, values));
+        }
+        if ((await _Api.GetMyTileStyleAsync()).Data is { } tiles)
+        {
+            _TileStyle = UsageTileStyles.Effective(tiles.Style);
+            _TileDetails = tiles.ShowDetails;
+        }
+    }
+
+    /// <summary>Reclaimable RAM of the node ("Free host RAM"), read in the background on opening and on the Refresh button; null: nothing
+    /// shown.</summary>
+    private RamReclaimNodeSummaryDto? _Ram;
+
+    private string? _RamKey;
+
+    /// <summary>"≈ 61 GB reclaimable · Free": opens the tool on this node only (same window as in Tools).</summary>
+    // Short pill on the title line ("≈ 4.6 GB · Free"); "reclaimable" and the why in the tooltip.
+    private RenderFragment RamCorner(RamReclaimNodeSummaryDto ram) => @<a class="ut-corner-link" href="@AppLinks.Tool(Detail.Datacenter.Id, ToolIds.RamReclaim, Detail.Node.Summary.Name)"
+                                                                          title="@($"{T("≈ {0} récupérables", DisplayFormat.Bytes(ram.RecoverableBytes))} · {T("Libérer la RAM des hôtes : reprend la RAM que les VM n'utilisent plus")}")">
+        <span class="text-muted">≈ @DisplayFormat.Bytes(ram.RecoverableBytes)</span> <i class="bi bi-memory" aria-hidden="true"></i> @T("Libérer")
+    </a>;
+
+    /// <summary>Background reading (never a wait on the page); without the right to apply a tool, no link.</summary>
+    private async Task LoadRamAsync(string datacenterId, string node)
+    {
+        var response = await _Api.GetRamReclaimNodeSummaryAsync(datacenterId, node);
+        if (Detail.Datacenter.Id != datacenterId || Detail.Node.Summary.Name != node)
+            return;
+        _Ram = response.Data;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var ramKey = $"{Detail.Datacenter.Id}|{Detail.Node.Summary.Name}|{ManualKey}";
+        if (ramKey != _RamKey)
+        {
+            _RamKey = ramKey;
+            if (Detail.Node.Summary.Online && _Access.CanOnDatacenter(Capabilities.Tools, Detail.Datacenter.Id))
+                _ = LoadRamAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+            else
+                _Ram = null;
+        }
+
+        var target = LiveTarget.ForNode(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        _LiveTargets = !Detail.Node.Summary.Online ? [] : _LiveTargets is [var current] && current == target ? _LiveTargets : [target];
+        // Disks read again per node: another node never shows those of the previous one (failed reading or response arrived after the change).
+        var disksNode = $"{Detail.Datacenter.Id}|{Detail.Node.Summary.Name}";
+        if ((_DisksKey == ManualKey && _DisksNode == disksNode) || !Detail.Node.Summary.Online)
+            return;
+        if (_DisksNode != disksNode)
+            _Disks = null;
+        (_DisksKey, _DisksNode) = (ManualKey, disksNode);
+        var prefetched = Prefetch?.Take<NodeDisksDto>(NodePrefetch.Disks, Detail.Datacenter.Id, Detail.Node.Summary.Name, ManualKey);
+        var response = await (prefetched ?? _Api.GetNodeDisksAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name));
+        if (_DisksNode != disksNode)
+            return;
+        // Unreadable disks: the line is not displayed (the detail and its error are in the Storages tab).
+        _Disks = response.Success ? response.Data : _Disks;
+    }
+
+    /// <summary>Inventory of the node, sorted as needed (the most demanding VMs first).</summary>
+    private void Open(string? sort) => _Navigation.NavigateTo(AppLinks.NodeInventory(Detail.Datacenter.Id, Detail.Node.Summary.Name, sort));
+
+    /// <summary>Clicked tile: its stat in the page's panel (24 h), I/O delay on the CPU card.</summary>
+    private StatsSlideRequest SlideRequest(string tile) =>
+        new(StatsSlideKind.Node, Detail.Datacenter.Id, Detail.Node.Summary.Name, StatsRules.TileMetric(tile))
+        {
+            Node = Detail.Node.Summary.Name,
+            Threads = Detail.Status?.Threads ?? 0,
+            Lead = StatsRules.LeadSeries(tile)
+        };
+
+    private string ViewHref(string tab) => AppLinks.Node(Detail.Datacenter.Id, Detail.Node.Summary.Name, tab);
+
+    private string NodeHref(string node) => AppLinks.Node(Detail.Datacenter.Id, node);
+
+    /// <summary>Place of a node on the plan, in % of the frame (the frame keeps the proportions of the coordinate system).</summary>
+    private static string MapStyle(ClusterSpot spot) => string.Create(CultureInfo.InvariantCulture,
+        $"left:{spot.X / NodePlanRules.MapWidth * 100:0.##}%;top:{spot.Y / NodePlanRules.MapHeight * 100:0.##}%;width:{spot.Radius * 2 / NodePlanRules.MapWidth * 100:0.##}%");
+
+    /// <summary>
+    ///     Name placed at its anchor point (in % of the disc, which contains it), offset according to its direction: towards the outside of the
+    ///     circle, never under
+    ///     a neighboring node.
+    /// </summary>
+    private static string NameStyle(ClusterSpot spot) => string.Create(CultureInfo.InvariantCulture,
+        $"left:{50 + (spot.NameX - spot.X) / (2 * spot.Radius) * 100:0.#}%;top:{50 + (spot.NameY - spot.Y) / (2 * spot.Radius) * 100:0.#}%;transform:translate({(spot.NameSide - 1) * 50}%,{(spot.NameRise - 1) * 50}%)");
+
+    private static string MapLabel(IReadOnlyList<ClusterMemberDto> members, string current, string datacenter) =>
+        T("Nœuds de {0} : ", datacenter) + ObjectList.Values(members.Select(m => $"{m.Name}{(m.Name == current ? T(" (ce nœud)") : "")} {(m.Online ? T("en ligne") : T("hors ligne"))}"));
+
+    /// <summary>Tint of the Ceph pill (single rule CephHealthLevel: degraded or in error in red).</summary>
+    private static string CephChip(CephLevel level) => level switch
+    {
+        CephLevel.Ok => "np-chip-ok",
+        CephLevel.Watch => "np-chip-warning",
+        CephLevel.Degraded or CephLevel.Error => "np-chip-danger",
+        _ => ""
+    };
+
+    private static string HaChip(string lrm) => lrm switch
+    {
+        "active" => "np-chip-ok",
+        "maintenance" => "np-chip-warning",
+        "idle" => "",
+        _ => "np-chip-danger"
+    };
+}

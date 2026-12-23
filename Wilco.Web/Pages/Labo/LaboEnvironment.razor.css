@@ -1,0 +1,329 @@
+/* A lab environment: connect in large, go back and lifetime, actions at the bottom, expandable
+   machines. Colors: theme.css and wilco.css tokens only (light and dark). The isolated stylesheet is loaded before
+   wilco.css: the rules that adjust a button are one notch more specific there. */
+
+.env-page {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+/* ------------------------------------------------------------------ Header */
+
+.env-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem 0.875rem;
+}
+
+.env-title {
+    margin: 0;
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    line-height: 1.15;
+    letter-spacing: var(--tracking-title);
+    overflow-wrap: anywhere;
+}
+
+.env-sub {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+}
+
+.env-spacer { flex: 1 1 auto; }
+
+/* ------------------------------------------------------------------ Sign in: navy block, large command */
+
+.env-connect {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1.4rem 1.5rem;
+    border-radius: var(--radius-20);
+    background: var(--brand-navy);
+    color: var(--text-inverse);
+}
+
+.env-connect-title { margin: 0; color: var(--text-inverse); font-size: 1.1rem; font-weight: 600; }
+
+.env-connect-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.5rem 0.5rem 0.5rem 1.1rem;
+    border-radius: var(--radius-14);
+    background: color-mix(in srgb, var(--text-inverse) 8%, transparent);
+}
+
+.env-connect-name { flex: 0 0 auto; font-size: 0.85rem; font-weight: 600; }
+
+.env-connect-code {
+    flex: 1 1 220px;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-inverse);
+    font-size: 1.1rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.env-connect-wait { flex: 1 1 auto; padding: 0.5rem 0; font-size: 0.9rem; opacity: 0.8; }
+
+/* Copy the SSH command: round icon like the inventory console, light on the navy block. */
+.env-connect-line ::deep .env-ssh-copy {
+    justify-content: center;
+    min-width: 40px;
+    height: 40px;
+    border-radius: var(--radius-pill);
+    color: var(--text-inverse);
+    font-size: 1.1rem;
+}
+
+.env-connect-line ::deep .env-ssh-copy:hover { background: color-mix(in srgb, var(--text-inverse) 15%, transparent); color: var(--text-inverse); }
+
+/* On hovering the line (or on keyboard focus) on a screen with a pointer, always visible otherwise; a failure stays displayed. */
+@media (hover: hover) {
+    .env-connect-line ::deep .env-ssh-copy:not(.copy-btn-failed) {
+        opacity: 0;
+        transition: opacity 0.15s ease;
+    }
+
+    .env-connect-line:hover ::deep .env-ssh-copy,
+    .env-connect-line ::deep .env-ssh-copy:focus-visible { opacity: 1; }
+}
+
+.env-connect-extra { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; padding-left: 1.1rem; font-size: 0.85rem; }
+
+.env-connect-extra code, .env-connect-extra a { color: var(--text-inverse); }
+
+.env-connect-note { margin: 0; font-size: 0.8rem; opacity: 0.8; }
+
+.env-start { align-self: flex-start; min-width: 12rem; }
+
+/* The block stays navy in light as in dark mode: the secondary buttons use the light text there (--text-inverse) on a light veil, ≥ 4.5:1. */
+.env-connect ::deep .btn-secondary,
+.env-connect ::deep .btn-outline-secondary:not(.copy-btn-done):not(.copy-btn-failed) {
+    border-color: color-mix(in srgb, var(--text-inverse) 35%, transparent);
+    background: color-mix(in srgb, var(--text-inverse) 10%, transparent);
+    color: var(--text-inverse);
+}
+
+.env-connect ::deep .btn-secondary:hover:not(:disabled),
+.env-connect ::deep .btn-outline-secondary:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--text-inverse) 55%, transparent);
+    background: color-mix(in srgb, var(--text-inverse) 20%, transparent);
+    color: var(--text-inverse);
+}
+
+/* "Ansible inventory" at the width of its content, not stretched across the block. */
+.env-connect > ::deep .btn { align-self: flex-start; }
+
+/* ------------------------------------------------------------------ Cards: going back, lifetime */
+
+.env-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+    gap: 1rem;
+}
+
+.env-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    padding: 1.25rem 1.4rem;
+    border-radius: var(--radius-20);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.env-h2 {
+    margin: 0;
+    font-size: 1.1rem;
+    font-weight: 600;
+}
+
+.env-points { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+
+.env-points > li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.65rem 0;
+}
+
+.env-points > li + li { border-top: 1px solid var(--border-subtle); }
+
+.env-point-dot { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; background: var(--text-muted); }
+
+.env-point-clean { background: var(--primary); }
+
+.env-point-text { display: flex; flex: 1 1 160px; flex-direction: column; min-width: 0; line-height: 1.3; }
+
+.env-point-text strong { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+
+.env-point-text span { font-size: 0.75rem; color: var(--text-muted); }
+
+.env-point-new input { flex: 1 1 160px; min-width: 0; }
+/* "Take a snapshot" at the height of the name field (2.4rem). */
+.env-point-new .btn-secondary { min-height: var(--btn-h-sm); }
+/* "Roll back" in a column: the clean state row, without a trash icon, keeps its place. */
+.env-points .btn-icon { flex: none; width: 1.75rem; }
+.env-points > li:first-child > .btn:last-child { margin-right: calc(1.75rem + 0.6rem); }
+
+.env-point-full { flex: 1 1 auto; font-size: 0.8rem; color: var(--text-muted); }
+
+.env-promote { font-size: 0.8rem; }
+
+.env-points .btn-link.text-danger:hover:not(:disabled) { color: var(--danger); }
+
+.env-life-days { display: flex; flex-direction: column; gap: 0.2rem; }
+
+.env-life-days strong { font-size: 1.9rem; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+
+.env-life-days span { font-size: 0.85rem; color: var(--text-muted); }
+
+.env-life-days.soon strong { color: var(--warning-text); }
+
+.env-extend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
+
+.env-extend-label { margin-right: 0.25rem; font-size: 0.85rem; font-weight: 600; color: var(--text-muted); }
+
+.env-check { display: inline-flex; align-items: center; gap: 0.5rem; margin: 0; font-size: 0.85rem; }
+
+.env-check-note { margin: 0; color: var(--text-muted); font-size: 0.8rem; }
+
+/* ------------------------------------------------------------------ Actions at the bottom, expandable machines */
+
+.env-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+
+.env-details-link { font-weight: 600; }
+
+.env-machines {
+    gap: 0.25rem;
+    padding: 0.625rem;
+}
+
+.env-vm {
+    display: grid;
+    grid-template-columns: 2.75rem minmax(0, 1fr) 9.5rem 7.5rem;
+    align-items: center;
+    gap: 0.875rem;
+    padding: 0.75rem 0.875rem;
+    border-radius: var(--radius-12);
+}
+
+.env-vm ~ .env-vm { border-top: 1px solid var(--border-subtle); }
+
+.env-vm-icon {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+    background: var(--brand-navy);
+    color: var(--text-inverse);
+    font-size: 1.312rem;
+}
+
+.env-vm-status {
+    position: absolute;
+    right: -4px;
+    bottom: -4px;
+    box-sizing: border-box;
+    width: 0.8125rem;
+    height: 0.8125rem;
+    border: 3px solid var(--bg-card);
+}
+
+.env-vm-name {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.3;
+}
+
+.env-vm-name strong {
+    overflow: hidden;
+    font-size: 0.9375rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.env-vm-meta {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.env-vm-ip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+}
+
+.env-vm-ip code { font-size: 0.875rem; }
+
+.env-vm-load {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.env-vm-load ::deep .usage-cell { min-width: 0; }
+.env-vm-load ::deep .peak-bar { --peak-h: 6px; max-width: none; }
+
+.env-vm-load ::deep .usage-bar-mini {
+    max-width: none;
+    height: 6px;
+    border-radius: 3px;
+}
+
+@media (max-width: 1100px) {
+    .env-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 760px) {
+    .env-vm { grid-template-columns: 2.75rem minmax(0, 1fr); }
+    .env-vm-ip,
+    .env-vm-load {
+        grid-column: 2;
+    }
+}
+
+@media (max-width: 640px) {
+    .env-connect-code { font-size: 0.95rem; }
+}
+
+/* Note of the environment: one line below the name, editable in place. */
+.env-note {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin: -0.25rem 0 0.75rem;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+.env-note-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0.2rem 0.4rem;
+    border: 0;
+    border-radius: var(--radius-6);
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+}
+
+.env-note-input:hover,
+.env-note-input:focus {
+    background: var(--bg-hover);
+    outline: none;
+}

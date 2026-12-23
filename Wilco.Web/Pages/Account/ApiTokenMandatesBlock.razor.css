@@ -1,0 +1,109 @@
+/* My account › API/MCP keys › Mandates: compact table, near end in orange, lapsed in red. Theme tokens only. */
+
+.mandates {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    flex-basis: 100%;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+}
+
+.mandates-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+}
+
+.mandates-head .btn { margin-left: auto; }
+
+.mandates-sub,
+.mandates-note {
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+}
+
+.mandates-note { margin: 0; }
+.mandates-note a { margin-left: 0.25rem; }
+
+.mandates-table {
+    display: flex;
+    flex-direction: column;
+}
+
+.mandates-row {
+    display: grid;
+    grid-template-columns: minmax(12rem, 2fr) minmax(7rem, 1fr) minmax(8rem, 1fr) 6rem auto;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.5rem 0;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 0.875rem;
+}
+
+.mandates-hdr {
+    border-top: none;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.mandates-row.low .mandates-end small { color: var(--warning-text); }
+.mandates-row.gone .mandates-end small,
+.mandates-fall { color: var(--danger-text); }
+.mandates-row.ended { color: var(--text-muted); }
+
+.mandates-gestures,
+.mandates-end {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+}
+
+.mandates-end small { color: var(--text-muted); }
+
+.mandates-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+}
+
+.mandates-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.125rem 0.5rem;
+    border-radius: var(--radius-12);
+    background: var(--border-light);
+    font-size: 0.75rem;
+}
+
+.mandates-fall { font-size: 0.8125rem; }
+
+.mandates-actions {
+    display: flex;
+    gap: 0.5rem;
+    justify-content: flex-end;
+}
+
+@media (max-width: 760px) {
+    .mandates-row { grid-template-columns: 1fr 1fr; }
+    .mandates-hdr { display: none; }
+    .mandates-actions { justify-content: flex-start; }
+}
+
+.mandates-uses {
+    display: grid;
+    grid-template-columns: auto auto 1fr;
+    gap: 0.25rem 0.75rem;
+    align-items: center;
+    margin: 0;
+    font-size: 0.8125rem;
+}
+
+.mandates-uses .mandates-time { color: var(--text-muted); white-space: nowrap; }
+.mandates-uses .mandates-ok { color: var(--success-text); }
+.mandates-uses .mandates-bad { color: var(--danger-text); }
+.mandates-uses a { color: inherit; }

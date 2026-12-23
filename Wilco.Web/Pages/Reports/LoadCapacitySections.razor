@@ -1,0 +1,31 @@
+@* Reports › Load and optimization, capacity of a datacenter, sections: CPU distribution, contention, builds, saturated VMs, N-1 RAM, disks, power supply, before / after, limits. *@
+@if (Dc.Capacity is { } capacity)
+{
+    <div class="lcs">
+        <LoadCapacitySectionsCpu Dc="Dc" Capacity="capacity"/>
+        <LoadCapacitySectionsContention Dc="Dc" Capacity="capacity"/>
+        <LoadCapacitySectionsBuilds Capacity="capacity"/>
+        <LoadCapacitySectionsSaturated Dc="Dc" Capacity="capacity"/>
+        <LoadCapacitySectionsMemory Dc="Dc" Capacity="capacity"/>
+        <LoadCapacitySectionsDisks Dc="Dc" Capacity="capacity"/>
+        <LoadCapacitySectionsPower Capacity="capacity"/>
+        <LoadCapacitySectionsReference Capacity="capacity"/>
+        @if (capacity.Caveats.Count > 0)
+        {
+            <div class="lcs-limits">
+                <span class="lcs-limits-title">@T("Limites de lecture")</span>
+                <ul>
+                    @foreach (var caveat in capacity.Caveats)
+                    {
+                        <li>@caveat</li>
+                    }
+                </ul>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadDatacenterDto Dc { get; set; } = null!;
+}

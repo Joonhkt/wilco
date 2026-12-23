@@ -1,0 +1,233 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Container options", opened by "Edit" on the Options card of the CT page: swap, DNS server,
+    search domain, net0 IPv6, features (MultiSelect, "mount" greyed out: reserved to Proxmox root) and console type. "Privileged"
+    is shown read-only (Proxmox sets it at creation) with the conversion button. Only what changes is written (ContainerOptionsRules,
+    the API checks again); features and console require a restart of the running container, said at the top. Target and arming at the bottom.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Options du conteneur {0}", Guest.Summary.Name)" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (Guest.Summary.IsRunning)
+        {
+            <p class="vmx-note">@T("{0} est en marche : swap, DNS et IPv6 s'appliquent tout de suite ; les fonctions et la console demandent un redémarrage du conteneur.", Guest.Summary.Name)</p>
+        }
+
+        <div class="vmx-section">
+            <label class="vmx-label" for="ct-swap">@T("Swap")</label>
+            <div class="vmx-inline">
+                <input id="ct-swap" type="number" class="form-control vmx-number" min="0" max="@ContainerOptionsRules.MaxSwapMb" @bind="_Swap" @bind:event="oninput" aria-label="@T("Swap (Mio)")"/>
+                <span>@T("Mio")</span>
+            </div>
+        </div>
+
+        <div class="vmx-section">
+            <label class="vmx-label" for="ct-search">@T("Domaine de recherche")</label>
+            <input id="ct-search" type="text" class="form-control" @bind="_Searchdomain" @bind:event="oninput" placeholder="lab.example.org" autocomplete="off"/>
+        </div>
+
+        <div class="vmx-section">
+            <label class="vmx-label" for="ct-dns">@T("Serveur DNS")</label>
+            <input id="ct-dns" type="text" class="form-control" @bind="_Nameserver" @bind:event="oninput" placeholder="10.0.0.2" autocomplete="off"/>
+            <span class="form-text">@T("Vide : celui de l'hôte.")</span>
+        </div>
+
+        @if (Guest.Container?.HasNet0 == true)
+        {
+            <div class="vmx-section">
+                <label class="vmx-label" for="ct-ip6">@T("IPv6 de net0")</label>
+                <SingleSelect TValue="string" Icon="bi-ethernet" Id="ct-ip6" Options="Ip6Options()" @bind-Value="_Ip6Mode" AriaLabel="@T("IPv6 de net0")"/>
+                @if (_Ip6Mode == ContainerOptionsRules.IpStatic)
+                {
+                    <div class="ctd-pair">
+                        <input type="text" class="form-control" @bind="_Ip6Address" @bind:event="oninput" placeholder="2001:db8::5/64" aria-label="@T("Adresse IPv6 avec son préfixe")" autocomplete="off"/>
+                        <input type="text" class="form-control" @bind="_Ip6Gateway" @bind:event="oninput" placeholder="2001:db8::1" aria-label="@T("Passerelle IPv6")" autocomplete="off"/>
+                    </div>
+                }
+            </div>
+        }
+
+        <div class="vmx-section">
+            <label class="vmx-label" for="ct-features">@T("Fonctions")</label>
+            <MultiSelect TValue="string" Label="@T("Fonctions")" Icon="bi-toggles" Id="ct-features" Options="FeatureOptions()" Selected="_Features" SelectedChanged="s => _Features = s"
+                         AllLabel="@T("Aucune")" Choice="true" AriaLabel="@T("Fonctions du conteneur")"/>
+            <span class="form-text">@T("Nesting pour Docker dans le conteneur ; les autres fonctions, réservées au root de Proxmox, passent par la clé SSH de maintenance.")</span>
+        </div>
+
+        <div class="vmx-section">
+            <label class="vmx-label" for="ct-console">@T("Console")</label>
+            <SingleSelect TValue="string" Icon="bi-terminal" Id="ct-console" Options="ConsoleOptions()" @bind-Value="_Console" AriaLabel="@T("Type de console")"/>
+        </div>
+
+        <p class="ctd-privileged">
+            <i class="bi bi-shield-lock" aria-hidden="true"></i>
+            <span><strong>@(Container.Unprivileged ? T("Non privilégié") : T("Privilégié"))</strong> @T("ne se change pas ici : Proxmox le fixe à la création. « Convertir » sauvegarde, restaure sous un nouveau numéro et garde l'original.")</span>
+        </p>
+
+        @if (Refusal is { } refusal)
+        {
+            <span class="form-text text-danger">@refusal</span>
+        }
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.ContainerOptions))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-secondary vm-dialog-secondary" disabled="@(_Access.IsViewingAs || Locked)" @onclick="ConvertAsync">
+            <i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Convertir")
+        </button>
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : null)" Above="true" CssClass="vm-dialog-primary">
+            <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(!CanSave)" @onclick="SaveAsync">
+                <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private ErrorDetail? _ActionError;
+    private OperationTargetCard? _TargetCard;
+    private int? _Swap;
+    private string _Nameserver = "", _Searchdomain = "", _Ip6Mode = ContainerOptionsRules.IpNone, _Ip6Address = "", _Ip6Gateway = "", _Console = "tty";
+    private IReadOnlySet<string> _Features = new HashSet<string>(StringComparer.Ordinal);
+    private bool _Ready, _Busy;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    /// <summary>Saved: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>"Convert": the options window closes, the conversion one opens (a single window per action).</summary>
+    [Parameter]
+    public EventCallback OnConvert { get; set; }
+
+    private GuestContainerOptions Container => Guest.Container ?? new GuestContainerOptions();
+
+    private UpdateContainerOptionsRequest Request => new()
+    {
+        SwapMb = _Swap, Nameserver = _Nameserver, Searchdomain = _Searchdomain, Features = [.. _Features],
+        Ip6Mode = Container.HasNet0 ? _Ip6Mode : null, Ip6Address = _Ip6Address, Ip6Gateway = _Ip6Gateway, Console = _Console
+    };
+
+    private string? Refusal => ProxmoxValidator.ContainerOptions(Request);
+
+    private bool HasChange => ContainerOptionsRules.Changes(Raw(), Request).Count > 0;
+
+    private bool CanSave => Refusal is null && HasChange && !_Busy && !Locked && !_Access.IsViewingAs && _Ready;
+
+    /// <summary>The configuration as the page knows it: enough to work out, on the screen side, whether there is a change to save.</summary>
+    private Dictionary<string, string> Raw()
+    {
+        var c = Container;
+        var raw = new Dictionary<string, string>(StringComparer.Ordinal) { ["swap"] = c.SwapMb.ToString(CultureInfo.InvariantCulture), ["cmode"] = c.Console };
+        if (c.Nameserver is not null)
+            raw["nameserver"] = c.Nameserver;
+        if (c.Searchdomain is not null)
+            raw["searchdomain"] = c.Searchdomain;
+        // "nfs" comes from mount=: the line takes up the other features, then mount= as Proxmox gives it.
+        var flags = ContainerOptionsRules.FeaturesLine(null, c.Features.Where(f => f != ContainerOptionsRules.Nfs));
+        var features = string.Join(',', new[] { flags, c.MountFeatures is null ? null : $"mount={c.MountFeatures}" }.Where(p => p is not null));
+        if (features.Length > 0)
+            raw["features"] = features;
+        if (c.HasNet0)
+        {
+            var ip6 = c.Ip6Mode switch
+            {
+                ContainerOptionsRules.IpDhcp => ",ip6=dhcp",
+                ContainerOptionsRules.IpAuto => ",ip6=auto",
+                ContainerOptionsRules.IpStatic => $",ip6={c.Ip6Address}{(string.IsNullOrEmpty(c.Ip6Gateway) ? "" : $",gw6={c.Ip6Gateway}")}",
+                _ => ""
+            };
+            raw["net0"] = "name=eth0" + ip6;
+        }
+
+        return raw;
+    }
+
+    public async Task ShowAsync()
+    {
+        var c = Container;
+        (_Swap, _Nameserver, _Searchdomain, _Console) = (c.SwapMb, c.Nameserver ?? "", c.Searchdomain ?? "", c.Console);
+        (_Ip6Mode, _Ip6Address, _Ip6Gateway) = (c.Ip6Mode, c.Ip6Address ?? "", c.Ip6Gateway ?? "");
+        _Features = new HashSet<string>(c.Features, StringComparer.Ordinal);
+        (_Busy, _ActionError) = (false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private List<SelectOption<string>> Ip6Options() =>
+    [
+        new(ContainerOptionsRules.IpNone, T("Aucune")),
+        new(ContainerOptionsRules.IpDhcp, T("DHCP")),
+        new(ContainerOptionsRules.IpAuto, T("Automatique (SLAAC)")),
+        new(ContainerOptionsRules.IpStatic, T("Adresse fixe"))
+    ];
+
+    /// <summary>
+    ///     Proxmox reserves to root every feature except nesting (and all of them on a privileged container): those go through the node's maintenance
+    ///     SSH key, with the "Node maintenance" function on top; without one or the other, the box is greyed out and says why. NFS can only be mounted in a privileged container.
+    /// </summary>
+    private List<SelectOption<string>> FeatureOptions()
+    {
+        var unprivileged = Container.Unprivileged;
+        // Written as root with the key: the "Node maintenance" right on top of the key (the reason is said on the box, never a mute grey box).
+        var key = Container.KeyReady && Container.RootAllowed;
+        var keyHint = !Container.RootAllowed ? T("fonction « Maintenance des nœuds » requise") : T("clé SSH de maintenance requise");
+        return
+        [
+            new("nesting", T("nesting")) { Hint = unprivileged ? T("conteneurs dans le conteneur") : keyHint, Disabled = !unprivileged && !key },
+            new("keyctl", T("keyctl")) { Hint = key ? T("réservé au root : par la clé SSH de maintenance") : keyHint, Disabled = !key },
+            new("fuse", T("fuse")) { Hint = key ? T("réservé au root : par la clé SSH de maintenance") : keyHint, Disabled = !key },
+            new("nfs", T("NFS")) { Hint = unprivileged ? T("conteneur privilégié seulement") : key ? T("monter un partage NFS dans le conteneur") : keyHint, Disabled = unprivileged || !key }
+        ];
+    }
+
+    private List<SelectOption<string>> ConsoleOptions() =>
+    [
+        new("tty", T("Terminal de l'hôte (tty)")) { Hint = T("par défaut") },
+        new("console", T("Console")),
+        new("shell", T("Shell"))
+    ];
+
+    private async Task ConvertAsync()
+    {
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnConvert.InvokeAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (!CanSave)
+            return;
+        var g = Guest.Summary;
+        var request = Request;
+        _Busy = true;
+        _ActionError = null;
+        var detail = ContainerOptionsRules.Detail(ContainerOptionsRules.Changes(Raw(), request));
+        var result = await _Runner.RunInFormAsync(() => _Api.UpdateContainerOptionsAsync(Datacenter.Id, g.VmId, request), T("Options du conteneur — {0}", g.Name),
+            T("{0} : {1}", g.Name, detail), error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

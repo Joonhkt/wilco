@@ -1,0 +1,37 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Last capture of the server screen (IPMI iDRAC) of a waiting step, above its output: read again only when
+    its time changes (output refreshed by JobTree). Nothing without a capture.
+*@
+
+@if (_Source is not null && _Loaded is { } at)
+{
+    <figure class="jss">
+        <figcaption>@T("Écran à {0}", DisplayFormat.TimeSeconds(at))</figcaption>
+        <img src="@_Source" alt="@T("Écran du serveur")"/>
+    </figure>
+}
+
+@code {
+    [Parameter, EditorRequired] public string JobId { get; set; } = "";
+
+    [Parameter] public int Index { get; set; }
+
+    /// <summary>Time of the last capture (step output); null: none.</summary>
+    [Parameter] public DateTimeOffset? At { get; set; }
+
+    private DateTimeOffset? _Loaded;
+    private string? _Source;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (At is not { } at || at == _Loaded)
+            return;
+        if ((await _Api.GetJobStepScreenAsync(JobId, Index)).Data is { Image.Length: > 0 } screen)
+        {
+            _Source = $"data:{screen.ContentType};base64,{Convert.ToBase64String(screen.Image)}";
+            _Loaded = at;
+        }
+    }
+}

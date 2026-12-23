@@ -1,0 +1,81 @@
+@using Entities.Settings
+@inject PublicSettingsState _Settings
+@*
+    Usage bar of the whole application, with its "max 24 h": track always visible, fill of the current value (colour by level),
+    then dotted up to the maximum of the period and a line at the maximum (colour of the maximum's level), label "max 24 h · 61%"
+    hung below as an option. Without a maximum (history not read yet, or not beyond the current value): the bar alone. Computations: UsagePeak.
+    Global styles (proxmox.css, "Barre d'usage et son maximum"): a CssClass modifier gives the size specific to each page.
+*@
+@{
+    var current = Math.Clamp(double.IsNaN(Fraction) ? 0 : Fraction, 0, 1);
+    var shown = UsagePeak.Shown(Peak, current);
+    var fill = Level ?? LevelOf?.Invoke(current) ?? DisplayFormat.UsageLevel(current);
+}
+<span class="peak-bar @CssClass @(shown is not null && ShowLabel ? "with-label" : "")" title="@(Title ?? (shown is { } p ? UsagePeak.Title(_Hours, current, p) : null))">
+    <span class="peak-rail"><span class="peak-fill @fill" style="width:@CssLength.Percent(current)"></span></span>
+    @if (Marker is { } marker)
+    {
+        <span class="peak-marker" style="left:@CssLength.Percent(marker)" title="@MarkerTitle"></span>
+    }
+    @if (shown is { } peak && peak - current >= 0.002)
+    {
+        var tone = (PeakLevel ?? PeakLevelOf?.Invoke(peak) ?? DisplayFormat.UsageLevel(peak)).Replace("usage-", "peak-", StringComparison.Ordinal);
+        <span class="peak-trail @tone" style="left:@CssLength.Percent(current);width:@CssLength.Percent(peak - current)" aria-hidden="true"></span>
+        <span class="peak-mark @tone" style="left:@CssLength.Percent(peak)" aria-hidden="true"></span>
+        @if (ShowLabel)
+        {
+            <span class="peak-label @tone @(UsagePeak.LabelAtEnd(peak) ? "at-end" : UsagePeak.LabelAtStart(peak) ? "at-start" : "")" style="left:@CssLength.Percent(peak)">@UsagePeak.Label(_Hours, peak)</span>
+        }
+    }
+</span>
+
+@code {
+    private int _Hours = 24;
+
+    /// <summary>Actuel, fraction 0..1.</summary>
+    [Parameter]
+    public double Fraction { get; set; }
+
+    /// <summary>Maximum of the period (fraction 0..1), null if unknown: shown only beyond the current value.</summary>
+    [Parameter]
+    public double? Peak { get; set; }
+
+    /// <summary>Imposed fill class (<c>usage-ok</c>, <c>usage-progress</c>, <c>usage-warning</c>, <c>usage-critical</c>, <c>usage-muted</c>).</summary>
+    [Parameter]
+    public string? Level { get; set; }
+
+    /// <summary>Fill class based on the current value (page-specific thresholds); otherwise 70% / 90% (DisplayFormat.UsageLevel).</summary>
+    [Parameter]
+    public Func<double, string>? LevelOf { get; set; }
+
+    /// <summary>Imposed level of the maximum (same <c>usage-*</c> classes).</summary>
+    [Parameter]
+    public string? PeakLevel { get; set; }
+
+    /// <summary>Level of the maximum based on its value (page-specific thresholds); otherwise 70% / 90%.</summary>
+    [Parameter]
+    public Func<double, string>? PeakLevelOf { get; set; }
+
+    /// <summary>"max 24 h · 61%" label hung under the line (tiles); otherwise on hover only (tables, tight cards).</summary>
+    [Parameter]
+    public bool ShowLabel { get; set; }
+
+    /// <summary>Fixed marker drawn as a line (0 to 1): alert threshold, recommended capacity…</summary>
+    [Parameter]
+    public double? Marker { get; set; }
+
+    /// <summary>Title of the marker (hover).</summary>
+    [Parameter]
+    public string? MarkerTitle { get; set; }
+
+    /// <summary>Hover; by default "Current 23% · max 24 h 61%" when the maximum is shown.</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>Size or colour modifier (proxmox.css).</summary>
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    protected override async Task OnInitializedAsync() =>
+        _Hours = (int)await _Settings.GetIntegerAsync(InterfaceSettings.PeakHours);
+}

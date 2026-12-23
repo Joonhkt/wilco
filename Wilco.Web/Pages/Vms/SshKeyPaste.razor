@@ -1,0 +1,20 @@
+@* "Paste a key" area of New VM and of the Cloud-init window: the text stays with the caller (a key pasted without "Add" still goes
+   with the action), "Add" greyed out and reason said as long as it is not a public key. *@
+<div class="ci-paste">
+    <textarea class="form-control font-mono" rows="2" value="@Value" @oninput="e => ValueChanged.InvokeAsync(e.Value?.ToString() ?? string.Empty)" placeholder="@T("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExemple nom")"></textarea>
+    <button type="button" class="btn btn-secondary btn-sm" disabled="@(CloudInitRules.ParseKey(Value) is null)" @onclick="OnAdd"><i class="bi bi-key" aria-hidden="true"></i> @T("Ajouter")</button>
+</div>
+@if (!string.IsNullOrWhiteSpace(Value) && CloudInitRules.ParseKey(Value) is null)
+{
+    <p class="form-error" role="alert">@Messages.Validation_SshKey</p>
+}
+
+@code {
+    /// <summary>Pasted text (bound: the caller reads it on sending and empties it after "Add").</summary>
+    [Parameter] public string Value { get; set; } = "";
+
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+
+    /// <summary>"Add": the caller puts the key read into its list.</summary>
+    [Parameter] public EventCallback OnAdd { get; set; }
+}

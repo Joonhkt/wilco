@@ -1,0 +1,90 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@if (_Tasks is null && _Error is null)
+{
+    <LoadingSpinner/>
+}
+else if (_Tasks is not null)
+{
+    <div class="vm-tasks">
+        @* "Its life": from its creation to today, wilco operations and Proxmox tasks combined; same timeline as the page of a deleted VM. *@
+        <GuestLifeTimeline Story="_Story" Foldable="true" FileName="@($"sa-vie-{Guest.Summary.VmId}")"/>
+        <GuestPlannerRuns Guest="Guest"/>
+        <TaskTable Tasks="_Tasks" ShowDatacenter="false" ShowTarget="false" OnStopped="LoadAsync"/>
+        @* Its tasks kept by wilco (including those from before a migration), beyond what Proxmox keeps. *@
+        <OlderTasksButton Visible="@(_OlderCursor is not null)" OnLoad="LoadOlderAsync"/>
+    </div>
+}
+
+@code {
+    private IReadOnlyList<TaskDto>? _Tasks;
+    private GuestLifeStoryDto? _Story;
+    private IReadOnlyList<TaskDto> _First = [];
+    private IReadOnlyList<TaskDto> _Older = [];
+    private TaskCursor? _OlderCursor;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.TaskUpdated += OnTaskUpdated;
+        await LoadAsync();
+    }
+
+    /// <summary>Re-reading replaced by the next one: the oldest one is never applied after it.</summary>
+    private readonly Entities.Services.RequestSequence _Requests = new();
+
+    private async Task LoadAsync()
+    {
+        var request = _Requests.Next();
+        var storyTask = _Api.GetGuestLifeStoryAsync(Guest.Datacenter.Id, Guest.Summary.VmId, false);
+        var response = await _Api.GetGuestTaskPageAsync(Guest.Datacenter.Id, Guest.Summary.VmId);
+        // Without an answer (right, Proxmox unreachable): the life already read stays.
+        var story = (await storyTask).Data;
+        if (!_Requests.IsCurrent(request))
+            return;
+        _Story = story ?? _Story;
+        if (response is { Success: true, Data: { } page })
+        {
+            _First = page.Tasks;
+            if (_Older.Count == 0)
+                _OlderCursor = page.Older;
+            (_Tasks, _Error) = (TaskArchiveRules.Combine(_First, _Older), null);
+        }
+        else
+            _Error = response.Error;
+        StateHasChanged();
+    }
+
+    /// <summary>"Show older tasks": the next slice is added under the list.</summary>
+    private async Task LoadOlderAsync()
+    {
+        if (_OlderCursor is not { } cursor)
+            return;
+        var response = await _Api.GetGuestTaskPageAsync(Guest.Datacenter.Id, Guest.Summary.VmId, cursor);
+        if (response is { Success: true, Data: { } page })
+        {
+            _Older = [.. _Older, .. page.Tasks];
+            _OlderCursor = page.Older;
+            (_Tasks, _Error) = (TaskArchiveRules.Combine(_First, _Older), null);
+        }
+        else
+            _Error = response.Error;
+        StateHasChanged();
+    }
+
+    private void OnTaskUpdated(TaskDto task)
+    {
+        // Progress of an already listed task: nothing to read again; a new or finished task reads the list and the life again.
+        if (task.DatacenterId == Guest.Datacenter.Id && task.TargetId == Guest.Summary.VmId.ToString(CultureInfo.InvariantCulture)
+            && (task.IsFinished || _Tasks?.Any(t => t.Upid == task.Upid) != true))
+            _ = InvokeAsync(LoadAsync);
+    }
+
+    public void Dispose() => _Hub.TaskUpdated -= OnTaskUpdated;
+}

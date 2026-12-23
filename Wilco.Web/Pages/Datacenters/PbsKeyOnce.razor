@@ -1,0 +1,70 @@
+@inject IJSRuntime _Js
+
+@*
+    Generated key of a PBS storage, shown only once in the add window: download, copy, and the
+    "I saved this key" box which enables "Finish". {app} does not keep it: once closed, it cannot be read again.
+*@
+<div class="pko">
+    <div class="pko-ok"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("Stockage {0} ajouté, chiffrement actif.", Storage)</div>
+    <div class="pko-warn" role="alert">
+        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+        <span><strong>@T("Enregistrez cette clé maintenant.")</strong> @T("Elle ne sera plus affichée. Sans elle, ces sauvegardes sont illisibles pour tout le monde. Gardez-la dans un coffre, pas sur le serveur.")</span>
+    </div>
+    @if (Key is { Length: > 0 } key)
+    {
+        <span class="form-label">@T("Clé de chiffrement")</span>
+        <pre class="pko-key">@key</pre>
+        <div class="pko-actions">
+            <button type="button" class="btn btn-cmd btn-sm" @onclick="DownloadAsync"><i class="bi bi-download" aria-hidden="true"></i> @T("Télécharger la clé")</button>
+            <button type="button" class="btn btn-secondary btn-sm" @onclick="CopyAsync"><i class="bi bi-copy" aria-hidden="true"></i> @(_Copied ? T("Copiée") : T("Copier"))</button>
+            @if (Fingerprint is { } fingerprint)
+            {
+                <span class="pko-fp">@T("empreinte {0}", PbsEncryptionRules.Short(fingerprint))</span>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="pko-warn" role="alert">
+            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+            <span>@T("Proxmox n'a pas rendu la clé : elle est dans /etc/pve/priv/storage/{0}.enc sur les nœuds, à mettre au coffre.", Storage)</span>
+        </div>
+    }
+    <label class="pko-check">
+        <input type="checkbox" class="form-check-input" checked="@Saved" @onchange="e => SavedChanged.InvokeAsync(e.Value is true)"/>
+        <span><strong>@T("J'ai enregistré cette clé en lieu sûr")</strong><small>@T("Le bouton Terminer s'active quand c'est coché.")</small></span>
+    </label>
+</div>
+
+@code {
+    private bool _Copied;
+
+    /// <summary>Name of the added storage.</summary>
+    [Parameter, EditorRequired]
+    public string Storage { get; set; } = "";
+
+    /// <summary>Generated key (JSON), returned once by the API; null if Proxmox did not return it.</summary>
+    [Parameter]
+    public string? Key { get; set; }
+
+    [Parameter]
+    public string? Fingerprint { get; set; }
+
+    [Parameter]
+    public bool Saved { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> SavedChanged { get; set; }
+
+    private async Task DownloadAsync()
+    {
+        if (Key is { Length: > 0 } key)
+            await _Js.InvokeVoidAsync("downloadFileFromBytes", $"{Storage}.enc", "application/json", Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(key)));
+    }
+
+    private async Task CopyAsync()
+    {
+        if (Key is { Length: > 0 } key)
+            _Copied = await _Js.InvokeAsync<bool>("clipboardHelper.copy", key);
+    }
+}

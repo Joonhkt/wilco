@@ -1,0 +1,151 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    "Test an account": what an account would get at sign-in, even before it first comes (read
+    from the directory, or from Entra ID through Microsoft Graph). Its groups, then each role with its scope and the group that gives it.
+*@
+<section class="rt-card" aria-labelledby="ap-title">
+    <h2 class="rt-card-title" id="ap-title">@T("Tester un compte")<span class="rt-dot" aria-hidden="true">.</span></h2>
+    <span class="ap-sub">@T("Adresse mail ou identifiant AD. Ce qu'il obtiendrait à sa connexion.")</span>
+    <form class="ap-ask" @onsubmit="SeeAsync" @onsubmit:preventDefault>
+        <input class="form-control" @bind="_Login" @bind:event="oninput" placeholder="jean.dupont@example.com" aria-label="@T("Adresse mail ou identifiant AD")" autocomplete="off"/>
+        <button type="submit" class="btn btn-primary" disabled="@(_Busy || _Login.Trim().Length < 2)"><i class="bi bi-eye" aria-hidden="true"></i> @T("Voir")</button>
+        @if (_Result is { Found: true } found)
+        {
+            <span class="ap-where">@(found.AlreadyCame ? T("{0} : déjà dans Droits ; compte lu dans {1}", Name(found), found.SourceLabel) : T("{0} : pas encore dans Droits ; compte lu dans {1}", Name(found), found.SourceLabel))</span>
+        }
+    </form>
+    <FormError Message="@_Error"/>
+    @if (_Busy)
+    {
+        <LoadingSpinner Inline/>
+    }
+    else if (_Result is { Found: false } missing)
+    {
+        <div class="ap-warn" role="status">
+            <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+            <span>@missing.Problem</span>
+        </div>
+        @if (missing.GraphMissing)
+        {
+            <a class="btn btn-secondary ap-open" href="/settings?g=@Entities.Settings.SettingGroups.Slug(Entities.Settings.SettingGroups.Security)"><i class="bi bi-magic" aria-hidden="true"></i> @T("Ouvrir l'assistant Entra ID")</a>
+        }
+        <span class="ap-sub">@T("Un compte AD se teste sans rien de plus. Keycloak et les autres : pas avant sa 1re connexion.")</span>
+    }
+    else if (_Result is { } result)
+    {
+        <div class="ap-lab">@T("Ses groupes")</div>
+        @if (result.Groups.Count == 0)
+        {
+            <span class="ap-sub">@T("Aucun groupe.")</span>
+        }
+        else
+        {
+            <span class="ap-chips">
+                @foreach (var group in result.Groups)
+                {
+                    <span class="ap-chip">@group</span>
+                }
+            </span>
+        }
+        <div class="ap-lab-row">
+            <div class="ap-lab">@T("Obtiendrait")</div>
+            @if (result.Grants.Count > 0)
+            {
+                <CsvExportButton FileName="droits-du-compte" Build="() => GrantsCsv(result)"/>
+            }
+        </div>
+        @if (result.Blocked)
+        {
+            <div class="ap-warn" role="status">
+                <i class="bi bi-slash-circle" aria-hidden="true"></i>
+                <span>@T("Compte bloqué : aucun droit, quels que soient ses autres groupes.")</span>
+            </div>
+        }
+        @if (result.Grants.Count == 0)
+        {
+            <p class="rt-empty">@(result.AlreadyCame ? T("Rien : aucun de ses groupes n'est relié. Déjà dans Droits, sans droit.") : T("Rien : aucun de ses groupes n'est relié. {0} apparaîtra dans Droits, sans droit, à sa 1re connexion.", Name(result)))</p>
+        }
+        else
+        {
+            <div class="rt-table-wrap">
+                <table class="rt-table">
+                    <thead>
+                    <tr>
+                        <th scope="col">@T("Rôle")</th>
+                        <th scope="col">@T("Périmètre")</th>
+                        <th scope="col">@T("Par le groupe")</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var grant in result.Grants)
+                    {
+                        <tr>
+                            <td class="rt-role">@grant.RoleName</td>
+                            <td>@ScopeText(grant)</td>
+                            <td class="rt-by">@(grant.ByGroup.Length > 0 ? grant.ByGroup : T("en direct"))</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+        <span class="ap-spaces">
+            @foreach (var (space, label) in Spaces)
+            {
+                <span class="ap-space @(result.Spaces.Contains(space) ? "on" : "")">@(result.Spaces.Contains(space) ? label : T("{0} : non", label))</span>
+            }
+        </span>
+        @if (result.Problem is { } problem)
+        {
+            <span class="ap-sub">@problem</span>
+        }
+    }
+</section>
+
+@code {
+    private string _Login = "";
+    private bool _Busy;
+    private string? _Error;
+    private AccountPreviewDto? _Result;
+
+    [Parameter]
+    public IReadOnlyList<DatacenterRef> Datacenters { get; set; } = [];
+
+    private static IEnumerable<(string Space, string Label)> Spaces =>
+        [(Entities.Constants.Spaces.Infrastructure, T("Infrastructure")), (Entities.Constants.Spaces.Labo, T("Labo")), (Entities.Constants.Spaces.Clients, T("Clients"))];
+
+    private async Task SeeAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Error = SignInValidator.PreviewLogin(_Login);
+        if (_Error is not null)
+            return;
+        (_Busy, _Result) = (true, null);
+        var response = await _Api.PreviewAccountAsync(new AccountPreviewRequest { Login = _Login.Trim() });
+        _Busy = false;
+        if (response.Success)
+            _Result = response.Data;
+        else
+            _Error = response.Error?.Message ?? T("Compte non lu.");
+    }
+
+    private string GrantsCsv(AccountPreviewDto result) => CsvExport.Build(result.Grants,
+    [
+        new CsvColumn<AccountPreviewGrantDto>(T("Rôle"), g => g.RoleName), new(T("Périmètre"), ScopeText),
+        new(T("Par le groupe"), g => g.ByGroup.Length > 0 ? g.ByGroup : T("en direct"))
+    ]);
+
+    /// <summary>Name of the person read, otherwise what was typed.</summary>
+    private string Name(AccountPreviewDto result) => result.DisplayName is { Length: > 0 } name ? name : _Login.Trim();
+
+    private string ScopeText(AccountPreviewGrantDto grant) => grant.ScopeType switch
+    {
+        ScopeType.All => T("Tout"),
+        ScopeType.Labo => T("Labo"),
+        ScopeType.Datacenter => grant.ScopeLabel ?? Datacenters.FirstOrDefault(d => d.Id == grant.ScopeId)?.Name ?? grant.ScopeId ?? "",
+        _ => grant.ScopeLabel ?? grant.ScopeId ?? ""
+    };
+}

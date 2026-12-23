@@ -1,0 +1,144 @@
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    Firewall tab of a node: the state and policies (those of the datacenter: Proxmox has none per node),
+    {app}'s access (8006, 22), the options, the rules ({app}'s one locked, "protected"), then the log read-only. Each
+    change goes through DatacenterFirewallDialog (one window: target and arming); the API refuses before sending any rule that
+    would cut {app}'s access, even with the firewall off.
+*@
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@if (_Firewall is null && _Error is null)
+{
+    <LoadingSpinner/>
+}
+else if (_Firewall is { } fw)
+{
+    <div class="nfw-head">
+        <span class="badge @(fw.Enabled && fw.DatacenterEnabled != false ? "badge-success" : "badge-secondary")">
+            <i class="bi bi-circle-fill" aria-hidden="true"></i> @(fw.Enabled ? T("pare-feu du nœud activé") : T("pare-feu du nœud désactivé"))
+        </span>
+        <span class="text-muted small">@T("Entrée {0} par défaut · Sortie {1}", Policy(fw.PolicyIn), Policy(fw.PolicyOut))</span>
+        @if (fw.Enabled && fw.DatacenterEnabled == false)
+        {
+            <span class="text-warning small">@T("Sans effet : pare-feu du datacenter désactivé")</span>
+        }
+        <span class="nfw-spacer"></span>
+        @if (CanManage)
+        {
+            <button type="button" disabled="@(fw.WriteBlocked is not null)" title="@fw.WriteBlocked" class="btn btn-outline-secondary btn-sm" @onclick="() => _Dialog!.ShowRuleAsync(fw, null)"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Nouvelle règle")</button>
+        }
+    </div>
+
+    @if (fw.Access is { Gui: true, Ssh: true })
+    {
+        <div class="alert alert-success nfw-access"><i class="bi bi-shield-check" aria-hidden="true"></i>
+            <div><b>@T("L'accès de {app} est protégé.")</b> @T("{app} ({0}) garde 8006 (API) et 22 (SSH) ouverts : une règle qui les couperait est refusée avant l'envoi, avec la raison.", fw.Access.WilcoAddress ?? "") @T("Si l'accès se perd quand même, le nœud remet seul l'ancien pare-feu.")</div>
+        </div>
+    }
+    @if (CanManage && fw.WriteBlocked is { } blocked)
+    {
+        <div class="alert alert-warning nfw-access"><i class="bi bi-lock" aria-hidden="true"></i><div>@blocked</div></div>
+    }
+    else if (fw.Access is not { Gui: true, Ssh: true })
+    {
+        <div class="alert alert-warning nfw-access"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+            <div>@(fw.Access.WilcoAddress is null ? T("Adresse de {app} inconnue : l'accès au nœud ne peut pas être vérifié.") : T("Pare-feu allumé, {app} ({0}) perdrait l'accès à ce nœud.", fw.Access.WilcoAddress))</div>
+            @if (CanManage && fw.Access.WilcoAddress is not null)
+            {
+                <button type="button" disabled="@(fw.WriteBlocked is not null)" title="@fw.WriteBlocked" class="btn btn-primary btn-sm" @onclick="() => _Dialog!.ShowAccessAsync(fw)"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Ajouter les règles d'accès")</button>
+            }
+        </div>
+    }
+
+    <section class="np-card" aria-label="@T("Options")">
+        <div class="np-card-head">
+            <h2 class="np-card-title">@T("Options")</h2>
+            <span class="nfw-spacer"></span>
+            @if (CanManage)
+            {
+                <button type="button" disabled="@(fw.WriteBlocked is not null)" title="@fw.WriteBlocked" class="btn btn-cmd btn-sm act-blue" @onclick="() => _Dialog!.ShowOptionsAsync(fw)"><i class="bi bi-gear" aria-hidden="true"></i> @T("Modifier")</button>
+            }
+        </div>
+        <dl class="nfw-options">
+            <dt>@T("Pare-feu activé")</dt><dd>@(fw.Enabled ? T("oui") : T("non"))</dd>
+            <dt>@T("Protection nftables")</dt><dd>@(fw.Nftables ? T("oui") : T("non"))</dd>
+            <dt>@T("Politique d'entrée")</dt><dd>@Policy(fw.PolicyIn) <span class="text-muted small">@T("(datacenter)")</span></dd>
+            <dt>@T("Politique de sortie")</dt><dd>@Policy(fw.PolicyOut) <span class="text-muted small">@T("(datacenter)")</span></dd>
+            <dt>@T("Journal")</dt><dd>@Level(fw.LogLevelIn) / @Level(fw.LogLevelOut)</dd>
+        </dl>
+    </section>
+
+    <section class="np-card" aria-label="@T("Règles du nœud")">
+        <div class="np-card-head">
+            <h2 class="np-card-title">@T("Règles du nœud")</h2>
+            <span class="np-note">@T("évaluées avant celles du datacenter")</span>
+        </div>
+        <FirewallRuleList Rules="fw.Rules" Protected="fw.ProtectedRules" Enabled="CanManage" OnOpen="r => _Dialog!.ShowRuleAsync(fw, r)"/>
+    </section>
+
+    <section class="np-card" aria-label="@T("Journal du pare-feu")">
+        <div class="np-card-head">
+            <h2 class="np-card-title">@T("Journal du pare-feu")</h2>
+            <span class="np-note">@T("lecture seule")</span>
+            <span class="nfw-spacer"></span>
+            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="LoadLogAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Relire")</button>
+        </div>
+        <FirewallLogView Lines="_Log" Error="_LogError"/>
+    </section>
+
+    <DatacenterFirewallDialog @ref="_Dialog" Datacenter="fw.Datacenter" OnChanged="Changed" OnStale="LoadAsync"/>
+}
+
+@code {
+    private ClusterFirewallDto? _Firewall;
+    private ErrorDetail? _Error;
+    private DatacenterFirewallDialog? _Dialog;
+    private IReadOnlyList<FirewallLogLineDto>? _Log;
+    private ErrorDetail? _LogError;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Changes on the page's Refresh button: the options, rules and log are read again.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    private int _LoadedKey = -1;
+
+    private bool CanManage => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Detail.Datacenter.Id) && !_Access.IsViewingAs;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == ReloadKey)
+            return;
+        _LoadedKey = ReloadKey;
+        await LoadAsync();
+        await LoadLogAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetNodeFirewallAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        (_Firewall, _Error) = response.Success ? (response.Data, null) : (_Firewall, response.Error);
+        StateHasChanged();
+    }
+
+    private async Task LoadLogAsync()
+    {
+        var response = await _Api.GetNodeFirewallLogAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        (_Log, _LogError) = response.Success ? (response.Data, null) : (_Log, response.Error);
+        StateHasChanged();
+    }
+
+    private void Changed(ClusterFirewallDto firewall) => _Firewall = firewall;
+
+    internal static string Policy(string policy) => policy switch
+    {
+        "ACCEPT" => T("permise"),
+        "REJECT" => T("rejetée"),
+        _ => T("refusée")
+    };
+
+    internal static string Level(string level) => level == "nolog" ? T("aucun") : level;
+}

@@ -1,0 +1,521 @@
+@page "/settings"
+@attribute [Authorize(Roles = UserRoles.OpenSettings)]
+@implements IAsyncDisposable
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject PublicSettingsState _PublicSettings
+@inject NavigationManager _Navigation
+@inject IJSRuntime _Js
+@inject Wilco.Services.Auth.BrandState _Brand
+@inject ThemeCatalog _ThemeCatalog
+@inject IDialogService _Dialogs
+@using Entities.Settings
+
+<PageTitle>@T("Paramètres - {app}")</PageTitle>
+
+@{
+    var words = SettingSearch.Words(_Search);
+    var searching = words.Count > 0 || _OnlyChanged || _OnlyIgnored;
+    var results = SettingSearch.Filter(_Settings ?? [], _Search, _OnlyChanged);
+    if (_OnlyIgnored)
+        results = SettingRules.Ignored(results);
+    var group = searching ? null : CurrentGroup;
+}
+
+@*
+    Settings: at the entry, one tile per theme, without a counter; a click opens the
+    theme, the table of contents on the left, its settings by subsection (the start of the label), each set in its row; a bottom bar gathers
+    the changes, "Cancel" or "Save". The search and "Changed" apply to all themes.
+*@
+<div class="sp-head">
+    <h1 class="sp-title">@T("Paramètres@@réglages")<span class="sp-dot">.</span></h1>
+    <label class="sp-search">
+        <i class="bi bi-search" aria-hidden="true"></i>
+        <span class="visually-hidden">@T("Rechercher un réglage")</span>
+        <input type="search" placeholder="@T("Un réglage, un seuil, une durée")" @bind="_Search" @bind:event="oninput" disabled="@(_Settings is null)"/>
+    </label>
+    @if (ChangedCount > 0)
+    {
+        <button type="button" class="sp-pill @(_OnlyChanged ? "active" : "")" aria-pressed="@(_OnlyChanged ? "true" : "false")" @onclick="() => _OnlyChanged = !_OnlyChanged">
+            @T("Modifiés") <span class="sp-pill-count">@ChangedCount</span>
+        </button>
+    }
+    @* Ignored values: saved before this version, refused by it; the filter gathers them, all themes together. *@
+    @if (IgnoredCount > 0)
+    {
+        <button type="button" class="sp-pill sp-pill-ign @(_OnlyIgnored ? "active" : "")" aria-pressed="@(_OnlyIgnored ? "true" : "false")"
+                title="@T("Valeurs enregistrées refusées par cette version : le défaut s'applique")" @onclick="() => _OnlyIgnored = !_OnlyIgnored">
+            <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("Ignorés") <span class="sp-pill-count">@IgnoredCount</span>
+        </button>
+    }
+    <RefreshButton OnClick="LoadAsync" Loading="@(_Loading)" />
+</div>
+@if (_PilotageOnly)
+{
+    <p class="sp-scope">@T("Groupe") <a href="/help/pilotage">@T("Pilotage")</a> @T("seulement (fonction « Régler les coûts »).")</p>
+}
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+@if (_Settings is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else if (group is null && !searching)
+{
+    @* Application address at the top. *@
+    @if (!_PilotageOnly)
+    {
+        <PublicAddressCard Compact/>
+    }
+    @foreach (var section in SettingGroups.Sections)
+    {
+        var names = Groups.Where(g => SettingGroups.Section(g) == section).ToList();
+        if (names.Count == 0)
+            continue;
+        <h2 class="px-section-title sp-tiles-title">@SettingGroups.SectionTitle(section)</h2>
+        <section class="sp-tiles tile-grid-s" aria-label="@SettingGroups.SectionTitle(section)">
+            @foreach (var name in names)
+            {
+                var modified = _Settings.Count(s => s.Group == name && AdministrationOverview.IsModified(s));
+                <a class="sp-tile" href="@GroupLink(name)">
+                    <span class="sp-tile-ico sp-c-@(SettingGroups.Section(name).ToString().ToLowerInvariant())" aria-hidden="true"><i class="bi @SettingGroups.Icon(name)"></i></span>
+                    <strong class="sp-tile-name">@SettingGroups.ShortName(name)</strong>
+                    <span class="sp-tile-sub">@SettingGroups.Description(name)</span>
+                    @if (modified > 0)
+                    {
+                        <span class="sp-badge">@(modified > 1 ? T("{0} modifiés", modified) : T("1 modifié"))</span>
+                    }
+                    @if (_Settings.Count(s => s.Group == name && s.IgnoredValue is not null) is > 0 and var ignored)
+                    {
+                        <span class="sp-badge sp-badge-ign"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @(ignored > 1 ? T("{0} valeurs ignorées", ignored) : T("1 valeur ignorée"))</span>
+                    }
+                </a>
+            }
+        </section>
+    }
+}
+else
+{
+    <div class="sp-layout">
+        <nav class="sp-side" aria-label="@T("Thèmes")">
+            <a class="sp-back" href="/settings" @onclick="LeaveSearch"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Tous les thèmes")</a>
+            @foreach (var name in Groups)
+            {
+                var active = name == group;
+                <a class="sp-side-item @(active ? "active" : "")" href="@GroupLink(name)" aria-current="@(active ? "page" : null)" @onclick="LeaveSearch">
+                    <i class="bi @SettingGroups.Icon(name)" aria-hidden="true"></i>
+                    <span>@SettingGroups.ShortName(name)</span>
+                    @if (_Settings.Any(s => s.Group == name && AdministrationOverview.IsModified(s)))
+                    {
+                        <span class="sp-side-mark" title="@T("Des réglages modifiés")"><span class="visually-hidden">@T("modifié")</span></span>
+                    }
+                </a>
+                @if (active)
+                {
+                    @* Subtitles of the open theme in the menu: a click leads to their part of the list; Security starts with Connection. *@
+                    @if (name == SettingGroups.Security && !_PilotageOnly)
+                    {
+                        <a class="sp-side-sub" href="@($"{GroupLink(name)}#{SignInCard.Anchor}")">@T("Connexion")</a>
+                    }
+                    @foreach (var section in Sections(name))
+                    {
+                        <a class="sp-side-sub" href="@($"{GroupLink(name)}#{SectionAnchor(section)}")">
+                            @section
+                            @if (_Settings.Any(s => s.Group == name && s.IgnoredValue is not null && SettingSearch.Section(s).Section == section))
+                            {
+                                <span class="sp-side-ign" title="@T("Une valeur ignorée")"><span class="visually-hidden">@T("valeur ignorée")</span></span>
+                            }
+                        </a>
+                    }
+                }
+            }
+        </nav>
+
+        <section class="sp-main" aria-label="@(group is null ? T("Résultats") : T(group))">
+            @if (group is not null)
+            {
+                <div class="sp-main-head">
+                    <h2 class="sp-main-title">@T(group)<span class="sp-dot">.</span></h2>
+                    <span class="sp-main-sub">@SettingGroups.Description(group)</span>
+                </div>
+                @if (group == SettingGroups.Notifications && !_PilotageOnly)
+                {
+                    <a class="sp-report-link" href="/settings/notifications">
+                        <i class="bi bi-bell" aria-hidden="true"></i>
+                        <span><strong>@T("Configuration des notifications")</strong><small>@T("Quel événement fait une notification, vers quel système, à quel seuil")</small></span>
+                        <i class="bi bi-chevron-right" aria-hidden="true"></i>
+                    </a>
+                    <a class="sp-report-link" href="/settings/report-mail">
+                        <i class="bi bi-envelope-paper" aria-hidden="true"></i>
+                        <span><strong>@T("Mail de rapport")</strong><small>@T("Le mail de la semaine : objets, mots-clés, jour et destinataires")</small></span>
+                        <i class="bi bi-chevron-right" aria-hidden="true"></i>
+                    </a>
+                    <ProxmoxAlertsCard/>
+                }
+                @if (group == SettingGroups.Security && !_PilotageOnly)
+                {
+                    <PublicAddressCard OpenFromQuery/>
+                    <SignInCard/>
+                }
+                @if (group == SettingGroups.Observabilite && !_PilotageOnly)
+                {
+                    <ObservabiliteCards Settings="_Settings" OnSettingChanged="Replace"/>
+                }
+                @* Module cards (Entities/Modules, SettingsCards): at the top of their theme, like the built-in ones. *@
+                @if (!_PilotageOnly)
+                {
+                    @foreach (var card in Entities.Modules.ModuleCatalog.SettingsCards.Where(c => c.Group == group))
+                    {
+                        <ModuleSlotView Slot="@Entities.Modules.ModuleSlots.SettingsCard" Id="@card.Id"
+                                        Values="@(new Dictionary<string, object?> { ["Settings"] = _Settings, ["OnSettingChanged"] = EventCallback.Factory.Create<SettingDto>(this, Replace) })"/>
+                    }
+                }
+                @Rows(_Settings.Where(s => s.Group == group).ToList(), words, withGroup: false)
+                @if (group == SettingGroups.Operations)
+                {
+                    <CloudInitKeysCard CanEdit="!_PilotageOnly"/>
+                }
+                @if (group == SettingGroups.Health && !_PilotageOnly)
+                {
+                    <AiKeyCard/>
+                }
+            }
+            else if (results.Count == 0)
+            {
+                <div class="empty-state"><i class="bi bi-search"></i><p>@T("Aucun réglage ne correspond.")</p></div>
+            }
+            else
+            {
+                <div class="sp-main-head">
+                    <h2 class="sp-main-title">@(words.Count > 0 ? T("Résultats") : _OnlyIgnored ? T("Valeurs ignorées") : T("Modifiés"))<span class="sp-dot">.</span></h2>
+                    @if (_OnlyIgnored && words.Count == 0)
+                    {
+                        <span class="sp-main-sub">@T("Enregistrées avant cette version, refusées par elle : le défaut s'applique jusqu'à correction.")</span>
+                    }
+                </div>
+                @Rows(results, words, withGroup: true)
+            }
+        </section>
+    </div>
+
+    @if (Pending.Count > 0)
+    {
+        <div class="sp-bar bottom-bar" role="region" aria-label="@T("Changements non enregistrés")">
+            <strong>@(Pending.Count > 1 ? T("{0} changements non enregistrés", Pending.Count) : T("1 changement non enregistré"))</strong>
+            <span class="sp-bar-list">@string.Join(" · ", Pending.Select(p => $"{SettingSearch.Section(p.Setting).Label} {Show(p.Setting, p.Setting.Value)} → {Show(p.Setting, p.Draft)}"))</span>
+            <span class="sp-spacer"></span>
+            <button type="button" class="btn btn-secondary" disabled="@_Saving" @onclick="() => _Drafts.Clear()"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+            <button type="button" class="btn btn-primary" disabled="@(_Saving || Pending.Any(p => Validate(p.Setting, p.Draft) is not null))" @onclick="SaveAllAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+        </div>
+    }
+}
+
+<MailTemplateDialog @ref="_MailTemplate" OnSaved="Replace"/>
+<ThemeImportDialog @ref="_ThemeImport" MaxBytes="@ThemeMaxBytes" OnSaved="ThemeSavedAsync"/>
+
+@code {
+    /// <summary>Settings by subsection (start of the label); with the search, the theme of each first.</summary>
+    private RenderFragment Rows(IReadOnlyList<SettingDto> settings, IReadOnlyList<string> words, bool withGroup) => __builder =>
+    {
+        @foreach (var section in settings.GroupBy(s => withGroup ? $"{SettingGroups.ShortName(s.Group)} › {SettingSearch.Section(s).Section}" : SettingSearch.Section(s).Section))
+        {
+            @* Operations group: around thirty settings, the sections are collapsed; open: that of a setting requested, changed or pending. *@
+            var foldable = !withGroup && CurrentGroup == SettingGroups.Operations && !_PilotageOnly;
+            var openSection = !foldable || section.Any(s => s.Key == Key || AdministrationOverview.IsModified(s) || Pending.Any(p => p.Setting.Key == s.Key));
+            @if (foldable)
+            {
+                <details class="sp-fold" open="@openSection">
+                <summary><h3 class="sp-section" id="@SectionAnchor(section.Key)">@section.Key <span class="sp-fold-count">@section.Count()</span></h3></summary>
+                @SectionBody(section, words, withGroup)
+                </details>
+                continue;
+            }
+            <h3 class="sp-section" id="@(withGroup ? null : SectionAnchor(section.Key))">@section.Key</h3>
+            @SectionBody(section, words, withGroup)
+        }
+    };
+
+    private RenderFragment SectionBody(IGrouping<string, SettingDto> section, IReadOnlyList<string> words, bool withGroup) => __builder =>
+    {
+            @if (!withGroup && section.Key == ClientDirectoryCard.Section && !_PilotageOnly)
+            {
+                @* Client directory: in Integrations › Identities; its settings stay here. *@
+                <a class="sp-report-link" href="@($"/integrations#{IdentityIntegrations.ClientDirectoryAnchor}")">
+                    <i class="bi bi-person-badge" aria-hidden="true"></i>
+                    <span><strong>@T("Annuaire des clients")</strong><small>@T("Créé par {app} après une connexion à Entra ID : Intégrations")</small></span>
+                    <i class="bi bi-chevron-right" aria-hidden="true"></i>
+                </a>
+            }
+            <div class="sp-rows">
+                @foreach (var setting in section.Where(s => withGroup || !Folded(s)))
+                {
+                    @Row(setting, words)
+                    @if (!withGroup && setting.Key == InterfaceSettings.Theme.Key && !_PilotageOnly)
+                    {
+                        @ThemeRows
+                    }
+                }
+                @if (!withGroup && section.Key == BrandLogoRow.Section && !_PilotageOnly)
+                {
+                    <BrandLogoRow/>
+                }
+            </div>
+            @if (!withGroup && section.Key == AppPackagesCard.Section && !_PilotageOnly)
+            {
+                @* The saved packages: under the settings of their section, which the left link opens. *@
+                <AppPackagesCard CanEdit="true"/>
+            }
+    };
+
+    /// <summary>
+    ///     One row: label ("changed" marker), description, default and "reset" if it is changed; the value is set in the row
+    ///     (− / + for a number, switch, list, text), the draft goes to the bottom bar.
+    /// </summary>
+    private RenderFragment Row(SettingDto setting, IReadOnlyList<string> words) => __builder =>
+    {
+        var draft = Draft(setting);
+        var error = Validate(setting, draft);
+        var changed = !string.Equals(draft, setting.Value, StringComparison.Ordinal);
+        var label = SettingSearch.Section(setting).Label;
+        var ignoredFix = SettingRules.NearestAccepted(setting);
+        <div class="sp-row @(changed ? "sp-row-pending" : setting.IgnoredValue is not null ? "sp-row-ign" : "") @(setting.Key == Key ? "sp-row-asked" : "") @(IsImages(setting) || IsChannels(setting) ? "sp-row-wide" : "")" id="@(Id(setting.Key) + "-row")">
+            <span class="sp-row-text">
+                <strong class="sp-row-label">
+                    @if (AdministrationOverview.IsModified(setting))
+                    {
+                        <span class="sp-mark" title="@OriginTitle(setting)"><span class="visually-hidden">@T("modifié")</span></span>
+                    }
+                    @foreach (var segment in SettingSearch.Highlight(label, words))
+                    {
+                        if (segment.Match)
+                        {
+                            <mark>@segment.Text</mark>
+                        }
+                        else
+                        {
+                            @segment.Text
+                        }
+                    }
+                    @if (setting.IgnoredValue is { } saved)
+                    {
+                        <span class="sp-ign @(changed ? "sp-ign-muted" : "")" title="@T("Valeur enregistrée refusée par cette version")">
+                            <i class="bi @(changed ? "bi-exclamation-triangle" : "bi-exclamation-triangle-fill")" aria-hidden="true"></i>
+                            @(changed ? T("valeur ignorée : {0}", Show(setting, saved)) : T("valeur ignorée"))
+                        </span>
+                    }
+                </strong>
+                <span class="sp-row-sub">
+                    @if (setting.Key == ModelesSettings.AutoRefresh.Key)
+                    {
+                        @* Template refresh summarized in one row: "Set up" shows the day, the time and the rest. *@
+                        <span title="@setting.Description">@RefreshSummary(draft)</span>
+                        @if (!_RefreshOpen)
+                        {
+                            <span> · </span>
+                            <button type="button" class="sp-link" @onclick="() => _RefreshOpen = true" data-tone="none">@T("Régler")</button>
+                        }
+                    }
+                    else
+                    {
+                        @setting.Description
+                    }
+                    @if (setting.Source == SettingSource.Saved && AdministrationOverview.IsModified(setting))
+                    {
+                        @* Leading space written in code: Razor removes the one in the markup ("tourne.Défaut"). *@
+                        <span>@(" " + T("Défaut {0}", Show(setting, setting.Default))) · </span>
+                        <button type="button" class="sp-link" disabled="@_Saving" @onclick="() => ResetAsync(setting)">@T("revenir")</button>
+                        @* Who changed it, when, from what value: the audit log on this setting alone (only for those who can read the log). *@
+                        @if (_CanReadAudit)
+                        {
+                            <span> · </span>
+                            <a class="sp-link" href="@HistoryHref(setting)" title="@T("Qui a changé ce réglage, quand et de quelle valeur")">@T("Historique")</a>
+                        }
+                    }
+                    @if (setting.RequiresRestart)
+                    {
+                        <span class="sp-restart" title="@T("Pris en compte au prochain redémarrage de l'API")">@(" " + T("· redémarrage requis"))</span>
+                    }
+                    @* Link to this row (/settings?p=<clé>), to send to a colleague. *@
+                    <CopyButton Compact Text="@LinkTo(setting)" Label="@T("Copier le lien")" Title="@T("Copier le lien de ce réglage")"/>
+                </span>
+                @if (setting.IgnoredValue is { } refused && !changed)
+                {
+                    <span class="sp-ign-line">
+                        @T("Enregistré : {0} ; {1}. Le défaut, {2}, s'applique.", Show(setting, refused), Accepted(setting), Show(setting, setting.Default))@(" ")
+                        @if (ignoredFix is not null)
+                        {
+                            <button type="button" class="sp-link" disabled="@_Saving" @onclick="() => SetDraft(setting, ignoredFix)">@T("Mettre {0}", Show(setting, ignoredFix))</button>
+                            <span> · </span>
+                        }
+                        <button type="button" class="sp-link" disabled="@_Saving" @onclick="() => ResetAsync(setting)">@T("revenir au défaut")</button>
+                    </span>
+                }
+                @if (error is not null)
+                {
+                    <span class="text-danger small" role="alert">@error</span>
+                }
+            </span>
+            <span class="sp-row-control">
+                @switch (setting.Type)
+                {
+                    case SettingType.Boolean:
+                        <label class="sp-switch">
+                            <input id="@Id(setting.Key)" type="checkbox" role="switch" checked="@(draft == "true")" aria-label="@setting.Label"
+                                   @onchange="e => SetBoolean(setting, e)"/>
+                            <span class="sp-switch-knob" aria-hidden="true"></span>
+                        </label>
+                        break;
+                    case SettingType.Choice:
+                        <SingleSelect Icon="bi-sliders" TValue="string" Id="@Id(setting.Key)" Value="@draft" ValueChanged="value => SetDraft(setting, value)"
+                                      AriaLabel="@setting.Label" Options="@([.. setting.Choices.Select(c => new SelectOption<string>(c.Value, c.Label))])"/>
+                        break;
+                    case SettingType.MultiChoice:
+                        @* Closed list of checkboxes (never free input); the stored value remains "a,b,c". *@
+                        <MultiSelect Icon="bi-sliders" TValue="string" Choice="true" Id="@Id(setting.Key)" Label="@setting.Label" AriaLabel="@setting.Label" Searchable="false"
+                                     Options="@([.. setting.Choices.Select(c => new SelectOption<string>(c.Value, c.Label))])"
+                                     Selected="@SettingRules.MultiValues(setting.Choices, draft)"
+                                     SelectedChanged="picked => SetDraft(setting, SettingRules.ToMultiValue(setting.Choices, picked))"/>
+                        break;
+                    case SettingType.Text when IsImages(setting):
+                        @* Cloud-init images: a checkbox list, the template number given automatically (no more text to type); the
+                           latest image on the nodes (date and version). *@
+                        var entries = CloudModelRules.ParseCatalog(draft);
+                        <span class="sp-images" role="group" aria-label="@setting.Label">
+                            <span class="sp-image sp-image-head" aria-hidden="true">
+                                <span></span><span>@T("Image")</span><span>@T("Dernière image")</span><span>@T("N°")</span>
+                            </span>
+                            @foreach (var image in CloudImages.All)
+                            {
+                                var entry = entries.FirstOrDefault(e => e.Image.Id == image.Id);
+                                var imageId = image.Id;
+                                var latest = entry is null ? null : _Latest?.FirstOrDefault(l => l.Id == image.Id);
+                                <label class="sp-image @(entry is null ? "sp-image-off" : "")">
+                                    <span class="sp-switch">
+                                        <input type="checkbox" role="switch" checked="@(entry is not null)" aria-label="@image.Label" disabled="@_Saving"
+                                               @onchange="e => ToggleImage(setting, imageId, e.Value is true)"/>
+                                        <span class="sp-switch-knob" aria-hidden="true"></span>
+                                    </span>
+                                    <span class="sp-image-name">@image.Label</span>
+                                    @if (latest is { Date: { } date })
+                                    {
+                                        <span class="sp-image-latest" title="@T("Sur {0} datacenters sur {1}", latest.Datacenters, latest.Total)">
+                                            @T("image du {0:dd/MM}", date) <span class="sp-image-version font-num">@latest.Version</span>
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span class="sp-image-latest">—</span>
+                                    }
+                                    <span class="sp-image-id font-num">@(entry?.VmId.ToString(CultureInfo.InvariantCulture) ?? "—")</span>
+                                </label>
+                            }
+                        </span>
+                        break;
+                    case SettingType.Text when IsChannels(setting):
+                        @* Version channels (Clients): one row per channel, name, color and major version; the draft goes to the bar. *@
+                        <Wilco.Pages.Clients.ChannelsEditor Value="@draft" ValueChanged="value => SetDraft(setting, value)" Disabled="@_Saving"/>
+                        break;
+                    case SettingType.Text when setting.Key == InterfaceSettings.Theme.Key:
+                        @* Default theme: one of the themes of the list, wilco and the added ones. *@
+                        <SingleSelect Icon="bi-sliders" TValue="string" Id="@Id(setting.Key)" Value="@draft" ValueChanged="value => { _PreviewTheme = null; SetDraft(setting, value); }"
+                                      AriaLabel="@label" Options="@ThemeOptions(draft)"/>
+                        break;
+                    case SettingType.Text when setting.Key == MailSauvegardeSettings.Template.Key:
+                        <button type="button" id="@Id(setting.Key)" class="btn btn-cmd btn-sm act-blue" disabled="@(_Saving || _PilotageOnly)"
+                                @onclick="() => _MailTemplate!.ShowAsync(setting.Value)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier le modèle")</button>
+                        break;
+                    case SettingType.Text when setting.Key == MaterielSettings.FirmwareCatalog.Key:
+                        @* Firmware catalog: one line per firmware, in a multi-line area. *@
+                        <textarea id="@Id(setting.Key)" class="form-control sp-text sp-lines" rows="4" spellcheck="false" value="@draft" aria-label="@setting.Label"
+                                  @oninput="e => SetDraft(setting, e.Value?.ToString())" aria-invalid="@(error is not null ? "true" : "false")"></textarea>
+                        break;
+                    case SettingType.Text:
+                        <input id="@Id(setting.Key)" class="form-control sp-text" value="@draft" aria-label="@setting.Label"
+                               @oninput="e => SetDraft(setting, e.Value?.ToString())" aria-invalid="@(error is not null ? "true" : "false")"/>
+                        break;
+                    default:
+                        <span class="sp-stepper">
+                            <button type="button" class="sp-step" aria-label="@T("Moins")" title="@T("Moins")" @onclick="() => Step(setting, -1)">−</button>
+                            <input id="@Id(setting.Key)" class="sp-number" inputmode="decimal" value="@draft" size="@Math.Max(2, draft.Length)" aria-label="@setting.Label"
+                                   @oninput="e => SetDraft(setting, e.Value?.ToString())" aria-invalid="@(error is not null ? "true" : "false")"/>
+                            <button type="button" class="sp-step" aria-label="@T("Plus")" title="@T("Plus")" @onclick="() => Step(setting, 1)">+</button>
+                            @if (!string.IsNullOrEmpty(setting.Unit))
+                            {
+                                <span class="sp-unit">@setting.Unit</span>
+                            }
+                        </span>
+                        break;
+                }
+            </span>
+        </div>
+    };
+
+    /// <summary>One row per theme (previews, origin, people who chose it, actions), then "Add a theme".</summary>
+    private RenderFragment ThemeRows => __builder =>
+    {
+        @* Preview: next to the list, it shows the hovered theme, otherwise the one chosen above (draft, not saved yet). *@
+        var shown = (_Themes ?? []).FirstOrDefault(t => t.Id == (_PreviewTheme ?? ThemeDraft));
+        <div class="thm-split" @onmouseleave="() => _PreviewTheme = null">
+        <div class="thm-split-list">
+        @foreach (var theme in _Themes ?? [])
+        {
+            var isDefault = _Settings?.FirstOrDefault(s => s.Key == InterfaceSettings.Theme.Key)?.Value == theme.Id;
+            <div class="sp-row thm-row @(shown?.Id == theme.Id ? "pv" : "")" @onmouseenter="() => _PreviewTheme = theme.Id" @onfocusin="() => _PreviewTheme = theme.Id">
+                <span class="thm-row-prev"><ThemePair Theme="theme"/></span>
+                <span class="sp-row-text">
+                    <strong class="sp-row-label">@theme.Name</strong>
+                    <span class="sp-row-sub">@ThemeOrigin(theme)</span>
+                    @if (SettingsPageRules.ThemeFonts(theme) is { } fonts)
+                    {
+                        <span class="sp-row-sub">@fonts</span>
+                        <span class="sp-row-sub thm-sample" style="font-family:@SettingsPageRules.ThemeSampleFont(theme)">@T("Portez ce vieux whisky au juge blond qui fume, 0123456789")</span>
+                    }
+                </span>
+                <span class="sp-row-control thm-acts">
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_ThemeBusy" @onclick="() => DownloadThemeAsync(theme)"><i class="bi bi-download" aria-hidden="true"></i> @T("Télécharger")</button>
+                    @if (!theme.BuiltIn)
+                    {
+                        <ThemePickButton Label="@T("Remplacer")" Disabled="_ThemeBusy" MaxBytes="ThemeMaxBytes" OnPicked="file => PickThemeAsync(file, theme)"/>
+                        <button type="button" class="btn btn-cmd btn-sm act-red" disabled="@(_ThemeBusy || isDefault)"
+                                title="@(isDefault ? T("C'est le thème par défaut : choisissez-en un autre pour le supprimer.") : null)"
+                                @onclick="() => DeleteThemeAsync(theme)"><i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")</button>
+                    }
+                </span>
+            </div>
+        }
+        <div class="sp-row thm-row">
+            <span class="sp-row-text">
+                <strong class="sp-row-label">@T("Ajouter un thème")</strong>
+                <span class="sp-row-sub">@T("Un fichier .zip : couleurs du clair et du sombre, arrondi des fenêtres, fonds, logo. Administrateurs seuls ; proposé à tous.")</span>
+            </span>
+            <span class="sp-row-control">
+                <TrashLink Kind="@TrashKinds.Theme" Watch="@(_Themes?.Count)"/>
+                <ThemePickButton Label="@T("Parcourir")" Disabled="_ThemeBusy" MaxBytes="ThemeMaxBytes" OnPicked="file => PickThemeAsync(file, null)"/>
+            </span>
+        </div>
+        @if (_ThemeFolder is { } themeFolder)
+        {
+            <div class="sp-row thm-row">
+                <span class="sp-row-text">
+                    <strong class="sp-row-label">@T("Dossier des thèmes")</strong>
+                    <span class="sp-row-sub">@T("Déposez-y un .zip : il est importé au démarrage de l'API ou sur « Relire le dossier ». Dossier : {0}", themeFolder.Folder)</span>
+                    <span class="sp-row-sub">@ThemeFolderSummary(themeFolder)</span>
+                    @foreach (var refused in themeFolder.Items.Where(i => i.Action == ThemeFolderAction.Refuse))
+                    {
+                        <span class="sp-row-sub thm-refused"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <strong>@refused.FileName</strong>@T(" : ")@refused.Reason</span>
+                    }
+                </span>
+                <span class="sp-row-control">
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_ThemeBusy" @onclick="ScanThemeFolderAsync"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Relire le dossier")</button>
+                </span>
+            </div>
+        }
+        </div>
+        <div class="thm-split-prev"><ThemePreview Theme="shown"/></div>
+        </div>
+    };
+}

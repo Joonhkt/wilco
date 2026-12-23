@@ -1,0 +1,56 @@
+@*
+    "What … can access" (Permissions): per datacenter, in plain words, what the person or group sees and does, and under each line
+    why (the role, the object group and its chain, the group of people). A "Never" line says what stays closed. A cited object group
+    opens "Where is it used?". Read-only: the computation is the API's (AccessRules.Explain).
+*@
+@if (Explanation is not { } explanation)
+{
+    <LoadingSpinner Inline/>
+}
+else if (explanation.SeesNothing)
+{
+    <EmptyState Icon="bi-inbox" Title="@explanation.Summary" AdditionalClass="empty-state-compact"/>
+}
+else
+{
+    @foreach (var section in explanation.Sections)
+    {
+        <div class="ae-section">
+            <h3 class="ae-title"><i class="bi bi-buildings" aria-hidden="true"></i> @section.Title</h3>
+            <ul class="ae-lines">
+                @foreach (var line in section.Lines)
+                {
+                    var current = line;
+                    <li class="ae-line">
+                        <span class="ae-text">@current.Text</span>
+                        <span class="ae-why">
+                            @current.Why
+                            @if (current.Reason.ObjectGroupId is { } groupId)
+                            {
+                                <button type="button" class="ae-open" title="@T("Où est-il utilisé ?")" aria-label="@T("Où est-il utilisé ? {0}", current.Reason.ObjectGroupName)"
+                                        @onclick="() => OnOpenGroup.InvokeAsync((groupId, current.Reason.ObjectGroupName ?? groupId))"><i class="bi bi-diagram-3" aria-hidden="true"></i></button>
+                            }
+                        </span>
+                    </li>
+                }
+            </ul>
+        </div>
+    }
+    @if (explanation.Never.Count > 0)
+    {
+        <div class="ae-section">
+            <h3 class="ae-title"><i class="bi bi-slash-circle" aria-hidden="true"></i> @T("Jamais")</h3>
+            <p class="ae-never">@AccessExplainRules.NeverText(explanation.Never)</p>
+        </div>
+    }
+}
+
+@code {
+    /// <summary>The explanation read by the page; null: being read.</summary>
+    [Parameter]
+    public AccessExplanationDto? Explanation { get; set; }
+
+    /// <summary>Click on a line's link: "Where is it used?" of the object group (identifier, name).</summary>
+    [Parameter]
+    public EventCallback<(string Id, string Name)> OnOpenGroup { get; set; }
+}

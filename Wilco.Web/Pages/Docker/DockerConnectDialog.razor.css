@@ -1,0 +1,12 @@
+/* "Connect" a Docker host: level choice (like "Connect" a reverse proxy) and collapsed readable script. */
+.dk-choice { display: inline-flex; align-self: flex-start; gap: 0.25rem; padding: 0.2rem; border: 1px solid var(--border-color); border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.dk-choice > button { padding: 0.4rem 1rem; border: none; border-radius: var(--radius-pill); background: transparent; color: var(--text-primary); font: inherit; font-weight: 600; cursor: pointer; }
+.dk-choice > button.active { background: var(--selected-bg); color: var(--primary-text); }
+.dk-choice > button:disabled { cursor: not-allowed; opacity: 0.5; }
+.dk-script summary { cursor: pointer; color: var(--text-muted); font-size: 0.8125rem; }
+.dk-script[open] summary { margin-bottom: 0.4rem; }
+.dk-field-full { grid-column: 1 / -1; }
+.dk-field-account { max-width: 16rem; }
+/* Without QEMU agent: light red frame, clearly visible (like "Deposit the key" of a reverse proxy). */
+.dk-alert { display: flex; gap: 0.6rem; align-items: flex-start; padding: 0.6rem 0.75rem; border: 1px solid var(--danger); border-radius: var(--radius-8); background: var(--danger-bg); color: var(--danger-text); font-size: 0.8125rem; }
+.dk-alert > div { display: flex; flex-direction: column; gap: 0.25rem; }

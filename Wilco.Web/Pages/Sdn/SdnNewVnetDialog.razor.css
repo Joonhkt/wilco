@@ -1,0 +1,179 @@
+/* New VNet: steps as pills, zones as cards, new zone in an inset box, network and gateway side by side, job follow-up. */
+
+.snv .form-text { margin-top: 0; font-size: 0.75rem; color: var(--text-muted); }
+.snv .form-text.snv-err { color: var(--danger-text); }
+
+.snv-zones {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.snv-zones .radio-card {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.7rem 0.85rem;
+}
+
+.snv-zones .radio-card .form-check-input { flex: 0 0 auto; margin: 0; }
+.snv-zones .radio-card.snv-off { opacity: 0.5; cursor: not-allowed; }
+
+.snv-zone-txt {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+}
+
+.snv-zone-txt strong { font-size: 0.875rem; }
+.snv-zone-txt small { color: var(--text-muted); font-size: 0.75rem; }
+
+.snv-zone-n {
+    margin-left: auto;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    white-space: nowrap;
+}
+
+.snv-new {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-top: 0.75rem;
+    padding: 0.85rem 1rem 1rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+}
+
+.snv-new .form-label { margin: 0.35rem 0 0; }
+.snv-new .vmx-seg { align-self: flex-start; }
+
+.snv-bridges {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem;
+}
+
+.snv-bridges .radio-card { background: var(--bg-card); padding: 0.6rem 0.7rem; }
+.snv-bridges .radio-card small { color: var(--text-muted); font-size: 0.75rem; }
+
+.snv-hostnote {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.4rem;
+    margin: 0.35rem 0 0;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.snv-stop { margin: 0.25rem 0 0; font-size: 0.8125rem; align-items: flex-start; }
+.snv-stop ul { margin: 0.25rem 0 0; padding-left: 1.1rem; }
+
+.snv-invalid {
+    margin: 0.6rem 0 0;
+    color: var(--danger-text);
+    font-size: 0.8125rem;
+}
+
+.snv-recall { margin-bottom: 0.85rem; }
+.snv-recall > .bi { color: var(--primary); }
+
+.snv-change {
+    margin-left: auto;
+    align-self: center;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--primary);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    text-decoration: none;
+}
+
+.snv-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.snv-fields .form-label { margin: 0.4rem 0 0; }
+
+.snv-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+}
+
+.snv-pair > div {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    min-width: 0;
+}
+
+.snv-dhcp {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-top: 0.6rem;
+}
+
+.snv-dhcp .snv-pair { gap: 0.5rem; }
+
+.snv-check {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.875rem;
+}
+
+.snv-dhcp.snv-off .snv-check { opacity: 0.5; }
+
+.snv-plan {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin: 0.85rem 0 0.75rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+    list-style: none;
+    font-size: 0.875rem;
+}
+
+.snv-plan small { margin-left: 0.3rem; color: var(--text-muted); font-size: 0.75rem; }
+.snv-steps { margin-top: 0; }
+.snv-steps li { display: flex; align-items: center; gap: 0.4rem; }
+.snv-ok { color: var(--success-text); }
+.snv-bad { color: var(--danger-text); }
+.snv-wait { color: var(--text-muted); }
+
+.snv-done {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin: 0 0 0.85rem;
+    padding: 0.85rem 1rem;
+    border-radius: var(--radius-12);
+    background: var(--success-bg);
+    color: var(--success-text);
+}
+
+.snv-done > .bi { font-size: 1.4rem; }
+.snv-done span { display: flex; flex-direction: column; gap: 0.1rem; }
+.snv-done strong { font-weight: 600; }
+.snv-done small { font-size: 0.8125rem; opacity: 0.9; }
+
+.snv-note { margin: 0; color: var(--text-muted); font-size: 0.8125rem; }
+
+/* Phone: fields one below the other, bridges on two columns. */
+@media (max-width: 640px) {
+    .snv-pair { grid-template-columns: minmax(0, 1fr); }
+    .snv-bridges { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* Also on: one other datacenter per card, its subnet at the next step, its job in the follow-up. */
+.snv-also-label { margin-top: 0.85rem; }
+.snv-also { margin-top: 0.6rem; }
+.snv-also-head { margin: 0.85rem 0 0.4rem; font-size: 0.8125rem; }

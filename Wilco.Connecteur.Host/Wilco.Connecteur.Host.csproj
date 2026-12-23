@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Connector host (wilco-connecteur image): no inbound port; opens the tunnel to the core (7424, mTLS) and
+       runs the signed orders with Wilco.Connecteur. NEVER references Wilco.Api. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Wilco.Connecteur.Host</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Wilco.Connecteur\Wilco.Connecteur.csproj" />
+    <ProjectReference Include="..\Wilco.Contrats\Wilco.Contrats.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Wilco.Api.Tests" />
+  </ItemGroup>
+
+</Project>

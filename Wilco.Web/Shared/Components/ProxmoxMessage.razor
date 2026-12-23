@@ -1,0 +1,25 @@
+@* Proxmox message: the clear sentence and "what to do" first (ProxmoxErrorRules), the raw message after, unfolded on demand. *@
+@if (_Hint is { } hint)
+{
+    <span class="pve-message">
+        <strong class="pve-message__sentence">@hint.Sentence</strong>
+        <span class="pve-message__todo">@hint.Todo</span>
+        <details class="pve-message__raw">
+            <summary>@T("Message de Proxmox")</summary>
+            <code>@Raw</code>
+        </details>
+    </span>
+}
+else
+{
+    <span class="pve-message">@Raw</span>
+}
+
+@code {
+    private ProxmoxErrorHint? _Hint;
+
+    [Parameter]
+    public string? Raw { get; set; }
+
+    protected override void OnParametersSet() => _Hint = ProxmoxErrorRules.Explain(Raw);
+}

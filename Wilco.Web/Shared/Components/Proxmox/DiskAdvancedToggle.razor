@@ -1,0 +1,26 @@
+@*
+    "Advanced" link of a new disk: unfolds its checkboxes (DiskOptionsFields); folded, what differs from the boxes ticked
+    by default is shown as a pill ("without write back").
+*@
+@if (!Open && Changes.Count > 0)
+{
+    <span class="dat-pill">@string.Join(" · ", Changes)</span>
+}
+<button type="button" class="dat-link" aria-expanded="@(Open ? "true" : "false")" aria-label="@AriaLabel" @onclick="OnToggle" @onclick:stopPropagation>
+    <i class="bi @(Open ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Avancé")
+</button>
+
+@code {
+    [Parameter]
+    public bool Open { get; set; }
+
+    /// <summary>What differs from the boxes ticked by default (DiskAddRules.Changes).</summary>
+    [Parameter]
+    public IReadOnlyList<string> Changes { get; set; } = [];
+
+    [Parameter]
+    public EventCallback OnToggle { get; set; }
+
+    [Parameter]
+    public string AriaLabel { get; set; } = T("Options avancées du disque");
+}

@@ -1,0 +1,173 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Edit the disk" window (VM page › Resources › Disks, pencil of a row): cache, discard,
+    SSD, backup; IO thread and I/O mode collapsed. Bus, size ("Change the resources", field + GB) and storage ("Move") do not change here.
+    On a running VM, what only applies at reboot is said. Target and arming at the bottom, a single window.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Modifier le disque {0}", _Disk?.Key)" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Disk is { } disk)
+        {
+            <p class="text-muted small">
+                <code>@disk.Key</code> @T("sur") <strong>@disk.Storage</strong>@(disk.SizeBytes is { } size ? $" · {DisplayFormat.Bytes(size)}" : "").
+                @T("La taille s'agrandit dans « Modifier les ressources » ; le stockage dans « Déplacer ».")
+            </p>
+
+            <div class="vmx-section">
+                <label class="vmx-label" for="edit-disk-cache">@T("Cache")</label>
+                <SingleSelect TValue="string" Icon="bi-lightning-charge" Id="edit-disk-cache" Options="CacheOptions()" Value="@(_Request.Cache ?? string.Empty)" ValueChanged="v => _Request = _Request with { Cache = v }"
+                              AriaLabel="@T("Cache du disque")"/>
+            </div>
+
+            <div class="vmx-section edd-grid">
+                <label class="edd-box">
+                    <input type="checkbox" checked="@_Request.Discard" @onchange="e => _Request = _Request with { Discard = e.Value is true }"/>
+                    <span class="edd-text">@T("Rejet (discard)")<span class="edd-hint">@T("Rend les blocs libres au stockage ; utile en thin provisioning.")</span></span>
+                </label>
+                <label class="edd-box @(CanSsd ? "" : "off")">
+                    <input type="checkbox" checked="@(_Request.Ssd && CanSsd)" disabled="@(!CanSsd)" @onchange="e => _Request = _Request with { Ssd = e.Value is true }"/>
+                    <span class="edd-text">@T("SSD")<span class="edd-hint">@(CanSsd ? T("Le système voit un disque SSD.") : T("grisée : pas sur un disque virtio"))</span></span>
+                </label>
+                <label class="edd-box">
+                    <input type="checkbox" checked="@_Request.Backup" @onchange="e => _Request = _Request with { Backup = e.Value is true }"/>
+                    <span class="edd-text">@T("Inclure dans les sauvegardes")<span class="edd-hint">@T("Décoché : ce disque est ignoré par vzdump (backup=0).")</span></span>
+                </label>
+            </div>
+
+            @if (!_Request.Backup && !disk.BackupOff)
+            {
+                <div class="alert alert-warning small">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    @T("Ce disque ne sera plus sauvegardé. Santé affichera « disque hors sauvegarde » sur {0} ; une restauration reviendra sans ses données.", Guest.Summary.Name)
+                </div>
+            }
+
+            <div class="vmx-section">
+                <button type="button" class="btn btn-link btn-sm edd-advanced" aria-expanded="@_AdvancedOpen" @onclick="() => _AdvancedOpen = !_AdvancedOpen">
+                    <i class="bi @(_AdvancedOpen ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Réglages avancés")
+                </button>
+                @if (_AdvancedOpen)
+                {
+                    <div class="edd-grid">
+                        <label class="edd-box @(CanIoThread ? "" : "off")">
+                            <input type="checkbox" checked="@(_Request.IoThread && CanIoThread)" disabled="@(!CanIoThread)" @onchange="e => _Request = _Request with { IoThread = e.Value is true }"/>
+                            <span class="edd-text">@T("IOThread")<span class="edd-hint">@(CanIoThread ? T("Un fil dédié au disque (contrôleur virtio-scsi-single).") : T("grisée : pas sur ce bus"))</span></span>
+                        </label>
+                        <div class="edd-text">
+                            <label class="vmx-label" for="edit-disk-aio">@T("Mode d'E/S (aio)")</label>
+                            <SingleSelect TValue="string" Icon="bi-arrow-left-right" Id="edit-disk-aio" Options="AioOptions()" Value="@(_Request.Aio ?? string.Empty)" ValueChanged="v => _Request = _Request with { Aio = v }"
+                                          AriaLabel="@T("Mode d'E/S du disque")"/>
+                        </div>
+                    </div>
+                }
+            </div>
+
+            @if (Restart.Count > 0)
+            {
+                <div class="alert alert-info small">
+                    <i class="bi bi-info-circle" aria-hidden="true"></i>
+                    @(Restart.Count == 1
+                        ? T("VM en marche : {0} ne s'applique qu'au prochain démarrage ; le reste tout de suite. Le bandeau de la VM le rappelle jusque-là.", RestartName(Restart[0]))
+                        : T("VM en marche : {0} ne s'appliquent qu'au prochain démarrage ; le reste tout de suite. Le bandeau de la VM le rappelle jusque-là.", ObjectList.Values(Restart.Select(RestartName))))
+                </div>
+            }
+            @if (_Refusal is not null)
+            {
+                <span class="form-text text-danger">@_Refusal</span>
+            }
+        }
+
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.EditDisk))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <span class="vm-dialog-hint">@(Guest.Summary.IsRunning ? T("VM en marche : prise d'effet dite ci-dessus") : T("VM arrêtée"))</span>
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : null)" Above="true" CssClass="vm-dialog-primary">
+            <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(!CanSave)" @onclick="SaveAsync">
+                <i class="bi bi-hdd" aria-hidden="true"></i> @T("Enregistrer")
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private ErrorDetail? _ActionError;
+    private OperationTargetCard? _TargetCard;
+    private GuestDisk? _Disk;
+    private UpdateDiskRequest _Request = new();
+    private bool _AdvancedOpen;
+    private bool _Busy;
+    private bool _Ready;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private bool CanSsd => _Disk is not null && DiskEditRules.Bus(_Disk.Key) != "virtio";
+
+    private bool CanIoThread => _Disk is not null && DiskAddRules.AcceptsIoThread(_Disk.Key, Guest.ScsiController);
+
+    private string? _Refusal => _Disk is null ? null : DiskEditRules.Refusal(_Request, Guest.ScsiController);
+
+    private IReadOnlyList<string> Restart => _Disk is null ? [] : DiskEditRules.AtRestart(_Disk, _Request, Guest.Summary.IsRunning);
+
+    private bool CanSave => _Disk is not null && _Refusal is null && !DiskEditRules.Unchanged(_Disk, _Request) && !_Busy && !Locked && !_Access.IsViewingAs && _Ready;
+
+    private static string RestartName(string key) => key switch { "cache" => Text.T("le cache"), "ssd" => Text.T("le SSD"), "iothread" => Text.T("l'IOThread"), _ => Text.T("le mode d'E/S") };
+
+    private List<SelectOption<string>> CacheOptions() => DiskEditRules.CacheModes.Select(m => new SelectOption<string>(m, m.Length == 0 ? T("Par défaut") : m switch
+    {
+        "none" => T("Aucun (none)"),
+        "writeback" => T("Écriture différée (writeback)"),
+        "writethrough" => T("Écriture directe (writethrough)"),
+        "directsync" => T("Directsync"),
+        _ => T("Non sûr (unsafe)")
+    }) { Hint = m == "writeback" ? T("conseillé") : m == "unsafe" ? T("perte de données si le nœud tombe") : null }).ToList();
+
+    private List<SelectOption<string>> AioOptions() => DiskEditRules.AioModes.Select(m => new SelectOption<string>(m, m.Length == 0 ? T("Par défaut") : m)).ToList();
+
+    public async Task ShowAsync(GuestDisk disk)
+    {
+        _Busy = false;
+        _Disk = disk;
+        _Request = DiskEditRules.Current(disk);
+        (_AdvancedOpen, _Busy, _ActionError) = (disk.IoThread || !string.IsNullOrEmpty(disk.Aio), false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (!CanSave)
+            return;
+        var g = Guest.Summary;
+        _Busy = true;
+        _ActionError = null;
+        var request = _Request;
+        var result = await _Runner.RunInFormAsync(() => _Api.UpdateDiskAsync(Datacenter.Id, g.VmId, request), T("Disque {0} — {1}", request.Disk, g.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

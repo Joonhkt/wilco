@@ -1,0 +1,159 @@
+@implements IDisposable
+@inject IJSRuntime _Js
+
+@* Any closing calls OnClose once: button, cross, Escape (native closing of the <dialog>) or CloseAsync.
+   An action lasting more than 2 s (ArmedSubmit, Busy) shows the large loading indicator in the body (DialogBusyOverlay). *@
+<dialog @ref="_DialogRef" class="@(Form ? "form-dialog" : "detail-dialog") @CssClass" aria-label="@AriaLabel" data-esc-text="@T("Échap encore pour abandonner la saisie")" @onclose="OnNativeCloseAsync">
+    <CascadingValue Value="_BusyScope" IsFixed="true">
+    <header class="dialog-header">
+        <h3>@if (TitleIcon is not null)
+            {
+                <i class="bi @TitleIcon"></i>@(" ")
+            }@Title@TitleExtra</h3>
+        <button type="button" class="dialog-close-btn" @onclick="HandleCloseAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
+    </header>
+    <div class="dialog-content">
+        <CascadingValue Value="_FooterSlot" IsFixed="true">
+            <CascadingValue Value="_Arming" IsFixed="true">
+                @if (ChildContent is not null)
+                {
+                    @ChildContent
+                }
+                else if (!string.IsNullOrEmpty(Content))
+                {
+                    <pre class="detail-content">@Content</pre>
+                }
+            </CascadingValue>
+        </CascadingValue>
+        <DialogBusyOverlay Scope="_BusyScope"/>
+    </div>
+    @{
+        // Read-only first: target locked, "Close" only; code requested, "Cancel" and "Confirm: action".
+        var phase = _Arming.Phase;
+    }
+    <footer class="dialog-footer @(phase == ArmingPhase.Code ? "dialog-footer-arming" : "")">
+        @if (ChildContent is null && !string.IsNullOrEmpty(Content))
+        {
+            <CopyButton @key="Content" Text="@Content" Title="@T("Copier le contenu affiché, pour un ticket")"/>
+        }
+        @* "Cancel" (or "Close") first, the action on the right: same order as the other windows; FooterStart (Delete…) before. *@
+        @if (phase != ArmingPhase.ReadOnly)
+        {
+            @FooterStart
+        }
+        <button type="button" class="btn btn-secondary dialog-close-action" @onclick="HandleCloseAsync">
+            <i class="bi bi-x-lg" aria-hidden="true"></i> @(phase switch { ArmingPhase.ReadOnly => T("Fermer"), ArmingPhase.Code => T("Annuler"), _ => T(CloseLabel) })
+        </button>
+        @if (phase != ArmingPhase.ReadOnly)
+        {
+            @Footer
+            <SectionOutlet SectionId="_FooterSlot"/>
+        }
+    </footer>
+    </CascadingValue>
+</dialog>
+
+@code {
+    private ElementReference _DialogRef;
+    private bool _Open;
+    private readonly DialogBusyScope _BusyScope = new();
+
+    // Footer where a wizard or a form of the content places its buttons (DialogFooterContent), on the Close line.
+    private readonly FooterSlot _FooterSlot = new();
+
+    // Targets of the content (OperationTargetCard): their arming step makes the footer; put back to read-only at each opening and closing.
+    private readonly ArmingScope _Arming = ArmingScope.StartClosed();
+
+    protected override void OnInitialized() => _Arming.Changed += OnArmingChanged;
+
+    private void OnArmingChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        _Arming.Changed -= OnArmingChanged;
+        _BusyScope.Dispose();
+    }
+
+    /// <summary>Slot, in the window footer, for the buttons placed by its content (<see cref="DialogFooterContent"/>).</summary>
+    public sealed class FooterSlot;
+
+    [Parameter]
+    public string Title { get; set; } = "";
+
+    /// <summary>Badge to the right of the title ("Beta"), optional.</summary>
+    [Parameter]
+    public RenderFragment? TitleExtra { get; set; }
+
+    [Parameter]
+    public string? Content { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public RenderFragment? Footer { get; set; }
+
+    /// <summary>Footer buttons placed before "Cancel" (Delete, Read now…), optional.</summary>
+    [Parameter]
+    public RenderFragment? FooterStart { get; set; }
+
+    /// <summary>Form window (<c>form-dialog</c>: 820 px, 90% of the height) rather than a detail window.</summary>
+    [Parameter]
+    public bool Form { get; set; }
+
+    /// <summary>Bootstrap Icons icon before the title (<c>bi-palette</c>…), optional.</summary>
+    [Parameter]
+    public string? TitleIcon { get; set; }
+
+    /// <summary>Name of the window for screen readers, when it differs from the title.</summary>
+    [Parameter]
+    public string? AriaLabel { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    /// <summary>Class added to the window (width of an action window: <c>detail-dialog-wide</c>…).</summary>
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    /// <summary>Label of the button that closes the window ("Cancel" for an action window).</summary>
+    [Parameter]
+    public string CloseLabel { get; set; } = T("Fermer");
+
+    /// <summary>Is the window open?</summary>
+    public bool IsOpen => _Open;
+
+    public async Task ShowAsync()
+    {
+        _Open = true;
+        _Arming.Reset();
+        _Arming.Open();
+        await _Js.TryVoidAsync("dialogHelper.showModal", _DialogRef);
+    }
+
+    /// <summary>Closes the window; OnClose follows through the native "close" event.</summary>
+    public async Task CloseAsync() => await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+
+    private async Task HandleCloseAsync()
+    {
+        if (!_Open)
+            return;
+        _Open = false;
+        _Arming.Reset();
+        _Arming.Close();
+        await CloseAsync();
+        await OnClose.InvokeAsync();
+    }
+
+    // Escape closes the <dialog> natively, without going through the buttons: OnClose must follow anyway (the parent forgets what it
+    // was showing, for example a temporary password that must not stay in the session).
+    private async Task OnNativeCloseAsync()
+    {
+        if (!_Open)
+            return;
+        _Open = false;
+        _Arming.Reset();
+        _Arming.Close();
+        await OnClose.InvokeAsync();
+    }
+}

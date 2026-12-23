@@ -1,0 +1,145 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    "Add a node", Access step: name and address of the new host (second Corosync link if the cluster has two), how
+    wilco reaches it (SSH key, API through the key, optional IPMI), "Check" (preview of the addition: key, name, version,
+    empty host, quorum, Corosync network). All good: a green line; otherwise the blocker, and the key command to paste if it is missing.
+    Nothing is changed on the host at this step.
+*@
+<div class="nw-fields">
+    <div class="vmx-section">
+        <label class="vmx-label" for="nw-name">@T("Nom")</label>
+        <input id="nw-name" class="form-control" @bind="Wizard.Name" @bind:event="oninput" @bind:after="Edited" maxlength="63" spellcheck="false"
+               placeholder="@(Wizard.Suggested.Name ?? "pve-node-04")"/>
+    </div>
+    <div class="vmx-section">
+        <label class="vmx-label" for="nw-address">@T("Adresse IP")</label>
+        <input id="nw-address" class="form-control" @bind="Wizard.Address" @bind:event="oninput" @bind:after="Edited" maxlength="15" spellcheck="false"
+               placeholder="@(Wizard.Suggested.Address ?? "10.0.0.14")"/>
+    </div>
+    @if (Wizard.Links > 1)
+    {
+        <div class="vmx-section">
+            @* Required by default when the cluster has two links: "Check" waits for the address. *@
+            <label class="vmx-label" for="nw-link1">@T("Adresse du 2e lien Corosync") <span class="nw-muted">@T("requis")</span></label>
+            <input id="nw-link1" class="form-control" @bind="Wizard.Link1" @bind:event="oninput" @bind:after="Edited" maxlength="15" spellcheck="false"
+                   required aria-required="true"/>
+        </div>
+    }
+</div>
+
+<div class="vmx-section">
+    <span class="vmx-label">@T("Accès")</span>
+    <div class="nw-list">
+        <label class="nw-item on">
+            <input type="checkbox" checked disabled/>
+            <span class="nw-item-name">@T("Clé SSH de {app}")</span>
+            @if (_Preview is null)
+            {
+                <span class="nw-muted">@T("essayée par « Vérifier »")</span>
+            }
+            else if (SshOk)
+            {
+                <span class="nw-ok">@T("posée")</span>
+            }
+            else
+            {
+                <span class="nw-warn">@T("à poser")</span>
+            }
+        </label>
+        <label class="nw-item on">
+            <input type="checkbox" checked disabled/>
+            <span class="nw-item-name">@T("API Proxmox")</span>
+            <span class="nw-muted">@T("par la clé SSH, puis par le cluster")</span>
+        </label>
+        <label class="nw-item @(Wizard.Bmc ? "on" : "")">
+            <input type="checkbox" @bind="Wizard.Bmc" @bind:after="Changed.InvokeAsync"/>
+            <span class="nw-item-name">@T("IPMI (iDRAC, iLO, Redfish)")</span>
+            <span class="nw-muted">@T("facultatif")</span>
+        </label>
+    </div>
+</div>
+
+<ApiErrorAlert Error="_Error"/>
+@if (_Checking)
+{
+    <div class="nw-hint"><LoadingSpinner Inline/> @T("Vérification en cours")</div>
+}
+else if (_Preview is { } preview)
+{
+    @if (preview.Blocked is { } blocked)
+    {
+        <div class="alert alert-warning nw-alert">
+            <i class="bi bi-shield-exclamation" aria-hidden="true"></i>
+            <div>@blocked</div>
+        </div>
+        @if (preview.InstallCommand is { } install)
+        {
+            <div class="nw-install">
+                <div class="nw-install-head">
+                    <b>@T("À coller en root sur le nouveau nœud")</b>
+                    <CopyButton Text="@install" Label="@T("Copier")" Title="@T("Pose le script de la clé SSH de {app} et ajoute la clé")"/>
+                </div>
+                <pre class="nw-command">@install</pre>
+            </div>
+        }
+    }
+    else
+    {
+        <div class="alert alert-success nw-alert">
+            <i class="bi bi-check-lg" aria-hidden="true"></i>
+            <span>@T("{0} répond : Proxmox VE {1}, vide, même réseau Corosync.", Wizard.Name.Trim(), preview.Version ?? "?")</span>
+        </div>
+    }
+}
+<p class="nw-hint">@T("Rien n'est changé sur le nœud avant un « Corriger » ou « Appliquer ».")</p>
+
+@code {
+    private NodeJoinPreviewDto? _Preview;
+    private ErrorDetail? _Error;
+    private bool _Checking;
+
+    [Parameter, EditorRequired]
+    public NodeWizard Wizard { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback Changed { get; set; }
+
+    /// <summary>All is good: "Continue".</summary>
+    public bool Verified => _Preview is { Blocked: null } && !_Checking;
+
+    public bool CanCheck => !_Checking && Wizard.Name.Trim().Length > 0 && Wizard.Address.Trim().Length > 0 && (Wizard.Links < 2 || Wizard.Link1.Trim().Length > 0);
+
+    private bool SshOk => _Preview?.Checks.Any(c => c is { Code: "ssh", Status: MaintenanceCheckStatus.Ok }) == true;
+
+    /// <summary>Name or address changed: "Check" has to be done again.</summary>
+    private async Task Edited()
+    {
+        // A check in flight concerns the old name or address: its answer no longer holds.
+        _Epoch++;
+        _Preview = null;
+        await Changed.InvokeAsync();
+    }
+
+    private int _Epoch;
+
+    public async Task CheckAsync()
+    {
+        var epoch = _Epoch;
+        (_Checking, _Error) = (true, null);
+        await Changed.InvokeAsync();
+        var response = await _Api.PreviewNodeJoinAsync(Wizard.Datacenter.Id, Wizard.Request);
+        if (epoch != _Epoch)
+        {
+            // Name or address changed during the check: nothing is checked, "Check" has to be done again.
+            (_Checking, _Preview) = (false, null);
+            await Changed.InvokeAsync();
+            return;
+        }
+
+        (_Checking, _Preview, _Error) = (false, response.Data, response.Error);
+        if (_Preview is { } preview)
+            Wizard.Links = preview.Links;
+        await Changed.InvokeAsync();
+    }
+}

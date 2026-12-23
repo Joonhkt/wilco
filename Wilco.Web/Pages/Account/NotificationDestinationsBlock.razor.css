@@ -1,0 +1,23 @@
+/* My account › My destinations; variables of theme.css only. */
+.nd-loading { margin: 0; color: var(--text-muted); font-size: 0.8125rem; }
+.nd-rows { display: flex; flex-direction: column; }
+/* Name, value, state always in the same column on the right; the buttons underneath, on the right (and not the Webhook badge in the middle). */
+.nd-row { display: grid; grid-template-columns: 6rem minmax(0, 1fr) auto; align-items: center; gap: 0.5rem 0.75rem; padding: 0.6rem 0; }
+.nd-row > .nd-badge { grid-column: 3; justify-self: end; }
+.nd-row > .nd-actions { grid-column: 2 / -1; justify-self: end; }
+.nd-row + .nd-row { box-shadow: 0 -1px 0 var(--border-color); }
+.nd-name { display: inline-flex; flex: 0 0 6rem; align-items: center; gap: 0.4rem; color: var(--text-primary); font-size: 0.875rem; font-weight: 600; }
+.nd-value { display: flex; flex: 1; flex-direction: column; gap: 0.1rem; min-width: 12rem; font-size: 0.875rem; }
+.nd-value small { color: var(--text-muted); font-size: 0.75rem; }
+.nd-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 0.8125rem; }
+.nd-form { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.nd-form .form-control { flex: 1; min-width: 12rem; }
+.nd-actions { display: inline-flex; flex-wrap: wrap; gap: 0.5rem; margin-left: auto; }
+.nd-badge { padding: 0.1rem 0.55rem; border-radius: var(--radius-pill); font-size: 0.6875rem; font-weight: 600; }
+.nd-badge.ok { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success-text, var(--success)); }
+.nd-badge.todo { background: var(--bg-secondary); color: var(--text-muted); }
+.nd-result { display: flex; align-items: center; gap: 0.5rem; margin: 0.5rem 0 0; padding: 0.6rem 0.75rem; border-radius: var(--radius-10); font-size: 0.8125rem; }
+.nd-result.ok { background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success-text, var(--success)); }
+.nd-result.ko { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.nd-note { display: flex; align-items: flex-start; gap: 0.4rem; margin: 0.75rem 0 0; color: var(--text-muted); font-size: 0.75rem; }
+.nd-note .bi { color: var(--primary); }

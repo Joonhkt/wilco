@@ -1,0 +1,27 @@
+/* "Connect to Entra ID": same rendering as the client directory window. */
+.ea-lead { margin: 0; font-size: 0.8125rem; }
+.ea-field { display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 0.75rem; }
+.ea-label { font-size: 0.8125rem; font-weight: 600; }
+.ea-muted, .ea-note { color: var(--text-muted); font-size: 0.75rem; }
+.ea-note { margin: 0; }
+.ea-alert { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.625rem 0.75rem; border-radius: var(--radius-10); background: var(--danger-bg); color: var(--danger-text); font-size: 0.8125rem; }
+.ea-code { display: flex; flex-direction: column; align-items: flex-start; gap: 0.625rem; font-size: 0.8125rem; }
+.ea-letters { display: flex; gap: 0.375rem; }
+.ea-letter { display: inline-flex; align-items: center; justify-content: center; width: 2.25rem; height: 2.75rem; border-radius: var(--radius-10); background: var(--bg-hover); font-size: 1.375rem; font-weight: 600; }
+.ea-code-actions { display: flex; gap: 0.5rem; }
+.ea-wait { display: flex; align-items: center; gap: 0.5rem; }
+.ea-steps { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.ea-step { display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-10); background: var(--bg-hover); font-size: 0.8125rem; }
+.ea-step-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.ea-ico { display: inline-flex; width: 1.25rem; justify-content: center; color: var(--text-muted); }
+.ea-faite .ea-ico { color: var(--success); }
+.ea-erreur { background: var(--danger-bg); }
+.ea-erreur .ea-ico, .ea-erreur .ea-muted { color: var(--danger-text); }
+.ea-afaire { opacity: 0.7; }
+.ea-error { color: var(--danger); font-size: 0.75rem; }
+/* Question "This Entra application is already used by …": three choices, the label or the confirmation under the choice. */
+.ea-question { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 0.75rem; padding: 0.625rem 0.75rem; border-radius: var(--radius-10); background: var(--bg-hover); font-size: 0.8125rem; }
+.ea-choice { display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; }
+.ea-choice input { margin-top: 0.2rem; }
+.ea-sub { margin: 0 0 0 1.5rem; }
+.ea-question .ea-alert .ea-field { margin: 0; }

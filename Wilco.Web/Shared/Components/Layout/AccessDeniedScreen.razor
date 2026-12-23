@@ -1,0 +1,39 @@
+@inject AccessState _Access
+
+@* Access denied (/no-access page and router refusals): the button leads to the person's space; without any profile, there is nowhere
+   to go: the notice says whom to contact. To be shown once the rights have been read (AccessState.EnsureLoadedAsync). *@
+@if (_Access.Current is { Blocked: true })
+{
+    @* Blocked role: a role is indeed granted, and it is the one that removes everything (not "no right granted yet"). *@
+    <ErrorScreen Icon="bi-shield-lock-fill" Tone="ErrorScreen.Tones.Labo" Title="@T("Accès bloqué")" Message="@T("Votre accès a été bloqué par un administrateur.")">
+        <Note>@T("Demandez à un administrateur de lever le blocage.")</Note>
+    </ErrorScreen>
+}
+else if (_Access.Spaces.Count == 0 && !_Access.Has(Capabilities.Pilotage))
+{
+    <ErrorScreen Icon="bi-shield-lock-fill" Tone="ErrorScreen.Tones.Labo" Title="@T("Accès refusé")" Message="@T("Aucun droit ne vous est encore donné.")">
+        <Note>@T("Sans rôle : demandez à un administrateur de vous en affecter un.")</Note>
+    </ErrorScreen>
+}
+else
+{
+    var ask = RightsLabelRules.FunctionsToAsk(Roles, _Access.HoldsFunction);
+    var required = RightsLabelRules.FunctionsToAsk(Roles);
+    @* The missing right, named as on the Permissions page. Function already held: it is the object that is missing from its object groups. *@
+    RenderFragment? note = ask.Count > 0
+        ? @<text>@T("Droit à demander à un administrateur : {0}.", string.Join(T(" ou "), ask))</text>
+        : required.Count > 0
+            ? @<text>@T("Aucun objet de cette page dans vos groupes d'objets : demandez qu'on l'ajoute (droit : {0}).", string.Join(T(" ou "), required))</text>
+            : null;
+    <ErrorScreen Icon="bi-shield-lock-fill" Tone="ErrorScreen.Tones.Labo" Title="@T("Accès refusé")" Message="@T("Vous n'avez pas accès à cette page.")" Note="@note">
+        <Actions>
+            <a class="btn btn-primary btn-lg" href="@AppLinks.SpaceHome(_Access.HomeSpace)">@T("Aller à mon espace") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        </Actions>
+    </ErrorScreen>
+}
+
+@code {
+    /// <summary>Roles required by the refused page (<c>[Authorize(Roles = …)]</c>), to name the right to ask for; null: unknown.</summary>
+    [Parameter]
+    public string? Roles { get; set; }
+}

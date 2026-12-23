@@ -1,0 +1,379 @@
+@implements IDisposable
+@inject IJSRuntime _Js
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _Settings
+
+@*
+    Progress of a bulk action on several VMs (migration, start, HA… from the inventory), like a running maintenance:
+    title, overall bar, four counters (done, running, failed, pending), then the running VMs (bar per VM), pending
+    (locked, in yellow), failed (reason and log), the rest folded. Operation page (JobPage) of a BulkJobRules.IsBulk job.
+*@
+@{
+    var job = Job;
+    var figures = BulkJobRules.Figures(job);
+    var now = DateTimeOffset.UtcNow;
+    var running = BulkJobRules.Running(job);
+    var waiting = BulkJobRules.Waiting(job);
+    var failed = BulkJobRules.Failed(job);
+    var rest = BulkJobRules.Rest(job);
+    var end = BulkJobRules.EstimatedEnd(job, now);
+}
+<section class="bj" aria-label="@T("Avancement")">
+    <div class="bj-head">
+        <a class="bj-back" href="/tasks?tab=jobs" title="@T("Onglet des opérations {app}")">@T("‹ Tâches")</a>
+        <h1 class="bj-title">@job.Title</h1>
+        @if (job.IsFinished)
+        {
+            <span class="bj-state"><JobStateBadge State="job.State" Failed="job.Failed"/></span>
+        }
+        else
+        {
+            <span class="bj-pill">@(job.CancelRequested ? T("interruption demandée") : T("en cours · {0} à la fois", job.Parallelism))</span>
+        }
+        <button type="button" class="btn btn-link btn-sm btn-icon journal-btn" title="@T("Journal de l'opération")" aria-label="@T("Journal de l'opération")"
+                @onclick="() => _LogDialog!.ShowJournalAsync(job)"><i class="bi bi-journal-text" aria-hidden="true"></i></button>
+        @if (CanCancel)
+        {
+            <button class="btn btn-outline-danger btn-cmd" @onclick="OnCancel" disabled="@job.CancelRequested"
+                    title="@T("Ne plus lancer de VM (celles en cours vont à leur terme ; une attente s'arrête aussitôt)")">
+                <i class="bi bi-stop-circle" aria-hidden="true"></i> @(job.CancelRequested ? T("Interruption demandée") : T("Interrompre"))
+            </button>
+        }
+    </div>
+    @* Datacenter and VMs affected, each linking to its page; "and N more" unfolds the list. *@
+    <OperationPath View="OperationPaths.OfJob(job)" CssClass="bj-path"/>
+
+    <JobMainBar Job="job" FractionOf="FractionOf" Eta="@(end is { } estimated ? T("fin estimée vers {0}", ClockText.Minutes(estimated)) : null)"/>
+
+    <div class="bj-counters">
+        <div class="bj-counter bj-counter-done"><b>@figures.Done</b><span><i class="bi bi-check-circle" aria-hidden="true"></i> @Words.Of(figures.Done, T("faite@@compteur"), T("faites@@compteur"))</span></div>
+        <div class="bj-counter bj-counter-running"><b>@figures.Running</b><span>@if (figures.Running > 0) { <RunningIcon /> } else { <i class="bi bi-arrow-repeat" aria-hidden="true"></i> } @T("en cours")</span></div>
+        <div class="bj-counter bj-counter-failed"><b>@figures.Failed</b><span><i class="bi bi-x-circle" aria-hidden="true"></i> @T("en échec")</span></div>
+        <div class="bj-counter"><b>@figures.Pending</b><span><i class="bi bi-hourglass-split" aria-hidden="true"></i> @PendingWord(job, figures.Pending)</span></div>
+    </div>
+
+    @AfterCounters
+
+    @if (running.Count > 0 || waiting.Count > 0)
+    {
+        <div class="bj-group">
+            <span class="bj-group-title">@T("En cours")</span>
+            @foreach (var step in running)
+            {
+                var (name, label) = BulkJobRules.SplitLabel(step.Label);
+                var progress = ProgressOf(step);
+                <div class="bj-row bj-row-running @(step.HasOutput ? "bj-row-output" : "")" @key="step.Index">
+                    <span class="bj-label">
+                        <b>@name</b>@label@(string.IsNullOrWhiteSpace(step.Message) ? "" : $" · {step.Message}")
+                        @if (step.HasOutput)
+                        {
+                            <button type="button" class="btn btn-link btn-sm bj-link" title="@T("Sortie technique (apt, dnf) de cette VM")" @onclick="() => ToggleOutputAsync(step)">@(OutputOpen(step) ? T("Masquer la sortie") : T("Sortie"))</button>
+                            @if (LastLine(step) is { } last)
+                            {
+                                <span class="bj-last">@last</span>
+                            }
+                        }
+                    </span>
+                    @JournalButton(step)
+                    <span class="bj-run">
+                        <span class="bj-bar-line">
+                            <span class="task-progress-track bj-bar @(progress?.Fraction is null ? "indeterminate" : "")" aria-hidden="true">
+                                <span class="task-progress-fill" style="width:@CssLength.Progress(progress?.Fraction)"></span>
+                            </span>
+                            <span class="bj-num">
+                                @if (progress?.Fraction is { } fraction)
+                                {
+                                    @DisplayFormat.WholePercent(fraction)
+                                }
+                                else
+                                {
+                                    @JobRules.Elapsed(step.StartedAt, step.EndedAt, now)
+                                }
+                            </span>
+                        </span>
+                        @if (StageText(progress?.Stage) is { } stage)
+                        {
+                            <span class="bj-stage">@stage</span>
+                        }
+                    </span>
+                </div>
+                @OutputOf(step)
+            }
+            @foreach (var step in waiting)
+            {
+                var (name, label) = BulkJobRules.SplitLabel(step.Label);
+                <div class="bj-row bj-row-waiting" @key="step.Index">
+                    <span class="bj-label"><b>@name</b>@label · @step.Watch!.Reason, @step.Watch.Measure</span>
+                    @JournalButton(step)
+                    <span class="bj-wait">@T("en attente")</span>
+                </div>
+            }
+        </div>
+    }
+
+    @if (failed.Count > 0)
+    {
+        <div class="bj-group">
+            <span class="bj-group-title">@T("En échec")</span>
+            @foreach (var step in failed)
+            {
+                var (name, label) = BulkJobRules.SplitLabel(step.Label);
+                <div class="bj-row bj-row-failed" @key="step.Index">
+                    <span class="bj-label"><b>@name</b>@label@(string.IsNullOrWhiteSpace(step.Message) ? "" : $" · {step.Message}")</span>
+                    @if (step.HasOutput)
+                    {
+                        <button type="button" class="btn btn-link btn-sm bj-link" title="@T("Sortie technique (apt, dnf) de cette VM")" @onclick="() => ToggleOutputAsync(step)">@(OutputOpen(step) ? T("Masquer la sortie") : T("Sortie"))</button>
+                    }
+                    @JournalButton(step)
+                </div>
+                @OutputOf(step)
+            }
+        </div>
+    }
+
+    @if (rest.Count > 0)
+    {
+        <button type="button" class="btn btn-outline-secondary btn-sm bj-more" @onclick="() => _ShowRest = !_ShowRest" aria-expanded="@(_ShowRest ? "true" : "false")">
+            <i class="bi @(_ShowRest ? "bi-eye-slash" : "bi-chevron-down")" aria-hidden="true"></i> @(_ShowRest ? T("Masquer") : RestLabel(job, figures))
+        </button>
+        @if (_ShowRest)
+        {
+            <ul class="bj-rest">
+                @foreach (var step in rest)
+                {
+                    var (name, label) = BulkJobRules.SplitLabel(step.Label);
+                    <li class="bj-row" @key="step.Index">
+                        <span class="bj-label">
+                            <i class="bi @(step.State is JobState.Ok or JobState.Warning ? "bi-check-circle-fill bj-ok" : "bi-clock bj-pending")" aria-hidden="true"></i>
+                            <b>@name</b>@label@(string.IsNullOrWhiteSpace(step.Message) ? "" : $" · {step.Message}")
+                        </span>
+                        @if (step.HasOutput)
+                        {
+                            <button type="button" class="btn btn-link btn-sm bj-link" title="@T("Sortie technique (apt, dnf) de cette VM")" @onclick="() => ToggleOutputAsync(step)">@(OutputOpen(step) ? T("Masquer la sortie") : T("Sortie"))</button>
+                        }
+                        @JournalButton(step)
+                    </li>
+                    @OutputOf(step)
+                }
+            </ul>
+        }
+    }
+</section>
+
+<TaskLogDialog @ref="_LogDialog"/>
+
+@code {
+    private TaskLogDialog? _LogDialog;
+
+    /// <summary>Log of the line: the VM's Proxmox task if it has one, otherwise its wilco log.</summary>
+    private RenderFragment JournalButton(JobStepDto step) => __builder =>
+    {
+        var task = JobRules.StepTask(Job, step);
+        <button type="button" class="btn btn-link btn-sm bj-link btn-icon journal-btn" title="@(task is not null ? T("Journal de la tâche Proxmox ({0})", task.Upid) : T("Journal de l'étape"))"
+                aria-label="@T("Journal de l'étape")" @onclick="() => OpenJournalAsync(step, task)"><i class="bi bi-journal-text" aria-hidden="true"></i></button>
+    };
+
+    private async Task OpenJournalAsync(JobStepDto step, TaskDto? task)
+    {
+        if (task is not null)
+            await OpenLogAsync(task);
+        else if (_LogDialog is not null)
+            await _LogDialog.ShowJournalAsync(Job, step);
+    }
+    private bool _ShowRest;
+    private bool _RestDefaulted;
+
+    /// <summary>Technical output of the VMs that have one (package update): read again while the step is running, shown on demand.</summary>
+    private readonly Dictionary<int, IReadOnlyList<string>> _Outputs = [];
+
+    // Output of a VM: open by default for the one that is running (StepOutputRules), the choice is remembered for the page.
+    protected override Task OnAfterRenderAsync(bool firstRender) => Job.Steps.Any(OutputOpen) ? FollowOutput.StickAsync(_Js) : Task.CompletedTask;
+
+    private readonly Dictionary<int, StepOutputRules.Choice> _OutputChoice = [];
+    private readonly HashSet<int> _OutputFull = [];
+
+    // Steps whose last output reading dates from a round when they were running: read again once when they end (StepOutputRules.NeedsRead).
+    private readonly HashSet<int> _OutputReadRunning = [];
+
+    private bool OutputOpen(JobStepDto step) =>
+        StepOutputRules.IsOpen(step, StepOutputRules.AutoOpenIndex(Job.Steps), _OutputChoice.GetValueOrDefault(step.Index));
+
+    /// <summary>After the counters: summary specific to the action (restart needed, snapshots kept), none otherwise.</summary>
+    [Parameter]
+    public RenderFragment? AfterCounters { get; set; }
+
+    /// <summary>Progress of the Proxmox tasks of the running VMs that write it (migrations…), by UPID, read again from their log.</summary>
+    private readonly Dictionary<string, TaskProgress> _Progress = new(StringComparer.Ordinal);
+
+    private Timer? _ProgressTimer;
+    private bool _ReadingProgress;
+    private bool _Disposed;
+
+    /// <summary>Displayed job (updated by the page on each SignalR progress).</summary>
+    [Parameter, EditorRequired]
+    public JobDto Job { get; set; } = null!;
+
+    /// <summary>"Stop" offered (running job, person's right).</summary>
+    [Parameter]
+    public bool CanCancel { get; set; }
+
+    [Parameter]
+    public EventCallback OnCancel { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Bar of each running migration: its log read again at the pace of the task banner.
+        var period = TimeSpan.FromSeconds(Math.Max(1, await _Settings.GetIntegerAsync(Entities.Settings.TasksSettings.LogRefreshSeconds)));
+        if (_Disposed)
+            return;
+        _ProgressTimer = new Timer(_ => _ = InvokeAsync(ReadProgressAsync), null, TimeSpan.Zero, period);
+    }
+
+    protected override void OnParametersSet()
+    {
+        // Package update: few VMs, each says its outcome (restart or not): the list of done ones is unfolded by default.
+        if (!_RestDefaulted && Job.Tool == ToolIds.BulkGuestPackages)
+            (_ShowRest, _RestDefaulted) = (true, true);
+    }
+
+    /// <summary>Last line of the output of a running VM ("Unpacking php7.4-cli …"), null without any output read.</summary>
+    private string? LastLine(JobStepDto step) =>
+        _Outputs.GetValueOrDefault(step.Index)?.LastOrDefault(l => !string.IsNullOrWhiteSpace(l));
+
+    private RenderFragment OutputOf(JobStepDto step) => builder =>
+    {
+        if (!OutputOpen(step))
+            return;
+        builder.OpenComponent<StepOutputPane>(0);
+        builder.AddAttribute(1, nameof(StepOutputPane.Lines), _Outputs.GetValueOrDefault(step.Index) ?? []);
+        builder.AddAttribute(2, nameof(StepOutputPane.Expanded), _OutputFull.Contains(step.Index));
+        builder.AddAttribute(3, nameof(StepOutputPane.ExpandedChanged), EventCallback.Factory.Create<bool>(this, full =>
+        {
+            if (full)
+                _OutputFull.Add(step.Index);
+            else
+                _OutputFull.Remove(step.Index);
+        }));
+        builder.AddAttribute(4, nameof(StepOutputPane.Class), "bj-output");
+        builder.CloseComponent();
+    };
+
+    private async Task ToggleOutputAsync(JobStepDto step)
+    {
+        var open = !OutputOpen(step);
+        _OutputChoice[step.Index] = open ? StepOutputRules.Choice.Opened : StepOutputRules.Choice.Closed;
+        if (open)
+            await LoadOutputAsync(step.Index);
+    }
+
+    private async Task LoadOutputAsync(int index)
+    {
+        if ((await _Api.GetJobStepOutputAsync(Job.Id, index)).Data is { } output)
+            _Outputs[index] = output.Lines;
+    }
+
+    private TaskProgress? ProgressOf(JobStepDto step) =>
+        JobRules.StepProgressTask(Job, step) is { } task ? _Progress.GetValueOrDefault(task.Upid) : null;
+
+    /// <summary>Fraction read from the task log of a running VM (null: unknown), for the overall progress.</summary>
+    private double? FractionOf(JobStepDto step) => ProgressOf(step)?.Fraction;
+
+    /// <summary>"Step 6/8 · migrating disk 1"; without a known total, the phase alone; null if the log says nothing about the step.</summary>
+    private static string? StageText(MigrationStage? stage)
+    {
+        if (stage is null)
+            return null;
+        var label = stage.Kind switch
+        {
+            MigrationStageKind.Preparation => T("préparation"),
+            MigrationStageKind.Disk => T("migration du disque {0}", stage.Disk),
+            MigrationStageKind.Memory => T("migration de la mémoire"),
+            MigrationStageKind.Switch => T("bascule de la VM"),
+            _ => T("fin de la migration")
+        };
+        return stage.Total is { } total ? T("Étape {0}/{1} · {2}", stage.Index, total, label) : T("Étape {0} · {1}", stage.Index, label);
+    }
+
+    /// <summary>"pending" while the job is running, "not started" once finished.</summary>
+    private static string PendingWord(JobDto job, int count) => !job.IsFinished ? T("en attente") : count == 1 ? T("non lancée") : T("non lancées");
+
+    /// <summary>"See the 126 done and the 168 pending": only what there is.</summary>
+    private static string RestLabel(JobDto job, BulkJobFigures figures)
+    {
+        var skipped = figures.Total - figures.Done - figures.Running - figures.Failed;
+        var parts = new List<string>();
+        if (figures.Done > 0)
+            parts.Add(figures.Done == 1 ? T("la VM faite") : T("les {0} faites", figures.Done));
+        if (skipped > 0)
+            parts.Add(skipped == 1 ? T("celle {0}", PendingWord(job, 1)) : T("les {0} {1}", skipped, PendingWord(job, skipped)));
+        return T("Voir {0}", string.Join(T(" et "), parts));
+    }
+
+    private async Task OpenLogAsync(TaskDto task)
+    {
+        if (_LogDialog is not null)
+            await _LogDialog.ShowAsync(task);
+    }
+
+    /// <summary>Reads again the log of the running tasks that write their progress (migration…).</summary>
+    private async Task ReadProgressAsync()
+    {
+        if (_ReadingProgress)
+            return;
+        // Guard set before any reading: two timer rounds no longer read the same outputs again at the same time.
+        _ReadingProgress = true;
+        try
+        {
+            // Output of the running VMs that have one: the last line under each VM, the open output read again.
+            foreach (var step in Job.Steps.Where(s => StepOutputRules.NeedsRead(s, OutputOpen(s), _Outputs.ContainsKey(s.Index), _OutputReadRunning.Contains(s.Index))).ToList())
+            {
+                try
+                {
+                    await LoadOutputAsync(step.Index);
+                    if (step.State == JobState.Running)
+                        _OutputReadRunning.Add(step.Index);
+                    else
+                        _OutputReadRunning.Remove(step.Index);
+                }
+                catch (HttpRequestException)
+                {
+                    // Read again on the next round.
+                }
+            }
+            var running = Job.Steps.Where(s => s.State == JobState.Running).Select(s => JobRules.StepProgressTask(Job, s))
+                .OfType<TaskDto>().Where(t => TaskProgressParser.Reports(t.Type)).ToList();
+            foreach (var upid in _Progress.Keys.Where(k => running.All(t => t.Upid != k)).ToList())
+                _Progress.Remove(upid);
+            if (running.Count == 0)
+            {
+                if (Job.Steps.Any(st => st.HasOutput))
+                    StateHasChanged();
+                return;
+            }
+            try
+            {
+                foreach (var task in running)
+                {
+                    if ((await _Api.GetTaskLogAsync(task.DatacenterId, task.Upid)).Data is { } log && TaskProgressParser.Read(log, DateTimeOffset.UtcNow - task.StartedAt) is { } read)
+                        _Progress[task.Upid] = read;
+                }
+            }
+            catch (HttpRequestException)
+            {
+                // Log unreadable for now: the progress will resume at the next reading.
+            }
+        }
+        finally
+        {
+            _ReadingProgress = false;
+        }
+
+        StateHasChanged();
+    }
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _ProgressTimer?.Dispose();
+    }
+}

@@ -1,0 +1,86 @@
+/* ==========================================================================
+   StatCard: tile template in proxmox.css and wilco.css (.px-stat-*). Here: the inline elements of the content turned back into
+   blocks (a tile can be a button, which only admits inline elements), and the button tile (key figure that filters the page).
+   ========================================================================== */
+
+.px-stat-value,
+.px-stat-bar,
+.usage-bar-mini,
+.usage-bar-fill {
+    display: block;
+}
+
+.px-stat-note {
+    display: block;
+    margin-top: 0.3rem;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.px-stat-value-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.6rem;
+}
+
+.px-stat-button {
+    width: 100%;
+    font: inherit;
+    color: inherit;
+    text-align: inherit;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.px-stat-button:hover {
+    border-color: var(--primary);
+}
+
+.px-stat-button:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+}
+
+/* Filter set: light orange background and label in weight 600 (--selected-* tokens), never underlined. */
+.px-stat-button[aria-pressed="true"] {
+    border-color: var(--primary);
+    background: var(--selected-bg);
+}
+
+.px-stat-button[aria-pressed="true"] .px-stat-label {
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+/* Label on two lines at most: "Ceph used · 341.5 GB of 9.6 TB", "IP address (agent)" are no longer cut off at
+   1280 or 1500 px; beyond two lines only, the ellipsis. */
+.px-stat-label {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+    overflow: hidden;
+}
+
+/* Link tile (Href): like the button tile, without underline. */
+.px-stat-link,
+.px-stat-link:hover,
+.px-stat-link:focus {
+    text-decoration: none;
+}
+
+/* Live curve under the label. */
+.px-stat-chart { display: block; align-self: stretch; margin-top: 0.4rem; }
+.px-stat-chart-note { display: block; font-size: 0.75rem; color: var(--text-muted); text-align: left; margin-top: 0.15rem; }
+.px-stat-chart-note .live-key { display: inline-block; width: 10px; height: 3px; margin-right: 0.3rem; border-radius: 2px; vertical-align: middle; background: var(--series-2); }
+.px-stat-chart:has(.live-spark-tag) { margin-top: 1.15rem; }
+.px-stat-caption { display: block; margin-top: 0.2rem; font-size: 0.75rem; color: var(--text-muted); white-space: pre; }
+
+/* Live tile (ring or curve): margins and icon tightened so the average and the label fit on one line in 1/5 of a page. */
+.px-stat-live.px-stat-card { gap: 0.75rem; padding: 1rem; }
+.px-stat-live .px-stat-icon { width: 2.25rem; height: 2.25rem; font-size: 1.25rem; }
+.px-stat-live .px-stat-label { font-size: 0.75rem; }
+.px-stat-ring { display: block; margin-top: 0.3rem; }

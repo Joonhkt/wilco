@@ -1,0 +1,53 @@
+@*
+    Result of "Confirm" (simulation of the maintenance, without doing anything): the verdict, then one line per check. The same for the whole
+    cluster (one line per server) and for a single node (one line per check and per VM that cannot leave).
+*@
+<section class="mw-card mw-sim" aria-label="@T("Résultat du test")" aria-live="polite">
+    <h2 class="mw-section-title">@T("Résultat du test")<span class="title-accent">.</span></h2>
+    <p class="mw-sim-verdict @MaintenanceWizardLabelRules.SimulationClass(Simulation.Status)">
+        <i class="bi @MaintenanceWizardLabelRules.SimulationIcon(Simulation.Status)" aria-hidden="true"></i> <b>@Simulation.Summary</b>
+    </p>
+    @{
+        var good = Simulation.Lines.Where(l => l.Status == MaintenanceCheckStatus.Ok).ToList();
+        var others = Simulation.Lines.Where(l => l.Status != MaintenanceCheckStatus.Ok).ToList();
+    }
+    @if (others.Count > 0)
+    {
+        <ul class="mw-sim-lines">
+            @foreach (var line in others)
+            {
+                @Row(line)
+            }
+        </ul>
+    }
+    @if (good.Count > 0)
+    {
+        @* The checks without a problem: one folded line, the detail on click. *@
+        <details class="mw-sim-more" open="@(others.Count == 0)">
+            <summary>@Words.N(good.Count, T("vérification sans problème"), T("vérifications sans problème"))</summary>
+            <ul class="mw-sim-lines">
+                @foreach (var line in good)
+                {
+                    @Row(line)
+                }
+            </ul>
+        </details>
+    }
+</section>
+
+@code {
+    /// <summary>Simulation result (cluster or single node).</summary>
+    [Parameter, EditorRequired]
+    public ClusterSimulationDto Simulation { get; set; } = null!;
+
+    private RenderFragment Row(ClusterSimulationLineDto line) => __builder =>
+    {
+        <li class="@MaintenanceWizardLabelRules.SimulationClass(line.Status)">
+            <i class="bi @MaintenanceWizardLabelRules.SimulationIcon(line.Status)" aria-hidden="true"></i>
+            <b>@line.Label</b>
+            <span><ObjectLines Text="@line.Reason"/>
+                <MaintenanceGuestNames Guests="line.Guests" Details="line.Details"/>
+            </span>
+        </li>
+    };
+}

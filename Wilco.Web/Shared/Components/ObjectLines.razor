@@ -1,0 +1,15 @@
+@*
+    Text of an action on several objects: the sentence ending with ":", then one object per
+    line. The text comes from the API (ObjectList: objects separated by a line break); a one-line text is rendered as is.
+    Usage: <p class="hs-cause"><ObjectLines Text="@fix.Cause"/></p>
+*@
+@foreach (var line in ObjectList.Split(Text))
+{
+    <span class="obj-line">@line</span>
+}
+
+@code {
+    /// <summary>Text to render, objects separated by line breaks.</summary>
+    [Parameter]
+    public string? Text { get; set; }
+}

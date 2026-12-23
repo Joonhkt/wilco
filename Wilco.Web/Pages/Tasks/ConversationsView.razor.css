@@ -1,0 +1,32 @@
+.conv-bar { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+.conv-bar .search-wrapper { flex: 1; }
+.conv-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.conv-row {
+    display: grid;
+    grid-template-columns: 10rem minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) 3rem 10rem auto;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.55rem 0.5rem;
+    border-top: 1px solid var(--border-color);
+    border-radius: var(--radius-6);
+    font-size: 0.875rem;
+}
+.conv-list li:first-child { border-top: none; }
+.conv-row:hover { background: var(--table-row-hover); }
+.conv-subject { display: flex; flex-direction: column; min-width: 0; color: var(--text-primary); text-decoration: none; }
+/* Whole subject: it wraps, never truncated. */
+.conv-subject strong, .conv-subject small { overflow-wrap: anywhere; }
+.conv-subject small, .conv-gesture small, .conv-date { color: var(--text-muted); }
+.conv-date { white-space: nowrap; }
+.conv-subject:hover { color: var(--primary); text-decoration: none; }
+.conv-object { font-weight: 600; overflow-wrap: anywhere; }
+.conv-retries { color: var(--text-muted); text-align: right; }
+.conv-badge { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.1rem 0.5rem; border-radius: var(--radius-6); font-size: 0.75rem; font-weight: 600; pointer-events: none; }
+.conv-tools { display: flex; gap: 0.25rem; }
+.conv-empty, .conv-note { margin: 0.5rem 0 0; color: var(--text-muted); font-size: 0.8125rem; }
+
+@media (max-width: 900px) {
+    .conv-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .conv-date, .conv-object, .conv-dc, .conv-retries { display: none; }
+    .conv-gesture { grid-column: 1; }
+}

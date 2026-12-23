@@ -1,0 +1,23 @@
+/* Permissions › Linked groups › "See members": key figures, filters, airy table like that of the linked groups. */
+.lgm-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.lgm-title { margin: 0; font-size: 1.2rem; font-weight: 600; }
+.lgm-dot { color: var(--primary); }
+.lgm-hint { margin: 0; color: var(--text-muted); font-size: 0.8rem; }
+.lgm-warn { display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.85rem; border-radius: var(--radius-10); background: var(--warning-bg); color: var(--warning-text); font-size: 0.85rem; }
+.lgm-warn .btn { margin-left: auto; white-space: nowrap; }
+.lgm-kpis { display: flex; gap: 0.75rem; }
+.lgm-kpi { display: flex; align-items: center; gap: 0.75rem; min-width: 0; padding: 0.75rem 1rem; border: none; border-radius: var(--radius-14); background: var(--bg-secondary); color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; }
+.lgm-kpi:hover, .lgm-kpi:focus-visible { background: var(--bg-hover); }
+.lgm-kpi.active { background: var(--selected-bg); }
+.lgm-kpi-icon { display: inline-flex; flex: 0 0 var(--tile-disc-size); align-items: center; justify-content: center; width: var(--tile-disc-size); height: var(--tile-disc-size); font-size: var(--tile-icon-size); border-radius: var(--radius-10); background: var(--bg-card); color: var(--primary); }
+.lgm-kpi-text { display: flex; flex-direction: column; white-space: nowrap; }
+.lgm-kpi-text b { font-size: 1.15rem; }
+.lgm-kpi-text span { color: var(--text-muted); font-size: 0.75rem; }
+.lgm-filters { flex-wrap: nowrap; }
+.lgm-table-wrap { position: relative; overflow-x: auto; }
+.lgm-table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 0.85rem; }
+.lgm-table th { padding: 0.5rem 0.625rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; text-align: left; }
+.lgm-table td { padding: 0.5rem 0.625rem; border-top: 1px solid var(--border-light); vertical-align: middle; }
+.lgm-name { font-weight: 600; }
+.lgm-tag { display: inline-block; margin-left: 0.4rem; padding: 0.05rem 0.5rem; border-radius: var(--radius-pill); background: var(--warning-bg); color: var(--warning-text); font-size: 0.75rem; font-weight: 500; white-space: nowrap; }
+.lgm-more { align-self: flex-start; }

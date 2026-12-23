@@ -1,0 +1,214 @@
+@*
+    Gauges, "one figure, one chart, one table" form (Shape setting): the most loaded resource in large, CPU and RAM over 24 h
+    as two curves ("day" history of the nodes, like the node CPU; storage has no history), then the same five figures
+    in a table. Same readings as the rings; computations in SummaryGauges.
+*@
+<WidgetLoad Response="Board.Data.Dashboard(Board.DatacenterOf(Widget))" Context="dashboard">
+    @{
+        var totals = dashboard.Totals;
+        var guests = dashboard.Guests.Where(g => !g.IsTemplate).ToList();
+        var running = guests.Count(g => g.IsRunning);
+        var unreadable = UnreadableStats.Of(dashboard.Nodes);
+        var cpu = totals.CpuUsage;
+        var memory = DisplayFormat.Ratio(totals.MemUsed, totals.MemTotal);
+        var storage = DisplayFormat.Ratio(totals.StorageUsed, totals.StorageTotal);
+        var loads = new List<ResourceLoad>();
+        if (!unreadable.All)
+        {
+            loads.Add(new ResourceLoad(SummaryResource.Cpu, cpu, totals.CpuPeak));
+            loads.Add(new ResourceLoad(SummaryResource.Ram, memory, totals.MemPeak));
+        }
+        if (totals.StorageTotal > 0)
+            loads.Add(new ResourceLoad(SummaryResource.Storage, storage, totals.StoragePeak));
+        var top = SummaryGauges.MostLoaded(loads);
+        var dc = Board.DatacenterOf(Widget);
+        var now = DateTimeOffset.UtcNow;
+        var nodes = Board.Data.NodesOf(dc);
+        var histories = nodes.Select(n => (Node: n, Response: Board.Data.NodeDays.GetValueOrDefault(DashboardData.NodeKey(n.DatacenterId, n.Name)))).ToList();
+        var series = SummaryGauges.Series(histories.Where(h => h.Response?.Data is not null)
+            .Select(h => new SummaryNodeHistory(h.Node.CpuCores, h.Response!.Data!)), now);
+    }
+    <div class="sg">
+        <div class="sg-top">
+            <div class="sg-card sg-big">
+                @if (top is null)
+                {
+                    <span class="sg-label">@T("Charge")</span>
+                    <span class="sg-sub">@(unreadable.All ? UnreadableStats.Cause : T("Aucune charge lue."))</span>
+                }
+                else
+                {
+                    var level = DisplayFormat.UsageLevel(top.Fraction);
+                    var text = DisplayFormat.Percent(top.Fraction);
+                    var sign = DisplayFormat.PercentSign;
+                    <span class="sg-label">@MostLoadedLabel(top.Resource)</span>
+                    <span class="sg-number @level">@(text.EndsWith(sign, StringComparison.Ordinal) ? text[..^sign.Length] : text)<small>@sign.Trim()</small></span>
+                    <span class="sg-sub">@Used(top.Resource, totals)</span>
+                    @if (Peak(dashboard.PeakHours, top.Peak) is { } peak)
+                    {
+                        <span class="sg-sub">@peak</span>
+                    }
+                    <span class="sg-badge @level">@LevelLabel(level)</span>
+                }
+            </div>
+            <div class="sg-card sg-chart">
+                <span class="sg-chart-title">@T("Charge sur 24 h")</span>
+                @if (Board.Data.Dashboard(dc) is not null && nodes.Count > 0 && histories.All(h => h.Response is null))
+                {
+                    <LoadingSpinner Inline/>
+                }
+                else if (series.IsEmpty)
+                {
+                    <div class="chart-empty">@(nodes.Count == 0 ? T("Aucun nœud en ligne.") : T("Pas d'historique sur 24 h."))</div>
+                }
+                else
+                {
+                    var cpuNow = series.Cpu.Count > 0 ? series.Cpu[^1].Value : (double?)null;
+                    var ramNow = series.Ram.Count > 0 ? series.Ram[^1].Value : (double?)null;
+                    var ends = new List<(string Name, double Value)>();
+                    if (cpuNow is { } c)
+                        ends.Add(("CPU", c));
+                    if (ramNow is { } r)
+                        ends.Add(("RAM", r));
+                    var ys = SummaryGauges.SpreadLabels(ends.Select(e => Y(e.Value)).ToList(), 14);
+                    <div class="sg-plot" role="img"
+                         aria-label="@T("Charge sur 24 h : CPU {0}, RAM {1} maintenant", cpuNow is { } a ? DisplayFormat.WholePercent(a) : "-", ramNow is { } b ? DisplayFormat.WholePercent(b) : "-")">
+                        <svg viewBox="0 0 100 @PlotHeight" preserveAspectRatio="none" class="sg-svg" aria-hidden="true">
+                            <path d="@($"M0 0H100M0 {InvariantNumber.Tenths(PlotHeight / 2.0)}H100M0 {PlotHeight}H100")" class="sg-grid"/>
+                            @foreach (var (points, value) in new[] { (series.Ram, ramNow), (series.Cpu, cpuNow) })
+                            {
+                                if (points.Count > 1 && value is { } v)
+                                {
+                                    <polyline class="sg-line @DisplayFormat.UsageLevel(v)" points="@string.Join(' ', points.Select(p => $"{InvariantNumber.Tenths(X(p.Time, now))},{InvariantNumber.Tenths(Y(p.Value))}"))"/>
+                                }
+                            }
+                        </svg>
+                        @foreach (var tick in new[] { 0.0, 0.5, 1.0 })
+                        {
+                            <span class="sg-tick" style="top:@(InvariantNumber.Tenths(Y(tick)))px">@DisplayFormat.WholePercent(tick)</span>
+                        }
+                        @for (var i = 0; i < ends.Count; i++)
+                        {
+                            <span class="sg-end @DisplayFormat.UsageLevel(ends[i].Value)" style="top:@(InvariantNumber.Tenths(ys[i]))px">@ends[i].Name</span>
+                        }
+                    </div>
+                    <div class="sg-axis">
+                        <span>@T("il y a {0} h", 24)</span>
+                        <span>@T("il y a {0} h", 12)</span>
+                        <span>@T("maintenant")</span>
+                    </div>
+                    @if (histories.Any(h => h.Response is { Success: false }))
+                    {
+                        <span class="sg-note"><ObjectLines Text="@T("Historique illisible : {0}", ObjectList.Below(histories.Where(h => h.Response is { Success: false }).Select(h => h.Node.Name)))"/></span>
+                    }
+                }
+            </div>
+        </div>
+        <div class="sg-card sg-table">
+            <div class="table-responsive">
+                <table class="table table-sm dash-table">
+                    <thead>
+                    <tr>
+                        <th>@T("Ressource")</th>
+                        <th>@T("Utilisé")</th>
+                        <th>@T("Sur")</th>
+                        <th>@T("Max {0} h", dashboard.PeakHours)</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr>
+                        <td class="sg-name"><i class="bi bi-cpu" aria-hidden="true"></i> CPU</td>
+                        @if (unreadable.All)
+                        {
+                            <td colspan="3" class="text-muted" title="@UnreadableStats.Cause">@T("Illisible")</td>
+                        }
+                        else
+                        {
+                            <td>@UsageCell(cpu, null)</td>
+                            <td>@T("{0} cœurs", totals.CpuCores)</td>
+                            <td>@PeakCell(totals.CpuPeak, cpu)</td>
+                        }
+                    </tr>
+                    <tr>
+                        <td class="sg-name"><i class="bi bi-memory" aria-hidden="true"></i> RAM</td>
+                        @if (unreadable.All)
+                        {
+                            <td colspan="3" class="text-muted" title="@UnreadableStats.Cause">@T("Illisible")</td>
+                        }
+                        else
+                        {
+                            <td>@UsageCell(memory, null)</td>
+                            <td>@T("{0} sur {1}", DisplayFormat.Bytes(totals.MemUsed), DisplayFormat.Bytes(totals.MemTotal))</td>
+                            <td>@PeakCell(totals.MemPeak, memory)</td>
+                        }
+                    </tr>
+                    <tr>
+                        <td class="sg-name"><i class="bi bi-device-hdd" aria-hidden="true"></i> @T("Stockage")</td>
+                        <td>@UsageCell(storage, null)</td>
+                        <td>@T("{0} sur {1}", DisplayFormat.Bytes(totals.StorageUsed), DisplayFormat.Bytes(totals.StorageTotal))</td>
+                        <td>@PeakCell(totals.StoragePeak, storage)</td>
+                    </tr>
+                    <tr>
+                        <td class="sg-name"><i class="bi bi-pc-display" aria-hidden="true"></i> @T("VM en marche")</td>
+                        <td>@UsageCell(guests.Count == 0 ? 0 : (double)running / guests.Count, running.ToString(CultureInfo.CurrentCulture))</td>
+                        <td>@T("sur {0}@@quantité", guests.Count)</td>
+                        <td class="text-muted">-</td>
+                    </tr>
+                    <tr>
+                        <td class="sg-name"><i class="bi bi-hdd-rack" aria-hidden="true"></i> @T("Nœuds en ligne")</td>
+                        <td>@UsageCell(totals.NodesTotal == 0 ? 0 : (double)totals.NodesOnline / totals.NodesTotal, totals.NodesOnline.ToString(CultureInfo.CurrentCulture))</td>
+                        <td>@T("sur {0}@@quantité", totals.NodesTotal)</td>
+                        <td class="text-muted">-</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</WidgetLoad>
+
+@code {
+    /// <summary>Height of the plot in px: the ordinates of the curves and of the names at the end are in px, the texts keep their size.</summary>
+    private const int PlotHeight = 150;
+
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private static double X(DateTimeOffset time, DateTimeOffset now) => Math.Clamp(1 - (now - time).TotalHours / 24, 0, 1) * 100;
+
+    private static double Y(double value) => PlotHeight * (1 - Math.Clamp(value, 0, 1));
+
+    private static string MostLoadedLabel(SummaryResource resource) => resource switch
+    {
+        SummaryResource.Cpu => Text.T("CPU · la plus chargée"),
+        SummaryResource.Ram => Text.T("RAM · la plus chargée"),
+        _ => Text.T("Stockage · le plus chargé")
+    };
+
+    private static string LevelLabel(string level) => level switch
+    {
+        "usage-critical" => Text.T("critique"),
+        "usage-warning" => Text.T("à surveiller"),
+        _ => Text.T("tout va bien")
+    };
+
+    /// <summary>"37.6 of 46.9 GB", "2.3 of 12 cores": what is used of the resource shown in large.</summary>
+    private static string Used(SummaryResource resource, ResourceTotals totals) => resource switch
+    {
+        SummaryResource.Cpu => Text.T("{0} sur {1} cœurs", (totals.CpuUsage * totals.CpuCores).ToString("0.#", CultureInfo.CurrentCulture), totals.CpuCores),
+        SummaryResource.Ram => Text.T("{0} sur {1}", DisplayFormat.Bytes(totals.MemUsed), DisplayFormat.Bytes(totals.MemTotal)),
+        _ => Text.T("{0} sur {1}", DisplayFormat.Bytes(totals.StorageUsed), DisplayFormat.Bytes(totals.StorageTotal))
+    };
+
+    private static string? Peak(int hours, double? peak) => peak is { } p ? Text.T("max {0} h : {1}", hours, DisplayFormat.WholePercent(p)) : null;
+
+    private string PeakCell(double? peak, double current) => peak is { } p ? DisplayFormat.WholePercent(Math.Max(p, current)) : "-";
+
+    private RenderFragment UsageCell(double fraction, string? text) => @<span class="sg-usage">
+        <strong>@(text ?? DisplayFormat.Percent(fraction))</strong>
+        <span class="usage-bar-mini" aria-hidden="true"><span class="usage-bar-fill @(text is null ? DisplayFormat.UsageLevel(fraction) : "usage-progress")" style="width:@CssLength.Percent(fraction)"></span></span>
+    </span>;
+}

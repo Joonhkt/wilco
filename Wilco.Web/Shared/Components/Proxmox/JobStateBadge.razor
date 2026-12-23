@@ -1,0 +1,93 @@
+@* State of a tool job or of one of its steps. *@
+<span class="badge @Css" title="@(Title ?? Explanation(State))">
+    @if (State == JobState.Running)
+    {
+        <RunningIcon />
+    }
+    else
+    {
+        <i class="bi @Icon"></i>
+    }
+    @OutcomeText()
+</span>
+
+@code {
+    [Parameter]
+    public JobState State { get; set; }
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>
+    ///     Failed steps of the job (job badge): a "Warning" job without a failure only has warnings ("With warnings"),
+    ///     not "Partial failures". Null: badge of a step.
+    /// </summary>
+    [Parameter]
+    public int? Failed { get; set; }
+
+    /// <summary>Labels of a numbered operation ("Succeeded", "Failed", like the header of a task) instead of those of a job ("OK", "Error").</summary>
+    [Parameter]
+    public bool Outcome { get; set; }
+
+    private string OutcomeText() => Outcome && State == JobState.Ok ? T("Réussie")
+        : Outcome && State == JobState.Error ? T("Échec")
+        : Failed is { } failed ? Text(State, failed) : Text(State);
+
+    /// <summary>Label of a job's state: "Partial failures" only if it really has failed steps.</summary>
+    public static string Text(JobState state, int failed) => state == JobState.Warning && failed == 0 ? T("Avec avertissements") : Text(state);
+
+    /// <summary>Label of the state of a whole job.</summary>
+    public static string Text(JobDto job) => Text(job.State, job.Failed);
+
+    /// <summary>Outcome of a whole job ("Succeeded", "Failed"): the same word as the header of its page, never "Error" next to it.</summary>
+    public static string OutcomeOf(JobDto job) => job.State switch
+    {
+        JobState.Ok => T("Réussie"),
+        JobState.Error => T("Échec"),
+        _ => Text(job)
+    };
+
+    private string Css => State switch
+    {
+        JobState.Ok => "badge-success",
+        JobState.Running => "badge-info",
+        JobState.Warning or JobState.Interrupted or JobState.Waiting => "badge-warning",
+        JobState.Error => "badge-danger",
+        _ => "badge-secondary"
+    };
+
+    private string Icon => State switch
+    {
+        JobState.Ok => "bi-check-circle",
+        JobState.Running => "bi-arrow-repeat",
+        JobState.Warning => "bi-exclamation-triangle",
+        JobState.Error => "bi-x-circle",
+        JobState.Cancelled => "bi-slash-circle",
+        JobState.Skipped => "bi-skip-forward",
+        JobState.Interrupted => "bi-power",
+        JobState.Waiting => "bi-person-raised-hand",
+        _ => "bi-hourglass"
+    };
+
+    /// <summary>Label of a state: badge, history state filter, CSV export.</summary>
+    public static string Text(JobState state) => state switch
+    {
+        JobState.Ok => "OK",
+        JobState.Running => T("En cours"),
+        JobState.Warning => T("Échecs partiels"),
+        JobState.Error => T("Erreur"),
+        JobState.Cancelled => T("Interrompu"),
+        JobState.Skipped => T("Non lancée"),
+        JobState.Interrupted => T("Interrompu par un redémarrage"),
+        JobState.Waiting => T("Action attendue"),
+        _ => T("En attente@@job")
+    };
+
+    private static string? Explanation(JobState state) => state switch
+    {
+        JobState.Cancelled => T("Interrompu à la demande : les étapes en cours sont allées à leur terme, les suivantes n'ont pas été lancées."),
+        JobState.Interrupted => T("L'API a redémarré pendant l'opération : l'étape en cours est notée en échec (sa tâche Proxmox dit si elle a abouti), les suivantes n'ont pas été lancées."),
+        JobState.Waiting => T("Une personne doit agir : action manuelle à faire (puis « C'est fait »), ou suite à décider après l'échec d'une sous-tâche bloquante."),
+        _ => null
+    };
+}

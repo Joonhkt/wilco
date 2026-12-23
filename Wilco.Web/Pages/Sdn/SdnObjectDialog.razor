@@ -1,0 +1,367 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    SDN page: create, edit or delete a zone, a VNet or a subnet, a single window per action: the fields (or, for
+    deletion, what will be removed and the name to type), then the target and arming at the bottom (OperationTargetCard). Nothing is applied: the
+    page banner counts the change. Rules: SdnValidator, SdnRules (the API checks everything again).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="sdo" Title="@Title" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Open)
+        {
+            @if (_Delete)
+            {
+                <p class="sdo-intro">@DeleteText</p>
+                @if (SdnRules.DeleteRefusal(Page, _Kind, _Key ?? "") is { } refusal)
+                {
+                    <div class="alert alert-warning">
+                        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                        <div>@refusal</div>
+                    </div>
+                }
+                else
+                {
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Page.Datacenter, "SDN", Passkey: PasskeyPlan.ForAudits([AuditActions.Sdn], count: 1)))" HeavyTargetName="@Shown"
+                                         ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+            else
+            {
+                <div class="sdo-fields">
+                    @switch (_Kind)
+                    {
+                        case SdnKind.Zone:
+                            @if (Creating)
+                            {
+                                <label class="form-label" for="sdo-name">@T("Nom") <small class="text-muted">@T("8 caractères au plus")</small></label>
+                                <input id="sdo-name" class="form-control" @bind="_Name" @bind:event="oninput" maxlength="8" placeholder="@T("vlans")" autocomplete="off"/>
+                                <label class="form-label" for="sdo-type">@T("Type")</label>
+                                <SingleSelect TValue="string" Icon="bi-diagram-3" Id="sdo-type" Options="_TypeOptions" @bind-Value="_Type"/>
+                            }
+                            @if (SdnRules.UsesBridge(_Type))
+                            {
+                                <label class="form-label" for="sdo-bridge">@T("Pont")</label>
+                                <SingleSelect TValue="string" Icon="bi-ethernet" Id="sdo-bridge" Options="Opts(Bridges)" Value="@(_Bridge ?? "")" ValueChanged="b => _Bridge = b"/>
+                            }
+                            @if (_Type == "qinq")
+                            {
+                                <label class="form-label" for="sdo-stag">@T("VLAN de service") <small class="text-muted">@T("externe, 1 à 4094")</small></label>
+                                <input id="sdo-stag" class="form-control" type="number" min="1" max="4094" @bind="_ZoneTag" @bind:event="oninput" placeholder="100"/>
+                                <label class="form-label" for="sdo-proto">@T("Protocole")</label>
+                                <SingleSelect TValue="string" Icon="bi-layers" Id="sdo-proto" Options="_ProtocolOptions" @bind-Value="_Protocol"/>
+                            }
+                            @if (_Type == "vxlan")
+                            {
+                                <label class="form-label" for="sdo-peers">@T("Pairs")</label>
+                                <input id="sdo-peers" class="form-control" @bind="_Peers" @bind:event="oninput" placeholder="10.0.100.11, 10.0.100.12" autocomplete="off"/>
+                            }
+                            <label class="form-label" for="sdo-mtu">@T("MTU") <small class="text-muted">@T("facultatif")</small></label>
+                            <input id="sdo-mtu" class="form-control" type="number" @bind="_Mtu" @bind:event="oninput" placeholder="1500"/>
+                            @if (_Type == "simple")
+                            {
+                                <label class="sdo-check"><input type="checkbox" class="form-check-input" @bind="_Dhcp"/> @T("DHCP automatique")</label>
+                            }
+                            <label class="form-label">@T("Nœuds") <small class="text-muted">@T("aucun coché : tous")</small></label>
+                            <MultiSelect TValue="string" Label="@T("Nœuds")" AllLabel="@T("Tous les nœuds")" Icon="bi-hdd-rack" Options="NodeOptions" @bind-Selected="_ZoneNodes"/>
+                            @* IPAM and DNS of the zone: among those declared in Proxmox; DNS zone required with a DNS server. *@
+                            <label class="form-label" for="sdo-ipam">@T("IPAM")</label>
+                            <SingleSelect TValue="string" Id="sdo-ipam" Icon="bi-list-ol" Options="IpamOptions" @bind-Value="_Ipam"/>
+                            @if (Page.DnsServers.Count > 0)
+                            {
+                                <label class="form-label" for="sdo-dns">@T("Serveur DNS")</label>
+                                <SingleSelect TValue="string" Id="sdo-dns" Icon="bi-globe" Options="DnsOptions" @bind-Value="_Dns"/>
+                                @if (_Dns.Length > 0)
+                                {
+                                    <label class="form-label" for="sdo-rdns">@T("DNS inverse")</label>
+                                    <SingleSelect TValue="string" Id="sdo-rdns" Icon="bi-globe" Options="DnsOptions" @bind-Value="_ReverseDns"/>
+                                    <label class="form-label" for="sdo-dnszone">@T("Zone DNS")</label>
+                                    <input id="sdo-dnszone" class="form-control" @bind="_DnsZone" @bind:event="oninput" placeholder="lab.example.local"/>
+                                    <FormError Message="@ZoneOptionsError"/>
+                                }
+                            }
+                            break;
+                        case SdnKind.Vnet:
+                            @if (Creating)
+                            {
+                                <label class="form-label" for="sdo-vname">@T("Nom") <small class="text-muted">@T("8 caractères au plus")</small></label>
+                                <input id="sdo-vname" class="form-control" @bind="_Name" @bind:event="oninput" maxlength="8" placeholder="@T("vlan40")" autocomplete="off"/>
+                            }
+                            <label class="form-label" for="sdo-zone">@T("Zone")</label>
+                            <SingleSelect TValue="string" Icon="bi-layers" Id="sdo-zone" Options="ZoneOptions" @bind-Value="_Zone"/>
+                            @if (ZoneType != "simple")
+                            {
+                                <label class="form-label" for="sdo-tag">@(ZoneType is "vxlan" or "evpn" ? T("Numéro VXLAN") : "VLAN")</label>
+                                <input id="sdo-tag" class="form-control @(TagError is null ? "" : "is-invalid")" type="number" min="1" max="@(ZoneType is "vxlan" or "evpn" ? SdnValidator.VxlanMax : SdnValidator.VlanMax)" @bind="_Tag" @bind:event="oninput"/>
+                                @if (TagError is { } tagError)
+                                {
+                                    <div class="form-text text-danger" role="alert">@tagError</div>
+                                }
+                            }
+                            <label class="form-label" for="sdo-alias">@T("Alias") <small class="text-muted">@T("facultatif")</small></label>
+                            <input id="sdo-alias" class="form-control" @bind="_Alias" @bind:event="oninput" maxlength="64" autocomplete="off"/>
+                            break;
+                        default:
+                            @if (Creating)
+                            {
+                                <label class="form-label" for="sdo-svnet">@T("VNet")</label>
+                                <SingleSelect TValue="string" Icon="bi-diagram-2" Id="sdo-svnet" Options="VnetOptions" @bind-Value="_Vnet"/>
+                                <label class="form-label" for="sdo-cidr">@T("Réseau")</label>
+                                <input id="sdo-cidr" class="form-control" @bind="_Cidr" @bind:event="oninput" placeholder="@(SdnRules.SubnetExample(Page, _Vnet)?.Cidr ?? "")" autocomplete="off"/>
+                            }
+                            <label class="form-label" for="sdo-gw">@T("Passerelle") <small class="text-muted">@T("facultatif")</small></label>
+                            <input id="sdo-gw" class="form-control" @bind="_Gateway" @bind:event="oninput" placeholder="@(SdnRules.SubnetExample(Page, _Vnet)?.Gateway ?? "")" autocomplete="off"/>
+                            @if (SubnetZoneType == "simple")
+                            {
+                                <label class="sdo-check"><input type="checkbox" class="form-check-input" @bind="_Snat"/> @T("SNAT (sortie par l'adresse du nœud)")</label>
+                                <label class="form-label">@T("Plage DHCP") <small class="text-muted">@T("facultatif")</small></label>
+                                <div class="sdo-range">
+                                    <input class="form-control" aria-label="@T("Début de la plage DHCP")" @bind="_DhcpStart" @bind:event="oninput" placeholder="@T("début")"/>
+                                    <input class="form-control" aria-label="@T("Fin de la plage DHCP")" @bind="_DhcpEnd" @bind:event="oninput" placeholder="@T("fin")"/>
+                                </div>
+                            }
+                            break;
+                    }
+                </div>
+                @if (Invalid is { } invalid && invalid != TagError)
+                {
+                    <p class="sdo-invalid">@invalid</p>
+                }
+                <p class="sdo-note">@T("Enregistré dans la configuration, à appliquer ensuite.")</p>
+                @* Proxmox refusal inside the window, with its details: the toast went behind the window, "Details" could not be clicked. *@
+                <ApiErrorAlert Error="_Error"/>
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Page.Datacenter, "SDN", Passkey: PasskeyPlan.ForAudits([AuditActions.Sdn], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Delete)
+        {
+            <button type="button" class="btn btn-danger" disabled="@(_Busy || !_Ready || SdnRules.DeleteRefusal(Page, _Kind, _Key ?? "") is not null || _Access.IsViewingAs)"
+                    @onclick="RunAsync"><i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")</button>
+        }
+        else
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Invalid is not null)" OnClick="RunAsync">
+                <i class="bi @(Creating ? "bi-diagram-3" : "bi-check-lg")" aria-hidden="true"></i> @(Creating ? T("Créer") : T("Enregistrer"))
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private IReadOnlyList<SelectOption<string>> ZoneOptions =>
+        [.. Page.Zones.Where(z => z.Change != SdnChange.Deleted).Select(z => new SelectOption<string>(z.Name, $"{z.Name} ({z.Type})"))];
+
+    private IReadOnlyList<SelectOption<string>> VnetOptions =>
+        [.. Page.Vnets.Where(v => v.Change != SdnChange.Deleted).Select(v => new SelectOption<string>(v.Name, v.Name + (v.Alias is { } alias ? $" ({alias})" : "")))];
+
+    private static IReadOnlyList<SelectOption<string>> _TypeOptions =>
+    [
+        new("vlan", T("VLAN (sur un pont)")), new("qinq", T("QinQ (VLAN dans un VLAN)")), new("simple", T("Simple (réseau isolé)")),
+        new("vxlan", T("VXLAN (entre nœuds)"))
+    ];
+
+    private static IReadOnlyList<SelectOption<string>> _ProtocolOptions => [new("802.1q", T("802.1q (défaut)")), new("802.1ad", "802.1ad")];
+
+    private IReadOnlyList<SelectOption<string>> NodeOptions => Page.Nodes.Select(n => new SelectOption<string>(n.Name, n.Name)).ToList();
+
+    private static IReadOnlyList<SelectOption<string>> Opts(IEnumerable<string> values) => [.. values.Select(v => new SelectOption<string>(v, v))];
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+    private SdnKind _Kind;
+    private bool _Delete;
+
+    /// <summary>Edited or deleted object (name; identifier for a subnet); null: creation.</summary>
+    private string? _Key;
+
+    private string _Name = "";
+    private string _Type = "vlan";
+    private string? _Bridge;
+    private string? _Peers;
+    private int? _Mtu;
+    private bool _Dhcp;
+    private int? _ZoneTag;
+    private string _Protocol = "802.1q";
+    private IReadOnlySet<string> _ZoneNodes = new HashSet<string>(StringComparer.Ordinal);
+    private string _Zone = "";
+    private int? _Tag;
+    private string? _Alias;
+    private string _Vnet = "";
+    private string _Cidr = "";
+    private string? _Gateway;
+    private bool _Snat;
+    private string? _DhcpStart;
+    private string? _DhcpEnd;
+
+    [Parameter, EditorRequired]
+    public SdnPageDto Page { get; set; } = null!;
+
+    /// <summary>VMs and containers plugged into each VNet, stated in the Delete window; null: number unknown.</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, int>? VnetVmCounts { get; set; }
+
+    /// <summary>Written: the page re-reads itself.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private bool Creating => _Key is null;
+
+    private string Title => (_Kind, _Delete, Creating) switch
+    {
+        (SdnKind.Zone, true, _) => T("Supprimer la zone {0}", Shown),
+        (SdnKind.Vnet, true, _) => T("Supprimer le VNet {0}", Shown),
+        (_, true, _) => T("Supprimer le sous-réseau {0}", Shown),
+        (SdnKind.Zone, _, true) => T("Nouvelle zone"),
+        (SdnKind.Vnet, _, true) => T("Nouveau VNet"),
+        (SdnKind.Subnet, _, true) => T("Nouveau sous-réseau"),
+        (SdnKind.Zone, _, _) => T("Zone {0}", _Key),
+        (SdnKind.Vnet, _, _) => $"VNet {_Key}",
+        _ => T("Sous-réseau {0}", Shown)
+    };
+
+    /// <summary>Name shown and to type: the network for a subnet.</summary>
+    private string Shown => _Kind == SdnKind.Subnet ? Page.Subnets.FirstOrDefault(s => s.Id == _Key)?.Cidr ?? _Key ?? "" : _Key ?? "";
+
+    private string DeleteText => _Kind switch
+    {
+        SdnKind.Zone => T("La zone est retirée de la configuration ; elle disparaît des nœuds après « Appliquer »."),
+        SdnKind.Vnet => T("Le VNet est retiré de la configuration ; les VM branchées dessus perdent ce réseau après « Appliquer ».")
+                        + (VnetVmCounts is null
+                            ? " " + T("Nombre de VM branchées inconnu : le rapport Réseau n'a pas encore été lu.")
+                            : VnetVmCounts.GetValueOrDefault(_Key ?? "") is > 0 and var vms ? " " + (vms == 1 ? T("1 VM est branchée dessus.") : T("{0} VM sont branchées dessus.", vms)) : ""),
+        _ => T("Le sous-réseau est retiré de la configuration ; effectif après « Appliquer ».")
+    };
+
+    private string? ZoneType => Page.Zones.FirstOrDefault(z => z.Name == _Zone)?.Type;
+
+    private string? SubnetZoneType => Page.Zones.FirstOrDefault(z => z.Name == Page.Vnets.FirstOrDefault(v => v.Name == _Vnet)?.Zone)?.Type;
+
+    /// <summary>Bridges present on all nodes, plus that of the edited zone if it is no longer there.</summary>
+    private IReadOnlyList<string> Bridges =>
+        SdnRules.CommonBridges(Page.Nodes) is var common && _Bridge is { } current && !common.Contains(current) ? [.. common, current] : SdnRules.CommonBridges(Page.Nodes);
+
+    /// <summary>Typed number outside the zone's bounds (VLAN 1-4094, VXLAN 1-16777215): the validator's message, under the field, as soon as typed.</summary>
+    private string? TagError => _Kind == SdnKind.Vnet && _Tag is not null && ZoneType != "simple" ? SdnValidator.Tag(_Tag, ZoneType) : null;
+
+    private string? Invalid => _Kind switch
+    {
+        SdnKind.Zone => SdnValidator.Zone(ZoneRequest(), Creating, Page.Zones.FirstOrDefault(z => z.Name == _Key)?.Type)
+                        ?? (Creating || Page.Zones.FirstOrDefault(z => z.Name == _Key) is not { } zone ? null : SdnRules.ZoneBridgeConflict(Page, zone with { Bridge = _Bridge?.Trim() }))
+                        ?? ZoneOptionsError,
+        SdnKind.Vnet => SdnValidator.Vnet(VnetRequest(), Creating, ZoneType),
+        _ => SdnValidator.Subnet(SubnetRequest()) ?? SdnRules.SubnetRefusal(Page, _Vnet, Creating ? null : _Key, SubnetRequest())
+    };
+
+    private SdnZoneRequest ZoneRequest() => new()
+    {
+        Name = _Name.Trim(), Type = _Type, Bridge = _Bridge, Peers = _Peers, Mtu = _Mtu, Dhcp = _Type == "simple" && _Dhcp,
+        Tag = _Type == "qinq" ? _ZoneTag : null, VlanProtocol = _Type == "qinq" ? _Protocol : null, Nodes = [.. _ZoneNodes.Order(StringComparer.Ordinal)],
+        // Empty: removed on edit; reverse DNS and DNS zone only with a DNS server.
+        Ipam = _Ipam, Dns = _Dns, ReverseDns = _Dns.Length > 0 ? _ReverseDns : "", DnsZone = _Dns.Length > 0 ? _DnsZone.Trim() : ""
+    };
+
+    private string _Ipam = "pve";
+    private string _Dns = "";
+    private string _ReverseDns = "";
+    private string _DnsZone = "";
+
+    private IReadOnlyList<SelectOption<string>> IpamOptions =>
+        [.. (Page.Ipams.Count > 0 ? Page.Ipams : ["pve"]).Union(_Ipam.Length > 0 ? [_Ipam] : []).Select(i => new SelectOption<string>(i, i))];
+
+    private IReadOnlyList<SelectOption<string>> DnsOptions => [new("", T("Aucun")), .. Page.DnsServers.Select(d => new SelectOption<string>(d, d))];
+
+    private string? ZoneOptionsError => SdnRules.ZoneOptionsError(Page, ZoneRequest());
+
+    private SdnVnetRequest VnetRequest() => new()
+    {
+        Name = _Name.Trim(), Zone = _Zone, Tag = ZoneType == "simple" ? null : _Tag, Alias = TextRules.NullIfBlank(_Alias)
+    };
+
+    private SdnSubnetRequest SubnetRequest() => new()
+    {
+        Cidr = Creating ? _Cidr.Trim() : Shown, Gateway = TextRules.NullIfBlank(_Gateway),
+        Snat = SubnetZoneType == "simple" && _Snat,
+        DhcpStart = SubnetZoneType == "simple" ? _DhcpStart?.Trim() : null, DhcpEnd = SubnetZoneType == "simple" ? _DhcpEnd?.Trim() : null
+    };
+
+    /// <summary>Opens the window: creation (<paramref name="key" /> null), edit or deletion; <paramref name="vnet" />: VNet of a subnet.</summary>
+    public async Task ShowAsync(SdnKind kind, string? key, bool delete, string? vnet)
+    {
+        (_Open, _Kind, _Key, _Delete, _Ready, _Busy, _Error) = (true, kind, key, delete, false, false, null);
+        Fill(vnet);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    /// <summary>Fields taken from the edited object, otherwise the suggested values (common bridge, first zone, first VNet).</summary>
+    private void Fill(string? vnet)
+    {
+        var common = SdnRules.CommonBridges(Page.Nodes);
+        var zone = Page.Zones.FirstOrDefault(z => z.Name == _Key);
+        _Name = "";
+        _Type = zone?.Type ?? "vlan";
+        _Bridge = zone?.Bridge ?? (common.Contains(SdnRules.DefaultBridge) ? SdnRules.DefaultBridge : common.FirstOrDefault());
+        _Peers = zone?.Peers;
+        _Mtu = zone?.Mtu;
+        _Dhcp = zone?.Dhcp ?? false;
+        _ZoneTag = zone?.Tag;
+        _Protocol = zone?.VlanProtocol is "802.1ad" ? "802.1ad" : "802.1q";
+        _ZoneNodes = new HashSet<string>(zone?.Nodes ?? [], StringComparer.Ordinal);
+        (_Ipam, _Dns, _ReverseDns, _DnsZone) = (zone?.Ipam ?? "pve", zone?.Dns ?? "", zone?.ReverseDns ?? "", zone?.DnsZone ?? "");
+
+        var current = Page.Vnets.FirstOrDefault(v => v.Name == _Key);
+        _Zone = current?.Zone ?? Page.Zones.FirstOrDefault(z => z.Change != SdnChange.Deleted)?.Name ?? "";
+        _Tag = current?.Tag;
+        _Alias = current?.Alias;
+
+        var subnet = _Kind == SdnKind.Subnet ? Page.Subnets.FirstOrDefault(s => s.Id == _Key) : null;
+        // New subnet: by default the first VNet that has none (the VLAN just created), otherwise the first one.
+        var live = Page.Vnets.Where(v => v.Change != SdnChange.Deleted).ToList();
+        _Vnet = subnet?.Vnet ?? vnet ?? (live.FirstOrDefault(v => Page.Subnets.All(s => s.Vnet != v.Name)) ?? live.FirstOrDefault())?.Name ?? "";
+        _Cidr = "";
+        _Gateway = subnet?.Gateway;
+        _Snat = subnet?.Snat ?? false;
+        _DhcpStart = subnet?.DhcpRanges.FirstOrDefault()?.Start;
+        _DhcpEnd = subnet?.DhcpRanges.FirstOrDefault()?.End;
+    }
+
+    private void ShowError(ErrorDetail? error) => _Error = error;
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _Error) = (true, null);
+        var id = Page.Datacenter.Id;
+        var typed = _TargetCard?.Typed ?? "";
+        // Written to the SDN configuration, pending as long as "Apply" has not been done: never "done".
+        var done = T("{0} : enregistré, à appliquer", Title);
+        var result = (_Kind, _Delete) switch
+        {
+            (_, true) => await _Runner.RunInFormAsync(() => _Api.DeleteSdnAsync(id, _Kind, _Key!, _Kind == SdnKind.Subnet ? _Vnet : null,
+                new SdnDeleteRequest { Confirm = typed }), Title, done, ShowError),
+            (SdnKind.Zone, _) => await _Runner.RunInFormAsync(() => _Api.SaveSdnZoneAsync(id, _Key, ZoneRequest()), Title, done, ShowError),
+            (SdnKind.Vnet, _) => await _Runner.RunInFormAsync(() => _Api.SaveSdnVnetAsync(id, _Key, VnetRequest()), Title, done, ShowError),
+            _ => await _Runner.RunInFormAsync(() => _Api.SaveSdnSubnetAsync(id, _Vnet, _Key, SubnetRequest()), Title, done, ShowError)
+        };
+        _Busy = false;
+        if (result is null)
+            return;
+        await CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed() => _Open = false;
+}

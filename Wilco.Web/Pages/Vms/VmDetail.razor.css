@@ -1,0 +1,248 @@
+﻿/* VM page: header on the common template of the pages (sheet-* from proxmox.css: identity, lock banner,
+   power as large na-btn buttons), then the tabs (DetailTabs component). Tokens from theme.css / wilco.css only. */
+
+/* ------------------------------------------------------------------ Header */
+
+/* State pill (sheet-chip): light background of the state color, solid dot in front. */
+.vm-state > .bi-circle-fill { font-size: 0.45rem; }
+
+.vm-state-running { background: var(--success-bg); color: var(--success-text); }
+.vm-state-stopped { background: var(--badge-neutral-bg); color: var(--badge-neutral-text); }
+.vm-state-paused { background: var(--warning-bg); color: var(--warning-text); }
+.vm-state-busy { background: var(--info-bg); color: var(--info-text); }
+
+.vm-state-lock {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding-left: 0.45rem;
+    border-left: 1px solid currentColor;
+    font-weight: 500;
+}
+
+.vm-identity-where { display: inline-flex; align-items: center; gap: 0.3rem; }
+.vm-identity-where a { color: var(--primary-text); }
+.vm-identity-where a:hover { color: var(--primary-hover); }
+
+.vm-identity-tags { display: inline-flex; flex-wrap: wrap; gap: 0.3rem; }
+
+.vm-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.05rem 0.55rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    font-weight: 500;
+    text-decoration: none;
+}
+
+a.vm-chip:hover { color: var(--primary); text-decoration: none; }
+
+/* ------------------------------------------------------------------ Banner of the task that locks the VM */
+
+/* Neutral color (light blue): all is well, the VM is only busy. */
+.vm-lock {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.875rem;
+    padding: 0.6rem 0.875rem;
+    border-radius: var(--radius-14);
+    background: var(--btn-soft-primary-bg);
+}
+
+.vm-lock-icon {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--bg-card);
+    color: var(--primary-text);
+    font-size: 1rem;
+}
+
+.vm-lock-body { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.vm-lock-line { font-size: 0.75rem; color: var(--text-primary); }
+.vm-lock-line strong { font-weight: 600; }
+.vm-lock-note { font-size: 0.75rem; color: var(--text-muted); }
+
+.vm-lock-track { display: flex; height: 6px; overflow: hidden; border-radius: 3px; background: var(--bg-card); }
+.vm-lock-fill { display: block; border-radius: 3px; background: var(--primary-fill); transition: width 0.3s ease; }
+
+/* Without a known percentage: a sliding segment (the task is moving forward, we do not know by how much). */
+.vm-lock-track.indeterminate .vm-lock-fill { animation: vm-lock-slide 1.6s ease-in-out infinite; }
+
+@keyframes vm-lock-slide {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(340%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .vm-lock-track.indeterminate .vm-lock-fill { animation: none; }
+}
+
+.vm-lock .vm-lock-link { padding: 0; font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+
+/* ------------------------------------------------------------------ Power and migration */
+
+/* Migrate alone (without the power function): large outlined button (na-btn na-bulk), on the right as in PowerButtons. */
+.vm-commands { display: flex; flex-wrap: wrap; align-items: stretch; justify-content: flex-end; gap: 0.5rem; }
+
+/* ------------------------------------------------------------------ Onglets */
+
+/* The tab bar is the DetailTabs component (tight pills on the left, icon in front). */
+
+/* Tabs other than the summary: a white card around the content. */
+.vm-tab-card {
+    padding: 1.25rem;
+    border-radius: var(--radius-14);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+@media (max-width: 639px) {
+    .vm-tab-card { padding: 0.9rem; }
+}
+
+/* Docker host: button to its containers, at the start of the line of pills under the identity (.vm-head-chips). */
+.vm-docker-link { align-self: center; }
+
+/* Lock left without a task: amber pill (sheet-chip) at the top of the page, which reopens its window (GuestStaleLockDialog). */
+.vm-stale-pill { background: var(--warning-bg); color: var(--warning-text); cursor: pointer; }
+
+
+/* ------------------------------------------------------------------ Rename, power in progress, notes and firewall, VM deleted */
+
+.vm-rename-btn { color: var(--text-secondary); font-size: 0.875rem; }
+.vm-rename-btn:hover:not(:disabled) { color: var(--primary-text); }
+
+/* Shutdown, start or reboot in progress (wherever it comes from): orange pill, since when and by whom next to it. */
+.vm-power-task { background: var(--warning-bg); color: var(--warning-text); }
+.vm-power-task > .bi-circle-fill { font-size: 0.45rem; }
+.vm-power-since { color: var(--text-secondary); font-size: 0.8125rem; }
+
+/* Notes and firewall at the top of the page: two small cards, the 1st line of the notes; a click expands them. */
+.vm-head-cards { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+
+.vm-head-card {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    min-width: 0;
+    max-width: 100%;
+    padding: 0.4rem 0.75rem;
+    border: 0;
+    border-radius: var(--radius-10);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.8125rem;
+    text-align: left;
+}
+
+.vm-head-card strong { flex: none; font-weight: 600; }
+.vm-head-card-text { min-width: 0; overflow: hidden; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.vm-head-notes-more { flex: none; margin-left: auto; color: var(--text-secondary); font-size: 0.75rem; }
+button.vm-head-card:not(:disabled) { cursor: pointer; }
+button.vm-head-card:not(:disabled):hover { background: var(--bg-hover); }
+.vm-head-notes { flex: 1 1 22rem; }
+.vm-head-notes.open { flex-direction: column; align-items: stretch; }
+
+/* Plain text: without the "code" background that theme.css gives every pre. */
+.vm-head-notes-text {
+    margin: 0;
+    padding: 0;
+    background: none;
+    color: var(--text-secondary);
+    font-family: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/* "+ Add a note": discreet, dashed, in the info line. */
+.vm-note-add {
+    padding: 0.15rem 0.65rem;
+    border: 1px dashed var(--border-color);
+    border-radius: var(--radius-10);
+    background: transparent;
+    color: var(--primary);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.vm-note-add:hover:not(:disabled) { background: var(--bg-hover); }
+.vm-note-add:disabled { cursor: not-allowed; opacity: 0.6; }
+
+/* Pencil of the Notes card: discreet, it reopens the input in place with the text. */
+.vm-note-edit {
+    align-self: flex-start;
+    padding: 0.4rem 0.55rem;
+    border: 0;
+    border-radius: var(--radius-10);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.vm-note-edit:hover:not(:disabled) { background: var(--bg-hover); color: var(--primary); }
+.vm-note-edit:disabled { cursor: not-allowed; opacity: 0.6; }
+
+.vm-fw-on { color: var(--success-text); font-size: 0.45rem; vertical-align: middle; }
+.vm-fw-off { color: var(--warning-text); font-size: 0.45rem; vertical-align: middle; }
+
+
+
+/* VM's client: blue pill that leads to its page. */
+.vm-client-chip { color: var(--pill-active-text, var(--primary)); background: var(--primary-light); text-decoration: none; }
+.vm-client-chip:hover { color: var(--primary); text-decoration: none; filter: brightness(0.97); }
+
+/* Page embedded in the Inventory (trial views): "Expand", a round button like the ✕ (without its drop-down label). */
+.vm-embed-expand {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 50%;
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-size: 1rem;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.vm-embed-expand:hover,
+.vm-embed-expand:focus-visible { background: var(--brand-navy); border-color: var(--brand-navy); color: var(--brand-white); }
+
+/* Header: first line = the name and the commands; all the rest (state pills, system, #id › datacenter › node, pool, tags,
+   note, Services) flows below over the full width of the header, under the commands too: a narrow name column no longer
+   stacks the pills one per line. */
+.vm-head-top { flex-wrap: wrap; align-items: center; }
+.vm-head-top > .sheet-identity { display: contents; }
+.vm-title-line { display: flex; flex: 1 1 0; align-items: center; gap: 0.4rem 0.75rem; min-width: 0; order: 1; }
+.vm-head-top > .sheet-actions { flex: none; order: 2; }
+.vm-head-sub { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem; min-width: 0; order: 3; }
+.vm-head-sub > .sheet-meta,
+.vm-head-sub > .vm-head-chips { display: contents; }
+.vm-head-pkg { flex: 1 1 100%; min-width: 0; order: 4; }
+
+/* Phone (390 px): the icon disappears, the name takes the width next to the back arrow, the commands move to their own row, always
+   a single line (no. 30: the overflow goes into "⋯"). */
+@media (max-width: 560px) {
+    .vm-head-top > .sheet-icon { display: none; }
+    .vm-title-line { flex: 1 1 calc(100% - 4.5rem); }
+    .vm-head-top > .sheet-actions { flex: 1 1 100%; min-width: 0; justify-content: flex-start; }
+}
+.vm-arming, .vm-more-wrap { display: inline-flex; align-items: center; }

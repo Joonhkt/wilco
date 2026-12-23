@@ -1,0 +1,639 @@
+@inject NavigationManager _Nav
+
+@*
+    Reports › Services › Links (firewall and reverse proxy):
+    who has seen the links (VM, Docker, each firewall, Proxmox firewall, reverse proxy), count tiles that filter, the diagram from
+    the entry point to the data (verdict badge per link, public name and proxy in the boxes; a click on a box keeps only its links, a
+    click on a link opens its detail below the diagram, a double click on a box opens its page), the table of all links, then the
+    published sites. Read only: nothing is written.
+*@
+<section class="lkv-sources" aria-label="@T("Sources lues")">
+    <span class="lkv-sources-title">@T("Vu par")</span>
+    @foreach (var source in Links.Sources.Where(s => s.Kind != LinkSource.Docker || s.Count > 0))
+    {
+        var warn = source.NeedsRight || source.Problem is not null || source.Missing;
+        <span class="lkv-source @(warn ? "lkv-source-warn" : "")" title="@SourceHint(source)">
+            @if (source.Kind == LinkSource.ProxmoxFirewall)
+            {
+                <i class="bi @(warn ? "bi-shield-exclamation" : "bi-shield-check")" aria-hidden="true"></i>
+            }
+            else if (source.Kind == LinkSource.ReverseProxy)
+            {
+                <i class="bi bi-signpost-split" aria-hidden="true"></i>
+            }
+            else if (source.Problem is null)
+            {
+                <span class="lkv-line @LineCss(source.Kind)" aria-hidden="true"></span>
+            }
+            @SourceText(source)
+        </span>
+    }
+    @if (Links.Sources.Any(s => s.NeedsRight))
+    {
+        <a class="lkv-how" href="/help/rapports#liens">@T("Comment")</a>
+    }
+    @if (Links.Sources.Any(s => s is { Kind: LinkSource.ReverseProxy, Missing: true }))
+    {
+        <a class="lkv-how" href="/integrations">@T("Déclarer un proxy")</a>
+    }
+</section>
+
+@if (Judged || Links.Sites.Count > 0)
+{
+    <div class="lkv-kpis" data-row-fit="kpi" role="group" aria-label="@T("Filtrer les liens")">
+        @Kpi(null, "bi-diagram-3", Links.Links.Count(InDatacenter), Words.Of(Links.Links.Count(InDatacenter), T("lien"), T("liens")), "")
+        @if (Judged)
+        {
+            @Kpi(LinkFilter.Allowed, "bi-shield-check", Count(LinkVerdict.Allowed), Words.Of(Count(LinkVerdict.Allowed), T("autorisé"), T("autorisés")), "lkv-kpi-ok")
+            @Kpi(LinkFilter.Blocked, "bi-shield-x", Count(LinkVerdict.Blocked), Words.Of(Count(LinkVerdict.Blocked), T("bloqué"), T("bloqués")), "lkv-kpi-block")
+            @Kpi(LinkFilter.NoRule, "bi-shield-slash", Count(LinkVerdict.NoRule), T("sans règle"), "lkv-kpi-none")
+        }
+        @if (PublishedLinks > 0)
+        {
+            @Kpi(LinkFilter.Published, "bi-globe2", PublishedLinks, Words.Of(PublishedLinks, T("lien publié"), T("liens publiés")), "lkv-kpi-pub")
+        }
+    </div>
+}
+
+@if (_Shown.Count == 0)
+{
+    <p class="text-muted">@(Filtered ? T("Aucun lien vu pour ce filtre.") : T("Aucun lien vu depuis {0}.", Words.N(Links.ForgetDays, T("jour"), T("jours"))))</p>
+}
+else
+{
+    <section class="lkv-card lkv-schema" aria-label="@T("Schéma des liens")">
+        @if (Judged || HasPublished)
+        {
+            <div class="lkv-legend">
+                @if (Judged)
+                {
+                    <span class="lkv-legend-t">@T("Pare-feu Proxmox")</span>
+                    @Chip(LinkVerdict.Allowed)
+                    @Chip(LinkVerdict.Blocked)
+                    @Chip(LinkVerdict.NoRule)
+                }
+                @if (HasPublished && Links.Sites.FirstOrDefault() is { } example)
+                {
+                    <span class="lkv-legend-t lkv-legend-sp">@T("Nom public")</span>
+                    <span class="lkv-pub"><i class="bi bi-globe2" aria-hidden="true"></i> @example.Site.Host</span>
+                }
+            </div>
+        }
+        <svg role="img" aria-label="@(T("Schéma de {0} liens", _Shown.Count))" width="@Width" height="@Height" viewBox="@($"0 0 {Width} {Height}")" class="lkv-svg">
+            <defs>
+                @for (var n = 0; n < LinkColorRules.PaletteSize; n++)
+                {
+                    <marker id="lkv-a-c@(n)" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="lkv-head-c@(n)"></path></marker>
+                }
+            </defs>
+            @for (var c = 0; c < GuestLinkRules.Columns; c++)
+            {
+                <g><text x="@(X(c) + BoxW / 2)" y="18" text-anchor="middle" class="lkv-col">@ColumnTitle(c)</text></g>
+            }
+            @foreach (var pair in _Schema.GroupBy(l => (From: l.From.Key, To: l.To.Key)))
+            {
+                // Link that would go backwards (loop between two boxes): in the table only, never across the boxes.
+                if (!_Boxes.TryGetValue(pair.Key.From, out var from) || !_Boxes.TryGetValue(pair.Key.To, out var to) || to.Column <= from.Column)
+                {
+                    continue;
+                }
+                var link = pair.First();
+                var (x1, y1, x2, y2) = (X(from.Column) + BoxW, Y(from.Row) + BoxH / 2, X(to.Column), Y(to.Row) + BoxH / 2);
+                var path = $"M{x1} {y1} C{(x1 + x2) / 2} {y1} {(x1 + x2) / 2} {y2} {x2 - 2} {y2}";
+                var kind = LineCss(link.Source);
+                var color = _Colors.GetValueOrDefault((pair.Key.From, pair.Key.To));
+                var marker = $"url(#lkv-a-c{color})";
+                var selected = Selected is { } s && Vm(s.From).Key == pair.Key.From && Vm(s.To).Key == pair.Key.To;
+                var verdict = Worst(pair);
+                var (mx, my) = ((x1 + x2) / 2, (y1 + y2) / 2);
+                <g class="lkv-link @(Selected is not null && !selected ? "lkv-dim" : "")" @onclick="() => SelectPair(pair.Key.From, pair.Key.To)">
+                    <path d="@path" class="lkv-path @kind lkv-c@(color) @(selected ? "lkv-line-sel" : "")" marker-end="@marker"><title>@LinkTitle(link)</title></path>
+                    <path d="@path" class="lkv-hit"></path>
+                    @if (Judged && verdict != LinkVerdict.Unknown)
+                    {
+                        <g class="lkv-pill @PillCss(verdict) @(selected ? "lkv-pill-sel" : "")">
+                            <circle cx="@mx" cy="@my" r="13"></circle>
+                            <g transform="@(string.Create(CultureInfo.InvariantCulture, $"translate({mx - 7.5} {my - 7.5}) scale(0.9375)"))">@((MarkupString)ShieldIcon(verdict))</g>
+                            <title>@VerdictText(verdict)</title>
+                        </g>
+                    }
+                    @if (_Focus is not null)
+                    {
+                        <g><text x="@(mx + (Judged ? 16 : 4))" y="@(my - 5)" class="lkv-port">@PortLabel(pair)</text></g>
+                    }
+                </g>
+            }
+            @foreach (var box in _Boxes.Values)
+            {
+                var focused = _Focus == box.End.Key || (Selected is { } s && (Vm(s.From).Key == box.End.Key || Vm(s.To).Key == box.End.Key));
+                var third = Third(box.End);
+                <g class="lkv-box @BoxCss(box.End) @(focused ? "lkv-box-focus" : "")" role="button" tabindex="0" aria-label="@box.End.Name"
+                   @onclick="() => ToggleFocus(box.End.Key)" @ondblclick="() => Open(box.End)" data-own-enter @onkeydown="e => Key(e, box.End)">
+                    <rect x="@X(box.Column)" y="@Y(box.Row)" width="@BoxW" height="@BoxH" rx="12"></rect>
+                    <text x="@(X(box.Column) + 16)" y="@(Y(box.Row) + 23)" class="lkv-box-name">@Cut(BoxName(box.End), 26)</text>
+                    <text x="@(X(box.Column) + 16)" y="@(Y(box.Row) + 41)" class="lkv-box-sub">@Cut(BoxSub(box.End), 32)</text>
+                    @if (third is { } line)
+                    {
+                        <g>
+                            <g transform="@($"translate({X(box.Column) + 16} {Y(box.Row) + 48}) scale(0.6875)")" class="lkv-third-ic">@((MarkupString)line.Icon)</g>
+                            <text x="@(X(box.Column) + 32)" y="@(Y(box.Row) + 58)" class="lkv-third">@Cut(line.Text, 28)</text>
+                        </g>
+                    }
+                </g>
+            }
+        </svg>
+        <p class="lkv-hint">@(Judged || HasPublished
+                               ? T("Un clic sur une boîte ne garde que ses liens ; un clic sur un lien ouvre son détail ; double clic sur une boîte : sa fiche.")
+                               : T("Un clic sur une boîte ne garde que ses liens, avec leurs ports ; double clic : sa fiche."))</p>
+    </section>
+
+    @if (Selected is { } detail)
+    {
+        <LinkDetail Link="detail" Links="Links" OnClose="() => Select(null)"/>
+    }
+
+    <section class="lkv-card" aria-label="@T("Tous les liens")">
+        <div class="lkv-card-head">
+            <h2 class="lkv-title">@T("Tous les liens")<span class="lkv-dot">.</span> <span class="lkv-count">@_Rows.Count</span></h2>
+            <CsvExportButton FileName="liens" Build="BuildLinksCsv"/>
+        </div>
+        <div class="lkv-table-wrap">
+            <table class="lkv-table">
+                <thead>
+                <tr>
+                    <th scope="col">@T("De")</th><th scope="col">@T("Vers")</th><th scope="col">@T("Service")</th>
+                    @if (Judged)
+                    {
+                        <th scope="col">@T("Pare-feu")</th>
+                    }
+                    @if (HasPublished)
+                    {
+                        <th scope="col">@T("Publié par")</th>
+                    }
+                    <th scope="col">@T("Vu par")</th><th scope="col" class="lkv-right">@T("Dernière fois")</th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var link in _Rows)
+                {
+                    <tr class="@(Judged || HasPublished ? "lkv-row" : "") @(Selected is { } s && Id(s) == Id(link) ? "lkv-sel" : "")" @onclick="() => Select(link)">
+                        <td>@EndCell(link.From)</td>
+                        <td>@EndCell(link.To)</td>
+                        <td>
+                            @T(link.Service) · @link.Port
+                            @if (link.Database is { } database)
+                            {
+                                <span>@(" · ")<strong>@database</strong></span>
+                            }
+                            @if (link.NatPort is { } nat)
+                            {
+                                <span class="text-muted">@(" " + T("(NAT {0})", nat))</span>
+                            }
+                        </td>
+                        @if (Judged)
+                        {
+                            <td>@VerdictCell(link.Firewall)</td>
+                        }
+                        @if (HasPublished)
+                        {
+                            <td>@PublishedCell(link.Published?.Site)</td>
+                        }
+                        <td class="@(link.Source == LinkSource.Firewall ? "lkv-by-fw" : link.Source == LinkSource.Docker ? "lkv-by-docker" : "")">@ObjectList.Values(link.SeenBy)</td>
+                        <td class="lkv-right text-muted">@When(link.LastSeen)</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    </section>
+}
+
+@if (_Sites.Count > 0)
+{
+    <section class="lkv-card" aria-label="@T("Sites publiés")">
+        <div class="lkv-card-head">
+            <h2 class="lkv-title">@T("Sites publiés")<span class="lkv-dot">.</span> <span class="lkv-count">@_Sites.Count</span></h2>
+            <CsvExportButton FileName="sites-publies" Build="BuildSitesCsv"/>
+        </div>
+        <div class="lkv-table-wrap">
+            <table class="lkv-table">
+                <thead>
+                <tr>
+                    <th scope="col">@T("Nom public")</th><th scope="col">@T("Application")</th><th scope="col">@T("Vers")</th>
+                    <th scope="col">@T("Certificat")</th><th scope="col">@T("Pare-feu de la VM")</th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var site in _Sites)
+                {
+                    <tr>
+                        <td>@PublishedCell(site.Site)</td>
+                        <td>@site.Site.Application</td>
+                        <td>
+                            @if (site.Target is { } target)
+                            {
+                                @EndCell(target)
+                                <span class="text-muted">@(" · " + site.Site.Targets[0])</span>
+                            }
+                            else
+                            {
+                                @site.Site.Targets[0]
+                            }
+                        </td>
+                        <td>
+                            @if (site.LetsEncrypt)
+                            {
+                                <span class="lkv-v lkv-v-ok"><i class="bi bi-lock-fill" aria-hidden="true"></i> Let's Encrypt</span>
+                            }
+                            else
+                            {
+                                <span class="text-muted">—</span>
+                            }
+                        </td>
+                        <td>@VerdictCell(site.Firewall)</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    </section>
+}
+
+@code {
+    private const int BoxW = 200;
+
+    [Parameter, EditorRequired]
+    public LinksDto Links { get; set; } = null!;
+
+    /// <summary>Chosen datacenter (empty: all).</summary>
+    [Parameter]
+    public string DatacenterId { get; set; } = "";
+
+    [Parameter]
+    public string? Search { get; set; }
+
+    /// <summary>Chosen count tile: only its links remain (null: all).</summary>
+    private enum LinkFilter
+    {
+        Allowed,
+        Blocked,
+        NoRule,
+        Published
+    }
+
+    private List<GuestLinkDto> _Shown = [];
+    private List<GuestLinkDto> _Rows = [];
+    private List<GuestLinkDto> _Schema = [];
+    private List<LinkSiteDto> _Sites = [];
+
+    private static LinkEndDto Vm(LinkEndDto end) => end.Container is null ? end : end with { Container = null };
+    private Dictionary<string, LinkBox> _Boxes = new(StringComparer.Ordinal);
+    private IReadOnlyDictionary<(string From, string To), int> _Colors = new Dictionary<(string From, string To), int>();
+    private string? _Focus;
+    private LinkFilter? _Filter;
+    private string? _Selected;
+
+    private bool Filtered => DatacenterId.Length > 0 || !string.IsNullOrWhiteSpace(Search) || _Filter is not null;
+
+    /// <summary>Proxmox firewall read for at least one link: badges, tiles and "Firewall" column (otherwise the previous screen).</summary>
+    private bool Judged => Links.Links.Any(l => l.Firewall is { Verdict: not LinkVerdict.Unknown });
+
+    private bool HasPublished => Links.Links.Any(l => l.Published is not null) || Links.Proxies.Count > 0;
+
+    /// <summary>Third line of the boxes (public name, reverse proxy): taller boxes.</summary>
+    private int BoxH => HasPublished ? 66 : 54;
+
+    private GuestLinkDto? Selected => _Selected is null ? null : _Rows.FirstOrDefault(l => Id(l) == _Selected);
+
+    private int Width => GuestLinkRules.Columns * 290 - 90 + 20;
+
+    private int Height => Math.Max(140, (_Boxes.Values.Select(b => b.Row).DefaultIfEmpty(0).Max() + 1) * 80 + 40);
+
+    protected override void OnParametersSet() => Rebuild();
+
+    private bool InDatacenter(GuestLinkDto l) => DatacenterId.Length == 0 || l.From.DatacenterId == DatacenterId || l.To.DatacenterId == DatacenterId;
+
+    /// <summary>Published links of the chosen datacenter: what the tile filter shows.</summary>
+    private int PublishedLinks => Links.Links.Count(l => InDatacenter(l) && l.Published is not null);
+
+    private int Count(LinkVerdict verdict) => Links.Links.Count(l => InDatacenter(l) && l.Firewall?.Verdict == verdict);
+
+    private void Rebuild()
+    {
+        var term = (Search ?? "").Trim();
+        _Shown = Links.Links.Where(l => InDatacenter(l) && (term.Length == 0 || Text(l).Contains(term, StringComparison.OrdinalIgnoreCase)) && Kept(l)).ToList();
+        if (_Focus is not null && _Shown.All(l => Vm(l.From).Key != _Focus && Vm(l.To).Key != _Focus))
+            _Focus = null;
+        var focused = _Focus is null ? _Shown : _Shown.Where(l => Vm(l.From).Key == _Focus || Vm(l.To).Key == _Focus).ToList();
+        // Diagram: a Docker container fits in the box of its VM (the table keeps the detail), and a link internal to the VM does not appear in it.
+        _Schema = [.. focused.Select(l => l with { From = Vm(l.From), To = Vm(l.To) }).Where(l => l.From.Key != l.To.Key)];
+        _Boxes = GuestLinkRules.Layout(_Schema).ToDictionary(b => b.End.Key, StringComparer.Ordinal);
+        _Colors = LinkColorRules.Assign([.. _Schema.GroupBy(l => (From: l.From.Key, To: l.To.Key))
+            .Where(g => _Boxes.TryGetValue(g.Key.From, out var from) && _Boxes.TryGetValue(g.Key.To, out var to) && to.Column > from.Column)
+            .Select(g => new LinkSegment(g.Key.From, g.Key.To, _Boxes[g.Key.From].Column, _Boxes[g.Key.To].Column,
+                Y(_Boxes[g.Key.From].Row) + BoxH / 2.0, Y(_Boxes[g.Key.To].Row) + BoxH / 2.0))], LinkColorRules.PaletteSize);
+        _Rows = focused;
+        if (_Selected is not null && _Rows.All(l => Id(l) != _Selected))
+            _Selected = null;
+        _Sites = [.. Links.Sites.Where(s => DatacenterId.Length == 0 || s.Target?.DatacenterId == DatacenterId)];
+    }
+
+    private bool Kept(GuestLinkDto l) => _Filter switch
+    {
+        LinkFilter.Allowed => l.Firewall?.Verdict == LinkVerdict.Allowed,
+        LinkFilter.Blocked => l.Firewall?.Verdict == LinkVerdict.Blocked,
+        LinkFilter.NoRule => l.Firewall?.Verdict == LinkVerdict.NoRule,
+        LinkFilter.Published => l.Published is not null,
+        _ => true
+    };
+
+    private static string Id(GuestLinkDto l) => $"{l.From.Key}|{l.To.Key}|{l.Port}";
+
+    private static string Text(GuestLinkDto l) =>
+        string.Join(' ', l.From.Name, l.From.Container, l.From.Address, l.To.Name, l.To.Container, l.To.Address, l.Service, l.Database, l.Port, string.Join(' ', l.SeenBy),
+            l.Published?.Site.Host);
+
+    private void ToggleFocus(string key)
+    {
+        _Focus = _Focus == key ? null : key;
+        Rebuild();
+    }
+
+    private void SetFilter(LinkFilter? filter)
+    {
+        _Filter = _Filter == filter ? null : filter;
+        Rebuild();
+    }
+
+    /// <summary>Click on a link of the diagram: its detail (the first of the pair), a second click collapses it.</summary>
+    private void SelectPair(string from, string to)
+    {
+        if (!Judged && !HasPublished)
+            return;
+        var link = _Rows.FirstOrDefault(l => Vm(l.From).Key == from && Vm(l.To).Key == to);
+        Select(link is not null && Selected is { } current && Vm(current.From).Key == from && Vm(current.To).Key == to ? null : link);
+    }
+
+    private void Select(GuestLinkDto? link)
+    {
+        if (link is not null && !Judged && !HasPublished)
+            return;
+        _Selected = link is null || (_Selected == Id(link)) ? null : Id(link);
+    }
+
+    private void Open(LinkEndDto end)
+    {
+        if (end is { Kind: LinkEndKind.Vm, DatacenterId: { } dc, VmId: { } vmId })
+            _Nav.NavigateTo(AppLinks.Guest(dc, vmId));
+    }
+
+    private void Key(KeyboardEventArgs e, LinkEndDto end)
+    {
+        if (e.Key is "Enter")
+            Open(end);
+        else if (e.Key is " ")
+            ToggleFocus(end.Key);
+    }
+
+    private static int X(int column) => 10 + column * 290;
+
+    private static int Y(int row) => 34 + row * 80;
+
+    private static string ColumnTitle(int column) => column switch
+    {
+        0 => T("Entrée@@schéma"),
+        1 => T("Web"),
+        2 => T("Applications"),
+        _ => T("Données et postes")
+    };
+
+    private static string LineCss(LinkSource source) => source switch
+    {
+        LinkSource.Docker => "lkv-docker",
+        LinkSource.Firewall => "lkv-fw",
+        _ => "lkv-vm"
+    };
+
+    /// <summary>Verdict shown by the badge of a pair of boxes: the worst of its links (blocked, then no rule, then allowed).</summary>
+    private static LinkVerdict Worst(IEnumerable<GuestLinkDto> pair) =>
+        pair.Select(l => l.Firewall?.Verdict ?? LinkVerdict.Unknown)
+            .OrderByDescending(v => v switch { LinkVerdict.Blocked => 3, LinkVerdict.NoRule => 2, LinkVerdict.Allowed => 1, _ => 0 })
+            .First();
+
+    private static string PillCss(LinkVerdict verdict) => verdict switch
+    {
+        LinkVerdict.Allowed => "lkv-pill-ok",
+        LinkVerdict.Blocked => "lkv-pill-block",
+        _ => "lkv-pill-none"
+    };
+
+    /// <summary>Third line of a box: "reverse proxy · 4 sites" for the proxy, otherwise the public name of a site that leads to it.</summary>
+    private (string Icon, string Text)? Third(LinkEndDto end)
+    {
+        if (Links.Proxies.FirstOrDefault(p => p.Key == end.Key) is { } proxy)
+            return (LinkIcons.Signpost, $"{T("reverse proxy")} · {Words.N(proxy.Sites, T("site"), T("sites"))}");
+        var host = Links.Links.Select(l => l.Published).FirstOrDefault(p => p?.Target is { } t && Vm(t).Key == end.Key)?.Site.Host
+                   ?? Links.Sites.FirstOrDefault(s => s.Target is { } t && Vm(t).Key == end.Key)?.Site.Host;
+        return host is null ? null : (LinkIcons.Globe, host);
+    }
+
+    private static string BoxName(LinkEndDto end) => end.Container is { } container ? $"{end.Name} · {container}" : end.Name;
+
+    /// <summary>Line below the name: the Wilco address, the service received ("nginx · 80"), the firewall the Internet comes through, otherwise
+    /// the address.</summary>
+    private string BoxSub(LinkEndDto end)
+    {
+        if (end.IsWilco)
+            return end.Address ?? "";
+        var incoming = _Schema.FirstOrDefault(l => l.To.Key == end.Key);
+        if (end.Kind == LinkEndKind.Internet)
+            return _Schema.FirstOrDefault(l => l.From.Key == end.Key && l.SourceName is not null)?.SourceName is { } firewall ? T("par {0}", firewall) : "";
+        if (incoming is not null)
+            return incoming.Database is { } database ? $"{T(incoming.Service)} · {database}" : $"{T(incoming.Service)} · {incoming.Port}";
+        return end.Address is { } address && address != end.Name ? address : "";
+    }
+
+    private string BoxCss(LinkEndDto end)
+    {
+        if (end.Kind == LinkEndKind.Internet)
+            return "lkv-box-internet";
+        if (end.Kind != LinkEndKind.Vm)
+            return "lkv-box-other";
+        var family = _Schema.FirstOrDefault(l => l.To.Key == end.Key)?.Family ?? GuestServiceFamily.Other;
+        return "lkv-box-" + family.ToString().ToLowerInvariant();
+    }
+
+    private static string PortLabel(IEnumerable<GuestLinkDto> pair) =>
+        ObjectList.Values(pair.Select(l => l.NatPort is { } nat ? $"{l.Port} · NAT" : l.Port.ToString(CultureInfo.InvariantCulture)).Distinct());
+
+    private static string LinkTitle(GuestLinkDto l) =>
+        $"{BoxName(l.From)} → {BoxName(l.To)} · {T(l.Service)} {l.Port}{(l.Database is { } d ? " · " + d : "")} · {T("vu par {0}", ObjectList.Values(l.SeenBy))}";
+
+    private static string Cut(string text, int max) => text.Length > max ? text[..(max - 1)] + "…" : text;
+
+    private static string When(DateTimeOffset seen)
+    {
+        var local = seen.ToLocalTime();
+        return local.Date == DateTimeOffset.Now.Date ? local.ToString("HH:mm", CultureInfo.CurrentCulture) : local.ToString("dd/MM HH:mm", CultureInfo.CurrentCulture);
+    }
+
+    private static string SourceText(LinkSourceDto source) => source switch
+    {
+        { Kind: LinkSource.ProxmoxFirewall, NeedsRight: true } => T("Pare-feu Proxmox · à autoriser"),
+        { Kind: LinkSource.ProxmoxFirewall, Missing: true } => T("Pare-feu Proxmox · pas encore lu"),
+        { Kind: LinkSource.ProxmoxFirewall } => $"{T("Pare-feu Proxmox")} · {Words.N(source.Count, T("VM lue"), T("VM lues"))}",
+        { Kind: LinkSource.ReverseProxy, Missing: true } => T("Reverse proxy · aucun déclaré"),
+        { Kind: LinkSource.ReverseProxy, Problem: not null } => T("Reverse proxy · illisible"),
+        { Kind: LinkSource.ReverseProxy } => source.Name.Length > 0
+            ? $"{T("Reverse proxy")} · {source.Name} · {Words.N(source.Count, T("site"), T("sites"))}"
+            : $"{T("Reverse proxy")} · {Words.N(source.Count, T("site"), T("sites"))}",
+        { NeedsRight: true } => T("{0} · à autoriser", source.Name),
+        { Problem: not null } => T("{0} · illisible", source.Name),
+        { Kind: LinkSource.Vm } => $"VM · {Words.N(source.Count, T("reliée"), T("reliées"))}",
+        { Kind: LinkSource.Docker } => $"Docker · {Words.N(source.Count, "VM", T("VM@@pluriel"))}",
+        { ReadAt: { } read } => $"{source.Name} · {DisplayFormat.Time(read)}",
+        _ => source.Name
+    };
+
+    private static string SourceHint(LinkSourceDto source) => source switch
+    {
+        { Kind: LinkSource.ProxmoxFirewall, NeedsRight: true } => source.Problem ?? "",
+        { Kind: LinkSource.ProxmoxFirewall, Missing: true } => T("Le rapport Réseau n'a pas encore lu le pare-feu des VM de ces liens."),
+        { Kind: LinkSource.ProxmoxFirewall } => T("Règles du pare-feu Proxmox lues dans le datacenter et dans chaque VM"),
+        { Kind: LinkSource.ReverseProxy, Missing: true } => T("Aucun reverse proxy déclaré"),
+        { Kind: LinkSource.ReverseProxy, Problem: { } problem } => problem,
+        { Kind: LinkSource.ReverseProxy } => T("Sites lus sur les reverse proxys déclarés"),
+        { NeedsRight: true } => source.Problem ?? T("Le compte du pare-feu doit pouvoir lire les connexions."),
+        { Problem: not null } => source.Problem,
+        { Kind: LinkSource.Vm } => T("Connexions ouvertes lues dans chaque VM"),
+        { Kind: LinkSource.Docker } => T("Dépendances des projets Docker Compose"),
+        _ => source.Count > 1 ? T("Connexions en cours, {0} liens", source.Count) : T("Connexions en cours, {0} lien", source.Count)
+    };
+
+    private RenderFragment Kpi(LinkFilter? filter, string icon, int count, string label, string tone) => __builder =>
+    {
+        var on = _Filter == filter;
+        <button type="button" class="lkv-kpi @tone @(on ? "lkv-kpi-on" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="() => SetFilter(filter)">
+            <i class="bi @icon" aria-hidden="true"></i> <b>@count</b> <span>@label</span>
+        </button>
+    };
+
+    // The rows of the table (filtered), same columns; the firewall and the published site only when the table shows them.
+    private string BuildLinksCsv()
+    {
+        var columns = new List<CsvColumn<GuestLinkDto>>
+        {
+            new(T("De"), l => BoxName(l.From)), new(T("Adresse de la source"), l => l.From.Address),
+            new(T("Vers"), l => BoxName(l.To)), new(T("Adresse de la cible"), l => l.To.Address),
+            new(T("Service"), l => T(l.Service)), new(T("Port"), l => l.Port), new(T("Base"), l => l.Database), new(T("Port NAT"), l => l.NatPort)
+        };
+        if (Judged)
+        {
+            columns.Add(new(T("Pare-feu"), l => l.Firewall is null ? "" : VerdictText(l.Firewall.Verdict)));
+            columns.Add(new(T("Règle"), l => l.Firewall is null || l.Firewall.Verdict == LinkVerdict.Unknown ? "" : RuleText(l.Firewall)));
+        }
+        if (HasPublished)
+            columns.Add(new(T("Publié par"), l => l.Published?.Site.Host));
+        columns.Add(new(T("Vu par"), l => ObjectList.Values(l.SeenBy)));
+        columns.Add(new(T("Dernière fois"), l => l.LastSeen));
+        return CsvExport.Build(_Rows, columns);
+    }
+
+    private string BuildSitesCsv() => CsvExport.Build(_Sites,
+    [
+        new CsvColumn<LinkSiteDto>(T("Nom public"), s => s.Site.Host), new(T("Application"), s => s.Site.Application),
+        new(T("Vers"), s => s.Target is { } target ? BoxName(target) : ""), new(T("Cible"), s => s.Site.Targets.Count > 0 ? s.Site.Targets[0] : ""),
+        new(T("Certificat"), s => s.LetsEncrypt ? "Let's Encrypt" : ""),
+        new(T("Pare-feu de la VM"), s => s.Firewall is null ? "" : VerdictText(s.Firewall.Verdict))
+    ]);
+
+    private static string VerdictText(LinkVerdict verdict) => verdict switch
+    {
+        LinkVerdict.Allowed => T("Autorisé"),
+        LinkVerdict.Blocked => T("Bloqué"),
+        LinkVerdict.NoRule => T("Pas de règle"),
+        _ => T("Non lu")
+    };
+
+    private static string ShieldIcon(LinkVerdict verdict) => verdict switch
+    {
+        LinkVerdict.Allowed => LinkIcons.ShieldCheck,
+        LinkVerdict.Blocked => LinkIcons.ShieldX,
+        _ => LinkIcons.ShieldSlash
+    };
+
+    internal static RenderFragment Chip(LinkVerdict verdict) => __builder =>
+    {
+        var (css, icon) = verdict switch
+        {
+            LinkVerdict.Allowed => ("lkv-v-ok", "bi-shield-check"),
+            LinkVerdict.Blocked => ("lkv-v-block", "bi-shield-x"),
+            LinkVerdict.NoRule => ("lkv-v-none", "bi-shield-slash"),
+            _ => ("lkv-v-none", "bi-shield")
+        };
+        <span class="lkv-v @css"><i class="bi @icon" aria-hidden="true"></i> @VerdictText(verdict)</span>
+    };
+
+    /// <summary>What decides: "rule 2 of forgejo-01", "inbound policy of redis-01", "VM firewall off".</summary>
+    internal static string RuleText(LinkFirewallDto firewall) => firewall switch
+    {
+        { Reason: LinkVerdictReason.Rule, RulePos: { } pos, Group: { } group } => T("groupe {0}, règle {1} de {2}", group, pos + 1, firewall.VmName),
+        { Reason: LinkVerdictReason.Rule, RulePos: { } pos, Outgoing: true } => T("règle {0} (sortie) de {1}", pos + 1, firewall.VmName),
+        { Reason: LinkVerdictReason.Rule, RulePos: { } pos } => T("règle {0} de {1}", pos + 1, firewall.VmName),
+        { Reason: LinkVerdictReason.Policy, Outgoing: true } => T("politique de sortie de {0}", firewall.VmName),
+        { Reason: LinkVerdictReason.Policy } => T("politique d'entrée de {0}", firewall.VmName),
+        { Reason: LinkVerdictReason.DatacenterOff } => T("Pare-feu du datacenter éteint"),
+        { Reason: LinkVerdictReason.GuestOff } => T("Pare-feu de la VM éteint"),
+        { Reason: LinkVerdictReason.NicOff } => T("Carte sans pare-feu"),
+        _ => T("pare-feu de {0} non lu", firewall.VmName)
+    };
+
+    private static RenderFragment VerdictCell(LinkFirewallDto? firewall) => __builder =>
+    {
+        if (firewall is null || firewall.Verdict == LinkVerdict.Unknown)
+        {
+            <span class="text-muted" title="@(firewall is null ? null : RuleText(firewall))">—</span>
+            return;
+        }
+
+        @Chip(firewall.Verdict)
+        <span class="lkv-rule">@RuleText(firewall)</span>
+    };
+
+    internal static RenderFragment PublishedCell(ReverseProxySiteDto? site) => __builder =>
+    {
+        if (site is null)
+        {
+            <span class="text-muted">—</span>
+            return;
+        }
+
+        <span class="lkv-pub">
+            <i class="bi bi-globe2" aria-hidden="true"></i>
+            @if (ReverseProxySites.SiteUrl(site.Host, site.Tls) is { } url)
+            {
+                <a href="@url" target="_blank" rel="noopener" @onclick:stopPropagation="true">@site.Host</a>
+            }
+            else
+            {
+                @site.Host
+            }
+        </span>
+        @if (site.Others.Count > 0)
+        {
+            <span class="text-muted" title="@ObjectList.Values(site.OtherHosts)">@($" + {Words.N(site.Others.Count, T("site"), T("sites"))} ({ObjectList.Values(site.Others)})")</span>
+        }
+    };
+
+    internal static RenderFragment EndCell(LinkEndDto end) => __builder =>
+    {
+        @if (end is { Kind: LinkEndKind.Vm, DatacenterId: { } dc, VmId: { } vmId })
+        {
+            <a href="@AppLinks.Guest(dc, vmId)" @onclick:stopPropagation="true">@BoxName(end)</a>
+        }
+        else
+        {
+            <span title="@end.Address">@end.Name</span>
+        }
+    };
+}

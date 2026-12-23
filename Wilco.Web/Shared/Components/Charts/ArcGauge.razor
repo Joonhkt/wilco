@@ -1,0 +1,86 @@
+@*
+    Half pie: an always visible rail, the filled part (blue, orange at the first threshold, red at the second), the
+    maximum of the period as a line, the figure under the arc; label and detail below. Small format (Small) for the datacenter cards.
+*@
+<div class="hg @(Small ? "hg-small" : "") @(Dark ? "hg-dark" : "")" role="img" aria-label="@(Unreadable ? $"{Label} {T("Illisible")}" : $"{Label} {Percent(Fraction)}{(Peak is { } p ? ", " + T("maximum {0} h : {1}", PeakHours, Percent(p)) : "")}")" title="@(Unreadable ? UnreadableTitle ?? Title : Title)">
+    <div class="hg-arc">
+        <svg viewBox="0 0 100 54" aria-hidden="true">
+            <path d="M8 50 A42 42 0 0 1 92 50" pathLength="100" class="hg-track"/>
+            @if (!Unreadable)
+            {
+                <path d="M8 50 A42 42 0 0 1 92 50" pathLength="100" class="hg-fill @Tone" style="stroke-dasharray:@CssLength.Dash(Fraction, 2)"/>
+            }
+            @if (!Unreadable && Peak is { } peak && peak > Fraction + 0.005)
+            {
+                var angle = Math.PI * (1 - Math.Clamp(peak, 0, 1));
+                <line x1="@InvariantNumber.Hundredths(50 + 34 * Math.Cos(angle))" y1="@InvariantNumber.Hundredths(50 - 34 * Math.Sin(angle))" x2="@InvariantNumber.Hundredths(50 + 50 * Math.Cos(angle))" y2="@InvariantNumber.Hundredths(50 - 50 * Math.Sin(angle))"
+                      class="hg-peak"/>
+            }
+        </svg>
+        @if (Unreadable)
+        {
+            <strong class="hg-value hg-unreadable">@T("Illisible")</strong>
+        }
+        else
+        {
+            <strong class="hg-value">@Math.Round(Math.Clamp(Fraction, 0, 1) * 100)<span> %</span></strong>
+        }
+    </div>
+    @if (!string.IsNullOrEmpty(Label))
+    {
+        <span class="hg-label">@Label</span>
+    }
+    @if (!string.IsNullOrEmpty(Sub))
+    {
+        <span class="hg-sub">@Sub</span>
+    }
+</div>
+
+@code {
+    /// <summary>Remplissage, fraction 0..1.</summary>
+    [Parameter]
+    public double Fraction { get; set; }
+
+    [Parameter]
+    public string Label { get; set; } = "";
+
+    [Parameter]
+    public string? Sub { get; set; }
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>Maximum of the period (fraction), drawn as a line beyond the value.</summary>
+    [Parameter]
+    public double? Peak { get; set; }
+
+    /// <summary>Period of the maximum, in hours (setting "Maxima period").</summary>
+    [Parameter]
+    public int PeakHours { get; set; } = 24;
+
+    /// <summary>Orange and red thresholds (fractions).</summary>
+    [Parameter]
+    public double Warning { get; set; } = UsageThresholds.Current.Warning;
+
+    [Parameter]
+    public double Critical { get; set; } = UsageThresholds.Current.Critical;
+
+    [Parameter]
+    public bool Small { get; set; }
+
+    /// <summary>Unreadable measure (node statistics hidden by a missing right): rail only and "Unreadable", never 0%.</summary>
+    [Parameter]
+    public bool Unreadable { get; set; }
+
+    /// <summary>Tooltip of an unreadable measure (the cause), by default <see cref="Title" />.</summary>
+    [Parameter]
+    public string? UnreadableTitle { get; set; }
+
+    /// <summary>On a dark background (wall screen).</summary>
+    [Parameter]
+    public bool Dark { get; set; }
+
+    private string Tone => Fraction >= Critical ? "hg-critical" : Fraction >= Warning ? "hg-warning" : "";
+
+    private static string Percent(double fraction) => DisplayFormat.Percent(fraction);
+}

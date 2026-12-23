@@ -1,0 +1,36 @@
+@* State of a task as an icon only (task table, timeline): running, OK, warnings, error; the state name on hover and for screen readers. *@
+@if (State == TaskState.Running)
+{
+    <span class="task-state-icon task-state-running" title="@Label"><RunningIcon Label="@Label" /></span>
+}
+else
+{
+    <i class="bi @Icon task-state-icon task-state-@Css" role="img" aria-label="@Label" title="@(ExitStatus is { Length: > 0 } && State != TaskState.Ok ? T("{0} : {1}", Label, ExitStatus) : Label)"></i>
+}
+
+@code {
+    [Parameter]
+    public TaskState State { get; set; }
+
+    [Parameter]
+    public string? ExitStatus { get; set; }
+
+    private string Icon => State switch
+    {
+        TaskState.Running => "bi-arrow-repeat",
+        TaskState.Ok => "bi-check-circle-fill",
+        TaskState.Warning when TaskExitRules.IsInterrupted(ExitStatus) => "bi-stop-circle-fill",
+        TaskState.Warning => "bi-exclamation-triangle-fill",
+        _ => "bi-x-octagon-fill"
+    };
+
+    private string Css => State switch
+    {
+        TaskState.Running => "running",
+        TaskState.Ok => "ok",
+        TaskState.Warning => "warning",
+        _ => "error"
+    };
+
+    private string Label => ClipboardText.TaskStateText(State, ExitStatus);
+}

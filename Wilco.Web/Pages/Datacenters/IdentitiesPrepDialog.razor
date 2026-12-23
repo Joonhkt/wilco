@@ -1,0 +1,42 @@
+@*
+    "See the preparation" of the Proxmox identities block: the commands to copy, as root on a cluster node. Nothing is
+    given to {app} beyond account creation: never Permissions.Modify. A remote connector receives the token on its VM.
+    Commands filled in by the API (IdentityPrep): closed realm, wilco-<profil> groups and their ACLs, creation account, final check.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Préparer les identités sur {0}", Datacenter.Name)" CssClass="idp" CloseLabel="@T("Fermer")">
+    <ChildContent>
+        <p class="idp-hint">@(Pbs ? T("En root sur le serveur PBS. PBS ne donne la gestion des comptes que par le rôle Admin : posé sur /access seulement, {app} borne ce jeton à ses propres comptes.") : T("En root sur un nœud. Rien n'est donné à {app} au-delà de la création de comptes : jamais Permissions.Modify."))</p>
+        <pre class="idp-code">@_Script</pre>
+        <p class="idp-hint">@(Pbs ? T("{0} commandes en tout, copiées d'un clic ; le secret du jeton, montré une fois par PBS, se colle tout de suite dans {app}.", Lines.Count) : T("{0} commandes en tout, copiées d'un clic ; le secret du jeton, montré une fois par Proxmox, se colle tout de suite dans {app}.", Lines.Count))</p>
+        @if (Remote)
+        {
+            <p class="idp-hint">@(Pbs ? T("Ce serveur est servi par un connecteur : le jeton se pose sur sa VM, avec cette commande (le secret est lu sur l'entrée standard).") : T("Ce datacenter est servi par un connecteur : le jeton se pose sur sa VM, avec cette commande (le secret est lu sur l'entrée standard)."))</p>
+            <pre class="idp-code">@IdentityBlockRules.RemoteTokenCommand(Datacenter.Id)</pre>
+        }
+    </ChildContent>
+    <Footer>
+        <CopyButton Text="@_Script" Label="@T("Copier les {0} commandes", Lines.Count)"/>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Remote { get; set; }
+
+    /// <summary>PBS server: routes and texts of the "PBS identities" block.</summary>
+    [Parameter]
+    public bool Pbs { get; set; }
+
+    /// <summary>Commandes remplies (<see cref="IdentitiesDto.Preparation" />).</summary>
+    [Parameter]
+    public IReadOnlyList<IdentityPrepLine> Lines { get; set; } = [];
+
+    private string _Script => IdentityPrep.Script(Lines);
+
+    public Task ShowAsync() => _Dialog?.ShowAsync() ?? Task.CompletedTask;
+}

@@ -1,0 +1,148 @@
+@using Wilco.Pages.Account
+@using System.Globalization
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+
+@*
+    "API/MCP keys" tab of the Permissions page: active API/MCP keys, per person; "Revoke" cuts one off right away (audited). The API
+    checks the "Manage permissions" right again.
+*@
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+@if (_Tokens is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else if (_Tokens.Count == 0)
+{
+    @* Empty list explained: what a key is, and where each person creates their own. *@
+    <EmptyState Icon="bi-key" Title="@T("Aucune clé active.")" Reason="@T("Une clé laisse un outil (API, Claude Code) agir avec les droits de son propriétaire ; chacun crée les siennes dans Mon compte › Clés API/MCP.")" AdditionalClass="empty-state-compact">
+        <a href="/account#jetons">@T("Mon compte › Clés API/MCP")</a>
+    </EmptyState>
+}
+else
+{
+    <section class="card-section atk-list" aria-label="@T("Clés API/MCP actives")">
+        @foreach (var person in _Tokens.GroupBy(t => t.OwnerId))
+        {
+            var first = person.First();
+            <div class="atk-person">
+                <span class="atk-owner">@(first.OwnerName ?? first.OwnerLogin)</span>
+                @if (first.OwnerName is not null && first.OwnerName != first.OwnerLogin)
+                {
+                    <code class="atk-login">@first.OwnerLogin</code>
+                }
+                @if (first.RightsFrozen)
+                {
+                    <span class="atk-frozen" title="@T("Rôles et groupes Entra ID figés à la création de la clé : durée de vie courte")">Entra ID</span>
+                }
+            </div>
+            <ul class="atk-tokens">
+                @foreach (var item in person)
+                {
+                    var token = item.Token;
+                    <li class="atk-token">
+                        <span class="atk-name">@token.Name</span>
+                        <code class="atk-hint">@token.Hint</code>
+                        <span class="atk-dates" title="@T("Créé le {0}", DisplayFormat.DateTime(token.CreatedAt))">
+                            @if (token.LastUsedAt is { } used) { @T("utilisé le {0}", DisplayFormat.Date(used)) } else { <span class="badge badge-warning">@T("jamais utilisé")</span> } · @T("expire le {0}", DisplayFormat.Date(token.ExpiresAt))
+                            @if (token.ExpiresInDays is { } left) { <span class="badge badge-warning ms-1">@T("expire dans {0} j", left)</span> }
+                        </span>
+                        <ApiTokenRightsChips Token="token"/>
+                        <ApiTokenPerimeterChips Token="token" Owner="@(item.OwnerName ?? item.OwnerLogin)"/>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => Edit(item)" disabled="@_Busy"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Droits")</button>
+                        <button type="button" class="btn btn-outline-danger btn-sm" @onclick="() => RevokeAsync(item)" disabled="@_Busy"><i class="bi bi-slash-circle" aria-hidden="true"></i> @T("Révoquer")</button>
+                        @if (_Editing == token.Id)
+                        {
+                            @* Token rights, never more than those of the person; audited. *@
+                            <div class="tkr-edit">
+                                <ApiTokenRightsPicker @bind-Scope="_EditScope" Available="item.Available"/>
+                                @* Object groups: an administrator narrows a person's key, never widens it. *@
+                                <ApiTokenPerimeterPicker Choices="item.Groups" @bind-OnlyHere="_EditOnlyHere" @bind-Ticked="_EditTicked" Owner="@(item.OwnerName ?? item.OwnerLogin)"
+                                                         WholeAllowed="@(token.PerimeterGroups.Count == 0)" Lost="@(token.PerimeterGroups.Where(g => g.Lost).Select(g => g.Name).ToList())"/>
+                                <button type="button" class="btn btn-primary btn-sm" @onclick="() => SaveScopeAsync(item)" disabled="@(_Busy || string.IsNullOrEmpty(_EditScope) || !ApiTokenPerimeterRules.CanSave(_EditOnlyHere, _EditTicked))"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                                <button type="button" class="btn btn-link btn-sm" @onclick="() => _Editing = null">@T("Annuler")</button>
+                            </div>
+                        }
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+}
+
+@code {
+
+    private List<ApiTokenAdminDto>? _Tokens;
+    private ErrorDetail? _Error;
+    private bool _Busy;
+    private long? _Editing;
+    private string? _EditScope;
+    private bool _EditOnlyHere;
+    private IReadOnlySet<string> _EditTicked = new HashSet<string>();
+
+    private void Edit(ApiTokenAdminDto item)
+    {
+        var token = item.Token;
+        _Editing = token.Id;
+        _EditScope = token.Scope ?? ApiTokenScopes.WriteAll;
+        _EditTicked = ApiTokenPerimeterRules.InitialTicks(token.PerimeterGroups, item.Groups).ToHashSet(StringComparer.Ordinal);
+        _EditOnlyHere = token.PerimeterGroups.Count > 0;
+    }
+
+    private async Task SaveScopeAsync(ApiTokenAdminDto item)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.UpdateTokenScopeAsync(item.Token.Id, _EditScope ?? "", ApiTokenPerimeterRules.Request(_EditOnlyHere, _EditTicked));
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Toasts.ShowError(response.Error, T("Droits de « {0} »", item.Token.Name));
+            return;
+        }
+
+        _Editing = null;
+        await LoadAsync();
+    }
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var response = await _Api.GetAllTokensAsync();
+        if (!response.Success)
+        {
+            _Error = response.Error;
+            return;
+        }
+
+        _Tokens = response.Data ?? [];
+    }
+
+    private async Task RevokeAsync(ApiTokenAdminDto item)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Révoquer « {0} » de {1} ?", item.Token.Name, item.OwnerName ?? item.OwnerLogin),
+                T("Elle est refusée dès l'appel suivant. La révocation est tracée dans l'audit."), T("Révoquer"), danger: true))
+            return;
+
+        _Busy = true;
+        var response = await _Api.RevokeTokenAsync(item.Token.Id);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Toasts.ShowError(response.Error, T("Révocation de « {0} »", item.Token.Name));
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+}

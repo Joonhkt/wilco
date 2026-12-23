@@ -1,0 +1,70 @@
+@*
+    Against the thresholds: the RAM and Ceph of each datacenter, and each PBS datastore, against the RAM threshold and the critical threshold
+    (orange and red backgrounds); bar = now, blue line = maximum of the configured period.
+*@
+@{
+    var nodes = Board.Data.Dashboard(null)?.Data?.Nodes ?? [];
+    var rows = new List<(string Label, double Value, double? Peak, string Href, string Detail)>();
+    foreach (var dc in Board.Data.Datacenters.Where(d => d.Reachable))
+    {
+        if (DashboardCharts.OnlineRam(nodes, dc.Datacenter.Id) is { } ram)
+        {
+            var online = nodes.Where(n => n.DatacenterId == dc.Datacenter.Id && n.Online).ToList();
+            rows.Add(($"{dc.Datacenter.Name} · RAM", ram, dc.MemPeak, AppLinks.Datacenter(dc.Datacenter.Id),
+                T("{0} utilisés sur {1}", DisplayFormat.Bytes(online.Sum(n => n.MemUsed)), DisplayFormat.Bytes(online.Sum(n => n.MemTotal))) + "\n" + Words.N(online.Count, T("nœud en ligne"), T("nœuds en ligne"))));
+        }
+        if (Board.Data.Ceph?.Data?.FirstOrDefault(c => c.Datacenter.Id == dc.Datacenter.Id && c.Installed)?.Capacity is { Total: > 0 } ceph)
+            rows.Add(($"{dc.Datacenter.Name} · Ceph", DisplayFormat.Ratio(ceph.Used, ceph.Total), null, AppLinks.Ceph(dc.Datacenter.Id),
+                T("{0} utilisés sur {1}", DisplayFormat.Bytes(ceph.Used), DisplayFormat.Bytes(ceph.Total))));
+    }
+    foreach (var server in Board.Data.Pbs?.Data?.Where(s => s.Reachable) ?? [])
+    foreach (var store in server.Datastores.Where(d => d is { UsageReadable: true, Total: > 0 }))
+        rows.Add(($"{server.Server.Name} · {store.Name}", DisplayFormat.Ratio(store.Used, store.Total), store.UsedPeak, AppLinks.Pbs(server.Server.Id, store.Name),
+            T("{0} utilisés sur {1}", DisplayFormat.Bytes(store.Used), DisplayFormat.Bytes(store.Total))));
+    var warning = CssLength.Percent(Board.RamThreshold);
+    var critical = CssLength.Percent(Board.CriticalThreshold);
+}
+@if (rows.Count == 0 && Board.Data.Dashboard(null) is null)
+{
+    @* "No data" only once the response has been received: before that, the loading. *@
+    <LoadingSpinner/>
+}
+else if (rows.Count == 0)
+{
+    <div class="chart-empty">@T("Aucune donnée.")</div>
+}
+else
+{
+    <div class="th-rows">
+        @foreach (var row in rows)
+        {
+            var tip = ChartTip.Attrs(row.Label, T("Maintenant : {0}", DisplayFormat.WholePercent(row.Value)), row.Detail,
+                row.Peak is { } maximum ? T("Maximum {0} h : {1}", Board.Data.PeakHours, DisplayFormat.WholePercent(maximum)) : null,
+                T("Seuil : {0} · critique : {1}", DisplayFormat.WholePercent(Board.RamThreshold), DisplayFormat.WholePercent(Board.CriticalThreshold)),
+                Verdict(row.Value));
+            <a class="th-row ctip" href="@row.Href" @attributes="tip">
+                <span class="th-head"><strong>@row.Label</strong><span>@DisplayFormat.WholePercent(row.Value)</span></span>
+                <span class="th-bar" role="img" aria-label="@T("{0}, seuils {1} et {2}", DisplayFormat.WholePercent(row.Value), DisplayFormat.WholePercent(Board.RamThreshold), DisplayFormat.WholePercent(Board.CriticalThreshold))"
+                      style="@($"background:linear-gradient(90deg, var(--border-light) 0 {warning}, var(--warning-bg) {warning} {critical}, var(--danger-bg) {critical} 100%)")">
+                    <span class="th-fill" style="width:@CssLength.Percent(row.Value)"></span>
+                    @if (row.Peak is { } peak && peak > row.Value + 0.005)
+                    {
+                        <span class="th-peak" style="left:@CssLength.Percent(peak)"></span>
+                    }
+                </span>
+            </a>
+        }
+    </div>
+    <small class="text-muted">@T("Barre : maintenant · trait bleu : maximum {0} h · fonds : {1} et {2}", Board.Data.PeakHours, DisplayFormat.WholePercent(Board.RamThreshold), DisplayFormat.WholePercent(Board.CriticalThreshold))</small>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private string? Verdict(double value) =>
+        value >= Board.CriticalThreshold ? T("au-dessus du seuil critique") : value >= Board.RamThreshold ? T("au-dessus du seuil") : null;
+}

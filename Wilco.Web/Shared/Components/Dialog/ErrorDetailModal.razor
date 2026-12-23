@@ -1,0 +1,76 @@
+@inject IJSRuntime _Js
+
+@* "Error details" window opened from an error banner: the sentence, then what helps to understand or report it. *@
+<dialog @ref="_Window" class="err-window">
+    <header class="dialog-header err-head">
+        <div class="err-title">
+            <i class="bi bi-exclamation-triangle-fill err-sign"></i>
+            <h3>@_Heading</h3>
+        </div>
+        <button type="button" class="dialog-close-btn" @onclick="HideAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
+    </header>
+    <div class="dialog-content">
+        @if (_Shown is { } shown)
+        {
+            <p>@shown.Message</p>
+            <div class="err-facts">
+                @if (shown.Code != ApiErrorCodes.LocalError)
+                {
+                    <span class="err-code">@shown.Code</span>
+                }
+                @if (!string.IsNullOrWhiteSpace(shown.Context))
+                {
+                    <span class="err-where"><i class="bi bi-geo-alt"></i> @shown.Context</span>
+                }
+                @if (!string.IsNullOrWhiteSpace(shown.TraceId))
+                {
+                    <span class="err-trace">@T("Trace : {0}", shown.TraceId)</span>
+                }
+            </div>
+            @if (!string.IsNullOrWhiteSpace(shown.TechnicalDetails))
+            {
+                <pre class="detail-content">@shown.TechnicalDetails</pre>
+            }
+        }
+    </div>
+    <footer class="dialog-footer">
+        @if (_Shown is not null)
+        {
+            <CopyButton @key="_Shown" GetText="ForTicket" Label="@T("Copier les détails")" Title="@T("Copier les détails pour un ticket")"/>
+        }
+        <button type="button" class="btn btn-secondary" @onclick="HideAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+    </footer>
+</dialog>
+
+@code {
+    private ElementReference _Window;
+    private string _Heading = "";
+    private ErrorDetail? _Shown;
+
+    /// <summary>Opens the window on this error.</summary>
+    public async Task ShowAsync(string title, ErrorDetail error)
+    {
+        (_Heading, _Shown) = (title, error);
+        StateHasChanged();
+        await _Js.TryVoidAsync("dialogHelper.showModal", _Window);
+    }
+
+    private Task HideAsync() => _Js.TryVoidAsync("dialogHelper.close", _Window);
+
+    /// <summary>Clipboard text, to paste as is into a ticket.</summary>
+    private string ForTicket()
+    {
+        if (_Shown is not { } e)
+            return "";
+
+        var text = new System.Text.StringBuilder()
+            .AppendLine(T("=== Erreur {0} ===", e.Code))
+            .AppendLine(T("Message : {0}", e.Message))
+            .AppendLine(T("Contexte : {0}", e.Context ?? "N/A"))
+            .AppendLine(T("TraceId : {0}", e.TraceId ?? "N/A"))
+            .AppendLine()
+            .AppendLine(T("--- Détails techniques ---"))
+            .Append(e.TechnicalDetails ?? T("Aucun"));
+        return text.ToString();
+    }
+}

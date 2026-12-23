@@ -1,0 +1,49 @@
+@* Capacity › Disks: IOwait per node (p95 and peak, zoomed scale written) and Ceph p95 latencies. *@
+@{
+    var threshold = Capacity.Thresholds.IowaitPercent;
+    var rows = Capacity.Hosts.Select(h => (Host: h, Axis: LoadCapacitySectionRules.Iowait(h))).Where(r => r.Axis is not null).ToList();
+    var max = LoadCapacitySectionRules.ZoomMax(threshold, rows.Select(r => r.Axis!.Max ?? r.Axis.P95 ?? 0).DefaultIfEmpty(0).Max());
+}
+<LoadCapacitySectionsBox Title="@T("Disques")" Sub="@T("IOwait par nœud et latences Ceph")">
+    @if (rows.Count == 0 || rows.All(r => r.Axis!.P95 is null))
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Pas de mesure d'IOwait sur la période.")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        @foreach (var (host, axis) in rows)
+        {
+            var tone = axis!.P95 > threshold ? "bad" : axis.P95 > threshold / 2d ? "warn" : "ok";
+            <LoadCapacitySectionsBar Label="@host.Node" Value="axis.P95" Ghost="axis.Max" Marker="threshold" MarkerTip="@T("Seuil {0} %", threshold)" Max="max" Tone="@tone"
+                                     Text="@T("p95 {0} %, pic {1} %", LoadReportDisplay.Number(axis.P95), LoadReportDisplay.Number(axis.Max))" Tip="@LoadCapacitySectionRules.Trace(axis.Trace)"/>
+        }
+        <p class="lr-note">@T("Échelle zoomée de 0 à {0} %, seuil {1} %. Barre pleine : p95 ; ombre : pic.", LoadReportDisplay.Number(max, 0), threshold)</p>
+    }
+    @if (Dc.Ceph.Installed)
+    {
+        var sampled = Dc.Ceph.Osds.Where(o => o.CommitP95Ms is not null).ToList();
+        var osds = (sampled.Count > 0 ? sampled.OrderByDescending(o => o.CommitP95Ms) : Dc.Ceph.Osds.Where(o => o.CommitLatencyMs is not null).OrderByDescending(o => o.CommitLatencyMs)).Take(3).ToList();
+        var from = sampled.Count > 0 ? Dc.Ceph.LatencyFrom : Dc.Ceph.ReadAt;
+        <p class="lr-note" title="@LoadCapacitySectionRules.Trace(LoadCapacitySectionRules.SourceName(LoadSource.Ceph), from, Dc.Ceph.ReadAt, null, "")">
+            @if (osds.Count == 0)
+            {
+                @T("Latences Ceph : pas de mesure.")
+            }
+            else
+            {
+                var names = ObjectList.Values(osds.Select(o => $"{o.Name} {LoadReportDisplay.Number(sampled.Count > 0 ? o.CommitP95Ms : o.CommitLatencyMs)} ms"));
+                @(sampled.Count > 0
+                    ? T("Latence de commit Ceph, p95 (seuil {0} ms) : {1}", Capacity.Thresholds.CephLatencyMs, names)
+                    : T("Latence de commit Ceph, valeur instantanée (seuil {0} ms) : {1}", Capacity.Thresholds.CephLatencyMs, names))
+            }
+        </p>
+    }
+</LoadCapacitySectionsBox>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadDatacenterDto Dc { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public LoadCapacityDto Capacity { get; set; } = null!;
+}

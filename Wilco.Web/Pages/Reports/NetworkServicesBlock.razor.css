@@ -1,0 +1,7 @@
+.nsv { margin-bottom: 0.5rem; }
+.nsv-chips { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+.nsv-chip { padding: 2px 9px; border: 1px solid transparent; border-radius: var(--radius-pill); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.nsv-chip-warn { border-color: var(--warning); }
+.nsv-bad { color: var(--danger-text); font-weight: 600; }
+.nsv-warn { color: var(--warning-text); font-weight: 600; }
+.nsv-more { display: inline-block; margin-bottom: 0.75rem; font-size: 0.8125rem; text-decoration: none; }

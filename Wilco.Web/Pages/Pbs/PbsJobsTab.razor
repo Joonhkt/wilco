@@ -1,0 +1,254 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    Jobs tab of the PBS: the job list gains "New job" and, per row, run, pencil and trash;
+    the remotes below with "Add a remote". Read and write according to the rights of the {app} token; an unreadable part says why.
+*@
+<div class="pbt-head">
+    <span class="text-muted small">@T("{0} · lecture et écriture, selon les droits du jeton de {app}", Words.N(Overview.Jobs.Count, T("job"), T("jobs")))</span>
+    <span class="pbt-buttons">
+        <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+            <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_Config is null || _Access.IsViewingAs)" @onclick="() => _PairDialog!.ShowAsync()">
+                <i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Synchroniser avec un autre PBS")
+            </button>
+        </AuthorizeView>
+        <AuthorizeView Roles="@UserRoles.OperatePbs">
+            <button type="button" class="btn btn-primary btn-sm" disabled="@(_Config is null || _Access.IsViewingAs)" @onclick="() => _JobDialog!.ShowAsync(null)">
+                <i class="bi bi-calendar-plus" aria-hidden="true"></i> @T("Nouveau job")
+            </button>
+        </AuthorizeView>
+    </span>
+</div>
+
+@if (!Overview.JobsReadable)
+{
+    <p class="pbs-text-warn"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("Jobs non lisibles (droits du jeton) : PBS rend une liste vide.")</p>
+}
+else if (Overview.Jobs.Count == 0)
+{
+    <p class="text-muted">@T("Aucun job planifié.")</p>
+}
+else
+{
+    <SortableTable TItem="PbsJobDto" ExportFileName="pbs-jobs" Items="Overview.Jobs" DefaultSortColumn="Type_0" ColumnCount="6" ContainerCssClass="px-table-auto">
+        <HeaderTemplate Context="sort">
+            @sort.Header("Type", j => JobType(j.Type))
+            @sort.Header("Job", j => j.Id)
+            @sort.Header("Planification", j => j.Schedule)
+            @sort.Header("Ce qu'il fait", j => Describe(j))
+            @sort.Header("Dernier passage", j => j.LastRunEnd)
+            <th><span class="visually-hidden">@T("Actions")</span></th>
+        </HeaderTemplate>
+        <RowTemplate Context="job">
+            <td><span class="badge badge-secondary"><i class="bi @JobIcon(job.Type)" aria-hidden="true"></i> @JobType(job.Type)</span></td>
+            <td class="fw-semibold">
+                @job.Id
+                @if (job.Disabled)
+                {
+                    <span class="badge badge-warning" title="@T("Désactivé dans PBS : il ne tourne pas, « Purger » ne le lance pas")">@T("désactivé")</span>
+                }
+            </td>
+            <td><code>@job.Schedule</code></td>
+            <td class="small">@Describe(job)</td>
+            <td class="small">
+                @(job.LastRunEnd is { } end ? DisplayFormat.DateTime(end) : "—")
+                @if (job.Failed)
+                {
+                    <span class="badge badge-danger" title="@job.LastRunState">@T("échec")</span>
+                }
+                else if (job.Warned)
+                {
+                    <span class="badge badge-warning" title="@job.LastRunState">@T("avertissement")</span>
+                }
+            </td>
+            <td class="pbt-actions">
+                @if (job.Type == "sync")
+                {
+                    <button type="button" class="btn btn-icon btn-sm" title="@T("Passages")" aria-label="@T("Passages de {0}", job.Id)" @onclick="() => _RunsDialog!.ShowAsync(job.Id)">
+                        <i class="bi bi-clock-history" aria-hidden="true"></i>
+                    </button>
+                }
+                <AuthorizeView Roles="@UserRoles.OperatePbs">
+                    <button type="button" class="btn btn-icon btn-sm @ActionTones.Css(ActionTone.Green)" title="@T("Lancer maintenant")" aria-label="@T("Lancer {0} maintenant", job.Id)" disabled="@_Access.IsViewingAs" @onclick="() => RunAsync(job)">
+                        <i class="bi bi-play-fill" aria-hidden="true"></i>
+                    </button>
+                    @if (ConfigOf(job) is { } config)
+                    {
+                        <button type="button" class="btn btn-icon btn-sm @ActionTones.Css(ActionTone.Blue)" title="@T("Modifier")" aria-label="@T("Modifier {0}", job.Id)" disabled="@_Access.IsViewingAs" @onclick="() => _JobDialog!.ShowAsync(config)">
+                            <i class="bi bi-pencil" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" class="btn btn-icon btn-sm @ActionTones.Css(ActionTone.Red)" title="@T("Supprimer")" aria-label="@T("Supprimer {0}", job.Id)" disabled="@_Access.IsViewingAs" @onclick="() => DeleteAsync(config)">
+                            <i class="bi bi-trash" aria-hidden="true"></i>
+                        </button>
+                    }
+                </AuthorizeView>
+            </td>
+        </RowTemplate>
+    </SortableTable>
+}
+
+<div class="pbt-head pbt-section">
+    <h3 class="h6 mb-0">@T("Remotes")</h3>
+    <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+        <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_Config is null || _Access.IsViewingAs)" @onclick="() => _RemoteDialog!.ShowAsync()">
+            <i class="bi bi-hdd-network" aria-hidden="true"></i> @T("Ajouter un remote")
+        </button>
+    </AuthorizeView>
+</div>
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@if (_Config is null && _Error is null)
+{
+    <LoadingSpinner Inline/>
+}
+else if (_Config?.RemotesError is { } remotesError)
+{
+    <p class="pbs-text-warn"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("Remotes non lisibles : {0}", remotesError)</p>
+}
+else if (_Config is { Remotes.Count: 0 })
+{
+    <p class="text-muted">@T("Aucun remote : un job de synchro copie depuis un autre PBS déclaré ici.")</p>
+}
+else if (_Config is { } config)
+{
+    <SortableTable TItem="PbsRemoteDto" ExportFileName="pbs-remotes" Items="config.Remotes" DefaultSortColumn="Remote_0" ColumnCount="5" ContainerCssClass="px-table-auto">
+        <HeaderTemplate Context="sort">
+            @sort.Header("Remote", r => r.Name)
+            @sort.Header("Serveur", r => r.Host)
+            @sort.Header("Utilisateur", r => r.AuthId)
+            @sort.Header("Empreinte", r => r.Fingerprint)
+            <th><span class="visually-hidden">@T("Actions")</span></th>
+        </HeaderTemplate>
+        <RowTemplate Context="remote">
+            <td class="fw-semibold">@remote.Name</td>
+            <td>@remote.Host@(remote.Port is { } port ? ":" + port.ToString(CultureInfo.InvariantCulture) : "")</td>
+            <td>@remote.AuthId</td>
+            <td class="small font-mono" title="@remote.Fingerprint">@(remote.Fingerprint is { Length: > 11 } f ? f[..11] : remote.Fingerprint ?? "—")</td>
+            <td class="pbt-actions">
+                <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                    <button type="button" class="btn btn-icon btn-sm @ActionTones.Css(ActionTone.Red)" title="@T("Retirer")" aria-label="@T("Retirer {0}", remote.Name)" disabled="@_Access.IsViewingAs" @onclick="() => DeleteRemoteAsync(remote)">
+                        <i class="bi bi-trash" aria-hidden="true"></i>
+                    </button>
+                </AuthorizeView>
+            </td>
+        </RowTemplate>
+    </SortableTable>
+}
+
+@if (_Config is { } loaded)
+{
+    <PbsJobDialog @ref="_JobDialog" Server="Overview.Server" Overview="Overview" Config="loaded" OnDone="ChangedAsync"/>
+    <PbsRemoteDialog @ref="_RemoteDialog" Server="Overview.Server" Config="loaded" OnDone="ChangedAsync"/>
+    <PbsSyncPairDialog @ref="_PairDialog" Overview="Overview" Config="loaded" OnDone="ChangedAsync"/>
+}
+<PbsSyncRunsDialog @ref="_RunsDialog" Server="Overview.Server"/>
+
+@code {
+    private PbsConfigDto? _Config;
+    private ErrorDetail? _Error;
+    private PbsJobDialog? _JobDialog;
+    private PbsRemoteDialog? _RemoteDialog;
+    private PbsSyncPairDialog? _PairDialog;
+    private PbsSyncRunsDialog? _RunsDialog;
+
+    [Parameter, EditorRequired]
+    public PbsOverviewDto Overview { get; set; } = null!;
+
+    /// <summary>A job or a remote has changed: the page reads the PBS view again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var response = await _Api.GetPbsConfigAsync(Overview.Server.Id);
+        (_Config, _Error) = (response.Data, response.Error);
+    }
+
+    private async Task ChangedAsync()
+    {
+        await LoadAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private PbsJobConfigDto? ConfigOf(PbsJobDto job) =>
+        PbsConfigRules.Kind(job.Type) is { } kind ? _Config?.Jobs.FirstOrDefault(j => j.Kind == kind && j.Id == job.Id) : null;
+
+    private OperationTarget Target(string label) =>
+        new(new DatacenterRef(Overview.Server.Id, Overview.Server.Name, Overview.Server.Protection), label, EndpointKind.Pbs);
+
+    private async Task RunAsync(PbsJobDto job)
+    {
+        var call = PbsConfigRules.Kind(job.Type) is { } kind
+            ? () => _Api.RunPbsJobAsync(Overview.Server.Id, kind, job.Id)
+            : (Func<Task<ApiResponse<OperationResult>>>)(() => _Api.PbsGarbageCollectAsync(Overview.Server.Id, job.Store ?? job.Id));
+        var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Lancer « {0} » maintenant ?", job.Id), T("{0} : {1}", JobType(job.Type), Describe(job)),
+            T("Lancer"), Target: Target(T("job {0}", job.Id)), Icon: "bi-play-fill", Tone: ActionTone.Blue), call, T("job {0}", job.Id));
+        if (result is not null)
+            await OnChanged.InvokeAsync();
+    }
+
+    private async Task DeleteAsync(PbsJobConfigDto job)
+    {
+        var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Supprimer le job « {0} » ?", job.Id),
+                T("Il ne tournera plus ; les sauvegardes déjà faites restent."), T("Supprimer"), Danger: true, Target: Target(T("job {0}", job.Id)), Icon: "bi-trash",
+                Tone: ActionTone.Red),
+            () => _Api.DeletePbsJobAsync(Overview.Server.Id, job.Kind, job.Id), T("job {0}", job.Id));
+        if (result is not null)
+            await ChangedAsync();
+    }
+
+    private async Task DeleteRemoteAsync(PbsRemoteDto remote)
+    {
+        var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Retirer le remote « {0} » ?", remote.Name),
+                T("Refusé tant qu'un job de synchro s'en sert."), T("Retirer"), Danger: true, Target: Target(T("remote {0}", remote.Name)), Icon: "bi-trash",
+                Tone: ActionTone.Red),
+            () => _Api.DeletePbsRemoteAsync(Overview.Server.Id, remote.Name), T("remote {0}", remote.Name));
+        if (result is not null)
+            await ChangedAsync();
+    }
+
+    private static string JobType(string type) => type switch
+    {
+        "verify" => T("Vérification"),
+        "prune" => T("Purge"),
+        "sync" => T("Synchro"),
+        "gc" => T("Nettoyage"),
+        _ => type
+    };
+
+    private static string JobIcon(string type) => type switch
+    {
+        "verify" => "bi-check2-circle",
+        "prune" => "bi-scissors",
+        "sync" => "bi-arrow-left-right",
+        _ => "bi-recycle"
+    };
+
+    /// <summary>"What it does": the configuration read, otherwise the datastore and namespace from the list.</summary>
+    private string Describe(PbsJobDto job)
+    {
+        var store = job.Namespace is { Length: > 0 } ns ? $"{job.Store}/{ns}" : job.Store ?? job.Id;
+        if (ConfigOf(job) is not { } c)
+            return job.Type == "gc" ? T("{0} · rend la place", store) : store;
+        return c.Kind switch
+        {
+            PbsJobKind.Sync => T("{0} / {1} → {2}", c.Remote ?? "?", c.RemoteStore ?? "?", store) + (c.RemoveVanished ? T(" · retire ce qui a disparu") : ""),
+            PbsJobKind.Prune => T("{0} · garder {1}", store, Keeps(c)),
+            _ => c.IgnoreVerified && c.OutdatedAfter is { } days
+                ? days == 1 ? T("{0} · ne revérifie pas avant 1 jour", store) : T("{0} · ne revérifie pas avant {1} jours", store, days)
+                : c.IgnoreVerified ? T("{0} · saute les déjà vérifiées", store) : T("{0} · revérifie tout", store)
+        };
+    }
+
+    /// <summary>"3 latest, 7 days": each duration in the singular when it is 1 ("1 day", never "1 days").</summary>
+    private static string Keeps(PbsJobConfigDto c) => ObjectList.Values(new (int? Value, string One, string Many)[]
+        {
+            (c.KeepLast, T("1 dernière"), T("{0} dernières")), (c.KeepHourly, T("1 heure"), T("{0} heures")), (c.KeepDaily, T("1 jour"), T("{0} jours")),
+            (c.KeepWeekly, T("1 semaine"), T("{0} semaines")), (c.KeepMonthly, T("1 mois"), T("{0} mois")), (c.KeepYearly, T("1 an"), T("{0} ans"))
+        }
+        .Where(k => k.Value is > 0).Select(k => k.Value == 1 ? k.One : string.Format(CultureInfo.CurrentCulture, k.Many, k.Value)));
+}

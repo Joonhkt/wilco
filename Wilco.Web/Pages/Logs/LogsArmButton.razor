@@ -1,0 +1,29 @@
+@inject AccessState _Access
+
+@*
+    "Arm the 3 datacenters" (Logs): only if a reason is "datacenter in read-only mode" and the user can arm
+    at least one (otherwise the window only offered "no right": a dead end); never in "view as"; names on hover, one per line.
+*@
+@if (_ReadOnly.Any(d => _Access.CanInDatacenter(Capabilities.Arming, d.DatacenterId)))
+{
+    <button type="button" class="btn btn-sm btn-warning" title="@ObjectList.Lines(_ReadOnly.Select(d => NameOf(d.DatacenterId)))" @onclick="() => OnOpen.InvokeAsync(_ReadOnly)">
+        <i class="bi bi-unlock" aria-hidden="true"></i> @(_ReadOnly.Count == 1 ? T("Armer {0}", NameOf(_ReadOnly[0].DatacenterId)) : T("Armer les {0} datacenters", _ReadOnly.Count))</button>
+}
+
+@code {
+    private IReadOnlyList<LogReadOnlyDatacenter> _ReadOnly = [];
+
+    /// <summary>Reasons of the sources not read in the reading.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<LogSourceErrorDto> Errors { get; set; } = [];
+
+    /// <summary>Name of a datacenter from its sources.</summary>
+    [Parameter, EditorRequired]
+    public Func<string, string> NameOf { get; set; } = id => id;
+
+    /// <summary>Opens the "Arm the datacenters" window on these datacenters.</summary>
+    [Parameter]
+    public EventCallback<IReadOnlyList<LogReadOnlyDatacenter>> OnOpen { get; set; }
+
+    protected override void OnParametersSet() => _ReadOnly = LogRules.ReadOnlyDatacenters(Errors);
+}

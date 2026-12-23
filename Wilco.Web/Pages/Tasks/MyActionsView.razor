@@ -1,0 +1,79 @@
+@*
+    "My actions" tab of the Tasks page: the operations started by the person from wilco, one row
+    each (a job and its Proxmox tasks fit on its own), searchable by VM name or number ("compta2", "26A-42"); VM names and
+    wilco accounts. A row leads to the operation (job page, log of a task). Rows: MyActionsRules.
+*@
+<section class="tasks-card myact" aria-label="@T("Mes actions")">
+    <div class="filters-bar" data-row-fit="filters">
+        <div class="search-wrapper">
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input class="form-control form-control-sm search-input" placeholder="@T("VM ou n° (compta2, 26A-42)")" aria-label="@T("Rechercher une de mes actions (nom de VM, n°)")"
+                   @bind="_Search" @bind:event="oninput"/>
+        </div>
+        <CsvExportButton FileName="mes-actions" Build="BuildCsv"/>
+    </div>
+    @{
+        var rows = MyActionsRules.Build(Tasks, Jobs, User, _Search, ClientRuns);
+    }
+    @if (rows.Count == 0)
+    {
+        <p class="myact-empty">@(string.IsNullOrWhiteSpace(_Search) ? T("Aucune action lancée depuis {app} pour l'instant.") : T("Aucune de mes actions ne répond à la recherche."))</p>
+    }
+    else
+    {
+        <ul class="myact-list">
+            @foreach (var row in rows)
+            {
+                <li @key="row.Key">
+                    <a class="myact-row" href="@row.Href">
+                        <span class="myact-state myact-@row.State.ToString().ToLowerInvariant()">@StateLabel(row.State)</span>
+                        @* Box kept even without a number: the titles stay aligned from one row to the next. *@
+                        <span class="myact-no"><OperationNo Number="@row.Number" Short="true"/></span>
+                        <span class="myact-title">@row.Title</span>
+                        <span class="myact-meta">@row.Who · @TaskDisplay.Start(row.At, DateTimeOffset.UtcNow, TimeZoneInfo.Local)</span>
+                    </a>
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+@code {
+    /// <summary>Proxmox tasks read by the page (those started from wilco carry their author).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<TaskDto> Tasks { get; set; } = [];
+
+    /// <summary>Recent jobs read by the page.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<JobDto> Jobs { get; set; } = [];
+
+    /// <summary>Client tasks started by the person (Clients space), null: not read.</summary>
+    [Parameter]
+    public IReadOnlyList<ClientRunDto>? ClientRuns { get; set; }
+
+    /// <summary>Account of the person (address): their actions only.</summary>
+    [Parameter]
+    public string? User { get; set; }
+
+    private string _Search = "";
+
+    /// <summary>CSV of what is displayed: the rows of the current search, with the words of the screen.</summary>
+    private string BuildCsv() => CsvExport.Build(MyActionsRules.Build(Tasks, Jobs, User, _Search, ClientRuns),
+    [
+        new CsvColumn<MyActionRow>(T("État"), r => StateLabel(r.State)),
+        new(T("N°"), r => r.Number),
+        new(T("Action"), r => r.Title),
+        new(T("Par"), r => r.Who),
+        new(T("Quand"), r => DisplayFormat.DateTime(r.At))
+    ]);
+
+    /// <summary>Words of the other lists of the page (Operations tab: "OK", "Error").</summary>
+    private static string StateLabel(MyActionState state) => state switch
+    {
+        MyActionState.Running => T("En cours"),
+        MyActionState.Waiting => T("Action attendue"),
+        MyActionState.Ok => "OK",
+        MyActionState.Warning => T("Avec avertissements"),
+        _ => T("Erreur")
+    };
+}

@@ -1,0 +1,284 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Edit link N" and "Remove link N", a single window: addresses per node, priority, quorum before and
+    expected after, written steps, cluster name to type, target and arming; once started, the window follows the job step by step (the job
+    continues
+    without it) and shows the outcome (cancelled automatically if the quorum drops). Removing the last reachable link: refused, with what to
+    do.
+    Rules: CorosyncLinkRules on the API side (everything is checked again).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="cld" Title="@Title" TitleIcon="@(_Remove ? "bi-trash" : "bi-pencil")">
+    <ChildContent>
+        @if (_Job is { } job)
+        {
+            <p class="cld-intro">@(job.IsFinished ? Outcome(job) : T("Un nœud à la fois. Le retour arrière est automatique si le quorum baisse."))</p>
+            <ol class="cld-run">
+                @foreach (var step in job.Steps)
+                {
+                    <li class="cld-run-step cld-run-@step.State.ToString().ToLowerInvariant()">
+                        <i class="bi @StepIcon(step.State)" aria-hidden="true"></i>
+                        <span class="cld-run-label">@step.Label</span>
+                        <small>@(step.Message ?? StepState(step.State))</small>
+                    </li>
+                }
+            </ol>
+            @if (!job.IsFinished)
+            {
+                <p class="cld-hint">@T("La fenêtre peut se fermer : la tâche continue sans elle.")</p>
+            }
+        }
+        else if (_State is not { } state || _Link is not { } link)
+        {
+            @if (_Error is { } error)
+            {
+                <p class="cld-hint">@error</p>
+            }
+            else
+            {
+                <LoadingSpinner/>
+            }
+        }
+        else if (_Remove && link.RemoveBlocked is { } refused)
+        {
+            <div class="cld-danger">
+                <p><strong>@T("Le lien {0} ne peut pas être retiré", link.Number)</strong>@T(" : ")@refused</p>
+            </div>
+        }
+        else
+        {
+            <div class="cld-danger">
+                @if (_Remove)
+                {
+                    <p>@T("Retirer le lien {0}. Restent : {1} ; quorum {2} / {3} avant et après.", link.Number, CorosyncLinkRemoval.RemainingText(state.Links, link.Number), state.VotesPresent, state.VotesExpected)</p>
+                    @if (CorosyncLinkRemoval.BackupLost(state.Links, link.Number) is { } lost)
+                    {
+                        <p>@lost</p>
+                    }
+                }
+                else
+                {
+                    <p><strong>@T("Un lien corosync mal changé fait perdre le quorum")</strong>@T(" : ")@T("les nœuds se croient seuls, la HA redémarre des VM, le stockage partagé peut se corrompre. {app} change un nœud à la fois et revient en arrière seul si le quorum baisse.")</p>
+                }
+            </div>
+            @if (state.Blocked is { } blocked)
+            {
+                <p class="cld-blocked"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @blocked</p>
+            }
+            @if (!_Remove)
+            {
+                <table class="cld-table">
+                    <thead><tr><th>@T("Nœud")</th><th>@T("Adresse actuelle")</th><th>@T("Nouvelle adresse")</th></tr></thead>
+                    <tbody>
+                        @foreach (var (node, address) in link.Addresses.OrderBy(a => a.Key, StringComparer.Ordinal))
+                        {
+                            var error = AddressError(node);
+                            <tr>
+                                <td>@node</td>
+                                <td class="font-mono">@address</td>
+                                <td>
+                                    <input class="form-control form-control-sm font-mono @(error is null ? "" : "is-invalid")" value="@_Addresses.GetValueOrDefault(node)"
+                                           aria-label="@T("Nouvelle adresse de {0}", node)" autocomplete="off" @oninput="e => _Addresses[node] = e.Value?.ToString() ?? string.Empty"/>
+                                    <FormError Message="@error"/>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <div class="cld-priority">
+                    <span class="form-label">@T("Priorité")</span>
+                    <button type="button" class="btn btn-icon" aria-label="@T("Baisser la priorité")" title="@T("Baisser la priorité")" disabled="@((_Priority ?? 0) <= 0)" @onclick="() => _Priority = Math.Max(0, (_Priority ?? 1) - 1)"><i class="bi bi-dash" aria-hidden="true"></i></button>
+                    <span class="cld-priority-value">@(_Priority?.ToString(CultureInfo.CurrentCulture) ?? T("défaut"))</span>
+                    <button type="button" class="btn btn-icon" aria-label="@T("Monter la priorité")" title="@T("Monter la priorité")" disabled="@(_Priority >= 255)" @onclick="() => _Priority = Math.Min(255, (_Priority ?? 0) + 1)"><i class="bi bi-plus" aria-hidden="true"></i></button>
+                    <button type="button" class="btn btn-icon" aria-label="@T("Remettre la priorité par défaut")" title="@T("Remettre la priorité par défaut")" disabled="@(_Priority is null)" @onclick="() => _Priority = null"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i></button>
+                    <small class="cld-hint">@T("Plus bas = utilisé en dernier ; le lien 0 reste le principal.")</small>
+                </div>
+                <div class="cld-quorum">
+                    <div><span>@T("Quorum avant")</span><strong>@T("{0} / {1} votes", state.VotesPresent, state.VotesExpected)</strong><small>@(state.VotesPresent == state.VotesExpected ? T("tous les nœuds joignables") : T("des nœuds manquent"))</small></div>
+                    <div><span>@T("Quorum prévu après")</span><strong>@T("{0} / {1} votes", state.VotesPresent, state.VotesExpected)</strong><small>@T("lien 0 reste actif pendant le changement")</small></div>
+                </div>
+                <p class="cld-steps-title">@T("Comment ça se passe")</p>
+                <ol class="cld-steps">
+                    <li>@T("Vérifier le quorum et que le lien 0 est joignable")</li>
+                    <li>@T("Écrire la nouvelle adresse sur {0} (un à la fois)", ObjectList.Values(ChangedNodes()))</li>
+                    <li>@T("Revérifier le quorum après chaque nœud ; s'il baisse : retour arrière automatique")</li>
+                </ol>
+            }
+            <label class="form-label" for="cld-confirm">@T("Pour confirmer, taper le nom du cluster")</label>
+            <input id="cld-confirm" class="form-control font-mono" @bind="_Confirm" @bind:event="oninput" placeholder="@state.ClusterName" autocomplete="off"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("cluster {0} · lien {1}", state.ClusterName, link.Number), Passkey: PasskeyPlan.ForTool(_Remove ? ToolIds.CorosyncLinkRemove : ToolIds.CorosyncLinkEdit)))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Job is null && _State is { } current && _Link is { } shown && !(_Remove && shown.RemoveBlocked is not null))
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Refusal(current) is not null)" Tone="ActionTone.Red" OnClick="RunAsync">
+                <i class="bi @(_Remove ? "bi-trash" : "bi-pencil")" aria-hidden="true"></i> @(_Remove ? T("Retirer le lien") : T("Modifier le lien"))
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    // Tracking of the started jobs: never cut by closing the window (the card is read again when they end), only when the component goes away.
+    private readonly CancellationTokenSource _Alive = new();
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CorosyncLinksDto? _State;
+    private CorosyncLinkDto? _Link;
+    private Dictionary<string, string> _Addresses = new(StringComparer.Ordinal);
+    private int? _Priority;
+    private string _Confirm = "";
+    private bool _Remove;
+    private string? _Error;
+    private bool _Ready;
+    private bool _Busy;
+    private JobDto? _Job;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Job finished: the card reads the links again.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private string Title => _Remove ? T("Retirer le lien {0}", _Link?.Number ?? 0) : T("Modifier le lien {0}", _Link?.Number ?? 0);
+
+    /// <summary>Opens the window on a link (read again on opening: current quorum).</summary>
+    public async Task ShowAsync(int link, bool remove)
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_Remove, _State, _Link, _Job, _Error, _Confirm, _Busy, _Ready, _Priority) = (remove, null, null, null, null, "", false, false, null);
+        _Addresses = new Dictionary<string, string>(StringComparer.Ordinal);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var response = await _Api.GetCorosyncLinksAsync(Datacenter.Id);
+        if (ct.IsCancellationRequested)
+            return;
+        _State = response.Data;
+        _Link = _State?.Links.FirstOrDefault(l => l.Number == link);
+        _Error = _Link is null ? response.Error?.Message ?? T("Liens corosync illisibles.") : null;
+        if (_Link is { } current)
+        {
+            _Addresses = current.Addresses.ToDictionary(a => a.Key, a => a.Value, StringComparer.Ordinal);
+            _Priority = current.Priority;
+        }
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private IEnumerable<string> ChangedNodes() => _Link is null ? [] :
+        _Link.Addresses.Where(a => !string.Equals(_Addresses.GetValueOrDefault(a.Key)?.Trim(), a.Value, StringComparison.OrdinalIgnoreCase))
+            .Select(a => a.Key).Order(StringComparer.Ordinal);
+
+    private string? AddressError(string node)
+    {
+        if (_State is null || _Link is null)
+            return null;
+        var link0 = _State.Links.FirstOrDefault(l => l.Number == 0)?.Addresses.Values ?? [];
+        var others = _Addresses.Where(a => a.Key != node).Select(a => a.Value)
+            .Concat(_State.Links.Where(l => l.Number != 0 && l.Number != _Link.Number).SelectMany(l => l.Addresses.Values));
+        return ProxmoxValidator.CorosyncEditAddress(_Addresses.GetValueOrDefault(node), link0, others);
+    }
+
+    private string? Refusal(CorosyncLinksDto state)
+    {
+        if (state.Blocked is { } blocked)
+            return blocked;
+        if (!string.Equals(_Confirm.Trim(), state.ClusterName, StringComparison.Ordinal))
+            return T("Taper le nom du cluster");
+        if (_Remove)
+            return null;
+        if (_Link!.Addresses.Keys.Select(AddressError).FirstOrDefault(e => e is not null) is { } error)
+            return error;
+        return !ChangedNodes().Any() && _Priority == _Link.Priority ? T("Rien à changer") : null;
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Link is null)
+            return;
+        _Busy = true;
+        var job = _Remove
+            ? await _Runner.RunClientInFormAsync(() => _Api.RemoveCorosyncLinkAsync(Datacenter.Id, new CorosyncLinkRemoveRequest { Link = _Link.Number, Confirm = _Confirm.Trim() }), Title)
+            : await _Runner.RunClientInFormAsync(() => _Api.EditCorosyncLinkAsync(Datacenter.Id, new CorosyncLinkEditRequest
+            {
+                Link = _Link.Number, Confirm = _Confirm.Trim(), Priority = _Priority, ClearPriority = _Priority is null && _Link.Priority is not null,
+                Addresses = ChangedNodes().ToDictionary(n => n, n => _Addresses[n].Trim(), StringComparer.Ordinal)
+            }), Title);
+        _Busy = false;
+        if (job is null)
+            return;
+        _Job = job;
+        _ = FollowAsync(job.Id, _Alive.Token);
+    }
+
+    /// <summary>Follows the job (read again every second), window open or closed; once done, the card reads the links again. The window only shows
+    /// its own job.</summary>
+    private async Task FollowAsync(string id, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(1000, ct);
+                if ((await _Api.GetJobAsync(id, ct)).Data is { } job)
+                {
+                    if (_Job?.Id == id)
+                    {
+                        _Job = job;
+                        await InvokeAsync(StateHasChanged);
+                    }
+
+                    if (job.IsFinished)
+                    {
+                        await OnDone.InvokeAsync();
+                        return;
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Component left: the job continues without it.
+        }
+    }
+
+    public void Dispose()
+    {
+        _Alive.Cancel();
+        _Alive.Dispose();
+        _Reads.Dispose();
+    }
+
+    private string Outcome(JobDto job) => job.State == JobState.Ok
+        ? (_Remove ? T("Lien {0} retiré ; le quorum a tenu.", _Link?.Number ?? 0) : T("Lien {0} modifié ; le quorum a tenu.", _Link?.Number ?? 0))
+        : T("Changement arrêté : le détail est sous l'étape en échec.");
+
+    private static string StepIcon(JobState state) => state switch
+    {
+        JobState.Ok => "bi-check-circle-fill",
+        JobState.Error => "bi-x-circle-fill",
+        JobState.Running => "bi-arrow-repeat",
+        _ => "bi-circle"
+    };
+
+    private static string StepState(JobState state) => state switch
+    {
+        JobState.Running => T("en cours"),
+        JobState.Pending => T("attend"),
+        JobState.Skipped => T("pas fait"),
+        _ => ""
+    };
+}

@@ -1,0 +1,276 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Full shutdown" of the cluster (power cut) or, after it, "Bringing back up after shutdown" (name distinct from the rolling restart):
+    a single window per action. What will be done in three lines (VMs, Ceph, nodes), what prevents acting, then the target and arming at the
+    bottom (OperationTargetCard). The window chooses by itself: cluster shut down by wilco, it offers to bring it back up; shutdown
+    interrupted
+    or failed, it offers to resume it, to bring back up or to forget the shutdown. Rules: ClusterPowerRules.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="cpw" Title="@Title" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Open)
+        {
+            @if (_State is not { } state)
+            {
+                @if (_Error is null)
+                {
+                    <LoadingSpinner/>
+                }
+            }
+            else
+            {
+                @if (state.Interrupted)
+                {
+                    <p class="cpw-intro">@T("Arrêt du {0} par {1} : pas allé au bout.", Date(state.StoppedAt!.Value), state.StoppedBy)</p>
+                    <div class="cpw-steps" role="radiogroup" aria-label="@T("Que faire ?")">
+                        @foreach (var (choice, icon, label, hint) in _Choices)
+                        {
+                            <label class="cpw-step cpw-option @(_Choice == choice ? "cpw-option-on" : "")">
+                                <input type="radio" class="visually-hidden" name="cpw-choice" checked="@(_Choice == choice)" @onchange="() => Choose(choice)"/>
+                                <span class="cpw-step-icon"><i class="bi @icon" aria-hidden="true"></i></span>
+                                <span class="cpw-step-text"><strong>@label</strong><small>@hint</small></span>
+                            </label>
+                        }
+                    </div>
+                }
+                else if (state.StoppedAt is not null)
+                {
+                    <p class="cpw-intro">@T("Rallumez les nœuds, puis « Remettre en route » : {app} attend le quorum, termine la maintenance Ceph et relance les VM.")</p>
+                    <ul class="cpw-steps">
+                        <li class="cpw-step">
+                            <span class="cpw-step-icon"><i class="bi bi-hdd-rack" aria-hidden="true"></i></span>
+                            <span class="cpw-step-text"><strong>@T("Quorum attendu")</strong><small>@T("arrêté le {0} par {1} ; un nœud absent ne bloque pas", Date(state.StoppedAt!.Value), state.StoppedBy)</small></span>
+                        </li>
+                        @if (state.HaDisarmed)
+                        {
+                            <li class="cpw-step">
+                                <span class="cpw-step-icon"><i class="bi bi-shield-check" aria-hidden="true"></i></span>
+                                <span class="cpw-step-text"><strong>@T("HA réarmée")</strong><small>@T("désarmée par l'arrêt ; réarmée avant de relancer les VM")</small></span>
+                            </li>
+                        }
+                        @if (state.CephFlags.Count > 0)
+                        {
+                            <li class="cpw-step">
+                                <span class="cpw-step-icon"><i class="bi bi-play" aria-hidden="true"></i></span>
+                                <span class="cpw-step-text"><strong>@T("Maintenance Ceph terminée")</strong><small>@T("{0} retirés", ObjectList.Values(state.CephFlags))</small></span>
+                            </li>
+                        }
+                        <li class="cpw-step">
+                            <span class="cpw-step-icon"><i class="bi bi-play-circle" aria-hidden="true"></i></span>
+                            <span class="cpw-step-text"><strong>@Words.N(state.Guests.Count, T("VM relancée"), T("VM relancées"))</strong><small>@T("ordre de démarrage de Proxmox")</small></span>
+                        </li>
+                    </ul>
+                }
+                else
+                {
+                    var online = state.Nodes.Where(n => n.Online).ToList();
+                    <p class="cpw-intro">@T("Coupure électrique : tout s'arrête proprement, dans l'ordre. Pour repartir : rallumez les nœuds, puis « Remettre en route » ici.")</p>
+                    <ul class="cpw-steps">
+                        <li class="cpw-step">
+                            <span class="cpw-step-icon"><i class="bi bi-stop-circle" aria-hidden="true"></i></span>
+                            <span class="cpw-step-text"><strong>@Words.N(state.Guests.Count, T("VM à arrêter"), T("VM à arrêter@@pluriel"))</strong><small>@T("ordre de démarrage inversé, HA comprise, gardées pour la remise en route")</small></span>
+                        </li>
+                        @if (state.HaDisarm)
+                        {
+                            <li class="cpw-step">
+                                <span class="cpw-step-icon"><i class="bi bi-shield-slash" aria-hidden="true"></i></span>
+                                <span class="cpw-step-text"><strong>@T("HA désarmée")</strong><small>@T("si le quorum ne risque rien ; réarmée à la remise en route")</small></span>
+                            </li>
+                        }
+                        @if (state.CephPresent)
+                        {
+                            <li class="cpw-step" title="@ObjectList.Values(ClusterPowerRules.CephFlags)">
+                                <span class="cpw-step-icon"><i class="bi bi-pause" aria-hidden="true"></i></span>
+                                <span class="cpw-step-text"><strong>@T("Ceph en maintenance")</strong><small>@T("rien ne bouge ni ne s'écrit pendant la coupure")</small></span>
+                            </li>
+                        }
+                        <li class="cpw-step">
+                            <span class="cpw-step-icon"><i class="bi bi-power" aria-hidden="true"></i></span>
+                            <span class="cpw-step-text">
+                                <strong>@Words.N(online.Count, T("nœud éteint"), T("nœuds éteints"))</strong>
+                                <small>@NodesHint(state, online)</small>
+                            </span>
+                        </li>
+                    </ul>
+                }
+                @if (Refusal(state) is { } refusal)
+                {
+                    <div class="alert alert-warning">
+                        <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                        <div>
+                            @refusal
+                            @if (state.ActiveJobId is { } job)
+                            {
+                                <a href="@JobRules.PagePath(job)">@T("Voir")</a>
+                            }
+                        </div>
+                    </div>
+                }
+                else if (Chosen != PowerChoice.Forget || ForgetWrites)
+                {
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, ActionLabel, Passkey: PasskeyPlan.ForTool(ToolIds.ClusterPower)))" ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn @(Chosen == PowerChoice.Start ? ActionTones.ConfirmButton(ActionTone.Green) : ActionTones.ConfirmButton(ActionTone.Red))"
+                disabled="@(_Busy || (!_Ready && (Chosen != PowerChoice.Forget || ForgetWrites)) || _State is null || Refusal(_State) is not null || _Access.IsViewingAs)"
+                @onclick="RunAsync">
+            <i class="bi @ActionIcon" aria-hidden="true"></i> @ActionLabel
+        </button>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    /// <summary>What the button starts: the shutdown (or its resumption), bringing back up, or forgetting an interrupted shutdown.</summary>
+    private enum PowerChoice
+    {
+        Shutdown,
+        Start,
+        Forget
+    }
+
+    private static (PowerChoice Choice, string Icon, string Label, string Hint)[] _Choices =>
+    [
+        (PowerChoice.Shutdown, "bi-power", T("Reprendre l'arrêt"), T("arrête ce qui tourne encore, puis éteint les nœuds")),
+        (PowerChoice.Start, "bi-play-circle", T("Remettre en route"), T("quorum attendu, maintenance Ceph terminée, VM relancées")),
+        (PowerChoice.Forget, "bi-eraser", T("Oublier l'arrêt"), T("plus rien à relancer ; flags Ceph de l'arrêt retirés, HA réarmée"))
+    ];
+
+    private ArmedDialog _Dialog = null!;
+
+    /// <summary>Forgetting removes Ceph flags set by the shutdown: a write, hence target and arming.</summary>
+    private bool ForgetWrites => Chosen == PowerChoice.Forget && (_State is { CephFlags.Count: > 0 } || _State is { HaDisarmed: true });
+    private OperationTargetCard? _TargetCard;
+    private ClusterPowerDto? _State;
+    private ErrorDetail? _Error;
+    private PowerChoice _Choice = PowerChoice.Shutdown;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Job started: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    /// <summary>Action of the button: chosen for an interrupted shutdown, otherwise imposed by the state.</summary>
+    private PowerChoice Chosen => _State switch
+    {
+        { Interrupted: true } => _Choice,
+        { StoppedAt: not null } => PowerChoice.Start,
+        _ => PowerChoice.Shutdown
+    };
+
+    private string Title => _State switch
+    {
+        { Interrupted: true } => T("Arrêt complet interrompu"),
+        { StoppedAt: not null } => T("Remise en route après arrêt"),
+        _ => T("Arrêt complet du cluster")
+    };
+
+    private string ActionIcon => Chosen switch
+    {
+        PowerChoice.Start => CommandIcons.Start,
+        PowerChoice.Forget => "bi-eraser",
+        _ => CommandIcons.Shutdown
+    };
+
+    private string ActionLabel => Chosen switch
+    {
+        PowerChoice.Start => T("Remettre en route"),
+        PowerChoice.Forget => T("Oublier l'arrêt"),
+        _ => _State?.Interrupted == true ? T("Reprendre l'arrêt") : T("Tout arrêter")
+    };
+
+    /// <summary>Reason not to act, depending on the action (shutdown, bringing back up; forgetting waits for the end of any operation in progress,
+    /// like the API).</summary>
+    private string? Refusal(ClusterPowerDto state) => Chosen switch
+    {
+        PowerChoice.Shutdown => state.ShutdownBlocked,
+        _ => state.StartBlocked
+    };
+
+    /// <summary>Order of the nodes: one after the other, the API's one last (API node unknown: the last in the list, stated).</summary>
+    private static string NodesHint(ClusterPowerDto state, IReadOnlyList<ClusterPowerNodeDto> online) =>
+        online.LastOrDefault(n => n.Entry)?.Name is not { } last ? T("l'un après l'autre")
+        : state.EntryKnown ? T("l'un après l'autre, {0} en dernier", last)
+        : T("l'un après l'autre, {0} en dernier : nœud de l'API non reconnu", last);
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_Open, _Ready, _Busy, _State, _Error, _Choice) = (true, false, false, null, null, PowerChoice.Shutdown);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await ReadAsync(ct);
+    }
+
+    private Task LoadAsync() => ReadAsync(_Reads.Renew());
+
+    private async Task ReadAsync(CancellationToken ct)
+    {
+        _Error = null;
+        var response = await _Api.GetClusterPowerAsync(Datacenter.Id);
+        if (ct.IsCancellationRequested)
+            return;
+        (_State, _Error) = (response.Data, response.Error);
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void Choose(PowerChoice choice) => _Choice = choice;
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_State is null)
+            return;
+        _Busy = true;
+        if (Chosen == PowerChoice.Forget)
+        {
+            var state = await _Runner.RunClientInFormAsync(() => _Api.ForgetClusterPowerAsync(Datacenter.Id), Title, T("Arrêt oublié."), error => _Error = error);
+            _Busy = false;
+            if (state is null)
+                return;
+            await CloseAsync();
+            await OnDone.InvokeAsync();
+            return;
+        }
+
+        var start = Chosen == PowerChoice.Start;
+        var job = await _Runner.RunClientInFormAsync(() => start ? _Api.StartClusterAsync(Datacenter.Id) : _Api.ShutdownClusterAsync(Datacenter.Id), Title, null,
+            error => _Error = error);
+        _Busy = false;
+        if (job is null)
+            return;
+        await CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed()
+    {
+        _Reads.Cancel();
+        (_Open, _State) = (false, null);
+    }
+
+    private static string Date(DateTimeOffset at) => DisplayFormat.ShortDateTime(at);
+}

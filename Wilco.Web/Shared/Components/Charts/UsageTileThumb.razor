@@ -1,0 +1,42 @@
+@*
+    Thumbnail of a CPU or RAM tile style (My account): the ring, the disc and what changes from one style to another (max mark,
+    area at the bottom, bars). Colors through tokens only.
+*@
+<svg class="utt" viewBox="0 0 48 48" width="48" height="48" aria-hidden="true" focusable="false">
+    <circle class="utt-rail" cx="24" cy="24" r="21" stroke-width="4"/>
+    <path class="utt-max" d="@UsageTileMath.ArcPath(24, 21, 0.3, 0.72)" stroke-width="2.2"/>
+    <path class="utt-avg" d="@UsageTileMath.ArcPath(24, 21, 0, 0.3)" stroke-width="4"/>
+    @if (Style != UsageTileStyle.DiscNoMark)
+    {
+        <line class="utt-tick" x1="@Tick.X1" y1="@Tick.Y1" x2="@Tick.X2" y2="@Tick.Y2"/>
+    }
+    @if (Style == UsageTileStyle.Bars)
+    {
+        for (var i = 0; i < 5; i++)
+        {
+            var h = new[] { 7, 11, 9, 13, 10 }[i];
+            <rect class="utt-bar" x="@UsageTileMath.N(14 + i * 4.4)" y="@(33 - h)" width="3.4" height="@h" rx="0.8"/>
+        }
+    }
+    else
+    {
+        <circle class="utt-disc" cx="24" cy="24" r="16"/>
+        <path class="utt-area" d="@(Style == UsageTileStyle.DiscLow ? "M9,34 L16,32 L24,34 L32,30 L39,33 L39,40 L9,40 Z" : "M9,30 L16,26 L24,30 L32,22 L39,27 L39,42 L9,42 Z")" clip-path="circle(16px at 24px 24px)"/>
+        <circle class="utt-pt" cx="39" cy="@(Style == UsageTileStyle.DiscLow ? 33 : 27)" r="2.2"/>
+    }
+    <rect class="utt-num" x="@(Style == UsageTileStyle.DiscLow ? 18 : 17)" y="@(Style == UsageTileStyle.DiscLow ? 14 : 18)" width="@(Style == UsageTileStyle.DiscLow ? 12 : 14)" height="@(Style == UsageTileStyle.DiscLow ? 5 : 6)" rx="1.5"/>
+</svg>
+
+@code {
+    [Parameter]
+    public UsageTileStyle Style { get; set; } = UsageTileStyle.Disc;
+
+    private (string X1, string Y1, string X2, string Y2) Tick
+    {
+        get
+        {
+            var t = UsageTileMath.Tick(24, 21, 4, 0.72, 1.2);
+            return (UsageTileMath.N(t.X1), UsageTileMath.N(t.Y1), UsageTileMath.N(t.X2), UsageTileMath.N(t.Y2));
+        }
+    }
+}

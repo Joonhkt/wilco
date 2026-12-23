@@ -1,0 +1,92 @@
+/* Error screen: rounded card, decorative round shape behind the content (isolation: it stays under the text), navy
+   badge in both themes, icon in the colour of a space. */
+.error-screen {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1.125rem;
+    min-height: min(70vh, 560px);
+    padding: 2rem;
+    border-radius: var(--radius-20);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    color: var(--text-primary);
+    text-align: center;
+}
+
+.error-screen-shape {
+    position: absolute;
+    z-index: -1;
+    right: -80px;
+    top: -90px;
+    width: 240px;
+    height: 240px;
+    border-radius: 50%;
+    background: var(--bg-secondary);
+    pointer-events: none;
+}
+
+.error-screen-low .error-screen-shape {
+    right: auto;
+    top: auto;
+    left: -90px;
+    bottom: -110px;
+    width: 260px;
+    height: 260px;
+}
+
+.error-screen-badge {
+    display: grid;
+    place-items: center;
+    width: 112px;
+    height: 112px;
+    border-radius: 50%;
+    background: var(--login-hero-bg);
+    font-size: 3rem;
+    line-height: 1;
+}
+
+.error-screen-infra { color: var(--login-accent-infra); }
+.error-screen-labo { color: var(--login-accent-labo); }
+.error-screen-clients { color: var(--login-accent-clients); }
+
+.error-screen-title {
+    margin: 0;
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    line-height: 1.15;
+}
+
+.error-screen-dot { color: var(--primary); }
+
+.error-screen-text {
+    max-width: 32rem;
+    margin: 0;
+    font-size: 0.95rem;
+    color: var(--text-muted);
+}
+
+.error-screen-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.75rem;
+}
+
+.error-screen-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    max-width: 32rem;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+@media (max-width: 767px) {
+    .error-screen { min-height: 60vh; padding: 1.5rem 1rem; gap: 1rem; }
+    .error-screen-badge { width: 88px; height: 88px; font-size: 2.4rem; }
+}

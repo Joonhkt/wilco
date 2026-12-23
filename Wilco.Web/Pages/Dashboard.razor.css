@@ -1,0 +1,9 @@
+/* Home header: punctuated title, datacenter choice, then Refresh and "More actions". */
+.dash-page-header { align-items: center; justify-content: flex-start; gap: 0.75rem 1.1rem; }
+
+.dash-header-actions { display: flex; align-items: center; gap: 0.5rem; margin-left: auto; }
+
+.dash-header-actions .btn.btn-icon { width: var(--btn-icon-h-page); height: var(--btn-icon-h-page); font-size: 1rem; }
+
+.dash-header-actions ::deep .vm-more-menu { min-width: 12rem; width: max-content; }
+.dash-header-actions ::deep .vm-more-item { white-space: nowrap; }

@@ -1,0 +1,573 @@
+@page "/datacenters/{Id}/nodes/{Node}"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@implements IDisposable
+@using Wilco.Pages.Infrastructure
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject HubService _Hub
+@inject PublicSettingsState _Settings
+@inject UiState _Ui
+@inject RouteResolver _Routes
+
+<PageTitle>@T("{0} - {app}", Node)</PageTitle>
+
+@if (_Error is { Code: ApiErrorCodes.NotFound } && _Detail is null)
+{
+    @* Unknown node or datacenter, or outside one's rights: the same "not found" as any address. *@
+    <NotFoundScreen/>
+}
+else if (_Detail is null)
+{
+    @* Page opened right away: the header known from the address, the page loads underneath with its spinner. *@
+    <SheetShellHeader Name="@Node" Icon="bi-hdd-rack" Label="@T("En-tête du nœud")" BackHref="@AppLinks.Datacenter(Id)"
+                      BackLabel="@T("Retour à la fiche du datacenter")"/>
+    <SectionLoad Error="_Error" OnRetry="() => LoadAsync(true)"/>
+}
+else
+{
+    var d = _Detail;
+    var n = d.Node;
+    var s = n.Summary;
+    var st = d.Status;
+    var uptime = s.Online ? DisplayFormat.Uptime(st?.UptimeSeconds ?? s.UptimeSeconds) : null;
+
+    @* Header: identity, "⋯" menu (heavy actions at the bottom), big buttons of the node, small access buttons. *@
+    <section class="sheet-head" aria-label="@T("En-tête du nœud")">
+        <div class="sheet-head-top">
+            <a class="sheet-back" href="@AppLinks.Datacenter(Id)" title="@T("Retour à la fiche du datacenter")" aria-label="@T("Retour à la fiche du datacenter")">
+                <i class="bi bi-arrow-left" aria-hidden="true"></i>
+            </a>
+            <span class="sheet-icon" aria-hidden="true"><i class="bi bi-hdd-rack"></i></span>
+            <div class="sheet-identity">
+                <div class="sheet-name">
+                    <h1 class="sheet-title">@s.Name<span class="title-accent">.</span></h1>
+                    <span class="sheet-chip @(s.Online ? "sheet-chip-on" : "sheet-chip-off")" title="@(s.Online ? T("En ligne depuis {0}", uptime) : T("Hors ligne"))">
+                        ● @(s.Online ? T("en ligne") : T("hors ligne"))
+                    </span>
+                    <NodeMaintenanceBadge Reason="@s.Maintenance"/>
+                    @if (s.Online)
+                    {
+                        <LiveBadge/>
+                    }
+                    @if (NodeSshScriptRules.Chip(SshHost?.ScriptVersion) is { } sshChip)
+                    {
+                        @* Outdated SSH key script: the pill leads to the "Maintenance script" line of "Set up the host". *@
+                        <a class="sheet-chip node-chip-ssh" href="@(TabHref("summary"))#np-setup" title="@T("Script de la clé SSH : voir Configurer l'hôte")">@sshChip</a>
+                    }
+                </div>
+                <span class="sheet-meta">
+                    <a class="node-fact" href="@AppLinks.Datacenter(Id)" title="@T("Fiche du datacenter")">@d.Datacenter.Name</a>
+                    <SheetInventoryLink Href="@AppLinks.NodeInventory(Id, s.Name)" Parts="DatacenterSheetRules.InventoryParts(d.Guests, _Docker)" Scope="@s.Name" CssClass="node-fact"/>
+                    @if (n.PveVersion is not null)
+                    {
+                        <span class="node-fact" title="@T("Version de Proxmox VE")">@T("Proxmox VE {0}", n.PveVersion)</span>
+                    }
+                    @if (s.Ip is not null)
+                    {
+                        <span class="node-fact">@s.Ip <CopyButton Text="@s.Ip" Compact Title="@T("Copier l'adresse")"/></span>
+                    }
+                    @if (d.Ceph is { Installed: true })
+                    {
+                        <span class="sheet-chip" title="@T("Ceph sur ce datacenter")">@T("Ceph")</span>
+                    }
+                    @if (SshHost is { } sshHost && s.Online)
+                    {
+                        @* Up-to-date SSH key script: its version, as discreet text; outdated, the pill leads to "Set up the host". *@
+                        @if (sshHost.ScriptState is NodeSshScriptState.Current or NodeSshScriptState.Newer)
+                        {
+                            <span class="sheet-chip" title="@T("Script de la clé SSH de maintenance")">@T("Script SSH {0}", NodeTuningRules.ScriptLabel(sshHost.ScriptState, sshHost.ScriptVersion))</span>
+                        }
+                    }
+                </span>
+            </div>
+            @* Arming, Refresh and "…" menu in the card, top right (like the VM page). *@
+            <span class="sheet-actions" data-row-fit="actions">
+                @* "Check rights" of the node: token on this node and maintenance key, as on the datacenter page. *@
+                <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                    <button type="button" class="btn btn-cmd act-blue" @onclick="OpenRightsAsync"
+                            title="@T("Ce que le jeton et la clé de maintenance permettent sur ce nœud, et les commandes qui corrigent ; rien n'est modifié")">
+                        <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier les droits")
+                    </button>
+                    <HostRightsDialog @ref="_Rights"/>
+                </AuthorizeView>
+                @if (d.Ceph is { Installed: true } && CanManageCeph)
+                {
+                    @* Ceph actions of the node in a single menu: each opens its window (Tools › Restart Ceph on this node) or the Ceph page, the action open.
+*@
+                    <DropdownMenu MenuLabel="@T("Gestes Ceph")">
+                        <Trigger Context="menu">
+                            <button type="button" data-tone="none" class="btn btn-secondary btn-cmd @(menu.IsOpen ? "active" : "")" @onclick="menu.Toggle"
+                                    title="@T("Gestes Ceph de ce nœud")" aria-haspopup="menu" aria-expanded="@menu.Expanded">
+                                <i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Ceph") <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                            </button>
+                        </Trigger>
+                        <ChildContent>
+                            <a class="vm-more-item act-yellow" role="menuitem" href="@AppLinks.Tool(Id, ToolIds.CephRestart, Node)"
+                               title="@T("Démons Ceph de ce nœud un par un, sur l'accord de Ceph, sans redémarrer le nœud")">
+                                <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Redémarrer Ceph sur ce nœud")
+                            </a>
+                            <a class="vm-more-item" role="menuitem" href="@AppLinks.CephAction(Id, AppLinks.CephOsdsAction)" title="@T("Onglet OSD de la page Ceph : arrêter, démarrer, ajouter des disques")">
+                                <i class="bi bi-device-hdd" aria-hidden="true"></i> @T("OSD")
+                            </a>
+                            <a class="vm-more-item" role="menuitem" href="@AppLinks.CephAction(Id, AppLinks.CephPauseAction)" title="@T("noout et norebalance pendant une intervention, ou leur retrait")">
+                                <i class="bi bi-pause-circle" aria-hidden="true"></i> @T("Pause")
+                            </a>
+                            <a class="vm-more-item" role="menuitem" href="@AppLinks.CephAction(Id, AppLinks.CephPgAction)" title="@T("Cohérence de la configuration, PG à réparer ou vérifier")">
+                                <i class="bi bi-wrench-adjustable" aria-hidden="true"></i> @T("Réparer / cohérence")
+                            </a>
+                            <a class="vm-more-item" role="menuitem" href="@AppLinks.CephAction(Id, AppLinks.CephPoolsAction)" title="@T("Onglet Pools de la page Ceph : créer, modifier, poser un quota")">
+                                <i class="bi bi-database" aria-hidden="true"></i> @T("Pools et quotas")
+                            </a>
+                            <a class="vm-more-item act-yellow" role="menuitem" href="@AppLinks.CephCleanup(Id, Node)" title="@T("OSD, pools ou moniteur trop pleins : qui prend la place, gestes proposés, le moniteur de ce nœud d'abord")">
+                                <i class="bi bi-trash3" aria-hidden="true"></i> @T("Faire de la place")
+                            </a>
+                            <a class="vm-more-item act-navy" role="menuitem" href="@MaintenancePlanner.WizardPath(Id, MaintenancePlanner.ClusterChoice, zones: true)"
+                               title="@T("Maintenance de tout le cluster : les serveurs d'une même zone Ceph redémarrent ensemble")">
+                                <i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Maintenance par zone")
+                            </a>
+                        </ChildContent>
+                    </DropdownMenu>
+                }
+                <span class="rf-keep-group" data-rf-keep>
+                <ArmingControl Datacenter="d.Datacenter" OnChanged="OnArmingChanged"/>
+                <RefreshButton OnClick="() => LoadAsync(true)" Loading="@_Loading" />
+                <PageMoreMenu Commands="Commands">
+                    @{
+                        var nearest = NodePlanRules.NearestExpiry(d.Certificates);
+                    }
+                    <a class="vm-more-item" href="@TabHref("certificates")" title="@T("Certificats et abonnement du nœud")">
+                        <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Certificats")
+                        @if (nearest is { DaysLeft: { } days })
+                        {
+                            <span class="sheet-more-count">@(days < 0 ? T("expiré") : T("{0} j", days))</span>
+                        }
+                    </a>
+                    @if (CanRemove && s.Online)
+                    {
+                        <button type="button" class="vm-more-item act-blue" role="menuitem" @onclick="() => _Renew!.ShowAsync()"
+                                title="@T("Renouveler le certificat de ce nœud seul (ACME ou auto-signé), s'il expire bientôt")">
+                            <i class="bi bi-shield-lock" aria-hidden="true"></i> @T("Renouveler le certificat")
+                        </button>
+                    }
+                    @* Node member of a group: the report only shows the whole datacenter, the Proxmox address is not given: no dead link. *@
+                    @if (_Access.ReadsWholeDatacenter(Id))
+                    {
+                        <a class="vm-more-item" href="/reports/updates?dc=@AppLinks.Dc(Id)" title="@T("Mises à jour de tous les nœuds du datacenter")">
+                            <i class="bi bi-clipboard-data" aria-hidden="true"></i> @T("Rapports")
+                        </a>
+                    }
+                    @if (WebLinks.HasUi(d.Datacenter))
+                    {
+                        <a class="vm-more-item" href="@WebLinks.Node(d.Datacenter, Node)" target="_blank" rel="noopener" title="@T("Nœud dans l'interface Proxmox")">
+                            <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir dans Proxmox")
+                        </a>
+                    }
+                    @if (WebLinks.NodeDirect(d.Datacenter, s.Ip) is { } direct)
+                    {
+                        <a class="vm-more-item" href="@direct" target="_blank" rel="noopener"
+                           title="@T("Interface Proxmox du nœud, en direct par son adresse (utile quand le nœud d'entrée est en maintenance)")">
+                            <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("En direct")
+                        </a>
+                    }
+                    @* Heavy actions set back: Restart and Stop go through the wizard (the node is drained
+                       first), Remove from the cluster is final. *@
+                    @if (CanRemove && s.Online)
+                    {
+                        <span class="vm-more-separator" role="separator"></span>
+                        <a class="vm-more-item act-yellow" role="menuitem" href="@MaintenancePlanner.WizardPath(Id, s.Name, MaintenancePlanner.PresetReboot)"
+                           title="@T("Assistant : vider le nœud, le redémarrer, puis ramener ses VM")">
+                            <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Redémarrer")
+                        </a>
+                        <a class="vm-more-item act-red" role="menuitem" href="@MaintenancePlanner.WizardPath(Id, s.Name, MaintenancePlanner.PresetShutdown)"
+                           title="@T("Assistant : vider le nœud puis l'arrêter ; ses VM se récupèrent au rallumage")">
+                            <i class="bi bi-stop-fill" aria-hidden="true"></i> @T("Éteindre")
+                        </a>
+                    }
+                    else if (CanRemove)
+                    {
+                        @* Stopped node (no. 4, the same everywhere): Restart and Stop stay in their place, greyed out. *@
+                        <span class="vm-more-separator" role="separator"></span>
+                        <DisabledReason Reason="@T("Nœud hors ligne : rien à redémarrer")" Side="true" CssClass="why-block">
+                            <button type="button" class="vm-more-item act-yellow" role="menuitem" disabled>
+                                <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Redémarrer")
+                            </button>
+                        </DisabledReason>
+                        <DisabledReason Reason="@T("Nœud hors ligne : déjà éteint")" Side="true" CssClass="why-block">
+                            <button type="button" class="vm-more-item act-red" role="menuitem" disabled>
+                                <i class="bi bi-stop-fill" aria-hidden="true"></i> @T("Éteindre")
+                            </button>
+                        </DisabledReason>
+                    }
+                    @if (CanRemove)
+                    {
+                        <span class="vm-more-separator" role="separator"></span>
+                        <a class="vm-more-item act-red" role="menuitem" href="@AppLinks.RemoveNode(Id, Node)"
+                           title="@T("Définitif : page Outils › Retirer un nœud")">
+                            <i class="bi bi-node-minus" aria-hidden="true"></i> @T("Retirer du cluster")
+                        </a>
+                    }
+                </PageMoreMenu>
+                </span>
+            </span>
+        </div>
+        <AllNodesDialog @ref="_Renew" Node="@Node" Datacenter="@(new DatacenterRef(d.Datacenter.Id, d.Datacenter.Name, d.Datacenter.Protection))"/>
+        <NodeActions Detail="d" OnChanged="() => LoadAsync(true)" UpdateCount="@(d.UpdatesError is null && s.Online ? d.Updates.Count : null)"
+                     OnSshScript="@(CanRemove ? () => _SshScript!.ShowAsync(SshScriptOpening.Node, Id, d.Datacenter.Name, Node) : null)"/>
+    </section>
+
+    <DetailTabs AriaLabel="@T("Vues du nœud")" Current="@CurrentTab" Items="Tabs(d)"/>
+
+    <ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync(true)" CssClass="mb-3"/>
+
+    @if (!s.Online)
+    {
+        <div class="alert alert-danger">
+            <i class="bi bi-x-octagon"></i>
+            <span>
+                <strong>@T("Nœud hors ligne.")</strong> @T("{0} Ses VM sous HA sont relancées ailleurs par la HA ; les autres attendent son retour.", d.StatusError)
+                @if (d.ConsoleUrl is { } offlineConsole)
+                {
+                    <a href="@offlineConsole" target="_blank" rel="noopener noreferrer">@T("Console matérielle")</a>
+                }
+            </span>
+        </div>
+    }
+    else if (d.StatusError is not null)
+    {
+        <div class="alert alert-warning"><i class="bi bi-exclamation-triangle"></i> @T("Statut détaillé illisible : {0}", d.StatusError)</div>
+    }
+
+    <SshScriptDialog @ref="_SshScript" OnLaunched="() => LoadAsync(true)"/>
+
+    @if (CurrentTab == "summary")
+    {
+        @* Now tiles and Load curves: their stat opens in the panel on the right. *@
+        <CascadingValue Value="_Slide" IsFixed="true">
+            <NodePlan Detail="d" ReloadKey="_ReloadKey" ManualKey="_ManualKey" Prefetch="_Prefetch" SshScripts="_Scripts" OpenSetting="@(Action == "setup" ? ActionCheck : null)"
+                      OnSshScript="@(CanRemove ? () => _SshScript!.ShowAsync(SshScriptOpening.Node, Id, d.Datacenter.Name, Node) : null)"/>
+        </CascadingValue>
+        <StatsSlide Host="_Slide"/>
+        <NodeHostBackupCard Detail="d" ReloadKey="_ManualKey"/>
+    }
+    else
+    {
+        @* Storages of a node: its own disks, without going from one node to another. *@
+        @if (d.ClusterNodes.Count > 1 && CurrentTab != "storage")
+        {
+            @* Same order on all tabs: the chips do not move when going to Updates. *@
+            var switcher = d.ClusterNodes;
+            @* Never on two lines: "⋯" then icons only (TabFitMore, tab-fit.js). *@
+            <nav class="dc-tabs node-switcher" aria-label="@T("Nœuds du datacenter")" data-tab-fit>
+                @foreach (var other in switcher)
+                {
+                    <a class="dc-tab @(other == s.Name ? "active" : "")" href="@OtherNodeHref(other)"
+                       aria-current="@(other == s.Name ? "page" : null)" title="@other" aria-label="@other" data-fit-item>
+                        <i class="bi bi-hdd-rack" aria-hidden="true"></i> <span class="tab-fit-label">@other</span>
+                    </a>
+                }
+                <TabFitMore Items="@([.. switcher.Select(n => new SheetTab(n, n, "bi-hdd-rack", Href: OtherNodeHref(n)))])" Current="@s.Name"/>
+            </nav>
+        }
+
+        <div class="detail-tabs">
+            <div class="tab-pane-custom">
+                @switch (CurrentTab)
+                {
+                    case "guests":
+                        <NodeGuestsTab Detail="d"/>
+                        break;
+                    case "storage":
+                        <NodeStoragesTab Detail="d"/>
+                        <h2 class="node-subtitle">@T("Disques")</h2>
+                        <NodeDisksTab Detail="d" ReloadKey="_ManualKey"/>
+                        break;
+                    case "network":
+                        <NodeNetworkTab Detail="d" ReloadKey="_ManualKey"/>
+                        break;
+                    case "hardware":
+                        <NodeDevicesTab Detail="d" ReloadKey="_ManualKey"/>
+                        break;
+                    case "services":
+                        <NodeServicesTab Detail="d" ReloadKey="_ReloadKey"/>
+                        break;
+                    case "firewall":
+                        <NodeFirewallTab Detail="d" ReloadKey="_ManualKey"/>
+                        break;
+                    case "updates":
+                        <NodeUpdatesTab Detail="d" ShowReport="_Access.ReadsWholeDatacenter(Id)"/>
+                        break;
+                    case "certificates":
+                        <NodeCertificatesTab Detail="d"/>
+                        break;
+                    case "vulnerabilities":
+                        <NodeFaillesTab Detail="d"/>
+                        break;
+                    case "tasks":
+                        <NodeTasksTab Detail="d" ReloadKey="_ReloadKey"/>
+                        break;
+                    case "history":
+                        <NodeHistoryTab Detail="d" ReloadKey="_ReloadKey"/>
+                        break;
+                    default:
+                        @* Tab of a module (Entities/Modules, NodeTabs). *@
+                        <ModuleSlotView Slot="@Entities.Modules.ModuleSlots.NodeTab" Id="@CurrentTab" Values="@(new Dictionary<string, object?> { ["Detail"] = d, ["ReloadKey"] = _ReloadKey })"/>
+                        break;
+                }
+            </div>
+        </div>
+    }
+
+}
+
+@code {
+    private readonly StatsSlideHost _Slide = new();
+
+    private HostRightsDialog? _Rights;
+
+    private Task OpenRightsAsync() =>
+        _Rights?.OpenAsync(T("Droits · {0}", Node), ct => _Api.GetNodeRightsAsync(Id, Node, ct)) ?? Task.CompletedTask;
+
+    private static readonly string[] _TabKeys = ["summary", "guests", "storage", "disks", "network", "hardware", "firewall", "charts", "services", "updates", "certificates", "vulnerabilities", "tasks", "history"];
+
+    private NodeDetailDto? _Detail;
+    private AllNodesDialog? _Renew;
+
+    // Docker containers of each host VM of the datacenter (last reading, like the Inventory): "See the N objects in the Inventory".
+    private IReadOnlyDictionary<(string DatacenterId, int VmId), int>? _Docker;
+    private string? _DockerFor;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private (string Id, string Node)? _LoadedFor;
+
+    // Re-reading of the open view: at each re-reading of the page (load, services, tasks); disks and network, on the button
+    // only.
+    private int _ReloadKey;
+    private int _ManualKey;
+    private NodePrefetch? _Prefetch;
+    private Timer? _RefreshTimer;
+    private readonly CtsSlot _Debounce = new();
+
+    [Parameter]
+    public string Id { get; set; } = "";
+
+    /// <summary>Address by name ("/datacenters/dc-a"): the datacenter is found before any loading; the id always works.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        Id = await _Routes.DatacenterIdAsync(Id);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    [Parameter]
+    public string Node { get; set; } = "";
+
+    /// <summary>Open view: the node plan (by default), or a detailed view (VMs, storages and disks, network).</summary>
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
+    /// <summary>
+    ///     Action opened on arrival ("Set up" link of the Health page): "renew" (Renew the certificate window of this node) or "setup"
+    ///     (Repositories, NTP or DNS window of Set up the host, the line in "check").
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "action")]
+    public string? Action { get; set; }
+
+    [SupplyParameterFromQuery(Name = "check")]
+    public string? ActionCheck { get; set; }
+
+    private bool _ActionDone;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Action == "renew" && !_ActionDone && CanRemove && _Detail?.Node.Summary.Online == true && _Renew is not null)
+        {
+            _ActionDone = true;
+            await _Renew.ShowAsync();
+        }
+    }
+
+    // Old Graphs (duplicate of Load) and Disks tabs: stowed in the Summary and in Storages; their old
+    // addresses lead there.
+    private string CurrentTab => Tab switch
+    {
+        "charts" => "summary",
+        "disks" => "storage",
+        { } tab when _TabKeys.Contains(tab) || Entities.Modules.ModuleCatalog.NodeTabs.Any(t => t.Id == tab) => tab,
+        _ => "summary"
+    };
+
+    private IReadOnlyList<(string, string)> Commands =>
+    [
+        ($"pvesh get /nodes/{Node}/status", T("Statut détaillé : processeur, charge, mémoire, swap, disque système, noyau, démarrage.")),
+        ("pveversion -v", T("Version de Proxmox VE et de chaque paquet (sur le nœud).")),
+        ($"pvesh get /nodes/{Node}/rrddata --timeframe day", T("Historique du bloc Charge (hour, day, week, month, year).")),
+        ("pvecm status", T("Cluster et quorum (votes attendus, nœuds membres).")),
+        ($"pvesh get /nodes/{Node}/network", T("Interfaces réseau (configuration : /etc/network/interfaces).")),
+        ($"pvesh get /nodes/{Node}/disks/list", T("Disques, SMART et usure (détail : smartctl -a /dev/<disque>).")),
+        ("zpool status -x", T("Pools ZFS en défaut (aucun : « all pools are healthy »).")),
+        ("systemctl status pve-cluster corosync pveproxy pvedaemon pve-ha-lrm", T("État des services de Proxmox.")),
+        ("ha-manager status", T("Agent HA local (LRM) de chaque nœud et maître (CRM).")),
+        ("apt list --upgradable", T("Paquets en attente (après apt update).")),
+        ("pvenode cert info", T("Certificats du nœud et leur expiration.")),
+        ("pvesubscription get", T("Abonnement du nœud."))
+    ];
+
+    private bool _Disposed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.InventoryChanged += OnInventoryChanged;
+        _Hub.Reconnected += OnReconnected;
+        // Page left while the settings were being read: no timer (it ran forever).
+        if (RendererInfo.IsInteractive && NodeRules.RefreshInterval(await _Settings.GetValuesAsync()) is { } interval && !_Disposed)
+            // A re-reading still in progress (node slow to respond): we do not stack another one.
+            _RefreshTimer = new Timer(_ => _ = _Disposed ? Task.CompletedTask : InvokeAsync(() => _Loading ? Task.CompletedTask : LoadAsync(false)), null, interval, interval);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Pre-rendering (F5, typed address): the spinner only, the page is read once the page is interactive. View change ("tab"
+        // parameter): nothing to read again here, the view reads its data.
+        if (!RendererInfo.IsInteractive || _LoadedFor == (Id, Node))
+            return;
+        _LoadedFor = (Id, Node);
+        _Detail = null;
+        _Error = null;
+        await LoadAsync(false);
+    }
+
+    private async Task LoadAsync(bool manual)
+    {
+        _Loading = true;
+        StateHasChanged();
+        await _Access.EnsureLoadedAsync();
+        var target = (Id, Node);
+        if (Prefetch(manual) is { } prefetch)
+            _Prefetch = prefetch;
+        // Refresh (and after an action): the API also reads again what it keeps; otherwise, the preloaded page is displayed at once.
+        var scripts = _Scripts is null || manual ? _Api.GetSshScriptHostsAsync() : null;
+        var docker = manual || _DockerFor != Id ? DockerInventoryCounts.LoadAsync(_Api, _Settings, Id) : null;
+        var response = await _Api.GetNodeAsync(Id, Node, manual);
+        if (scripts is not null && (await scripts).Data is { } readScripts)
+            _Scripts = readScripts;
+        _Loading = false;
+        // Response of a re-reading started before switching to another node: the displayed page is already that of the new one.
+        if (target != (Id, Node))
+            return;
+        if (response.Success && response.Data is not null)
+        {
+            _Detail = response.Data;
+            _Error = null;
+            _Ui.SetDatacenterName(response.Data.Datacenter.Id, response.Data.Datacenter.Name);
+        }
+        else
+            _Error = response.Error;
+
+        _ReloadKey++;
+        if (manual)
+            _ManualKey++;
+        StateHasChanged();
+        if (docker is not null && await docker is var counts && target == (Id, Node))
+        {
+            (_Docker, _DockerFor) = (counts, Id);
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    ///     Plan blocks read at the same time as the page rather than after it: all on arriving on the plan; on the Refresh button, services,
+    ///     disks and network (automatic re-readings read neither disks nor network again, like their blocks). Never after a failure nor without
+    ///     the whole datacenter: a single error (or a single refusal in the audit), not five.
+    /// </summary>
+    private NodePrefetch? Prefetch(bool manual)
+    {
+        var first = _Detail is null;
+        if (!NodeRules.PrefetchesPlan(CurrentTab == "summary", first, manual, _Error is not null, _Access.ReadsWholeDatacenter(Id)))
+            return null;
+        var prefetch = new NodePrefetch(Id, Node);
+        var reloadKey = _ReloadKey + 1;
+        var manualKey = manual ? _ManualKey + 1 : _ManualKey;
+        prefetch.Add(NodePrefetch.Disks, manualKey, _Api.GetNodeDisksAsync(Id, Node));
+        prefetch.Add(NodePrefetch.Network, manualKey, _Api.GetNodeNetworkAsync(Id, Node));
+        // Load: the default period (24 h) only on arrival; afterwards, the one chosen on the plan.
+        if (first)
+            prefetch.Add(NodePrefetch.LoadDay, reloadKey, _Api.GetNodeRrdAsync(Id, Node, "day"));
+        return prefetch;
+    }
+
+    /// <summary>
+    ///     Views as icon pills (DetailTabs): the summary, Services, Storages
+    ///     (disks below), Network, Updates with its count, Tasks. The node's VMs open in the inventory (VM tile), the
+    ///     certificates through the "⋯" menu (addresses kept).
+    /// </summary>
+    private IReadOnlyList<SheetTab> Tabs(NodeDetailDto d)
+    {
+        int? updates = d.UpdatesError is null && d.Node.Summary.Online && d.Updates.Count > 0 ? d.Updates.Count : null;
+        return
+        [
+            new("summary", T("Résumé"), "bi-grid", Href: TabHref("summary")),
+            new("services", T("Services"), "bi-gear", Href: TabHref("services")),
+            new("storage", T("Stockages"), "bi-hdd-stack", Href: TabHref("storage")),
+            new("network", T("Réseau"), "bi-diagram-3", Href: TabHref("network")),
+            new("hardware", T("Matériel"), "bi-gpu-card", Href: TabHref("hardware")),
+            new("firewall", T("Pare-feu"), "bi-bricks", Href: TabHref("firewall")),
+            new("updates", T("Mises à jour"), "bi-arrow-down-circle", updates?.ToString(CultureInfo.CurrentCulture), "warning",
+                updates > 1 ? T("{0} paquets en attente", updates) : T("1 paquet en attente"), TabHref("updates")),
+            .. (_Access.ReadsWholeDatacenter(Id) ? [new SheetTab("vulnerabilities", T("Failles"), "wi-shield-breach", Href: TabHref("vulnerabilities"))] : Array.Empty<SheetTab>()),
+            new("tasks", T("Tâches"), "bi-list-check", Href: TabHref("tasks")),
+            new("history", T("Historique"), "bi-clock-history", Href: TabHref("history")),
+            .. Entities.Modules.ModuleCatalog.NodeTabs.Select(t => new SheetTab(t.Id, T(t.Label), t.Icon, Href: TabHref(t.Id)))
+        ];
+    }
+
+    /// <summary>"Remove from the cluster" (link to the Tools › Remove a node page): "Node maintenance" right on this datacenter, outside "View
+    /// as".</summary>
+    /// <summary>Ceph menu: node maintenance on the whole datacenter, like the actions of the Ceph page; never in "view as".</summary>
+    private bool CanManageCeph => _Access.ReadsWholeDatacenter(Id) && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Id) && !_Access.IsViewingAs;
+
+    private bool CanRemove => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Id) && !_Access.IsViewingAs;
+
+    /// <summary>Script of the hosts' SSH key ("SSH key" line, header pill), null as long as it is not read.</summary>
+    private NodeSshScriptHostsDto? _Scripts;
+
+    private SshScriptDialog? _SshScript;
+
+    /// <summary>This node reached by the key, null otherwise.</summary>
+    private NodeSshScriptHostDto? SshHost => _Scripts?.Hosts.FirstOrDefault(h => h.Kind == EndpointKind.Pve && h.EndpointId == Id && h.Node == Node);
+
+    private string TabHref(string key) => AppLinks.Node(Id, Node, key == "summary" ? null : key);
+
+    /// <summary>Page of another node of the datacenter, on the same view.</summary>
+    private string OtherNodeHref(string node) => AppLinks.Node(Id, node, CurrentTab == "summary" ? null : CurrentTab);
+
+    private void OnArmingChanged(ArmingStatusDto status)
+    {
+        if (_Detail is not null)
+            _Detail = _Detail with { Datacenter = _Detail.Datacenter with { Arming = status } };
+    }
+
+    // Several tasks finishing together: a single re-reading.
+    /// <summary>Real time back after an outage: the page is read again (what was pushed in the meantime is lost).</summary>
+    private void OnReconnected() => _ = InvokeAsync(() => _Loading ? Task.CompletedTask : LoadAsync(false));
+
+    private void OnInventoryChanged(string datacenterId)
+    {
+        if (datacenterId != Id)
+            return;
+        var token = _Debounce.Renew();
+        _ = _Settings.DebounceAsync(token).ContinueWith(t =>
+        {
+            if (!t.IsCanceled)
+                _ = InvokeAsync(() => LoadAsync(false));
+        }, TaskScheduler.Default);
+    }
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Hub.InventoryChanged -= OnInventoryChanged;
+        _Hub.Reconnected -= OnReconnected;
+        _RefreshTimer?.Dispose();
+        _Debounce.Dispose();
+    }
+}

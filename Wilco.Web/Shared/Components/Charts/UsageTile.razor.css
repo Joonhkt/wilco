@@ -1,0 +1,100 @@
+/* CPU or RAM tile of the VM page. Colors through tokens only (light, dark, themes). */
+.ut {
+    --c: var(--success);
+    --cx: var(--success-text);
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 128px;
+    padding: 12px 16px;
+    background: var(--bg-card);
+    border-radius: var(--radius-14);
+    box-shadow: var(--shadow-card);
+    color: var(--text-muted);
+    font-size: 13px;
+    line-height: 1.35;
+}
+.ut-s4 { min-height: 160px; padding-left: 12px; padding-right: 12px; }
+.ut.is-open { cursor: pointer; }
+.ut.is-open:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+.c-ok { --c: var(--success); --cx: var(--success-text); }
+.c-warn { --c: var(--warning); --cx: var(--warning-text); }
+.c-crit { --c: var(--danger); --cx: var(--danger-text); }
+.is-off .c-ok, .is-off .c-warn, .is-off .c-crit, .is-off.c-ok, .is-off.c-warn, .is-off.c-crit { --c: var(--text-muted); --cx: var(--text-muted); }
+
+/* Title in the top left corner: "CPU" or "RAM"; (style 4 with details: "of 16 GB" below, in the legend). */
+.ut-title { position: absolute; top: 12px; left: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; pointer-events: none; }
+.ut-title b { font-size: 13px; font-weight: 600; color: var(--text-muted); letter-spacing: 0.02em; }
+.ut-title span { font-size: 13px; color: var(--text-muted); }
+.ut-title.ut-title-in { position: static; margin-bottom: 3px; }
+
+/* "of 2 GB" or "of 2 vCPU" under the circle, centered, small. Without details (VM page): stuck to the bottom of the tile, in its bottom padding,
+   and the circle grows into the freed space; the tile keeps its row height (162 px), the circle never makes it grow. */
+.ut-of { font-size: 13px; line-height: 1.2; color: var(--text-muted); text-align: center; max-width: 100%; }
+.ut:not(.ut-s4):not(.is-detailed) { align-items: flex-start; min-height: 162px; }
+.ut:not(.ut-s4):not(.is-detailed) .ut-ring { width: 124px; height: 124px; }
+.ut:not(.ut-s4):not(.is-detailed) .ut-ring { --ut-s: 1.1923; }
+.ut:not(.ut-s4):not(.is-detailed) .ut-of { position: absolute; left: 8px; right: 8px; bottom: 6px; pointer-events: none; }
+
+.ut-body { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; }
+.ut.is-detailed.ut-s4 .ut-body { flex-direction: row; gap: 8px; }
+/* --ut-s = screen pixels per drawing unit (rendered ring / viewBox 104), set with each ring width; the hover label (.ut-lab) is
+   enlarged accordingly so that its text is 0.8125 rem (12.2 px for 10 units) whatever the ring size. */
+.ut-ring { display: block; flex: none; overflow: visible; --ut-s: 1; }
+
+.ut-rail { fill: none; stroke: var(--border-color); }
+.ut-avg { fill: none; stroke: var(--c); stroke-linecap: round; }
+.ut-max { fill: none; stroke: var(--c); stroke-dasharray: 3.5 3; }
+.ut-tick { stroke: var(--text-secondary); stroke-width: 1.7; stroke-linecap: round; }
+.ut-disc { fill: var(--bg-card); }
+.ut-d100 { stroke: var(--text-secondary); stroke-width: 1; stroke-dasharray: 2 2.5; opacity: 0.8; }
+.ut-num { font-weight: 600; font-variant-numeric: tabular-nums; fill: var(--cx); }
+.ut-unit { font-size: 14px; font-weight: 600; fill: var(--cx); }
+.ut-pt { fill: var(--c); stroke: var(--bg-card); stroke-width: 1.5; pointer-events: none; }
+.ut-pt-hover { opacity: 0; transition: opacity 0.15s ease; }
+.ut:hover .ut-pt-hover, .ut:focus-visible .ut-pt-hover { opacity: 1; }
+/* Hover of a reading: in pure CSS, the hovered band lights up the point of its reading and its label; the "now" point fades. */
+.ut-band { fill: transparent; }
+.ut-hpt, .ut-lab { opacity: 0; pointer-events: none; transition: opacity 0.1s ease; }
+.ut-band:hover ~ .ut-hpt, .ut-band:hover ~ .ut-lab { opacity: 1; }
+/* Disc held by js/usage-disc.js: a single label, lit on hovering a band (.ut-tip.on). */
+.ut-tip.on .ut-hpt, .ut-tip.on .ut-lab { opacity: 1; }
+.ut-ring:has(.ut-band:hover) .ut-pt-hover, .ut-ring:has(.ut-ringhit:hover) .ut-pt-hover { opacity: 0; }
+/* Max 24 h: an invisible zone on the ring; hovering it thickens the dotted max arc (and its line) and shows the max in the center. */
+.ut-ringhit { fill: none; stroke: transparent; pointer-events: stroke; }
+.ut-pklab { pointer-events: none; }
+.ut-ringhit:hover ~ .ut-pklab { opacity: 1; }
+.ut-max, .ut-tick { transition: stroke-width 0.1s ease; }
+.ut-ring:has(.ut-ringhit:hover) .ut-max { stroke-width: 7px; }
+.ut-ring:has(.ut-ringhit:hover) .ut-tick { stroke-width: 3px; }
+.ut-ring:has(.ut-ringhit:hover) .ut-num, .ut-ring:has(.ut-ringhit:hover) .ut-unit { opacity: 0; }
+.ut-lab { transform: scale(calc(1.22 / var(--ut-s, 1))); }
+.ut-lab rect { fill: var(--bg-card); stroke: var(--border-color); stroke-width: 1; }
+.ut-lab-v { font-size: 0.75rem; font-weight: 600; font-variant-numeric: tabular-nums; fill: var(--text-primary); }
+.ut-lab-a { font-size: 0.75rem; fill: var(--text-muted); }
+.ut-bar.b-ok { fill: var(--tile-bar-ok); }
+.ut-bar.b-warn { fill: var(--warning); }
+.ut-bar.b-crit { fill: var(--danger); }
+.is-off .ut-bar.b-ok, .is-off .ut-bar.b-warn, .is-off .ut-bar.b-crit { fill: var(--tile-bar-ok); }
+
+/* Details under the circle (account option): two lines. */
+.ut-legend { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; line-height: 1.4; min-width: 0; max-width: 100%; }
+.ut-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; }
+.ut-sw, .ut-swd { align-self: flex-start; margin-top: 0.5em; }
+.ut-txt { min-width: 0; }
+.ut-line b { color: var(--text-primary); font-weight: 600; white-space: nowrap; }
+/* The "at HH:MM" time is a non-breaking block: if space is short, it wraps under its value instead of overflowing. */
+.ut-at { display: inline-block; white-space: nowrap; }
+.ut-sw { display: inline-block; flex: none; width: 14px; height: 4px; border-radius: 2px; background: var(--c); }
+.ut-swd { display: inline-block; flex: none; width: 14px; height: 0; border-top: 3px dashed var(--c); }
+
+/* Corner action: small badge on the title line, never on two lines; the circle moves down and shrinks accordingly so as
+   never to go under it, the tile keeps its height. */
+.ut-corner { position: absolute; top: 9px; right: 10px; z-index: 1; display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: var(--radius-16);
+    background: var(--bg-secondary); font-size: 12px; line-height: 1.5; white-space: nowrap; }
+.ut.has-corner:not(.ut-s4):not(.is-detailed) .ut-ring { width: 104px; height: 104px; margin-top: 20px; }
+.ut.has-corner:not(.ut-s4):not(.is-detailed) .ut-ring { --ut-s: 1; }

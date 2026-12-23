@@ -1,0 +1,273 @@
+@using Entities.Settings
+@implements IDisposable
+@inject OperationsState _Ops
+@inject HiddenOperationsState _Hidden
+@inject IProxmoxApiClient _Api
+@inject AuthenticationStateProvider _AuthState
+@inject PublicSettingsState _Settings
+@inject NavigationManager _Navigation
+@inject IJSRuntime _Js
+
+@*
+    "Tasks" button of the header (icon only): badge with the number of the person's running tasks (those of the banner).
+    A click opens the list: running ones, then the last finished ones (setting "taches.operations.terminees"), their own operations first; then,
+    in a separate section "Started outside the application", the tasks started outside the application (Proxmox interface, HA,
+    scheduled backup) within the person's scope, running ones first then the most recent, at most "taches.operations.dehors"; an operation leads
+    to its page, a single task to its log, a bulk action ("Start · 5 VMs", setting "taches.operations.regroupement") to the
+    datacenter's tasks. A failed line is red. "All tasks" stays at the bottom, the list scrolls above it. The bottom banner
+    is hidden while the list is open. Escape, a click elsewhere or a link closes it.
+*@
+<div class="ops-menu" data-own-enter @onkeydown="OnKey">
+    <button type="button" class="ops-trigger @(_Ops.PanelOpen ? "active" : "")" @onclick="ToggleAsync" aria-haspopup="true"
+            aria-expanded="@(_Ops.PanelOpen ? "true" : "false")" aria-label="@Label" title="@Label">
+        @* Icon only, the count as a badge; the label is in the tooltip. *@
+        <i class="bi bi-activity" aria-hidden="true"></i>
+        @if (_Ops.Running > 0)
+        {
+            <span class="ops-count" aria-hidden="true">@_Ops.Running</span>
+        }
+    </button>
+    @if (_Ops.PanelOpen)
+    {
+        // Tasks with no author and no job are those started outside the application: in their section, not among the person's operations.
+        // What the person has hidden (an operation, a kind such as PBS verifications) is not in the lists while it is running.
+        var (all, jobs) = _Hidden.Hiding.Filter(_Ops.Tasks.Concat(_Tasks), _Ops.Jobs.Concat(_Jobs));
+        var view = OperationsPanel.Build(all.Where(t => !OperationsPanel.IsOutside(t)), jobs, _MaxFinished, _BulkWindow);
+        var outside = OperationsPanel.Outside(_Hidden.Hiding.Filter(all.Concat(_Outside)), _MaxOutside);
+        <span class="vm-more-backdrop" @onclick="Close"></span>
+        <div class="ops-panel" role="dialog" aria-label="@T("Tâches")">
+            <div class="ops-scroll">
+            @* Client alerts have their own page (Clients space › Alerts): not filed here. *@
+            @if (view.Running.Count == 0 && view.Finished.Count == 0 && outside.Count == 0)
+            {
+                <p class="opm-empty">@if (_Loading) { <LoadingSpinner Inline="true" />@(" " + T("Chargement")) } else { @T("Aucune opération récente.") }</p>
+            }
+            else
+            {
+                @if (view.Running.Count > 0)
+                {
+                    <div class="opm-head">@T("En cours")</div>
+                    <ul class="ops-list">
+                        @foreach (var entry in view.Running)
+                        {
+                            @Row(entry)
+                        }
+                    </ul>
+                }
+                @if (view.Finished.Count > 0)
+                {
+                    <div class="opm-head">@T("Terminées")</div>
+                    <ul class="ops-list">
+                        @foreach (var entry in view.Finished)
+                        {
+                            @Row(entry)
+                        }
+                    </ul>
+                }
+                @if (outside.Count > 0)
+                {
+                    <div class="opm-head">@T("Lancées hors de l'application")</div>
+                    <ul class="ops-list">
+                        @foreach (var entry in outside)
+                        {
+                            @Row(entry)
+                        }
+                    </ul>
+                }
+            }
+            </div>
+            @if (_ReadsJobs)
+            {
+                <a class="ops-all" href="/tasks" @onclick="Close">@T("Toutes les tâches")</a>
+            }
+        </div>
+    }
+</div>
+
+<TaskLogDialog @ref="_LogDialog"/>
+<HelperScriptConsoleDialog @ref="_ConsoleDialog"/>
+
+@code {
+    // Technical prefix of the render key of a task batch (never shown).
+    private const string BatchKeyPrefix = "lot" + ":";
+
+    private int _MaxFinished = (int)SettingRules.DefaultInteger(TasksSettings.PanelFinished);
+    private TimeSpan _BulkWindow = TimeSpan.FromSeconds(SettingRules.DefaultInteger(TasksSettings.PanelBulkSeconds));
+
+    /// <summary>Person's tasks and jobs read again on opening (finished longer ago than what the banner follows).</summary>
+    private IReadOnlyList<TaskDto> _Tasks = [];
+
+    private IReadOnlyList<JobDto> _Jobs = [];
+
+    /// <summary>Tasks within the person's scope read again on opening (like the Tasks page), including those started outside the application.</summary>
+    private IReadOnlyList<TaskDto> _Outside = [];
+
+    private int _MaxOutside = (int)SettingRules.DefaultInteger(TasksSettings.PanelOutside);
+    private bool _ReadsTasks;
+    private bool _Loading;
+    private bool _ReadsJobs;
+    private string? _UserEmail;
+    private TaskLogDialog? _LogDialog;
+    private HelperScriptConsoleDialog? _ConsoleDialog;
+
+    private string Label => _Ops.Running > 0 ? T("Tâches : {0} en cours", _Ops.Running) : T("Tâches");
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Subscriptions before any await: if disposed during the reading, Dispose does remove them.
+        _Ops.Changed += OnChanged;
+        _Hidden.Changed += OnChanged;
+        _ = _Hidden.EnsureAsync();
+        _Navigation.LocationChanged += OnLocationChanged;
+        var state = await _AuthState.GetAuthenticationStateAsync();
+        _UserEmail = state.User.FindFirst("preferred_username")?.Value ?? state.User.Identity?.Name;
+        _ReadsJobs = UserRoles.ReadInventory.Split(',').Any(state.User.IsInRole);
+        _ReadsTasks = UserRoles.ReadTasks.Split(',').Any(state.User.IsInRole);
+    }
+
+    private async Task ToggleAsync()
+    {
+        if (_Ops.PanelOpen)
+        {
+            Close();
+            return;
+        }
+
+        // A menu already open on the page ("⋯" of a Docker stack…) closes: the panel does not cover it.
+        await _Js.TryVoidAsync("openMenus.closeAll");
+        _Ops.SetPanelOpen(true);
+        _Loading = true;
+        try
+        {
+            _MaxFinished = (int)Math.Max(1, await _Settings.GetIntegerAsync(TasksSettings.PanelFinished));
+            _BulkWindow = TimeSpan.FromSeconds(Math.Max(0, await _Settings.GetIntegerAsync(TasksSettings.PanelBulkSeconds)));
+            _MaxOutside = (int)Math.Max(0, await _Settings.GetIntegerAsync(TasksSettings.PanelOutside));
+            // Same reading and same scope as the Tasks page; only those with no author and no job (outside the application) are kept.
+            _Outside = _ReadsTasks && _MaxOutside > 0 ? [.. ((await _Api.GetTaskPageAsync()).Data?.Tasks ?? []).Where(OperationsPanel.IsOutside)] : [];
+            var tasks = (await _Api.GetTrackedTasksAsync()).Data ?? [];
+            // Lab-only profiles: no operation page, their tasks stay single (like the banner).
+            _Tasks = [.. tasks.Where(t => OperationsPanel.IsMine(t, _UserEmail)).Select(t => _ReadsJobs ? t : t with { JobId = null })];
+            _Jobs = _ReadsJobs ? [.. ((await _Api.GetJobsAsync()).Data ?? []).Where(j => OperationsPanel.IsMine(j, _UserEmail))] : [];
+        }
+        catch (HttpRequestException)
+        {
+            // Unreadable history: the list keeps what the banner follows.
+        }
+        finally
+        {
+            _Loading = false;
+        }
+    }
+
+    private void Close() => _Ops.SetPanelOpen(false);
+
+    private void OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            Close();
+    }
+
+    /// <summary>Helper-Scripts script: its live output, in the console.</summary>
+    private async Task OpenConsoleAsync(JobDto job)
+    {
+        Close();
+        await _ConsoleDialog!.ShowAsync(job);
+    }
+
+    private async Task OpenLogAsync(TaskDto task)
+    {
+        Close();
+        await _LogDialog!.ShowAsync(task);
+    }
+
+    private RenderFragment Row(TaskTrayEntry entry) => __builder =>
+    {
+        var task = entry.Tasks.FirstOrDefault();
+        // Links of the operation: the state then datacenter, node and targets, each to its page (roles that read the inventory).
+        var path = _ReadsJobs ? OperationPaths.Of(entry) : null;
+        var now = DateTimeOffset.UtcNow;
+        var sub = path is null ? OperationsPanel.Sub(entry, now, TimeZoneInfo.Local) : OperationsPanel.When(entry, now, TimeZoneInfo.Local);
+        var opens = entry.IsJob || task is null || entry.Tasks.Count > 1;
+        <li class="ops-item @(OperationsPanel.Failed(entry) ? "ops-failed" : "")" @key="@(entry.JobId ?? (entry.Tasks.Count > 1 ? BatchKeyPrefix : "") + task?.Upid)">
+            <span class="ops-state" aria-hidden="true">@Icon(entry)</span>
+            <div class="ops-text">
+                @* The title opens the line and covers the card; a link of the operation goes above, without opening it. *@
+                @if (opens)
+                {
+                    <a class="opm-title ops-open" href="@OperationsPanel.Href(entry)" @onclick="Close" title="@entry.Title">@entry.Title</a>
+                }
+                else
+                {
+                    <button type="button" class="opm-title ops-open" @onclick="() => OpenLogAsync(task!)" title="@entry.Title">@entry.Title</button>
+                }
+                <span class="ops-sub">
+                    @sub
+                    @if (path is not null)
+                    {
+                        <span class="@(string.IsNullOrEmpty(sub) ? "" : "op-path-sep")"></span>
+                        <OperationPath View="path" MoreHref="@(opens ? OperationsPanel.Href(entry) : null)" OnNavigate="Close"/>
+                    }
+                </span>
+                @Bar(entry)
+            </div>
+            @* Hide: only what runs without waiting for anyone; a bulk action has no line that can be hidden in one action. *@
+            @if (entry is { IsActive: true, IsWaiting: false, IsBulk: false })
+            {
+                @if (entry.Job is { IsFinished: false } runningJob)
+                {
+                    <HideOperationMenu Job="runningJob"/>
+                }
+                else if (!entry.IsJob && entry.Tasks is [{ IsFinished: false } single])
+                {
+                    <HideOperationMenu RunningTask="single"/>
+                }
+            }
+            @if (entry.Job is { Tool: ToolIds.HelperScript } scriptJob)
+            {
+                <button type="button" class="btn btn-secondary btn-sm ops-console" @onclick="() => OpenConsoleAsync(scriptJob)"><i class="bi bi-display" aria-hidden="true"></i> @T("Ouvrir la console")</button>
+            }
+        </li>
+    };
+
+    // Bar of running lines: fraction of a job or a bulk action; animated for a single task (progress not read here).
+    private static RenderFragment Bar(TaskTrayEntry entry) => __builder =>
+    {
+        if (!entry.IsActive || entry.IsWaiting)
+            return;
+        var fraction = OperationsPanel.Fraction(entry);
+        <span class="task-progress-track ops-progress @(fraction is null ? "indeterminate" : "")" aria-hidden="true">
+            <span class="task-progress-fill" style="width:@OperationsPanel.Width(fraction)"></span>
+        </span>
+    };
+
+    private static RenderFragment Icon(TaskTrayEntry entry) => entry switch
+    {
+        { IsWaiting: true } => @<i class="bi bi-person-raised-hand text-warning"></i>,
+        { IsActive: true } => @<RunningIcon AdditionalClass="text-primary" />,
+        { Job: { } job } => job.State switch
+        {
+            JobState.Ok => @<i class="bi bi-check-circle-fill text-success"></i>,
+            JobState.Error => @<i class="bi bi-x-circle-fill text-danger"></i>,
+            _ => @<i class="bi bi-exclamation-triangle-fill text-warning"></i>
+        },
+        _ when OperationsPanel.Failed(entry) => @<i class="bi bi-x-circle-fill text-danger"></i>,
+        _ when entry.Tasks.FirstOrDefault() is { } task => task.State switch
+        {
+            TaskState.Ok => @<i class="bi bi-check-circle-fill text-success"></i>,
+            TaskState.Warning => @<i class="bi bi-exclamation-triangle-fill text-warning"></i>,
+            _ => @<i class="bi bi-x-circle-fill text-danger"></i>
+        },
+        _ => @<i class="bi bi-gear-wide-connected text-muted"></i>
+    };
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => _ = InvokeAsync(Close);
+
+    public void Dispose()
+    {
+        _Ops.Changed -= OnChanged;
+        _Hidden.Changed -= OnChanged;
+        _Navigation.LocationChanged -= OnLocationChanged;
+    }
+}

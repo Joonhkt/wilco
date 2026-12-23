@@ -1,0 +1,78 @@
+/* Hosts of a datacenter page: one card per node, two mini curves, pills, footer to the node inventory. */
+.dch { display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; }
+.dch-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; }
+.dch-title { margin: 0; font-size: 1.0625rem; font-weight: 600; }
+.dch-add { margin-left: auto; }
+.dch-add + .dch-add { margin-left: 0; }
+
+/* Full width, 4 cards per row at most: the column is at least
+   a quarter of the row (minus 1 px of rounding), never under 240 px; auto-fit stretches 2 or 3 cards across the row, and a last row keeps
+   the width of the others. */
+.dch-grid { --dch-col: max(240px, calc((100% - 3 * 0.75rem) / 4 - 1px)); display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--dch-col), 1fr)); gap: 0.75rem; }
+
+/* The whole card opens the node page (stretched link of the name); the footer keeps its own link. */
+.dch-host {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    min-width: 0;
+    padding: 0.875rem 1rem;
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    transition: box-shadow var(--transition-fast);
+}
+
+.dch-host:hover, .dch-host-next { box-shadow: 0 0 0 2px var(--primary); }
+
+.dch-host-head { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.dch-host-head small { margin-left: auto; overflow: hidden; font-size: 0.75rem; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
+.dch-dot { font-size: 0.75rem; }
+.dch-on { color: var(--success); }
+
+.dch-host-link { font-size: 0.9375rem; font-weight: 600; color: var(--text-primary); text-decoration: none; }
+.dch-host-link:hover { color: var(--primary-text); text-decoration: none; }
+.dch-host-link::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius-16); }
+
+.dch-quick { margin-top: -0.375rem; font-size: 0.75rem; color: var(--text-muted); }
+
+.dch-figs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.625rem; }
+.dch-fig { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; margin: 0; }
+.dch-fig figcaption { display: flex; align-items: baseline; justify-content: space-between; font-size: 0.75rem; color: var(--text-muted); }
+.dch-fig figcaption b { font-size: 1rem; color: var(--tile-number); font-variant-numeric: tabular-nums; }
+
+/* Track always visible, even before the first reading. */
+.dch-plot { display: block; height: 46px; overflow: hidden; border-radius: var(--radius-8); background: var(--bg-secondary); }
+/* I/O delay under the curves: orange line of the second CPU series. */
+.dch-wait { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.75rem; color: var(--text-muted); }
+.dch-wait-key { display: inline-block; width: 10px; height: 3px; border-radius: 2px; background: var(--series-2); }
+
+.dch-chips { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+/* Pill wider than the card: its text wraps (a pill is never cut). */
+.dch-chips .np-chip { max-width: 100%; white-space: normal; }
+/* Long alert ("48 packages pending", "clock offset by +42 s"): in full, on two lines in the pill if the card is
+   narrow (no text cut), never clipped by the card. */
+.dch-chips .dch-chip-alert { border-radius: var(--radius-8); }
+.dch-chip-text { min-width: 0; overflow-wrap: anywhere; }
+/* Number of VMs: link to the node's Inventory (link color, above the stretched link of the card). */
+.dch-chips .dch-vms { position: relative; z-index: 1; color: var(--primary-text); }
+
+.dch-foot {
+    position: relative;
+    z-index: 1;
+    align-self: flex-start;
+    padding-top: 0.5rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--primary-text);
+    text-decoration: none;
+}
+
+.dch-foot:hover { text-decoration: none; color: var(--primary); }
+
+@media (max-width: 575px) {
+    .dch-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.dch-unreadable { color: var(--warning-text); font-size: 0.875rem; font-weight: 600; }

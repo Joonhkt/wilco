@@ -1,0 +1,138 @@
+/* Datacenter summary: points to look at, tiles, Characteristics 2/3 · Latest tasks 1/3, cluster, loaded VMs. */
+.dco { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
+
+/* Two explicit rows: at the top three wide tiles (running objects, VLAN, availability), at the bottom four (CPU, RAM, Ceph or
+   storage, IOPS), in equal shares; a row with fewer tiles (partial view, no IOPS read) shares the width among those it has.
+   A figure never wraps in its tile. */
+.dco-tiles { display: flex; flex-direction: column; gap: 0.875rem; }
+.dco-tiles-top, .dco-tiles-bottom { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.875rem; }
+.dco-tiles ::deep .px-stat-value { white-space: nowrap; }
+
+/* Medium screen: the top stays at three, the bottom becomes two times two; a tile alone on its line takes both columns (no gap). */
+@media (max-width: 1100px) {
+    .dco-tiles-bottom { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .dco-tiles-bottom > ::deep :last-child:nth-child(odd) { grid-column: span 2; }
+}
+
+/* Ring of running VMs: grey track, lit part in green. */
+.dco-pie { flex: none; width: 42px; height: 42px; }
+.dco-pie circle { fill: none; stroke-width: 8; }
+.dco-pie-rail { stroke: var(--bar-track); }
+.dco-pie-on { stroke: var(--success); }
+
+.dco-card { gap: 0.75rem; margin: 0; padding: 1rem 1.125rem; }
+.dco-empty { margin: 0; font-size: 0.8125rem; color: var(--text-muted); }
+.dco-label { color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+
+/* Characteristics: three label · value pairs per line (Processors, System, Memory, then Storage, SDN, HA). */
+.dco-specs {
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr) 5.5rem minmax(0, 1fr) 5.5rem minmax(0, 1fr);
+    gap: 0.75rem 1rem;
+    margin: 0;
+    font-size: 0.8125rem;
+}
+
+.dco-specs dt { color: var(--text-muted); font-weight: 400; }
+.dco-specs dd { display: flex; flex-direction: column; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.dco-specs b { font-weight: 600; }
+.dco-specs small { font-size: 0.75rem; color: var(--text-muted); }
+
+/* Coming up: when, icon, what, delay or author; one line per event, separated by a thin rule. */
+.dco-next { display: flex; flex-direction: column; }
+
+.dco-next-row {
+    display: grid;
+    grid-template-columns: 8.5rem 1.5rem minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.625rem 0;
+    border-top: 1px solid var(--border-light);
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+    text-decoration: none;
+}
+
+.dco-next-row:hover { color: var(--primary-text); text-decoration: none; }
+.dco-next-row b { font-weight: 600; white-space: nowrap; }
+.dco-next-row small { font-size: 0.75rem; color: var(--text-muted); text-align: right; }
+.dco-next-icon { display: inline-flex; justify-content: center; font-size: 0.9375rem; }
+.dco-next-backup { color: var(--primary-text); }
+.dco-next-maint { color: var(--text-primary); }
+.dco-next-text { min-width: 0; overflow-wrap: anywhere; }
+.dco-next-foot { margin: 0; padding-top: 0.625rem; border-top: 1px solid var(--border-light); font-size: 0.75rem; color: var(--text-muted); }
+
+/* Busiest VMs. */
+.dco-top-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.75rem 1.75rem; }
+.dco-top-list { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+
+.dco-top-row {
+    display: grid;
+    grid-template-columns: minmax(0, 11rem) minmax(2rem, 1fr) auto;
+    align-items: center;
+    gap: 0.625rem;
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    text-decoration: none;
+}
+
+.dco-top-row:hover { color: var(--primary-text); text-decoration: none; }
+.dco-top-row b { font-weight: 600; text-align: right; }
+.dco-top-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Phone: one column, one label · value pair per line. */
+@media (max-width: 640px) {
+    .dco-tiles-top, .dco-tiles-bottom { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr); }
+    .dco-tiles-bottom > ::deep :last-child:nth-child(odd) { grid-column: auto; }
+    .dco-specs { grid-template-columns: 6rem minmax(0, 1fr); }
+    .dco-card { padding: 0.875rem; }
+    /* Icon on the left, then when, what and delay one under the other. */
+    .dco-next-row { grid-template-columns: 1.5rem minmax(0, 1fr); gap: 0.125rem 0.625rem; }
+    .dco-next-row > * { grid-column: 2; }
+    .dco-next-row > .dco-next-icon { grid-column: 1; grid-row: 1 / span 3; align-self: start; }
+    .dco-next-row small { text-align: left; }
+}
+
+/* "Tasks" frame: latest tasks and Coming up side by side, a line separates them; one under the other on a narrow screen. */
+.dco-twin { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 0; padding: 0; }
+.dco-twin > * { min-width: 0; }
+.dco-twin > .dco-upcoming { padding: 1rem 1.125rem; border-left: 1px solid var(--border-subtle); }
+
+@media (max-width: 900px) {
+    .dco-twin { grid-template-columns: minmax(0, 1fr); }
+    .dco-twin > .dco-upcoming { border-left: none; border-top: 1px solid var(--border-subtle); }
+}
+
+@media (max-width: 1200px) and (min-width: 641px) {
+    .dco-specs { grid-template-columns: 6.5rem minmax(0, 1fr) 5.5rem minmax(0, 1fr); }
+}
+
+/* CPU, RAM and Ceph tiles like those of a VM (UsageTile): the number alone in the ring, "of 320 threads" or "1.2 of 1.7 TB" stuck to the
+bottom.
+   105 px ring, 10.5 rem tile, the same for the four of the row (the IOPS curve follows, _BigChart).
+   Only the default round style is reduced (bars and details keep their drawing). */
+.dco-tiles-bottom ::deep .dco-ring.ut:not(.ut-s4):not(.is-detailed) { min-height: 10.5rem; }
+.dco-tiles-bottom ::deep .dco-ring:not(.ut-s4):not(.is-detailed) { align-items: center; padding-bottom: 1.75rem; }
+.dco-tiles-bottom ::deep .dco-ring:not(.ut-s4):not(.is-detailed) .ut-body { width: 100%; }
+.dco-tiles-bottom ::deep .dco-ring:not(.ut-s4):not(.is-detailed) .ut-ring { width: 105px; height: 105px; --ut-s: 1.0096; }
+
+/* Ceph and IOPS tiles: icon, number and label at the top, then the curve across the full width and as high as possible, lines of figures
+below. */
+.dco-tiles-bottom ::deep .px-stat-card.dco-big {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto auto auto auto;
+    align-content: start;
+    align-items: center;
+    gap: 0 0.75rem;
+    min-height: 10.5rem;
+}
+.dco-tiles-bottom ::deep .px-stat-card.dco-big .px-stat-icon { grid-row: 1 / span 2; }
+.dco-tiles-bottom ::deep .px-stat-card.dco-big .px-stat-content { display: contents; }
+.dco-tiles-bottom ::deep .px-stat-card.dco-big .px-stat-value { grid-column: 2; align-self: end; margin: 0; text-align: left; line-height: 1.1; }
+.dco-tiles-bottom ::deep .px-stat-card.dco-big .px-stat-label { grid-column: 2; align-self: start; margin: 0; text-align: left; }
+.dco-tiles-bottom ::deep .px-stat-card.dco-big .px-stat-chart { grid-column: 1 / -1; grid-row: 3; align-self: end; margin-top: 0.5rem; }
+.dco-tiles-bottom ::deep .px-stat-card.dco-big .px-stat-chart-note { grid-column: 1 / -1; grid-row: 4; }
+.dco-tiles-bottom ::deep .px-stat-card.dco-big .px-stat-note { grid-column: 1 / -1; grid-row: 5; text-align: left; }
+.dco-tiles-bottom ::deep .px-stat-card.dco-big .usage-bar-mini,
+.dco-tiles-bottom ::deep .px-stat-card.dco-big .px-stat-bar { grid-column: 1 / -1; grid-row: 3; align-self: end; width: 100%; max-width: none; }

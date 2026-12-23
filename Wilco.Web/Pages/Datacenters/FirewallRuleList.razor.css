@@ -1,0 +1,12 @@
+.frl-open {
+    cursor: pointer;
+}
+
+.frl-open:hover td {
+    background: var(--bg-hover);
+}
+
+.frl-tools {
+    display: flex;
+    justify-content: flex-end;
+}

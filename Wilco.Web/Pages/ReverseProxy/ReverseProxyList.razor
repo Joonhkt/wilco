@@ -1,0 +1,389 @@
+@*
+    List view: one row per site name, grouped by reverse proxy (like Inventory and Docker);
+    checkbox filters (proxy, application, certificate), search, sort on each column, CSV export of the filtered rows. State = the proxy's.
+*@
+
+<div class="rpl-bar">
+    <div class="search-wrapper rpl-search">
+        <i class="bi bi-search" aria-hidden="true"></i>
+        <input type="search" class="form-control form-control-sm search-input" placeholder="@T("Site, IP ou VM")" aria-label="@T("Rechercher")"
+               @bind="_Search" @bind:event="oninput" autocomplete="off"/>
+    </div>
+    <MultiSelect TValue="string" Label="@T("Proxy")" AllLabel="@T("Tous les proxys")" Icon="bi-hdd-stack" Options="ProxyOptions" @bind-Selected="_Proxies"/>
+    <MultiSelect TValue="string" Label="@T("Application")" AllLabel="@T("Toutes les applications")" Icon="bi-grid" Options="AppOptions" @bind-Selected="_Apps"/>
+    <MultiSelect TValue="ReverseProxyTls" Label="@T("Certificat")" AllLabel="@T("Tous les certificats")" Icon="bi-patch-check" Options="TlsOptions" @bind-Selected="_Tls"/>
+    <CsvExportButton FileName="reverse-proxy" Build="BuildCsv"/>
+    <span class="rpl-count">
+        @if (Filtered)
+        {
+            @* Spaces written inside the expressions: the compiler removes those between a tag and an @. *@
+            <span class="rpl-count-text"><strong>@Shown.Count</strong>@($" {SitesOutOf(Shown.Count, _All.Count)} · ")</span>
+            <button type="button" class="rpl-clear" title="@T("Effacer les filtres")" @onclick="Clear"><i class="bi bi-x-circle rpl-clear-icon" aria-hidden="true"></i><span class="rpl-clear-label">@T("Effacer les filtres")</span></button>
+        }
+        else
+        {
+            <span class="rpl-count-text"><strong>@_All.Count</strong>@($" {SitesOutOf(_All.Count, Words.N(Page.Proxies.Count, "proxy", T("proxys")))}")
+            @if (ReverseProxyView.ToFix(Page) is > 0 and var toFix)
+            {
+                @(" · ")<strong>@toFix</strong>@($" {T("à corriger")}")
+            }</span>
+        }
+    </span>
+</div>
+
+@* Bar for checked sites: placed over the table header (sort, check all), useless during a selection; sticky on scroll. *@
+<BulkBarTopSlot/>
+<div class="px-section rpl-box">
+    @if (Groups.Count == 0)
+    {
+        <span class="text-muted">@(_All.Count == 0 ? T("Aucun site lu.") : T("Aucun site ne correspond aux filtres."))</span>
+    }
+    else
+    {
+        <div class="table-container">
+            <table class="table rpl-table">
+                <thead>
+                <tr>
+                    @if (CanEdit)
+                    {
+                        @* Check all = the wilco sites of the filtered rows. *@
+                        <th scope="col" class="rpl-chk">
+                            <input type="checkbox" class="form-check-input" checked="@AllChecked" disabled="@(Selectable.Count == 0)" @onchange="ToggleAll"
+                                   title="@T("Tout cocher (sites de {app} des lignes affichées)")" aria-label="@T("Tout cocher")"/>
+                        </th>
+                    }
+                    @Header(T("Site"), ReverseProxySort.Site)
+                    @Header(T("Cible"), ReverseProxySort.Target)
+                    @Header(T("VM"), ReverseProxySort.Vm)
+                    @Header(T("Application"), ReverseProxySort.Application)
+                    @Header(T("TLS"), ReverseProxySort.Tls)
+                    @Header(T("État"), ReverseProxySort.State)
+                    @if (CanEdit)
+                    {
+                        <th scope="col" class="rpl-th-act"><span class="visually-hidden">@T("Actions")</span></th>
+                    }
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var (reading, rows) in Groups)
+                {
+                    var setup = ReverseProxyView.NeedsSetup(reading);
+                    var proxy = reading.Proxy;
+                    var folded = _Folded.Contains(proxy.Id);
+                    <tr class="rpl-group" @key="@("g|" + proxy.Id)" @onclick="() => Toggle(proxy.Id)" aria-expanded="@(folded ? "false" : "true")">
+                        <td colspan="@Columns">
+                            <span class="rpl-group-in">
+                                <i class="bi @(folded ? "bi-chevron-right" : "bi-chevron-down") rpl-group-chevron" aria-hidden="true"></i>
+                                <i class="bi bi-hdd-stack" aria-hidden="true"></i>
+                                <strong class="rpl-group-name">@proxy.Name</strong>
+                                <code class="rpl-group-addr">@ReverseProxySites.Host(proxy.Address)</code>
+                                <span class="rpl-group-kind">@(proxy.Kind == ReverseProxyKind.Traefik ? "Traefik" : "HAProxy")</span>
+                                @foreach (var domain in reading.Domains)
+                                {
+                                    <span class="badge badge-info rpl-pill"><i class="bi bi-globe" aria-hidden="true"></i> @domain</span>
+                                }
+                                @if (reading.LetsEncrypt)
+                                {
+                                    <span class="badge badge-success rpl-pill"><i class="bi bi-patch-check" aria-hidden="true"></i> Let's Encrypt</span>
+                                }
+                                @if (reading.ApiOpen)
+                                {
+                                    <span class="badge badge-warning rpl-pill"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("API ouverte")</span>
+                                }
+                                @if (setup)
+                                {
+                                    <span class="badge badge-warning rpl-pill" title="@reading.Error"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("À configurer")</span>
+                                    @if (CanManage || CanEdit)
+                                    {
+                                        <button type="button" class="btn btn-primary btn-sm rpl-access" @onclick="() => OnConnect.InvokeAsync(reading)" @onclick:stopPropagation="true">
+                                            <i class="bi bi-plug" aria-hidden="true"></i> @T("Connecter")
+                                        </button>
+                                    }
+                                }
+                                else
+                                {
+                                    @if (CanEdit)
+                                    {
+                                        @* One more site, written by wilco. *@
+                                        <button type="button" class="btn btn-outline-secondary btn-sm rpl-add" @onclick="() => OnSite.InvokeAsync((proxy.Id, ReverseProxySiteChange.Add, null))" @onclick:stopPropagation="true">
+                                            <i class="bi bi-globe" aria-hidden="true"></i> @T("Ajouter un site")
+                                        </button>
+                                    }
+                                    <span class="rpl-group-count">@Words.N(rows.Count, T("site"), T("sites"))</span>
+                                }
+                            </span>
+                        </td>
+                    </tr>
+                    if (folded)
+                    {
+                        continue;
+                    }
+
+                    if (rows.Count == 0)
+                    {
+                        <tr @key="@("n|" + proxy.Id)" class="rpl-none">
+                            <td colspan="@Columns" class="text-muted">
+                                @(setup ? T("Sites inconnus tant que la configuration est illisible") : T("Aucun site dans sa configuration."))
+                                @if (setup && reading.Error is { Length: > 0 } error)
+                                {
+                                    <span> · @error</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+
+                    foreach (var row in rows)
+                    {
+                    var url = ReverseProxySites.SiteUrl(row.Host, row.Tls != ReverseProxyTls.None);
+                    <tr @key="row.Key" class="@(_Checked.ContainsKey(row.Key) ? "rpl-checked" : "")">
+                        @if (CanEdit)
+                        {
+                            <td class="rpl-chk">
+                                @if (row.WilcoSite is not null)
+                                {
+                                    <input type="checkbox" class="form-check-input" checked="@_Checked.ContainsKey(row.Key)" @onchange="() => Toggle(row)" aria-label="@T("Cocher {0}", row.Host)"/>
+                                }
+                                else
+                                {
+                                    <input type="checkbox" class="form-check-input" disabled title="@T("Écrit à la main dans le proxy : lecture seule pour {app}.")" aria-label="@row.Host"/>
+                                }
+                            </td>
+                        }
+                        <td class="rpl-site">
+                            <i class="bi bi-link-45deg" aria-hidden="true"></i>
+                            @if (url is null)
+                            {
+                                <strong>@ReverseProxyFlow.HostLabel(row.Host)</strong>
+                            }
+                            else
+                            {
+                                <a href="@url" target="_blank" rel="noopener noreferrer" title="@T("Ouvrir {0}", url)">@row.Host</a>
+                            }
+                            @if (row.WilcoSite is not null)
+                            {
+                                <span class="rpl-own" title="@T("Écrit par {app} dans son propre fichier du proxy")"><i class="bi bi-magic" aria-hidden="true"></i> @T("par {app}")</span>
+                            }
+                        </td>
+                        <td><code class="rpl-target" title="@(row.Targets.Count > 1 ? ObjectList.Lines(row.Targets) : null)">@ReverseProxyFlow.TargetLabel(row)</code></td>
+                        <td>
+                            @if (row.Vm is { } vm)
+                            {
+                                <a class="rpl-vm" href="@AppLinks.Guest(vm.DatacenterId, vm.VmId)" title="@T("Fiche de {0}", vm.Name)"><i class="bi bi-display" aria-hidden="true"></i> @vm.Name</a>
+                            }
+                            else
+                            {
+                                <span class="text-muted">@T("VM non trouvée")</span>
+                            }
+                        </td>
+                        <td>@row.Application</td>
+                        <td>
+                            <span class="badge rpl-pill @TlsBadge(row.Tls)">
+                                <i class="bi @(row.Tls == ReverseProxyTls.None ? "bi-unlock" : "bi-lock")" aria-hidden="true"></i> @ReverseProxyFlow.TlsLabel(row.Tls)
+                            </span>
+                        </td>
+                        <td>
+                            @if (row.ApiOpen)
+                            {
+                                <span class="badge badge-warning rpl-pill"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("API ouverte")</span>
+                            }
+                            else
+                            {
+                                <span class="badge badge-success rpl-pill">@T("Lu")</span>
+                            }
+                        </td>
+                        @if (CanEdit)
+                        {
+                            <td class="rpl-act">
+                                @if (row.Host.Length > 0)
+                                {
+                                    <ReverseProxySiteMenu Host="@row.Host" Owned="row.WilcoSite is not null"
+                                                          OnEdit="() => OnSite.InvokeAsync((row.ProxyId, ReverseProxySiteChange.Edit, row))"
+                                                          OnRemove="() => OnSite.InvokeAsync((row.ProxyId, ReverseProxySiteChange.Remove, row))"/>
+                                }
+                            </td>
+                        }
+                    </tr>
+                }
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@if (CanEdit)
+{
+    var checkedRows = _Checked.Values.ToList();
+    var proxies = checkedRows.Select(r => r.ProxyId).Distinct(StringComparer.Ordinal).Count();
+    var why = proxies > 1 ? T("Un seul proxy à la fois") : null;
+    <BulkBar Count="checkedRows.Count" Noun="@Words.Of(checkedRows.Count, T("site"), T("sites"))" Where="@(proxies == 1 ? checkedRows[0].ProxyName : T("{0} proxys", proxies))" OnClear="() => _Checked.Clear()">
+        <Actions>
+            <BulkButton Icon="bi-arrow-left-right" Label="@T("Changer la cible")" Tone="ActionTone.Blue" Disabled="@(why is not null)" Title="@why"
+                        OnClick="() => OnBatch.InvokeAsync((checkedRows[0].ProxyId, ReverseProxySiteChange.Edit, checkedRows))"/>
+            <BulkButton Icon="bi-trash" Label="@T("Retirer")" Tone="ActionTone.Red" Disabled="@(why is not null)" Title="@why"
+                        OnClick="() => OnBatch.InvokeAsync((checkedRows[0].ProxyId, ReverseProxySiteChange.Remove, checkedRows))"/>
+        </Actions>
+    </BulkBar>
+}
+
+@code {
+    private IReadOnlyList<ReverseProxyLine> _All = [];
+    private string? _Search;
+    private IReadOnlySet<string> _Proxies = new HashSet<string>();
+    private IReadOnlySet<string> _Apps = new HashSet<string>();
+    private IReadOnlySet<ReverseProxyTls> _Tls = new HashSet<ReverseProxyTls>();
+    private ReverseProxySort _Sort = ReverseProxySort.Site;
+    private bool _Descending;
+
+    // "1 site out of…", "2 sites out of…": the word agrees with the number shown just before.
+    private static string SitesOutOf(int count, object total) => Words.Of(count, T("site sur {0}", total), T("sites sur {0}", total));
+
+    [Parameter]
+    [EditorRequired]
+    public ReverseProxyPageDto Page { get; set; } = null!;
+
+    [Parameter]
+    public bool CanManage { get; set; }
+
+    /// <summary>Administrator: "Add a site" per proxy and "⋯" at the end of the row.</summary>
+    [Parameter]
+    public bool CanEdit { get; set; }
+
+    /// <summary>Add, edit or remove a site: the page opens the window.</summary>
+    [Parameter]
+    public EventCallback<(string ProxyId, ReverseProxySiteChange Change, ReverseProxyLine? Line)> OnSite { get; set; }
+
+    private int Columns => CanEdit ? 8 : 6;
+
+    /// <summary>Grouped action on the checked wilco sites (a single proxy): the page opens the window.</summary>
+    [Parameter]
+    public EventCallback<(string ProxyId, ReverseProxySiteChange Change, IReadOnlyList<ReverseProxyLine> Lines)> OnBatch { get; set; }
+
+    /// <summary>Checked wilco sites, by row key.</summary>
+    private readonly Dictionary<string, ReverseProxyLine> _Checked = new(StringComparer.Ordinal);
+
+    /// <summary>Wilco sites of the displayed rows (filters and search included): what "check all" checks.</summary>
+    private IReadOnlyList<ReverseProxyLine> Selectable => [.. Groups.SelectMany(g => _Folded.Contains(g.Reading.Proxy.Id) ? [] : g.Rows).Where(r => r.WilcoSite is not null)];
+
+    private bool AllChecked => Selectable.Count > 0 && Selectable.All(r => _Checked.ContainsKey(r.Key));
+
+    /// <summary>A wilco site is checked with all its names: removing or changing the target affects all of them (the window names them all).</summary>
+    private void Toggle(ReverseProxyLine row) => Check(row, !_Checked.ContainsKey(row.Key));
+
+    private void ToggleAll()
+    {
+        var all = AllChecked;
+        foreach (var row in Selectable)
+            Check(row, !all);
+    }
+
+    private void Check(ReverseProxyLine row, bool on)
+    {
+        foreach (var same in ReverseProxyView.SameSite(_All, row))
+        {
+            if (on)
+                _Checked[same.Key] = same;
+            else
+                _Checked.Remove(same.Key);
+        }
+    }
+
+    /// <summary>"Connect" on a proxy to configure: opens the window, as in the graphical view.</summary>
+    [Parameter]
+    public EventCallback<ReverseProxyReadingDto> OnConnect { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        _All = ReverseProxyView.Rows(Page);
+        // Re-read (site written, removed): the checkboxes of vanished rows drop.
+        foreach (var key in _Checked.Keys.Where(k => _All.All(r => r.Key != k || r.WilcoSite is null)).ToList())
+            _Checked.Remove(key);
+    }
+
+    private bool Filtered => !string.IsNullOrWhiteSpace(_Search) || _Proxies.Count > 0 || _Apps.Count > 0 || _Tls.Count > 0;
+
+    private readonly HashSet<string> _Folded = new(StringComparer.Ordinal);
+
+    private IReadOnlyList<ReverseProxyLine> Shown => ReverseProxyView.Sort(Apply(), _Sort, _Descending);
+
+    // The same proxies as the graphical view (ReverseProxyView.Groups): those to configure have their header, without a row.
+    private IReadOnlyList<ReverseProxyGroup> Groups => ReverseProxyView.Groups(Page, Shown, _Proxies, RowFiltered);
+
+    private bool RowFiltered => !string.IsNullOrWhiteSpace(_Search) || _Apps.Count > 0 || _Tls.Count > 0;
+
+    private void Toggle(string proxyId)
+    {
+        if (!_Folded.Remove(proxyId))
+            _Folded.Add(proxyId);
+    }
+
+    // Filtered and sorted rows, all columns, proxy and its address included; a proxy to configure has its row, with an empty site.
+    private string BuildCsv() => CsvOf(Groups);
+
+    /// <summary>CSV of the sites of the given groups (the list: those it displays; the graphical view: all).</summary>
+    internal static string CsvOf(IEnumerable<ReverseProxyGroup> groups)
+    {
+        var items = groups.SelectMany(g => g.Rows.Count > 0 ? g.Rows.Select(r => new CsvItem(g.Reading, r)) : [new CsvItem(g.Reading, null)]);
+        return CsvExport.Build(items, [
+            new CsvColumn<CsvItem>(T("Proxy"), i => i.Reading.Proxy.Name),
+            new CsvColumn<CsvItem>(T("Adresse du proxy"), i => ReverseProxySites.Host(i.Reading.Proxy.Address)),
+            new CsvColumn<CsvItem>(T("Site"), i => i.Row is null ? null : i.Row.Host.Length == 0 ? ReverseProxyFlow.HostLabel(i.Row.Host) : i.Row.Host),
+            new CsvColumn<CsvItem>(T("Cible"), i => i.Row is null ? null : ObjectList.Values(i.Row.Targets)),
+            new CsvColumn<CsvItem>(T("VM"), i => i.Row?.Vm?.Name),
+            new CsvColumn<CsvItem>(T("ID de la VM"), i => i.Row?.Vm?.VmId),
+            new CsvColumn<CsvItem>(T("Application"), i => i.Row?.Application),
+            new CsvColumn<CsvItem>(T("TLS"), i => i.Row is null ? null : ReverseProxyFlow.TlsLabel(i.Row.Tls)),
+            new CsvColumn<CsvItem>(T("État"), i => ReverseProxyView.NeedsSetup(i.Reading) ? T("À configurer") : i.Reading.ApiOpen ? T("API ouverte") : T("Lu"))
+        ]);
+    }
+
+    private sealed record CsvItem(ReverseProxyReadingDto Reading, ReverseProxyLine? Row);
+
+    private IEnumerable<ReverseProxyLine> Apply(string? except = null) => _All
+        .Where(r => ReverseProxyView.Matches(r, _Search))
+        .Where(r => except == nameof(_Proxies) || SelectionRules.Matches(_Proxies, r.ProxyId))
+        .Where(r => except == nameof(_Apps) || SelectionRules.Matches(_Apps, r.Application))
+        .Where(r => except == nameof(_Tls) || SelectionRules.Matches(_Tls, r.Tls));
+
+    private IReadOnlyList<SelectOption<string>> ProxyOptions => SelectionRules.WithCounts(
+        [.. Page.Proxies.Select(p => new SelectOption<string>(p.Proxy.Id, p.Proxy.Name))], Apply(nameof(_Proxies)), r => [r.ProxyId]);
+
+    private IReadOnlyList<SelectOption<string>> AppOptions => SelectionRules.WithCounts(
+        [.. _All.Select(r => r.Application).Distinct(StringComparer.Ordinal).Order(StringComparer.OrdinalIgnoreCase).Select(a => new SelectOption<string>(a, a))],
+        Apply(nameof(_Apps)), r => [r.Application]);
+
+    private IReadOnlyList<SelectOption<ReverseProxyTls>> TlsOptions => SelectionRules.WithCounts(
+        [.. Enum.GetValues<ReverseProxyTls>().Select(t => new SelectOption<ReverseProxyTls>(t, ReverseProxyFlow.TlsLabel(t)))], Apply(nameof(_Tls)), r => [r.Tls]);
+
+    private void Clear()
+    {
+        _Search = null;
+        _Proxies = new HashSet<string>();
+        _Apps = new HashSet<string>();
+        _Tls = new HashSet<ReverseProxyTls>();
+    }
+
+    private void SortBy(ReverseProxySort sort)
+    {
+        _Descending = _Sort == sort && !_Descending;
+        _Sort = sort;
+    }
+
+    private RenderFragment Header(string label, ReverseProxySort sort) => __builder =>
+    {
+        var active = _Sort == sort;
+        <th scope="col" class="rpl-th @(active ? "rpl-th-on" : "")" aria-sort="@(active ? _Descending ? "descending" : "ascending" : "none")">
+            <button type="button" class="rpl-sort" @onclick="() => SortBy(sort)">
+                @label
+                <i class="bi @(active && _Descending ? "bi-arrow-down" : "bi-arrow-up")" aria-hidden="true"></i>
+            </button>
+        </th>
+    };
+
+    private static string TlsBadge(ReverseProxyTls tls) => tls switch
+    {
+        ReverseProxyTls.LetsEncrypt => "badge-success",
+        ReverseProxyTls.Https => "badge-secondary",
+        _ => "badge-warning"
+    };
+}

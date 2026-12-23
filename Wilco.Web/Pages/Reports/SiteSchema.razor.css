@@ -1,0 +1,44 @@
+/* Site diagram: lines colored by link type and state, labels as badges, sites as rounded blocks (the first in navy). */
+.ss { display: block; width: 100%; height: auto; max-height: 340px; font-family: inherit; }
+.ss-compact { height: 100%; max-height: none; }
+
+.ss-link { fill: none; stroke-width: 5; stroke-linecap: round; }
+.ss-dashed { stroke-dasharray: 9 7; }
+.ss-vpn { stroke: var(--success); }
+.ss-direct { stroke: var(--primary-text); }
+.ss-ping, .ss-unknown { stroke: var(--text-muted); stroke-width: 3.5; }
+.ss-nego { stroke: var(--ops-orange); }
+.ss-down { stroke: var(--danger); }
+
+.ss-tag { fill: var(--bg-card); stroke-width: 1.5; }
+.ss-tag-vpn { stroke: var(--success); }
+.ss-tag-direct { stroke: var(--primary-text); }
+.ss-tag-ping, .ss-tag-unknown { stroke: var(--text-muted); }
+.ss-tag-nego { stroke: var(--ops-orange); }
+.ss-tag-down { stroke: var(--danger); }
+
+::deep .ss-tag-text { font-size: 15px; font-weight: 600; }
+::deep .ss-text-vpn { fill: var(--success-text); }
+::deep .ss-text-direct { fill: var(--primary-text); }
+::deep .ss-text-ping, ::deep .ss-text-unknown { fill: var(--text-muted); }
+::deep .ss-text-nego { fill: var(--warning-text); }
+::deep .ss-text-down { fill: var(--danger-text); }
+
+.ss-box-base { fill: var(--bg-card); }
+.ss-box { fill: var(--selected-bg); stroke: transparent; stroke-width: 2.5; }
+.ss-site-bad .ss-box { stroke: var(--danger); }
+.ss-site-warn .ss-box { stroke: var(--ops-orange); }
+::deep .ss-name { fill: var(--primary-text); font-size: 18px; font-weight: 600; }
+::deep .ss-subtitle { fill: var(--text-muted); font-size: 13px; }
+
+.ss-click { cursor: pointer; }
+.ss-click:hover .ss-box, .ss-click:has(.ss-hit:focus-visible) .ss-box { stroke: var(--primary); }
+.ss-click:has(.ss-hit:focus-visible) .ss-box, .ss-vlans:has(.ss-hit:focus-visible) .ss-vlans-box { stroke-width: 4; }
+
+/* Transparent button placed on the frame: the drawing remains the SVG's, focus shows on the frame. */
+.ss-hit { display: block; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: var(--radius-14); background: transparent; cursor: pointer; }
+.ss-hit:focus { outline: none; }
+
+.ss-vlans-box { fill: var(--bg-card); stroke: var(--tile-number); stroke-width: 2; }
+::deep .ss-vlans-text { fill: var(--text-primary); font-size: 15px; font-weight: 600; }
+.ss-vlans:hover .ss-vlans-box, .ss-vlans:has(.ss-hit:focus-visible) .ss-vlans-box { stroke: var(--primary); }

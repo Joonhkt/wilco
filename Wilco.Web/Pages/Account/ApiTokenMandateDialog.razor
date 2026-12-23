@@ -1,0 +1,210 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    "Give a mandate": a single window, two steps. 1: actions (those the key cannot do greyed out),
+    group, duration (7, 30, 90 d); 2: what will be given, the arming that covers the group and the code entry. The code goes out by mail
+    and in the person's bell: never displayed here. Opened from My account (the key's person) or from the page
+    of an arming request (whoever can decide it, like "Allow"). The API rechecks everything and refuses a wrong code.
+*@
+<DetailDialog @ref="_Dialog" Form="true" TitleIcon="@(_Step == 1 ? "bi-key" : "bi-shield-check")" Title="@(_Step == 1 ? T("Donner un mandat à {0}", _Options?.TokenName ?? "") : _Challenge?.Challenge is { Required: true } ? T("Confirmer avec votre code") : T("Confirmer le mandat"))"
+              CloseLabel="@T("Annuler")" CssClass="mandate-dialog">
+    <TitleExtra><span class="mandate-step">@T("{0} sur 2", _Step)</span></TitleExtra>
+    <ChildContent>
+        @if (_Options is { } list && _Step == 1)
+        {
+            <div class="mandate-field" data-autofocus>
+                <span class="form-label">@T("Gestes")</span>
+                <MultiSelect TValue="string" Choice="true" Label="Gestes" AllLabel="Aucun geste" Icon="bi-play-circle" Searchable="true" AriaLabel="Gestes du mandat"
+                             Options="@GestureOptions(list)" Selected="@_Gestures" SelectedChanged="OnGestures"/>
+                <small class="mandate-sub">@T("Seuls les gestes que la clé a le droit de faire")</small>
+            </div>
+            <div class="mandate-field">
+                <span class="form-label">@T("Groupe d'objets")</span>
+                <SingleSelect TValue="string" Options="@GroupOptions(list)" Value="@_Group" ValueChanged="OnGroup" Placeholder="@T("Choisir un groupe")" Icon="bi-folder2-open" AriaLabel="@T("Groupe d'objets du mandat")"/>
+            </div>
+            <div class="mandate-field">
+                <span class="form-label">@T("Durée")</span>
+                <div class="mandate-days">
+                    <input class="form-control" type="number" min="1" max="@list.MaxDays" step="1" @bind:get="_DaysText" @bind:set="OnDaysInput" @bind:event="oninput" aria-label="@T("Durée en jours")" aria-invalid="@(DaysValid(list) ? "false" : "true")"/>
+                    <span>@T("jours")</span>
+                    @foreach (var days in DayChoices(list))
+                    {
+                        <button type="button" class="btn btn-sm @(_Days == days ? "btn-primary" : "btn-outline-secondary")" @onclick="() => SetDays(days)"><i class="bi bi-clock" aria-hidden="true"></i> @T("{0} j", days)</button>
+                    }
+                    @if (DaysValid(list))
+                    {
+                        <small class="mandate-sub">@T("jusqu'au {0}", DisplayFormat.Date(DateTimeOffset.Now.AddDays(_Days)))</small>
+                    }
+                    else
+                    {
+                        <small class="mandate-days-error" role="alert">@T("Durée de 1 à {0} jours", list.MaxDays)</small>
+                    }
+                </div>
+            </div>
+            @if (Ready)
+            {
+                <p class="mandate-info"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Chaque usage est tracé dans l'audit. Retirer un mandat est immédiat, sans code.")</p>
+            }
+        }
+        else if (_Challenge is { } challenge)
+        {
+            <p class="mandate-info"><i class="bi bi-info-circle" aria-hidden="true"></i> @challenge.Sentence</p>
+            <div class="mandate-cover"><i class="bi bi-shield-check" aria-hidden="true"></i>
+                <span>@T("Votre armement couvre le groupe {0}.", GroupName)</span>
+                <span class="mandate-ok">@T("Couvre {0}", GroupName)</span>
+            </div>
+            @if (challenge.Challenge is { Required: true })
+            {
+                <span class="form-label">@T("Code à 4 chiffres")</span>
+                <CodeBoxes Id="mandate-code" Length="4" Value="@_Code" ValueChanged="@(v => _Code = v)" Disabled="@_Busy"/>
+                <small class="mandate-sub">@T("Le code arrive par mail et dans la cloche. Il sert une seule fois.")</small>
+                <small class="mandate-sub" data-testid="mandate-code-validity"><i class="bi bi-hourglass-split" aria-hidden="true"></i> @T("Valable {0} s", _CodeSeconds)</small>
+            }
+        }
+        <FormError Message="@_Error"/>
+    </ChildContent>
+    <Footer>
+        @if (_Step == 1)
+        {
+            <button type="button" class="btn btn-primary" @onclick="() => ContinueAsync()" disabled="@(_Busy || !Ready)"><i class="bi bi-arrow-right" aria-hidden="true"></i> @T("Continuer")</button>
+        }
+        else
+        {
+            <button type="button" class="btn btn-secondary" @onclick="Back" disabled="@_Busy"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Précédent")</button>
+            <button type="button" class="btn btn-primary" @onclick="GiveAsync" disabled="@(_Busy || !CodeReady)"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Donner le mandat")</button>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private ApiTokenMandateListDto? _Options;
+    private ApiTokenMandateChallengeDto? _Challenge;
+    private IReadOnlySet<string> _Gestures = new HashSet<string>();
+    private string _Group = "";
+    private int _Days;
+    private string _DaysText = "";
+    private int _Step = 1;
+    private string? _Code;
+    private string? _Error;
+    private bool _Busy;
+
+    // Code validity at the time it is sent, read from the deadline the API gives ("Arming code validity" setting).
+    private int _CodeSeconds;
+
+    /// <summary>Key (My account): null from an arming request.</summary>
+    [Parameter] public long? TokenId { get; set; }
+
+    /// <summary>Arming request the mandate is given from (datacenter and no.): null from My account.</summary>
+    [Parameter] public string? DatacenterId { get; set; }
+
+    [Parameter] public long? RequestId { get; set; }
+
+    /// <summary>Mandate given: the list is reread.</summary>
+    [Parameter] public EventCallback OnGiven { get; set; }
+
+    /// <summary>Opens the window, filled like <paramref name="from" /> (Renew) or with <paramref name="gesture" /> (key's request).</summary>
+    public async Task OpenAsync(ApiTokenMandateListDto options, ApiTokenMandateDto? from = null, string? gesture = null)
+    {
+        _Busy = false;
+        _Options = options;
+        var allowed = options.Gestures.Where(g => g.Allowed).Select(g => g.Id).ToHashSet(StringComparer.Ordinal);
+        _Gestures = from is not null ? from.Gestures.Where(allowed.Contains).ToHashSet(StringComparer.Ordinal)
+            : gesture is { Length: > 0 } && allowed.Contains(gesture) ? new HashSet<string>(StringComparer.Ordinal) { gesture }
+            : new HashSet<string>(StringComparer.Ordinal);
+        _Group = from?.GroupId ?? (options.Groups.Count == 1 ? options.Groups[0].Id : "");
+        (_Days, _DaysText) = (options.DefaultDays, options.DefaultDays.ToString(CultureInfo.InvariantCulture));
+        (_Step, _Challenge, _Code, _Error) = (1, null, null, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private bool Ready => _Gestures.Count > 0 && !string.IsNullOrEmpty(_Group) && _Days >= 1 && _Options is { } list && _Days <= list.MaxDays;
+
+    private bool CodeReady => _Challenge?.Challenge is not { Required: true } || _Code is { Length: 4 };
+
+    private string GroupName => _Options?.Groups.FirstOrDefault(g => g.Id == _Group)?.Name ?? _Group;
+
+    private static IReadOnlyList<SelectOption<string>> GestureOptions(ApiTokenMandateListDto list) =>
+        [.. list.Gestures.Select(g => new SelectOption<string>(g.Id, g.Label) { Disabled = !g.Allowed, Hint = g.Allowed ? null : T("la clé ne peut pas") })];
+
+    private static IReadOnlyList<SelectOption<string>> GroupOptions(ApiTokenMandateListDto list) =>
+        [.. list.Groups.Select(g => new SelectOption<string>(g.Id, g.Name))];
+
+    private static IEnumerable<int> DayChoices(ApiTokenMandateListDto list) => new[] { 7, list.DefaultDays, list.MaxDays }.Where(d => d <= list.MaxDays).Distinct();
+
+    private void OnGestures(IReadOnlySet<string> gestures) => (_Gestures, _Error) = (gestures, null);
+
+    private void OnGroup(string group) => (_Group, _Error) = (group, null);
+
+    private void OnInput() => _Error = null;
+
+    private void SetDays(int days) => (_Days, _DaysText, _Error) = (days, days.ToString(CultureInfo.InvariantCulture), null);
+
+    // Input read as is: a whole number, otherwise 0 (refused). Never the old value kept under an unreadable input (0.5; -5; empty).
+    private void OnDaysInput(string? text)
+    {
+        _DaysText = text ?? "";
+        _Days = int.TryParse(_DaysText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var days) ? days : 0;
+        _Error = null;
+    }
+
+    private bool DaysValid(ApiTokenMandateListDto list) => _Days >= 1 && _Days <= list.MaxDays;
+
+    private void Back() => (_Step, _Challenge, _Code, _Error) = (1, null, null, null);
+
+    private ApiTokenMandateCreate Request(bool withCode) => new()
+    {
+        Gestures = [.. _Gestures], GroupId = _Group, Days = _Days,
+        ChallengeId = withCode ? _Challenge?.Challenge.ChallengeId : null, Code = withCode ? _Code : null
+    };
+
+    /// <summary>
+    ///     Step 1 → 2: the API checks (key, rights, arming) and sends the code; a refusal stays at step 1 with its reason.
+    ///     <paramref name="why" />: why a new code is sent (expired code), said at step 2.
+    /// </summary>
+    private async Task ContinueAsync(string? why = null)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = RequestId is { } requestId
+            ? await _Api.ChallengeRequestMandateAsync(DatacenterId ?? "", requestId, Request(false))
+            : await _Api.ChallengeMyTokenMandateAsync(TokenId ?? 0, Request(false));
+        _Busy = false;
+        if (response.Data is null)
+        {
+            _Error = response.Error?.Message;
+            return;
+        }
+
+        (_Challenge, _Step, _Code, _Error) = (response.Data, 2, null, why);
+        _CodeSeconds = response.Data.Challenge.ExpiresAt is { } expires ? (int)Math.Max(1, Math.Round((expires - DateTimeOffset.UtcNow).TotalSeconds)) : 0;
+    }
+
+    private async Task GiveAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = RequestId is { } requestId
+            ? await _Api.CreateRequestMandateAsync(DatacenterId ?? "", requestId, Request(true))
+            : await _Api.CreateMyTokenMandateAsync(TokenId ?? 0, Request(true));
+        if (response.Data is null)
+        {
+            // Given: _Busy stays raised until closing, a click during closing sends nothing.
+            _Busy = false;
+            _Error = response.Error?.Message;
+            // Expired code or too many attempts: a new code is sent, the reason stays displayed.
+            if (response.Error?.Code is ApiErrorCodes.ArmingCodeExpired or ApiErrorCodes.ArmingCodeRequired)
+                await ContinueAsync(response.Error?.Message);
+            return;
+        }
+
+        await _Dialog!.CloseAsync();
+        await OnGiven.InvokeAsync();
+    }
+}

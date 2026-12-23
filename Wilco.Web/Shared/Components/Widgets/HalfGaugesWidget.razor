@@ -1,0 +1,45 @@
+@* Half-circle gauges: CPU, RAM, storage (maximum of the period as a line), then the VMs by state as a ring. *@
+<WidgetLoad Response="Board.Data.Dashboard(Board.DatacenterOf(Widget))" Context="dashboard">
+    @{
+        var totals = dashboard.Totals;
+        var memory = DisplayFormat.Ratio(totals.MemUsed, totals.MemTotal);
+        var storage = DisplayFormat.Ratio(totals.StorageUsed, totals.StorageTotal);
+        var guests = dashboard.Guests.ToList();
+        var states = GuestStateCounts.Of(guests);
+        var unreadable = UnreadableStats.Of(dashboard.Nodes);
+        var dc = Board.DatacenterOf(Widget) is { } id ? $"dc={AppLinks.Dc(id)}&" : "";
+    }
+    <div class="hgw">
+        <div class="hgw-gauges">
+            <ArcGauge Label="CPU" Fraction="totals.CpuUsage" Peak="totals.CpuPeak" PeakHours="dashboard.PeakHours" Warning="Board.RamThreshold" Critical="Board.CriticalThreshold"
+                       Unreadable="unreadable.All" UnreadableTitle="@UnreadableStats.Cause" Title="@unreadable.Note"
+                       Sub="@(unreadable.All ? null : T("{0} cœurs", totals.CpuCores) + Peak(dashboard, totals.CpuPeak, totals.CpuUsage) + Partial(unreadable))"/>
+            <ArcGauge Label="RAM" Fraction="memory" Peak="totals.MemPeak" PeakHours="dashboard.PeakHours" Warning="Board.RamThreshold" Critical="Board.CriticalThreshold"
+                       Unreadable="unreadable.All" UnreadableTitle="@UnreadableStats.Cause" Title="@unreadable.Note"
+                       Sub="@(unreadable.All ? null : T("{0} sur {1}", DisplayFormat.Bytes(totals.MemUsed), DisplayFormat.Bytes(totals.MemTotal)) + Partial(unreadable))"/>
+            <ArcGauge Label="@T("Stockage")" Fraction="storage" Peak="totals.StoragePeak" PeakHours="dashboard.PeakHours" Warning="Board.RamThreshold" Critical="Board.CriticalThreshold"
+                       Sub="@T("{0} sur {1}", DisplayFormat.Bytes(totals.StorageUsed), DisplayFormat.Bytes(totals.StorageTotal))"/>
+        </div>
+        <div class="hgw-vms">
+            <DonutChart Bare Title="@T("VM par état")" Unit="VM" Segments="@([
+                new DonutSegment(T("en marche"), states.Running, "var(--primary)", $"/inventory?{dc}status=running"),
+                new DonutSegment(T("arrêtées"), states.Stopped, "var(--series-2)", $"/inventory?{dc}status=stopped"),
+                new DonutSegment(T("autres"), states.Other, "var(--warning)"),
+                new DonutSegment(T("modèles"), guests.Count(g => g.IsTemplate), "var(--border-color)")
+            ])"/>
+        </div>
+    </div>
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private static string Partial(UnreadableStats unreadable) => unreadable.Note is { } note ? $" · {note}" : "";
+
+    private static string Peak(DashboardDto dashboard, double? peak, double current) =>
+        UsagePeak.Beyond(peak, current) is { } shown ? $" · {UsagePeak.Label(dashboard.PeakHours, shown)}" : "";
+}

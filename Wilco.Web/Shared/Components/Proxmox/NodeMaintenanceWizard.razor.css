@@ -1,0 +1,789 @@
+/* Maintenance wizard, in two states: the choice of the datacenter then the server in two
+   large squares linked by the line; then the title and its pills, the presets, the timeline of actions (circles on a track, fork
+   Restart "or" Shut down), the settings as pills, the checks as pills and "Run" on the right. */
+
+/* ---------------------------------------------------------------- Choice: two large linked squares, the list open under one of them */
+.mw-pick {
+    align-items: center;
+    gap: 1.375rem;
+    padding: 2.25rem 1.75rem 2rem;
+}
+
+.mw-pick-lead { margin: 0; font-size: 0.9375rem; color: var(--text-muted); text-align: center; }
+.mw-pick-note { margin: 0; font-size: 0.8125rem; color: var(--text-muted); text-align: center; }
+
+/* Two columns of equal width: the line links the centre of one square to that of the other. */
+.mw-pick-row {
+    --mw-pick-gap: 18px;
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--mw-pick-gap);
+    align-items: start;
+    width: min(100%, calc(600px + var(--mw-pick-gap)));
+}
+
+.mw-pick-track {
+    position: absolute;
+    z-index: -1;
+    top: 46px;
+    left: calc((100% - var(--mw-pick-gap)) / 4);
+    right: calc((100% - var(--mw-pick-gap)) / 4);
+    height: 4px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--primary) 25%, var(--bg-card));
+}
+
+.mw-pick-col { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+
+.mw-square-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: center;
+    cursor: pointer;
+}
+
+.mw-square {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 96px;
+    height: 96px;
+    border-radius: var(--radius-20);
+    background: var(--btn-secondary-bg);
+    box-shadow: 0 0 0 4px var(--bg-card);
+    color: var(--text-muted);
+    font-size: 2.25rem;
+    transition: background var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.mw-square-on .mw-square { background: var(--primary-fill); color: var(--on-primary); }
+.mw-square-btn b { font-size: 1rem; font-weight: 600; }
+.mw-square-btn:not(.mw-square-on) b { color: var(--text-muted); font-weight: 500; }
+.mw-square-btn:not(:disabled):hover .mw-square { box-shadow: 0 0 0 4px var(--bg-card), 0 0 0 9px color-mix(in srgb, var(--primary) 25%, transparent); }
+.mw-square-btn:focus-visible { outline: none; }
+.mw-square-btn:focus-visible .mw-square { outline: 2px solid var(--border-focus); outline-offset: 6px; }
+.mw-square-btn:disabled { cursor: not-allowed; opacity: 0.55; }
+
+.mw-pick-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    max-width: 300px;
+    margin: 0.75rem 0 0;
+    padding: 6px;
+    border-radius: var(--radius-14);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-lg);
+    list-style: none;
+}
+
+.mw-pick-item {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    padding: 0.625rem 0.75rem;
+    border: 0;
+    border-radius: var(--radius-10);
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.mw-pick-item:hover { background: var(--bg-hover); }
+
+/* Selection: rounded light background and weight 600, never underlined. */
+.mw-pick-item[aria-pressed="true"] { background: var(--selected-bg); }
+.mw-pick-item[aria-pressed="true"] b { color: var(--selected-text); font-weight: var(--selected-weight); letter-spacing: var(--selected-tracking); }
+
+.mw-pick-icon {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-8);
+    background: var(--primary-light);
+    color: var(--primary);
+    font-size: 1rem;
+}
+
+.mw-pick-text { display: flex; flex-direction: column; min-width: 0; }
+.mw-pick-text b { font-size: 0.875rem; font-weight: 500; }
+.mw-pick-text span { color: var(--text-muted); font-size: 0.75rem; }
+.mw-pick-empty { margin: 0.75rem 0 0; color: var(--text-muted); font-size: 0.8125rem; }
+
+/* ---------------------------------------------------------------- Title: datacenter and server as clickable pills (back to the choice) */
+.mw-crumb {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 40px;
+    padding: 0 0.875rem 0 0.375rem;
+    border: 0;
+    border-radius: var(--radius-12);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 1rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.mw-crumb:hover { color: var(--primary-text); }
+
+.mw-crumb-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-8);
+    background: var(--primary-fill);
+    color: var(--on-primary);
+    font-size: 1rem;
+}
+
+.mw-crumb-sep { color: var(--text-muted); font-size: 1.125rem; }
+
+/* ---------------------------------------------------------------- Presets: real buttons with an icon, like "Action on each
+   server"; six on one row, otherwise three per row, never truncated text; the chosen one in solid blue. */
+/* Separated from the steps by white space and the section rule. */
+.mw-presets-wrap { container-type: inline-size; margin-bottom: 1.5rem; padding-bottom: 1.5rem; border-bottom: 1px solid var(--border-color); }
+.mw-presets {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.5rem;
+    max-width: 66rem;
+    margin: 0 auto;
+}
+
+/* The six modes stay on a single row: narrower, only the icons remain, the name is in a tooltip. */
+@container (max-width: 50rem) {
+    .mw-presets .mw-action-text { display: none; }
+    .mw-presets .mw-action-btn { min-height: 52px; }
+}
+
+.mw-presets .mw-action-btn { min-height: 76px; padding: 0.625rem 0.5rem; overflow-wrap: break-word; }
+
+/* ---------------------------------------------------------------- Timeline: one column per position (the number comes from the component, at most
+   ten per row, then wrap); each circle carries its share of track, left and right, which keeps it continuing from one row to
+   the next. The circles are placed at the height of the line that passes between Restart and Shut down. */
+/* Major steps only: each column at least as wide as its content on one line, never a truncated name. */
+.mw-frise { container: mw-frise / inline-size; }
+
+.mw-steps {
+    --mw-gap: 0.5rem;
+    --mw-lift: 94px;
+    --mw-track: color-mix(in srgb, var(--primary) 25%, var(--bg-card));
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    grid-template-columns: repeat(var(--mw-cols, 1), minmax(max-content, 1fr));
+    gap: 1.5rem var(--mw-gap);
+    align-items: start;
+}
+
+.mw-step {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    margin: var(--mw-lift) 0 0;
+    text-align: center;
+    color: var(--text-primary);
+    line-height: 1.3;
+    cursor: pointer;
+}
+
+/* Track behind the circles: the left half and right half of each position, up to the middle of the gap with the neighbour. */
+.mw-steps > .mw-step::before,
+.mw-steps > .mw-step::after,
+.mw-steps > .mw-group > .mw-step-head::before,
+.mw-steps > .mw-group > .mw-step-head::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    top: 30px;
+    height: 4px;
+    background: var(--mw-track);
+}
+
+.mw-steps > .mw-step::before,
+.mw-steps > .mw-group > .mw-step-head::before { left: calc(var(--mw-gap) / -2); right: 50%; }
+.mw-steps > .mw-step::after,
+.mw-steps > .mw-group > .mw-step-head::after { left: 50%; right: calc(var(--mw-gap) / -2); }
+.mw-steps > .mw-step:first-child::before,
+.mw-steps > .mw-step:last-child::after,
+.mw-steps > .mw-group:last-child > .mw-step-head::after { content: none; }
+
+.mw-step-always,
+.mw-step-head { cursor: default; }
+
+.mw-dot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    background: var(--btn-secondary-bg);
+    box-shadow: 0 0 0 4px var(--bg-card);
+    color: var(--text-muted);
+    font-size: 1.625rem;
+    transition: background var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.mw-step-on .mw-dot { background: var(--primary-fill); color: var(--on-primary); }
+.mw-step-always .mw-dot { background: var(--np-navy); color: var(--np-navy-text); }
+.mw-step:not(.mw-step-always, .mw-step-head, .mw-step-disabled):hover .mw-dot { box-shadow: 0 0 0 4px var(--bg-card), 0 0 0 9px color-mix(in srgb, var(--primary) 25%, transparent); }
+.mw-step:focus-within .mw-dot { outline: 2px solid var(--border-focus); outline-offset: 6px; }
+
+.mw-step b { font-size: 0.875rem; font-weight: 600; }
+.mw-step:not(.mw-step-on) b { color: var(--text-muted); font-weight: 500; }
+.mw-sub { font-size: 0.75rem; color: var(--text-muted); }
+
+.mw-step-disabled { cursor: not-allowed; opacity: 0.55; }
+
+/* ---------------------------------------------------------------- Major step and its operations underneath, small:
+   each keeps its box, mode and subtitle; the chosen one stays lit (solid circle). */
+/* Simple framing of the operations of a major step: they depend on it. */
+.mw-items {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    width: max-content;
+    margin: 0.75rem auto 0;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-8);
+    background: var(--bg-primary);
+}
+
+.mw-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.25rem 0.625rem 0.25rem 0.25rem;
+    border-radius: var(--radius-pill);
+    color: var(--text-primary);
+    line-height: 1.25;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background var(--transition-fast);
+}
+
+.mw-item:not(.mw-step-disabled):hover { background: var(--bg-secondary); }
+.mw-item:focus-within { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+
+.mw-item-dot {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: var(--btn-secondary-bg);
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+.mw-item-on .mw-item-dot { background: var(--primary-fill); color: var(--on-primary); }
+.mw-item-text { display: flex; flex-direction: column; }
+.mw-item b { font-size: 0.8125rem; font-weight: 600; }
+.mw-item:not(.mw-item-on) b { color: var(--text-muted); font-weight: 500; }
+.mw-item .mw-mode { width: 1.25rem; height: 1.25rem; font-size: 0.75rem; }
+
+/* ---------------------------------------------------------------- Fork: Restart at the top, Shut down at the bottom, centred on the line;
+   rounded corners link it to the neighbours, the branch to the ticked choice lit (none chosen: both off). */
+.mw-fork {
+    --mw-branch: var(--border-color);
+    position: relative;
+    height: calc(2 * var(--mw-lift) + 118px);
+}
+
+.mw-fork > .mw-step { position: absolute; right: 0; left: 0; margin: 0; }
+/* Name wider than the column ("Restart" and its lightning): placed on the card background, the curve passes underneath without crossing it out. */
+.mw-fork > .mw-step b { position: relative; background: var(--bg-card); }
+.mw-fork-top { top: 0; }
+.mw-fork-bottom { top: calc(2 * var(--mw-lift)); }
+
+.mw-fork-curve { position: absolute; z-index: -1; overflow: visible; }
+.mw-fork-curve path { fill: none; stroke: var(--mw-branch); stroke-width: 4; stroke-linecap: round; }
+.mw-fork-arm { position: absolute; z-index: -1; width: calc(50% - 52px); height: 4px; border-radius: 2px; background: var(--mw-branch); }
+
+/* The curves start from the middle of the gap with the neighbour, at the height of the line. */
+.mw-fork-curve.mw-fork-left { left: calc(var(--mw-gap) / -2); }
+.mw-fork-curve.mw-fork-right { right: calc(var(--mw-gap) / -2); transform: scaleX(-1); }
+.mw-fork-curve.mw-fork-upper { top: 30px; }
+.mw-fork-curve.mw-fork-lower { top: calc(var(--mw-lift) + 30px); }
+.mw-fork-arm.mw-fork-left { left: calc(24px - var(--mw-gap) / 2 - 2px); }
+.mw-fork-arm.mw-fork-right { right: calc(24px - var(--mw-gap) / 2 - 2px); }
+.mw-fork-arm.mw-fork-upper { top: 30px; }
+.mw-fork-arm.mw-fork-lower { top: calc(2 * var(--mw-lift) + 30px); }
+
+.mw-fork-up .mw-fork-upper,
+.mw-fork-down .mw-fork-lower { --mw-branch: var(--primary-fill); }
+
+.mw-fork-or {
+    position: absolute;
+    /* Under the subtitle of "Restart" ("if required"), never on top of it. */
+    top: calc(var(--mw-lift) + 36px);
+    left: 50%;
+    padding: 1px 10px;
+    border: 2px solid var(--border-color);
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.4;
+    transform: translateX(-50%);
+}
+
+/* ---------------------------------------------------------------- Settings: grey pills under the timeline, well detached from it */
+.mw-options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    margin-top: 2rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.mw-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 38px;
+    margin: 0;
+    padding: 0 0.25rem 0 0.625rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.mw-chip-warning { background: var(--warning-bg); color: var(--warning-text); }
+
+/* Settings on a single row: below 1500 px, the pill names go (into a tooltip), the "Recalculate the preview" button no longer stays alone. */
+/* The name of each pill (what it decides) always stays written; nothing to gain in width: "Options" (row-fit.js) folds the surplus. */
+.mw-chip > .bi { color: var(--text-muted); font-size: 0.9375rem; }
+.mw-chip-label { color: var(--text-secondary); font-size: 0.75rem; font-weight: 400; white-space: nowrap; }
+
+.mw-chip input[type="number"] {
+    width: 2.75rem;
+    height: 28px;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 600;
+    text-align: center;
+}
+
+.mw-chip ::deep .select-btn { min-height: 28px; border-radius: var(--radius-pill); background: var(--bg-card); }
+
+/* ---------------------------------------------------------------- The whole cluster: the prominent action, above the settings */
+.mw-action { display: grid; gap: 0.5rem; margin-top: 0.5rem; padding-top: 1rem; border-top: 1px solid var(--border-subtle); container-type: inline-size; }
+/* The three big buttons never go onto two lines: narrower, icons only, the name in a tooltip. */
+@container (max-width: 46rem) {
+    .mw-action-seg .mw-action-text { display: none; }
+}
+
+/* Title and "Read the servers again" on a single line, at any width: the title is cut before the button. */
+.mw-action-head { display: flex; flex-wrap: nowrap; align-items: center; gap: 0.5rem; min-width: 0; }
+.mw-action-title { flex: 1 1 auto; min-width: 0; overflow: hidden; font-size: 0.875rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.mw-action-head .refresh-btn { flex: none; }
+
+.mw-action-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
+.mw-action-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    min-width: 0;
+    min-height: 64px;
+    padding: 0.5rem;
+    border: 0;
+    border-radius: var(--radius-16);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 0.875rem;
+    font-weight: 600;
+    text-align: center;
+    cursor: pointer;
+}
+.mw-action-btn i { font-size: 1.375rem; }
+/* A single solid button per screen: a lit choice is outlined (light background, line in the action colour), solid stays for the button that runs. */
+.mw-action-btn.on { background: var(--primary-light); color: var(--primary-text); box-shadow: inset 0 0 0 1px var(--primary); }
+.mw-action-text { display: flex; flex-direction: column; align-items: center; }
+.mw-action-sub { display: block; font-size: 0.75rem; font-weight: 400; opacity: 0.8; }
+.mw-action-btn:disabled { cursor: default; opacity: 0.6; }
+.mw-action-hint { margin: 0; color: var(--text-muted); font-size: 0.8125rem; text-align: center; }
+
+/* "Simulate": the verdict then one line per server, under the buttons. */
+.mw-simulate { margin-left: auto; }
+.mw-simulate + .mw-start, .mw-simulate + .mw-test-launch, .mw-test-launch + .mw-start { margin-left: 0; }
+.mw-test-launch { margin-left: 0; }
+/* The sentence that says what "Test" does: under the buttons, full width. */
+.mw-test-hint { flex: 1 1 100%; margin: 0; color: var(--text-muted); font-size: 0.8125rem; text-align: right; }
+
+/* ---------------------------------------------------------------- Checks as pills, "Run" on the right */
+.mw-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; }
+.mw-checks-title { margin-right: 0.25rem; font-size: 0.875rem; }
+/* Test / Test, then launch / Run: a row that wraps as a whole, on the right (default 2: "Run" alone at 1400 px). */
+.mw-launch-row { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0.625rem; margin-left: auto; }
+
+.mw-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5rem 0.875rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.mw-check-ok > .bi { color: var(--success); }
+.mw-check-info { background: var(--primary-light); color: var(--primary-text); font-weight: 600; }
+.mw-check-warning { background: var(--warning-bg); color: var(--warning-text); font-weight: 600; }
+.mw-check-warning > .bi { color: var(--warning); }
+.mw-check-blocking { background: var(--danger-bg); color: var(--danger-text); font-weight: 600; }
+.mw-check-manual { background: var(--primary-light); color: var(--primary-text); font-weight: 600; }
+
+.mw-start { margin-left: auto; }
+
+.mw-entry-door { align-items: center; color: var(--warning-text); }
+.mw-entry-door > .bi { color: var(--warning); }
+.mw-blocked { display: flex; gap: 0.5rem; margin: -0.5rem 0 0; color: var(--danger-text); font-size: 0.8125rem; }
+.mw-recheck { margin-left: auto; color: var(--text-muted); white-space: nowrap; }
+.mw-hint { margin: -0.5rem 0 0; color: var(--text-muted); font-size: 0.8125rem; }
+
+/* ---------------------------------------------------------------- Foldable detail: plan, full checks, VMs, returns */
+.mw-details summary { cursor: pointer; font-size: 0.875rem; font-weight: 600; color: var(--text-primary); }
+.mw-details[open] summary { margin-bottom: 0.25rem; }
+
+/* Narrow screen: fewer columns (as many as fit), no track; Restart, "or" and Shut down one under another. */
+/* Narrow timeline (its width, not the screen's): the major steps stack, two or three per row, no track; Restart,
+   "or" and Shut down one under another; no truncated name (each step keeps at least the width of its content). */
+@container mw-frise (max-width: 60rem) {
+    .mw-steps { --mw-lift: 0px; display: flex; flex-wrap: wrap; justify-content: center; gap: 1.5rem 1rem; }
+    .mw-steps > * { flex: 1 1 9rem; }
+    .mw-steps > .mw-group { flex-basis: 14rem; }
+    .mw-steps > .mw-step::before,
+    .mw-steps > .mw-step::after,
+    .mw-steps > .mw-group > .mw-step-head::before,
+    .mw-steps > .mw-group > .mw-step-head::after,
+    .mw-fork-curve,
+    .mw-fork-arm { display: none; }
+    .mw-fork { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; height: auto; }
+    .mw-fork > .mw-step { position: static; }
+    .mw-fork-or { position: static; transform: none; }
+}
+
+
+@media (max-width: 575px) {
+    .mw-dot { width: 52px; height: 52px; font-size: 1.25rem; }
+    .mw-square { width: 72px; height: 72px; border-radius: var(--radius-16); font-size: 1.75rem; }
+    .mw-pick-row { grid-template-columns: minmax(0, 1fr); row-gap: 1.25rem; }
+    .mw-pick-track { display: none; }
+    .mw-start { width: 100%; margin-left: 0; }
+    .mw-simulate, .mw-test-launch { width: 100%; margin-left: 0; }
+    .mw-test-hint { text-align: left; }
+}
+
+/* The whole cluster: the servers in processing order, as tiles. */
+.cu-nodes {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 0.75rem;
+    margin: 0 0 1rem;
+    padding: 0;
+    list-style: none;
+}
+
+.cu-node {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.25rem;
+    padding: 0.875rem;
+    border-radius: var(--radius-14);
+    background: var(--bg-hover);
+}
+
+.cu-node b { font-size: 0.875rem; font-weight: 500; }
+.cu-node-sub { color: var(--text-muted); font-size: 0.75rem; }
+
+.cu-node-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-10);
+    background: var(--primary-light);
+    color: var(--primary);
+}
+
+.cu-node-done .cu-node-icon { background: var(--success-bg); color: var(--success-text); }
+.cu-node-off .cu-node-icon { background: var(--danger-bg); color: var(--danger-text); }
+.cu-hint { color: var(--text-muted); font-size: 0.8125rem; }
+
+/* ---------------------------------------------------------------- Automatic or by-hand step (icon next to the name, without shifting the timeline) */
+.mw-mode {
+    display: inline-grid;
+    width: 1.375rem;
+    height: 1.375rem;
+    margin-left: 0.125rem;
+    padding: 0;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    vertical-align: middle;
+}
+
+.mw-mode:hover { background: var(--bg-secondary); color: var(--text-primary); }
+.mw-mode-manual { background: var(--warning-bg); color: var(--warning-text); }
+
+/* ---------------------------------------------------------------- Packages: one line, the list in one click */
+.mw-packages summary { cursor: pointer; }
+.mw-package-list { margin: 0.5rem 0 0; padding-left: 1.25rem; font-size: 0.8125rem; }
+.mw-package-list li span { margin-left: 0.5rem; color: var(--text-muted); }
+.mw-package-kernel b { color: var(--text-primary); }
+
+/* ---------------------------------------------------------------- Not enough room: VMs shut down during the maintenance */
+.mw-flow-note { margin: 0; color: var(--text-muted); font-size: 0.8125rem; }
+/* Choice for a VM: the buttons of the VM page (ActionChoice component: btn-cmd na-btn, act-* colour), a verb and its explanation line
+   below, EXACTLY as on the VM page. */
+.mw-stuck-choices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem 1.25rem; }
+.mw-choices { display: inline-flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem 1rem; margin-left: auto; }
+.mw-shutdown-chosen { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; font-size: 0.8125rem; }
+.mw-shutdown-chosen .mw-chip { min-height: 30px; padding: 0 0.625rem; cursor: pointer; }
+.mw-shutdown-toggle { padding: 0 0 0 0.375rem; font-size: 0.75rem; }
+
+/* The whole cluster: the order is changed by dragging a server (arrows on phones), the migration plan is recalculated. */
+.cu-node-order { position: relative; cursor: grab; }
+.cu-node-drag { opacity: 0.5; }
+.cu-grip { position: absolute; top: 0.6rem; right: 0.55rem; color: var(--text-muted); font-size: 1rem; opacity: 0.75; }
+.cu-arrows { position: absolute; top: 0.45rem; right: 0.45rem; display: none; gap: 2px; }
+.cu-arrows .btn { width: 30px; height: 30px; min-height: 0; padding: 0; }
+
+.cu-ha {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 0.45rem;
+    border-radius: var(--radius-pill);
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+/* "Zone by zone": the zones side by side, each with its title then its servers on a row (4 at most, maintenance.zone.noeuds-max). */
+.cu-zones { display: flex; flex-wrap: wrap; gap: 0 2rem; }
+.cu-zone-block .cu-nodes { grid-auto-flow: column; grid-auto-columns: 150px; grid-template-columns: none; }
+
+@container (max-width: 46rem) {
+    .cu-zone-block { width: 100%; }
+    .cu-zone-block .cu-nodes { grid-auto-flow: row; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+}
+
+/* Ceph zone of a server, on its tile: the "HA master" pill in neutral. */
+.cu-zone { gap: 0.25rem; background: var(--bg-card); color: var(--text-secondary); font-weight: 500; }
+
+.cu-order { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin: -0.25rem 0 1rem; font-size: 0.8125rem; }
+
+.cu-changed {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: 26px;
+    padding: 0 0.7rem;
+    border-radius: var(--radius-pill);
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.cu-warnline { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--warning-text); font-weight: 500; }
+.cu-warnline .bi { color: var(--warning); }
+.cu-hint-order { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--text-muted); font-size: 0.75rem; }
+.cu-hint-arrows { display: none; }
+
+@media (max-width: 900px) {
+    .cu-node-order { cursor: default; }
+    .cu-grip, .cu-hint-drag { display: none; }
+    .cu-arrows, .cu-hint-arrows { display: inline-flex; }
+}
+
+/* VMs on a local disk, choice per VM before launching. */
+.mw-local { display: flex; flex-direction: column; gap: 0.375rem; padding: 0.75rem; border-radius: var(--radius-8); background: var(--bg-secondary); }
+.mw-local-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.mw-local-parallel { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin-top: 0.5rem; color: var(--text-muted); }
+.mw-local-all { display: inline-flex; gap: 0.375rem; margin-left: auto; }
+.mw-local-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
+.mw-local-name { font-weight: 600; }
+.mw-seg { display: inline-flex; margin-left: auto; border-radius: var(--radius-pill); background: var(--bg-primary); padding: 2px; }
+.mw-seg button { border: 0; background: transparent; color: var(--text-secondary); padding: 0.125rem 0.75rem; border-radius: var(--radius-pill); cursor: pointer; }
+.mw-seg button.on { background: var(--primary-light); color: var(--primary-text); box-shadow: inset 0 0 0 1px var(--primary); }
+.mw-seg button:disabled { cursor: default; opacity: 0.6; }
+.mw-seg button.mw-seg-n { min-width: 2rem; text-align: center; }
+
+/* The whole cluster: the servers block (order, state, RAM now) on a separate background, slightly more marked than the other cards,
+   in light as in dark (text tint mixed into the card background); the tiles go back to the card background. */
+.mw-card.cu-card {
+    padding: 1.75rem 2rem;
+    border-radius: var(--radius-20);
+    background: color-mix(in srgb, var(--text-primary) 6%, var(--bg-card));
+    box-shadow: none;
+}
+
+.mw-card.cu-card .cu-node { background: var(--bg-card); }
+.mw-fold { background: none; border: 0; padding: 0; font: inherit; color: var(--text-primary); cursor: pointer; display: inline-flex; align-items: center; gap: 0.375rem; }
+
+/* Arrival storage of the local disks, per target node */
+.mw-arrival { display: flex; flex-direction: column; gap: 0.5rem; }
+.mw-arrival-lead { margin: 0; font-size: 0.875rem; color: var(--text-muted); }
+.mw-arrival-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; min-width: 0; }
+.mw-arrival-node { font-weight: 600; min-width: 9rem; }
+.mw-arrival-node small { font-weight: 400; color: var(--text-muted); }
+
+/* ---------------------------------------------------------------- VM non migrables : raison, suite, choix */
+/* One line per VM, full width, left-aligned: .mw-card is a column and .mw-shutdown centres its children, hence the staircase. */
+.mw-blockers { flex-direction: column; flex-wrap: nowrap; align-items: stretch; }
+.mw-blocker { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
+.mw-blocker-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; font-size: 0.875rem; }
+.mw-blocker-head small { color: var(--text-muted); }
+.mw-blocker-why { color: var(--text-secondary); }
+.mw-blocker-then { color: var(--text-primary); }
+.mw-blocker-blocks { color: var(--danger-text); }
+.mw-blocker-disk { margin: 0; font-size: 0.8125rem; color: var(--text-secondary); }
+.mw-inplace-reboot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+
+/* 40-character VM names: a long name wraps where it can (hyphen, dot, otherwise anywhere), never cut or hidden; the line tightens around it. */
+.mw-local-row { min-width: 0; }
+.mw-local-name, .mw-blockers li { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+
+/* The plan steps enter staggered: 40 ms between two steps, 200 ms at most for the whole timeline, on first appearance only (an
+   element already there replays nothing when the page re-reads); reduced motion: no animation. */
+@keyframes mw-step-in { from { opacity: 0; transform: translateY(0.25rem); } to { opacity: 1; transform: none; } }
+.mw-steps :is(.mw-step, .mw-item) { animation: mw-step-in var(--dur-base) var(--ease-out) backwards; }
+.mw-steps :is(.mw-step, .mw-item):nth-child(2) { animation-delay: 40ms; }
+.mw-steps :is(.mw-step, .mw-item):nth-child(3) { animation-delay: 80ms; }
+.mw-steps :is(.mw-step, .mw-item):nth-child(4) { animation-delay: 120ms; }
+.mw-steps :is(.mw-step, .mw-item):nth-child(5) { animation-delay: 160ms; }
+.mw-steps :is(.mw-step, .mw-item):nth-child(n + 6) { animation-delay: 200ms; }
+@media (prefers-reduced-motion: reduce) {
+    .mw-steps :is(.mw-step, .mw-item) { animation: none; }
+}
+
+
+/* ---------------------------------------------------------------- "To decide", VMs by fate, the operation as a timeline */
+.mw-count { display: inline-flex; align-items: center; justify-content: center; min-width: 1.5rem; height: 1.5rem; padding: 0 0.5rem; border-radius: var(--radius-pill); background: var(--bg-primary); color: var(--text-primary); font-size: 0.75rem; font-weight: 600; }
+.mw-count-warning { background: var(--warning-bg); color: var(--warning-text); }
+.mw-pill { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.125rem 0.625rem; border-radius: var(--radius-pill); background: var(--bg-primary); color: var(--text-primary); font-size: 0.75rem; font-weight: 500; white-space: nowrap; }
+.mw-pill small { color: var(--text-muted); font-size: inherit; }
+.mw-pill-target, .mw-pill-migrated { background: var(--act-violet-bg); color: var(--act-violet-text); }
+.mw-pill-hamoved { background: var(--primary-light); color: var(--primary-text); }
+.mw-pill-retried { background: var(--warning-bg); color: var(--warning-text); }
+.mw-pill-shutdown { background: var(--danger-bg); color: var(--danger-text); }
+
+.mw-decide { gap: 0.875rem; }
+.mw-decide-none { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 0; font-size: 0.875rem; color: var(--text-secondary); }
+.mw-decide-none > .bi { color: var(--success); font-size: 1.125rem; }
+.mw-decide-none > b { color: var(--success-text); }
+.mw-decide-none > span { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
+.mw-decide-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.mw-decide-lead { flex: 1 1 14rem; min-width: 0; color: var(--text-muted); font-size: 0.8125rem; }
+.mw-decide-row { display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.75rem 1.5rem; padding-top: 0.875rem; border-top: 1px solid var(--border-color); }
+.mw-decide-text { display: flex; flex: 1 1 22rem; flex-direction: column; gap: 0.25rem; min-width: 0; font-size: 0.875rem; overflow-wrap: anywhere; }
+/* A VM to decide on: always the text then its buttons underneath, left-aligned from one line to the next (2 or 3 buttons, same shape). */
+.mw-decide-row.mw-blocker { flex-direction: column; flex-wrap: nowrap; justify-content: flex-start; }
+.mw-decide-row.mw-blocker > .mw-decide-text { flex: 0 0 auto; }
+.mw-decide-sub { color: var(--text-secondary); font-size: 0.8125rem; }
+.mw-decide-names { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.mw-decide-info { display: flex; flex-direction: column; gap: 0.25rem; padding-top: 0.875rem; border-top: 1px solid var(--border-color); color: var(--text-secondary); font-size: 0.8125rem; overflow-wrap: anywhere; }
+.mw-decide-info > b { color: var(--primary-text); }
+
+.mw-fates { display: flex; flex-direction: column; gap: 0.5rem; }
+.mw-fate { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border-color); border-radius: var(--radius-12); }
+.mw-fate-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.625rem; width: 100%; padding: 0.625rem 0.875rem; border: 0; border-radius: var(--radius-12); background: none; color: var(--text-primary); font: inherit; font-size: 0.875rem; text-align: left; cursor: pointer; }
+.mw-fate-head:hover { background: var(--bg-primary); }
+.mw-fate-head:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.mw-fate-icon { color: var(--text-secondary); }
+.mw-fate-migrated .mw-fate-icon { color: var(--act-violet-text); }
+.mw-fate-shutdown .mw-fate-icon { color: var(--danger-text); }
+.mw-fate-retried .mw-fate-icon { color: var(--warning-text); }
+.mw-fate-sub { flex: 1 1 12rem; min-width: 0; color: var(--text-muted); font-size: 0.8125rem; font-weight: 400; }
+.mw-fate-more { align-self: flex-start; margin: 0.25rem 0.875rem 0.5rem; padding: 0; font-size: 0.8125rem; }
+/* One VM = one line, columns aligned from line to line: name | RAM | action and target | actions ("Leave it…", "Why?"). */
+.mw-vm { display: grid; grid-template-columns: minmax(11rem, 1fr) 4.5rem 15.5rem 13rem; align-items: center; gap: 0.25rem 0.75rem; padding: 0.375rem 0.875rem; border-top: 1px solid var(--border-color); font-size: 0.8125rem; }
+.mw-vm-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; min-width: 0; overflow-wrap: anywhere; }
+.mw-vm-ram { color: var(--text-muted); text-align: right; white-space: nowrap; }
+.mw-vm-fate { display: flex; flex-wrap: nowrap; align-items: center; gap: 0.375rem; min-width: 0; }
+.mw-vm-action { flex: 0 0 8.5rem; min-width: 0; }
+.mw-vm-action ::deep .select-btn { min-height: 30px; min-width: 0; width: 100%; }
+.mw-vm-extra { display: flex; flex-wrap: wrap; align-items: center; gap: 0.125rem 0.75rem; min-width: 0; }
+.mw-vm-extra .mw-shutdown-toggle { padding: 0; font-size: 0.8125rem; text-align: left; }
+/* "Why?" open: the actions move to the full width, under the line. */
+.mw-vm:has(.mw-why[open]) .mw-vm-extra { grid-column: 1 / -1; }
+.mw-why { flex: 0 1 auto; min-width: 0; color: var(--text-secondary); }
+.mw-why > summary { color: var(--primary-text); font-weight: 500; cursor: pointer; white-space: nowrap; }
+.mw-why[open] { flex: 1 1 100%; }
+.mw-why > p { margin: 0.25rem 0 0.25rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-12); background: var(--bg-primary); overflow-wrap: anywhere; white-space: normal; }
+
+.mw-tl { display: flex; flex-direction: column; gap: 0; margin: 0; padding: 0; list-style: none; }
+.mw-tl-step { position: relative; display: flex; align-items: flex-start; gap: 0.75rem; padding: 0.375rem 0; }
+.mw-tl-step:not(:last-child)::before { content: ""; position: absolute; top: 2.375rem; bottom: -0.375rem; left: calc(1.5rem + 0.75rem + 1rem - 1px); width: 2px; background: var(--border-color); }
+.mw-tl-num { flex: 0 0 1.5rem; padding-top: 0.375rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; text-align: right; }
+.mw-tl-dot { position: relative; z-index: 1; display: flex; flex: 0 0 2rem; align-items: center; justify-content: center; width: 2rem; height: 2rem; border-radius: 50%; background: var(--primary-light); color: var(--primary-text); font-size: 1rem; }
+.mw-tl-text { display: flex; flex: 1 1 auto; flex-direction: column; gap: 0.125rem; min-width: 0; padding-top: 0.25rem; font-size: 0.8125rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.mw-tl-text > b { color: var(--text-primary); font-size: 0.875rem; font-weight: 600; }
+.mw-tl-more > summary { color: var(--primary-text); font-weight: 500; cursor: pointer; }
+.mw-tl-more ul { margin: 0.25rem 0 0; padding-left: 1.125rem; }
+.mw-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.625rem; margin: 0; padding: 0.625rem 0.875rem; border-radius: var(--radius-12); font-size: 0.875rem; }
+.mw-verdict > span { flex: 1 1 16rem; min-width: 0; font-size: 0.8125rem; }
+.mw-verdict-ok { background: var(--success-bg); color: var(--success-text); }
+.mw-verdict-warning { background: var(--warning-bg); color: var(--warning-text); }
+.mw-verdict-blocking { background: var(--danger-bg); color: var(--danger-text); }
+.mw-op .mw-check { background: var(--bg-primary); box-shadow: none; }
+.mw-check-details > summary { font-size: 0.8125rem; }
+
+@media (max-width: 575px) {
+    /* Narrow screen: the name and RAM on the first line, the action and buttons below, wrapping cleanly. */
+    .mw-vm { grid-template-columns: minmax(0, 1fr) auto; }
+    .mw-vm-ram { text-align: right; }
+    .mw-vm-fate, .mw-vm-extra { grid-column: 1 / -1; flex-wrap: wrap; }
+    .mw-choices { margin-left: 0; }
+}

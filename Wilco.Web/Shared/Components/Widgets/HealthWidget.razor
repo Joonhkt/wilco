@@ -1,0 +1,65 @@
+@*
+    To handle (navy panel): Health points by severity, according to the last check (the widget never reruns the
+    checks: the Health page takes care of that). Narrow, the three counters stack; wider, they line up and the five most
+    severe points follow. The check time and the checks not done are in the button tooltip (and below the list).
+*@
+<WidgetLoad Response="Board.Data.Health" Context="report">
+    @{
+        var critical = report.Findings.Count(f => f.Severity == HealthSeverity.Critical);
+        var warning = report.Findings.Count(f => f.Severity == HealthSeverity.Warning);
+        var info = report.Findings.Count(f => f.Severity == HealthSeverity.Info);
+        var wide = Widget.Size != WidgetSize.Small;
+        var checkedText = T("Vérifié le {0}", DisplayFormat.DateTime(HealthPageRules.LastChecked(report.Status.LastFull?.FinishedAt, report.Sections)?.At ?? report.CheckedAt))
+                          + (report.Skipped.Count > 0 ? $" · {Words.N(report.Skipped.Count, T("vérification non faite"), T("vérifications non faites"))}" : "");
+    }
+    <div class="todo @(wide ? "todo-wide" : "")">
+        <div class="todo-counts">
+            <a class="todo-count" href="@HealthOverview.SeverityLink(HealthSeverity.Critical)" title="@T("Points critiques")">
+                <i class="bi bi-exclamation-octagon-fill @(critical == 0 ? "todo-zero" : "todo-critical")" aria-hidden="true"></i>
+                <strong class="@(critical == 0 ? "todo-zero" : "todo-critical")">@critical</strong><span>@Words.Of(critical, T("critique"), T("critiques"))</span>
+            </a>
+            <a class="todo-count" href="@HealthOverview.SeverityLink(HealthSeverity.Warning)" title="@T("Avertissements")">
+                <i class="bi bi-exclamation-triangle-fill todo-warning" aria-hidden="true"></i>
+                <strong class="todo-warning">@warning</strong><span>@Words.Of(warning, T("avertissement"), T("avertissements"))</span>
+            </a>
+            <a class="todo-count" href="@HealthOverview.SeverityLink(HealthSeverity.Info)" title="@T("Informations")">
+                <i class="bi bi-info-circle-fill todo-info" aria-hidden="true"></i>
+                <strong class="todo-info">@info</strong><span>@Words.Of(info, T("information"), T("informations"))</span>
+            </a>
+        </div>
+        @if (report.Findings.Count == 0)
+        {
+            <p class="todo-ok"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Rien à traiter.")</p>
+        }
+        else if (wide)
+        {
+            <ul class="todo-list">
+                @foreach (var finding in report.Findings.Where(f => f.Severity != HealthSeverity.Info).Take(5))
+                {
+                    <li>
+                        <i class="bi @(finding.Severity == HealthSeverity.Critical ? "bi-exclamation-octagon-fill todo-critical" : "bi-exclamation-triangle-fill todo-warning")"
+                           title="@(finding.Severity == HealthSeverity.Critical ? T("Critique") : T("Avertissement"))"></i>
+                        <a href="@(finding.Link ?? "/health")">@finding.Title</a>
+                        @if (finding.DatacenterName is not null)
+                        {
+                            <small>@finding.DatacenterName</small>
+                        }
+                    </li>
+                }
+            </ul>
+        }
+        <a class="btn btn-primary todo-open" href="/health" title="@checkedText">@T("Ouvrir Santé") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        @if (wide)
+        {
+            <div class="todo-foot">@checkedText</div>
+        }
+    </div>
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

@@ -1,0 +1,56 @@
+@* Estimated monthly cost: Lab (per team) and infrastructure (RAM and storage of each datacenter), at the configured unit costs. *@
+<WidgetLoad Response="Board.Data.Pilotage" Context="pilotage">
+    @{ var h = pilotage.Hypotheses; }
+    <div class="dash-hero">
+        <div>
+            <strong class="dash-hero-value">@Format.Euros(pilotage.LaboMonthlyCost)</strong>
+            <span class="dash-hero-label">@T("labo, par mois")</span>
+        </div>
+        <div>
+            <strong class="dash-hero-value">@Format.Euros(pilotage.InfraMonthlyCost)</strong>
+            <span class="dash-hero-label">@T("infrastructure, par mois")</span>
+        </div>
+    </div>
+    @if (pilotage.Teams.Count > 0)
+    {
+        <h4 class="dash-subtitle">@T("Labo par équipe")</h4>
+        <ul class="dash-list dash-list-rows">
+            @foreach (var team in pilotage.Teams.Take(5))
+            {
+                <li><span class="dash-grow">@team.Name</span><small class="text-muted">@Format.Gb(team.RamGb)</small><strong>@Format.Euros(team.MonthlyCost)</strong></li>
+            }
+        </ul>
+    }
+    @if (pilotage.Infrastructure.Count > 0)
+    {
+        <h4 class="dash-subtitle">Infrastructure</h4>
+        <ul class="dash-list dash-list-rows">
+            @foreach (var dc in pilotage.Infrastructure)
+            {
+                <li>
+                    <span class="dash-grow">@dc.Datacenter</span>
+                    @if (dc.Reachable)
+                    {
+                        <small class="text-muted">@Format.Gb(dc.RamTotalGb) · @Format.Tb(dc.StorageTotalTb)</small>
+                        <strong>@Format.Euros(dc.MonthlyCost)</strong>
+                    }
+                    else
+                    {
+                        <small class="text-danger">@T("injoignable : non compté")</small>
+                    }
+                </li>
+            }
+        </ul>
+    }
+    <p class="dash-foot">
+        @T("Hypothèses : {0} par Go de RAM et {1} par To de stockage, par mois (Paramètres, groupe Pilotage). Labo : RAM réservée ; infrastructure : capacité totale.", Format.Euros(h.RamCostPerGbMonth), Format.Euros(h.StorageCostPerTbMonth))
+    </p>
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

@@ -1,0 +1,53 @@
+@inject IJSRuntime _Js
+
+@* CSV export button of a table, a single appearance (download icon) across the whole site: the content is produced server-side from the data (not from the screen). *@
+<button type="button" class="btn btn-outline-secondary btn-sm btn-icon csv-export-btn csv-export-icon" @onclick="ExportAsync" disabled="@(Build is null)"
+        title="@(Label is null ? T("Exporter en CSV (Excel)") : Label)" aria-label="@(Label ?? T("Exporter en CSV"))">
+    <i class="bi bi-download" aria-hidden="true"></i>
+</button>
+
+@code {
+    /// <summary>Base name of the file (timestamped at export).</summary>
+    [Parameter, EditorRequired]
+    public string FileName { get; set; } = "export";
+
+    /// <summary>Produces the CSV at the time of the click (up-to-date data, current filters and sort).</summary>
+    [Parameter]
+    public Func<string>? Build { get; set; }
+
+    /// <summary>
+    ///     Asynchronous variant (reading of all the pages of a paginated list); takes precedence over <see cref="Build"/>, which remains the
+    ///     fallback. Null: the
+    ///     read failed (the page said so), no file is produced rather than a truncated one.
+    /// </summary>
+    [Parameter]
+    public Func<Task<string?>>? BuildAsync { get; set; }
+
+    /// <summary>Name read by the tooltip and screen reader (e.g. "Export the datastores to CSV"); the button is always the same square.</summary>
+    [Parameter]
+    public string? Label { get; set; }
+
+    private bool _Busy;
+
+    /// <summary>
+    ///     One file per action: the second click of a double-click (<c>Detail</c> at 2) and a click during the current export are ignored.
+    /// </summary>
+    private async Task ExportAsync(MouseEventArgs click)
+    {
+        if (Build is null || _Busy || click.Detail > 1)
+            return;
+        _Busy = true;
+        try
+        {
+            var csv = BuildAsync is not null ? await BuildAsync() : Build!();
+            if (csv is null)
+                return;
+            var bytes = CsvExport.ToBytes(csv);
+            await _Js.TryVoidAsync("downloadFileFromBytes", CsvExport.FileName(FileName, DateTimeOffset.Now), CsvExport.ContentType, Convert.ToBase64String(bytes));
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+}

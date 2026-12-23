@@ -1,0 +1,219 @@
+@page "/tools/backup-planner/run"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject RouteResolver _Routes
+@inject IProxmoxApiClient _Api
+
+<PageTitle>@T("Passage de sauvegarde - {app}")</PageTitle>
+
+@*
+    Page of a run: the mail link leads to it. Summary as tiles, what is wrong first (one card per VM, its
+    name leads to its page), the successful ones on one expandable line, the log of each node and "Explain" on the error lines.
+*@
+<div class="br">
+    @if (_Error is not null)
+    {
+        <ApiErrorAlert Error="_Error"/>
+    }
+    else if (_Report is not { } report)
+    {
+        @* Page opened right away: the title first, the spinner below. *@
+        <div class="page-header br-head" data-row-fit="actions">
+            <h1>@T("Passage de sauvegarde")<span class="bp-dot" aria-hidden="true">.</span></h1>
+        </div>
+        <LoadingSpinner/>
+    }
+    else
+    {
+        var run = report.Run;
+        var ok = report.Guests.Count(g => g.State == BackupGuestState.Ok);
+        var warnings = report.Guests.Count(g => g.State == BackupGuestState.Warning);
+        // Failed task without any VM read (failure before the first VM, unreadable log): a failure, as in the mail.
+        var failed = report.Guests.Count(g => g.State == BackupGuestState.Failed) is var counted && counted == 0 && BackupReportRules.JobFailed(run, report.Guests.Count)
+            ? 1
+            : counted;
+        var (stateText, stateTone) = State(BackupReportRules.RunVerdict(run, warnings, failed));
+        <div class="page-header br-head" data-row-fit="actions">
+            <h1>@(report.JobName ?? T("Sauvegarde hors planning"))<span class="bp-dot" aria-hidden="true">.</span></h1>
+            <span class="bp-pill @stateTone" data-rf-keep>@stateText</span>
+        </div>
+        <p class="br-where">
+            <span class="bp-swatch-sm" style="background:@report.Color" aria-hidden="true"></span>
+            @* The target is only written if it differs from the datacenter ("Datacenter A · Datacenter A"). *@
+            @report.DatacenterName@(report.Target is { } target && !string.Equals(target, report.DatacenterName, StringComparison.OrdinalIgnoreCase) ? $" · {target}" : "") · @Period(run)
+        </p>
+
+        @if (run.Missed)
+        {
+            <p class="br-empty">@T("Prévue le {0}, elle n'a pas été lancée : aucune sauvegarde n'a démarré à cette heure.", When(run.ScheduledAt))</p>
+        }
+        else
+        {
+            <section class="stats-row br-stats" data-row-fit="kpi" aria-label="@T("Bilan du passage")">
+                <StatCard Icon="bi-check-circle-fill" Value="@ok.ToString(CultureInfo.CurrentCulture)" Label="@Words.Of(ok, T("réussie"), T("réussies"))" CssClass="tone-teal"/>
+                <StatCard Icon="bi-exclamation-triangle-fill" Value="@warnings.ToString(CultureInfo.CurrentCulture)" Label="@Words.Of(warnings, T("avertissement"), T("avertissements"))"
+                          CssClass="tone-yellow"/>
+                <StatCard Icon="bi-x-circle-fill" Value="@failed.ToString(CultureInfo.CurrentCulture)" Label="@Words.Of(failed, T("échec"), T("échecs"))" CssClass="tone-red"/>
+                <StatCard Icon="bi-hdd-fill" Value="@Written(run, report)" Label="@T("écrits")" CssClass="tone-primary"/>
+            </section>
+
+            @if (!report.Complete)
+            {
+                <p class="br-note">@T("Un journal n'a pas pu être lu : des VM peuvent manquer.")</p>
+            }
+
+            @if (JobFailure(report) is { } failure)
+            {
+                @* Failure before the first VM (unreachable storage…): the job's reason, as in the history, and "Explain". *@
+                <section class="br-section">
+                    <div class="br-section-head">
+                        <h2>@T("À regarder")</h2>
+                        <AiExplainButton Request="@AiSolutionRules.ForLog(report.Problems.Count > 0 ? report.Problems : [failure], "backup-run", "Passage de sauvegarde", [report.JobName, report.DatacenterName])"/>
+                    </div>
+                    <div class="br-issue br-failed">
+                        <span class="br-name">@T("Sauvegarde")</span>
+                        <span class="br-message">@failure</span>
+                    </div>
+                </section>
+            }
+            else if (report.Guests.Any(g => g.State != BackupGuestState.Ok))
+            {
+                <section class="br-section">
+                    <div class="br-section-head">
+                        <h2>@T("À regarder")</h2>
+                        <AiExplainButton Request="@AiSolutionRules.ForLog(report.Problems, "backup-run", "Passage de sauvegarde", [report.JobName, report.DatacenterName, .. report.Guests.Select(g => g.Name)])"/>
+                    </div>
+                    @foreach (var guest in report.Guests.Where(g => g.State != BackupGuestState.Ok))
+                    {
+                        <div class="br-issue @(guest.State == BackupGuestState.Failed ? "br-failed" : "br-warning")">
+                            <a href="@AppLinks.Guest(report.DatacenterId, guest.VmId)" class="br-name">@guest.Name</a>
+                            <span class="bp-sub">VM @guest.VmId@(guest.Seconds is { } s ? $" · {BackupPlannerRules.Duration(s / 60)}" : "")</span>
+                            <span class="br-message">@(guest.Message ?? (guest.State == BackupGuestState.Failed ? T("échec") : T("avertissement")))</span>
+                        </div>
+                    }
+                </section>
+            }
+
+            @if (ok > 0)
+            {
+                <section class="br-section">
+                    <h2>@T("Réussies")</h2>
+                    <p class="br-names">
+                        @(_ShowAll ? ObjectList.Values(Succeeded(report)) : BackupReportRules.Names(Succeeded(report)))
+                        @if (ok > 5)
+                        {
+                            <button type="button" class="btn btn-link btn-sm" @onclick="() => _ShowAll = !_ShowAll">@(_ShowAll ? T("Moins") : T("Toutes"))</button>
+                        }
+                    </p>
+                </section>
+            }
+
+            @if (run.Tasks.Count > 0)
+            {
+                @* Node logs placed in their card, like the other blocks. *@
+                <section class="br-section">
+                    <h2>@(run.Tasks.Count > 1 ? T("Journaux") : T("Journal"))</h2>
+                    <div class="br-logs">
+                        @foreach (var task in run.Tasks)
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenLogAsync(report, task)"><i class="bi bi-journal-text" aria-hidden="true"></i> @(run.Tasks.Count > 1 ? task.Node : T("Ouvrir le journal"))</button>
+                        }
+                    </div>
+                </section>
+            }
+        }
+    }
+</div>
+
+<TaskLogDialog @ref="_Log"/>
+
+@code {
+    private BackupRunReportDto? _Report;
+    private ErrorDetail? _Error;
+    private TaskLogDialog? _Log;
+    private bool _ShowAll;
+
+    [SupplyParameterFromQuery(Name = "dc")]
+    public string? Datacenter { get; set; }
+
+    /// <summary>"?dc=" by name ("?dc=labo") or id: the datacenter is found before any loading.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        Datacenter = await _Routes.DatacenterQueryAsync(Datacenter);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    [SupplyParameterFromQuery(Name = "job")]
+    public string? Job { get; set; }
+
+    /// <summary>Planned time in Unix seconds, read as text: a damaged address gives "incomplete link", not a page in error.</summary>
+    [SupplyParameterFromQuery(Name = "at")]
+    public string? At { get; set; }
+
+    [SupplyParameterFromQuery(Name = "upid")]
+    public string? Upid { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        (_Report, _Error) = (null, null);
+        if (string.IsNullOrEmpty(Datacenter))
+        {
+            _Error = new ErrorDetail { Code = "BAD_LINK", Message = T("Lien incomplet : le datacenter manque.") };
+            return;
+        }
+
+        long? at = long.TryParse(At, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ? seconds : null;
+        if (!string.IsNullOrEmpty(Job) && at is null)
+        {
+            _Error = new ErrorDetail { Code = "BAD_LINK", Message = T("Lien incomplet : l'heure du passage manque.") };
+            return;
+        }
+
+        // Prerendering (F5, typed address): the page and the spinner right away, the readings once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+
+        var response = await _Api.GetBackupRunAsync(Datacenter, string.IsNullOrEmpty(Job) ? null : Job, at, Upid);
+        if (response is { Success: true, Data: { } report })
+            _Report = report;
+        else
+            _Error = response.Error ?? new ErrorDetail { Code = "UNREADABLE", Message = T("Passage illisible.") };
+    }
+
+    private static (string Text, string Tone) State(BackupRunVerdict verdict) => verdict switch
+    {
+        BackupRunVerdict.Missed => (T("non lancée"), "bp-pill-danger"),
+        BackupRunVerdict.Running => (T("en cours"), ""),
+        BackupRunVerdict.Failed => (T("échec"), "bp-pill-danger"),
+        BackupRunVerdict.Warning => (T("avertissements"), "bp-pill-warning"),
+        _ => (T("réussie"), "bp-pill-success")
+    };
+
+    /// <summary>Same form as the mail: "18/10 21:00 → 21:03 (3 min)".</summary>
+    private static string Period(BackupRunDto run) =>
+        run.Missed ? T("prévue le {0}", When(run.ScheduledAt))
+        : run.End is { } end ? $"{When(run.Start)} → {end.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)} ({BackupPlannerRules.Duration((int)Math.Floor((end - run.Start).TotalMinutes))})"
+        : T("depuis {0}", When(run.Start));
+
+    private static string When(DateTimeOffset at) => at.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture);
+
+    /// <summary>Reason of a failed run of which no VM was read (failure of the job itself), otherwise null.</summary>
+    private static string? JobFailure(BackupRunReportDto report) =>
+        BackupReportRules.JobFailed(report.Run, report.Guests.Count) ? report.Run.Error ?? report.Problems.FirstOrDefault() ?? report.Run.Status ?? T("échec") : null;
+
+    private static string Written(BackupRunDto run, BackupRunReportDto report) =>
+        (run.Bytes ?? (report.Guests.Any(g => g.Bytes is not null) ? report.Guests.Sum(g => g.Bytes ?? 0) : null)) is { } bytes ? DisplayFormat.Bytes(bytes) : "—";
+
+    private static IReadOnlyList<string> Succeeded(BackupRunReportDto report) =>
+        [.. report.Guests.Where(g => g.State == BackupGuestState.Ok).Select(g => g.Name)];
+
+    private async Task OpenLogAsync(BackupRunReportDto report, BackupRunTaskDto task)
+    {
+        if (_Log is null)
+            return;
+        await _Log.ShowAsync(new TaskDto
+        {
+            Upid = task.Upid, DatacenterId = report.DatacenterId, DatacenterName = report.DatacenterName, Node = task.Node, Type = "vzdump", StartedAt = task.Start
+        });
+    }
+}

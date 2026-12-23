@@ -1,0 +1,630 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Update packages" window: one VM (page, ⋯ menu), the checked VMs (inventory, ⋯ menu
+    of the bulk bar) or the VMs of a vulnerability ("Update openssl"). What: "Update everything" (by default), "Security only",
+    and "Only <paquet>" opened from a vulnerability; the number of pending updates on the first two when it is read. Snapshot before
+    ticked by default, "Restart at the end if needed" unticked by default; one target card per datacenter (arming), one job per
+    datacenter. A VM left out (Windows, stopped, agent missing, SELinux) is shown greyed out with its reason.
+    Entry point for the detail of a vulnerability: OpenForPackageAsync(VM, package, version, packages of the same source, fixed vulnerabilities);
+    a Windows VM (MSRC vulnerabilities): "Only KB5068861", these KBs and them alone (pkg mode of the script).
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="@($"vm-dialog pk-dialog {(Multi ? "pk-wide" : "")}")" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Plan is null)
+        {
+            @if (_Error is not null)
+            {
+                <p class="text-danger small">@_Error</p>
+            }
+            else
+            {
+                <LoadingSpinner/>
+            }
+        }
+        else
+        {
+            var plan = _Plan;
+            var single = Multi ? null : plan.Guests.FirstOrDefault();
+            @if (single is not null)
+            {
+                <p class="pk-sys">
+                    <span><i class="bi @SystemIcon(single)" aria-hidden="true"></i> <b>@(single.System ?? (single.SoftwareAt is null ? T("Système pas encore lu") : T("Système illisible")))</b>@(single.Manager is { } m ? $" · {m}" : "")</span>
+                    <span>@(single.Windows ? T("par l'agent QEMU (PowerShell), sans RDP ni WinRM") : single.Type == GuestType.Lxc ? T("par pct exec, sans SSH dans le conteneur") : T("par l'agent QEMU, sans SSH dans la VM"))</span>
+                    <span>@(single.Windows ? T("VM en marche@@singulier") : single.Type == GuestType.Lxc ? T("conteneur en marche, il le reste") : T("VM en marche, elle le reste"))</span>
+                </p>
+                @if (single.Blocked is { } why)
+                {
+                    <p class="pk-blocked" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @why</p>
+                }
+            }
+            <span class="pk-label" id="pk-what">@T("Quoi")</span>
+            <PickSquares LabelledBy="pk-what" CssClass="@(_Focus is null ? "pk-two" : "pk-three")">
+                @if (_Focus is { } focus)
+                {
+                    <PickSquare Icon="bi-box-seam" Name="@T("Seulement {0}", focus.Package)" Selected="@(_Mode == PackageUpdateMode.Package)"
+                                Hint="@FocusHint(focus)" Detail="@FocusDetail(focus)"
+                                OnClick="() => _Mode = PackageUpdateMode.Package"/>
+                    <PickSquare Icon="bi-shield-check" Name="@T("Sécurité seulement")" Hint="@SecurityHint" Detail="@SecurityDetail"
+                                Selected="@(_Mode == PackageUpdateMode.Security)" OnClick="() => _Mode = PackageUpdateMode.Security"/>
+                    <PickSquare Icon="@CommandIcons.UpdatePackages" Name="@T("Tout mettre à jour")" Hint="@AllHint" Detail="@AllDetail"
+                                Selected="@(_Mode == PackageUpdateMode.All)" OnClick="() => _Mode = PackageUpdateMode.All"/>
+                }
+                else
+                {
+                    <PickSquare Icon="@CommandIcons.UpdatePackages" Name="@T("Tout mettre à jour")" Hint="@AllHint" Detail="@AllDetail"
+                                Selected="@(_Mode == PackageUpdateMode.All)" OnClick="() => _Mode = PackageUpdateMode.All"/>
+                    <PickSquare Icon="bi-shield-check" Name="@T("Sécurité seulement")" Hint="@SecurityHint" Detail="@SecurityDetail"
+                                Selected="@(_Mode == PackageUpdateMode.Security)" OnClick="() => _Mode = PackageUpdateMode.Security"/>
+                }
+            </PickSquares>
+            @if (single is { Windows: true, Updates.Count: > 0 })
+            {
+                <span class="pk-label">@T("Les KB qui seront installées")</span>
+                <div class="pk-vms pk-kbs">
+                    @foreach (var u in single.Updates)
+                    {
+                        var chosen = WindowsChosen(single).Contains(u);
+                        var optional = u.Kind != WindowsUpdateKind.Normal;
+                        <label class="pk-kb @(chosen ? "" : "pk-vm-off")" @key="u.Id">
+                            <span class="pk-kb-id">@(u.Kb ?? T("sans KB"))</span>
+                            <span class="pk-kb-title">@u.Title</span>
+                            <span class="pk-kb-cat @CategoryClass(u)">@PackageUpdateRules.CategoryText(u)</span>
+                            @if (optional && _Mode == PackageUpdateMode.All)
+                            {
+                                <span class="pk-kb-end">
+                                    <input type="checkbox" class="form-check-input" checked="@_Include.Contains(u.Id)" title="@T("Cocher pour l'installer aussi")"
+                                           @onchange="e => ToggleInclude(u.Id, e.Value is true)"/>
+                                    @(_Include.Contains(u.Id) ? T("incluse") : T("écartée"))
+                                </span>
+                            }
+                            else if (!chosen)
+                            {
+                                <span class="pk-kb-end"><i>@(_Mode == PackageUpdateMode.Package ? T("non demandée") : T("hors sécurité"))</i></span>
+                            }
+                            else
+                            {
+                                <span class="pk-kb-end">@Size(u.SizeMb)</span>
+                            }
+                        </label>
+                    }
+                </div>
+            }
+            @if (single is { Windows: true, MissingKbs.Count: > 0 } && _Mode != PackageUpdateMode.Package)
+            {
+                @* KB advised by a vulnerability (MSRC) that Windows Update does not offer: said as soon as the window opens, not only after the update. *@
+                <p class="pk-after">
+                    @(single.MissingKbs.Count == 1 ? T("Conseillée par les failles (MSRC), pas proposée par Windows Update :") : T("Conseillées par les failles (MSRC), pas proposées par Windows Update :"))
+                    <span class="pk-pkgs">
+                        @foreach (var kb in single.MissingKbs)
+                        {
+                            <span class="pk-pkg">@kb</span>
+                        }
+                    </span>
+                    @T("peut-être remplacée par une KB plus récente, ou bloquée (WSUS, stratégie).")
+                </p>
+            }
+            @if (single is { Windows: true } && _Mode == PackageUpdateMode.Package && _Focus is { } kbs && WindowsChosen(single).Count < kbs.Packages.Count)
+            {
+                <p class="pk-after">@T("Pas toutes proposées par Windows Update à la dernière lecture : la recherche est refaite au lancement, seules les KB nommées sont installées.")</p>
+            }
+            @if (single is not null && !single.Windows && _Mode == PackageUpdateMode.Security && single.Vulnerable.Count > 0)
+            {
+                <p class="pk-after">
+                    @(single.SoftwareAt is { } at ? T("D'après la dernière lecture des logiciels ({0}) :", Clock(at)) : T("D'après la dernière lecture des logiciels :"))
+                    <span class="pk-pkgs">
+                        @foreach (var name in single.Vulnerable)
+                        {
+                            <span class="pk-pkg">@name</span>
+                        }
+                    </span>
+                </p>
+            }
+            @if (Multi)
+            {
+                <span class="pk-label">@(_Focus is null ? T("Les VM cochées") : T("Les VM touchées"))</span>
+                <div class="pk-vms">
+                    @foreach (var g in plan.Guests)
+                    {
+                        var off = g.Blocked is not null;
+                        var key = (g.DatacenterId, g.VmId);
+                        <label class="pk-vm @(off ? "pk-vm-off" : "")" @key="key" title="@g.Blocked">
+                            <input type="checkbox" class="form-check-input" checked="@(!off && !_Excluded.Contains(key))" disabled="@off"
+                                   @onchange="e => Toggle(key, e.Value is true)"/>
+                            <b>@g.Name</b>
+                            <span class="pk-vm-sys @(_Focus is not null && g.InstalledVersion is not null ? "pk-vm-versions" : "")">@VmLine(g)</span>
+                            <span class="pk-vm-end">@VmEnd(g)</span>
+                        </label>
+                    }
+                </div>
+            }
+            @if (Chosen.Any(g => g.Windows) && _Mode != PackageUpdateMode.Package)
+            {
+                var withWinget = Chosen.Where(g => g is { Windows: true, Winget: true }).ToList();
+                <label class="gdd-check pk-check @(withWinget.Count == 0 ? "pk-check-off" : "")">
+                    <input type="checkbox" class="form-check-input" @bind="_Winget" disabled="@(withWinget.Count == 0)"/>
+                    <span class="pk-check-text">
+                        <b>@(Multi ? T("Programmes aussi (winget), sur les VM Windows qui l'ont") : T("Programmes aussi (winget)"))</b>
+                        <span class="pk-sub">@WingetText(withWinget)</span>
+                    </span>
+                </label>
+            }
+            <label class="gdd-check pk-check @(SnapshotOff ? "pk-check-off" : "")">
+                <input type="checkbox" class="form-check-input" checked="@(_Snapshot && !SnapshotOff)" disabled="@SnapshotOff" @onchange="e => _Snapshot = e.Value is true"/>
+                <span class="pk-check-text">
+                    <b>@(Multi ? T("Un snapshot de chaque VM avant sa mise à jour") : T("Snapshot avant la mise à jour"))</b>
+                    <span class="pk-sub">@(SnapshotOff ? NoSnapshot[0].SnapshotBlocked
+                                           : _Auto != SnapshotAutoDelete.Manual && _Snapshot
+                                               ? T("« {0} », supprimé ensuite automatiquement, selon le délai choisi ci-dessous.", SnapshotName)
+                                           : single is { Type: GuestType.Lxc }
+                                               ? T("« {0} », gardé ensuite : à supprimer à la main dans l'onglet Snapshots, une fois le conteneur vérifié.", SnapshotName)
+                                               : T("« {0} », gardé ensuite : à supprimer à la main dans l'onglet Snapshots{1}, une fois la VM vérifiée.", SnapshotName, Multi ? T(" de chaque VM") : ""))
+                        @if (!SnapshotOff && NoSnapshot.Count > 0)
+                        {
+                            <ObjectLines Text="@T("Sans snapshot (stockage sans snapshot) : {0}", ObjectList.Below(NoSnapshot.Select(g => g.Name)))"/>
+                        }</span>
+                    @if (RememberNote)
+                    {
+                        <span class="pk-sub pk-remember"><i class="bi bi-check2" aria-hidden="true"></i> @T("Retenu pour la prochaine fois")</span>
+                    }
+                </span>
+            </label>
+            @if (_Snapshot && !SnapshotOff)
+            {
+                <div class="pk-auto">
+                    <span class="pk-auto-label"><i class="bi bi-hourglass-split" aria-hidden="true"></i> @T("Supprimer automatiquement après")</span>
+                    @* One-click choice, like the RAM in New VM (no drop-down list). *@
+                    <span class="pk-chips" role="group" aria-label="@T("Supprimer automatiquement après")">
+                        @foreach (var choice in SnapshotExpiryRules.Choices)
+                        {
+                            var value = choice;
+                            <button type="button" class="pk-chip @(_Auto == value ? "on" : "")" aria-pressed="@(_Auto == value ? "true" : "false")"
+                                    @onclick="() => SetAuto(value.ToString())">@(value == SnapshotAutoDelete.Custom ? T("Autre") : SnapshotExpiryRules.Label(value))</button>
+                        }
+                    </span>
+                    @if (_Auto == SnapshotAutoDelete.Custom)
+                    {
+                        <input type="number" class="form-control form-control-sm pk-auto-hours" min="1" max="@SnapshotExpiryRules.CustomMaxHours" value="@_AutoHours"
+                               aria-label="@T("Heures avant la suppression du snapshot")" @onchange="e => _AutoHours = e.Value?.ToString()"/>
+                        <span class="pk-sub">@T("heures")</span>
+                    }
+                    <span class="pk-sub pk-auto-text">@AutoText</span>
+                </div>
+            }
+            <label class="gdd-check pk-check">
+                <input type="checkbox" class="form-check-input" @bind="_Reboot"/>
+                <span class="pk-check-text">
+                    <b>@T("Redémarrer à la fin si nécessaire")</b>
+                    <span class="pk-sub">@RebootText</span>
+                </span>
+            </label>
+            <p class="pk-note">
+                <i class="bi bi-info-circle" aria-hidden="true"></i>
+                <span>
+                    @(Multi
+                        ? (Chosen.Any(g => g.Windows)
+                            ? T("Une opération par datacenter, une étape par VM, quelques-unes à la fois ; une VM Windows qui redémarre garde sa place. Une VM en échec n'arrête pas les autres.")
+                            : T("Une opération par datacenter, une étape par VM, quelques-unes à la fois ; une VM en échec n'arrête pas les autres. À la fin, la liste de celles à redémarrer."))
+                        : Chosen.Any(g => g.Windows)
+                            ? T("Suivi jusqu'au bout dans une tâche, redémarrages compris : fermer la page ne l'arrête pas.")
+                            : T("Suivi jusqu'au bout dans une tâche (bandeau, Tâches). À la fin, « redémarrage nécessaire » si le noyau, la libc ou systemd ont changé."))
+                </span>
+            </p>
+            <ApiErrorAlert Error="_ActionError"/>
+            @foreach (var group in Groups.Where(_ => !ScheduleMode))
+            {
+                var first = group.First();
+                <OperationTargetCard @key="first.DatacenterId" Target="new OperationTarget(new DatacenterRef(first.DatacenterId, first.DatacenterName, first.Protection), Scope(group), Passkey: PasskeyPlan.ForCodes([OperationCodes.ForTool(ToolIds.GuestPackages), OperationCodes.ForTool(ToolIds.BulkGuestPackages)]))"
+                                     ReadyChanged="@(ready => _Ready[first.DatacenterId] = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <DisabledReason Reason="@Blocker" Above="true">
+            <button type="button" class="btn btn-primary btn-cmd vm-dialog-primary" disabled="@(_Sending || Blocker is not null || _Busy)" @onclick="StartAsync">
+                <i class="bi @(ScheduleMode ? "bi-check-lg" : CommandIcons.UpdatePackages)" aria-hidden="true"></i>
+                @(ScheduleMode ? T("Valider l'action") : ActionLabel)
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    /// <summary>Package opened from a vulnerability: its name, the fixing version, the packages of the same source, the fixed vulnerabilities.</summary>
+    private sealed record PackageFocus(string Package, string? Version, IReadOnlyList<string> Packages, int Fixes);
+
+    private DetailDialog? _Dialog;
+    private GuestPackagesPlanDto? _Plan;
+    private IReadOnlyList<GuestTarget> _Targets = [];
+    private PackageFocus? _Focus;
+    private PackageUpdateMode _Mode = PackageUpdateMode.All;
+    private bool _Snapshot = true;
+
+    /// <summary>Choice remembered in My account: the box opens on it, and what is run replaces it. Null: resuming tracking, without a snapshot, does not touch it.</summary>
+    private bool? _SnapshotPref;
+    private SnapshotAutoDelete _Auto = SnapshotAutoDelete.Manual;
+    private string? _AutoHours = "24";
+    private bool _Reboot;
+    private bool _Winget;
+    private readonly HashSet<string> _Include = new(StringComparer.Ordinal);
+    /// <summary>Scheduling mode (scheduler): same fields, without arming; "Confirm the action" returns "Restart at the end" instead of running.</summary>
+    [Parameter]
+    public bool ScheduleMode { get; set; }
+
+    /// <summary>Scheduling: the action and its settings, returned by "Confirm the action".</summary>
+    [Parameter]
+    public EventCallback<ActionStepEdit> OnScheduled { get; set; }
+
+    private bool _Busy;
+
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+    private string? _Error;
+    private readonly HashSet<(string, int)> _Excluded = [];
+    private readonly Dictionary<string, bool> _Ready = new(StringComparer.Ordinal);
+
+    /// <summary>Several VMs targeted (inventory, vulnerability): the list of VMs, one card per datacenter.</summary>
+    private bool Multi => _Targets.Count > 1;
+
+    /// <summary>
+    ///     Opens the window on one VM (page) or on the checked VMs (inventory): "Update everything" by default, snapshot ticked,
+    ///     restart unticked.
+    /// </summary>
+    public Task OpenAsync(IReadOnlyList<GuestTarget> targets) => ShowAsync(targets, null);
+
+    /// <summary>
+    ///     "Resume tracking" of a Windows update whose QEMU agent did not come back (operation page): the same window, snapshot
+    ///     unticked (the earlier one is kept); the search is run again, what is already installed is not installed twice.
+    /// </summary>
+    public Task OpenToResumeAsync(IReadOnlyList<GuestTarget> targets) => ShowAsync(targets, null, snapshot: false);
+
+    /// <summary>
+    ///     Entry point of a vulnerability's detail ("Update openssl"): the window in "one package" mode on these VMs, towards the fixing
+    ///     version; <paramref name="packages" />: the installed packages of the same source (openssl, libssl1.1).
+    /// </summary>
+    public Task OpenForPackageAsync(IReadOnlyList<GuestTarget> targets, string package, string? version, IReadOnlyList<string> packages, int fixes) =>
+        ShowAsync(targets, new PackageFocus(package, version, packages.Count == 0 ? [package] : packages, fixes));
+
+    // Opening in progress: closed then reopened on other VMs during a slow reading, the old response is discarded.
+    private int _Opened;
+
+    private async Task ShowAsync(IReadOnlyList<GuestTarget> targets, PackageFocus? focus, bool snapshot = true)
+    {
+        var opening = ++_Opened;
+        (_Targets, _Focus, _Plan, _Error, _Busy) = (targets, focus, null, null, false);
+        _SnapshotPref = null;
+        (_Mode, _Snapshot, _Reboot) = (focus is null ? PackageUpdateMode.All : PackageUpdateMode.Package, snapshot, false);
+        (_Auto, _AutoHours) = (SnapshotAutoDelete.Manual, "24");
+        _Excluded.Clear();
+        _Include.Clear();
+        _Winget = false;
+        _Ready.Clear();
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (opening != _Opened)
+            return;
+        if (snapshot)
+        {
+            // My account › Preferences: the box starts from there (Yes if the reading fails); the window does not open without it.
+            var pref = await _Api.GetMySnapshotBeforeUpdateAsync();
+            if (opening != _Opened)
+                return;
+            _SnapshotPref = SnapshotBeforeUpdatePreference.Effective(pref is { Success: true, Data: { } mine } ? mine.Enabled : null);
+            _Snapshot = _SnapshotPref.Value;
+        }
+
+        var response = await _Api.PlanGuestPackagesAsync(new GuestPackagesPlanRequest { Targets = targets, Packages = focus?.Packages ?? [] });
+        if (opening != _Opened)
+            return;
+        if (response is { Success: true, Data: { } plan })
+        {
+            _Plan = plan;
+            // The default choice from Settings (Manual on a fresh database); resuming tracking has no snapshot.
+            _Auto = snapshot ? plan.DefaultAutoDelete : SnapshotAutoDelete.Manual;
+        }
+        else
+            _Error = response.Error?.Message ?? T("Lecture impossible");
+        StateHasChanged();
+    }
+
+    /// <summary>The box differs from the remembered choice: "Remembered for next time", done at launch (never in scheduling or in tracking resumption).</summary>
+    private bool RememberNote => !ScheduleMode && !SnapshotOff && _SnapshotPref is { } kept && SnapshotBeforeUpdatePreference.ShouldRemember(kept, _Snapshot);
+
+    private string Title =>
+        _Plan?.Guests is { Count: > 0 } guests && guests.Any(g => g.Windows) && _Focus is null
+            ? (Multi ? T("Mettre à jour {0} VM : paquets et Windows", _Targets.Count) : T("Mettre à jour Windows sur {0}", SingleName))
+        : _Focus is { } kb && IsKb(kb) ? (Multi ? T("Installer {0} sur {1} VM", kb.Package, _Targets.Count) : T("Installer {0} sur {1}", kb.Package, SingleName))
+        : _Focus is { } focus ? (Multi ? T("Mettre à jour {0} sur {1} VM", focus.Package, _Targets.Count) : T("Mettre à jour {0} sur {1}", focus.Package, SingleName))
+        : Multi ? T("Mettre à jour les paquets de {0} VM", _Targets.Count)
+        : T("Mettre à jour les paquets de {0}", SingleName);
+
+    private string SingleName => _Plan?.Guests.FirstOrDefault()?.Name ?? "";
+
+    /// <summary>VMs run: not left out, not unchecked.</summary>
+    private IReadOnlyList<GuestPackagesGuestDto> Chosen =>
+        _Plan?.Guests.Where(g => g.Blocked is null && !_Excluded.Contains((g.DatacenterId, g.VmId))).ToList() ?? [];
+
+    private IEnumerable<IGrouping<string, GuestPackagesGuestDto>> Groups => Chosen.GroupBy(g => g.DatacenterId);
+
+    private string Scope(IGrouping<string, GuestPackagesGuestDto> group) => group.Count() == 1 ? group.First().Name : T("{0} VM", group.Count());
+
+    private string ActionLabel => _Mode switch
+    {
+        // A single VM kept out of several checked: "1 VM" in the singular (in English, no more "Update 1 VMs").
+        PackageUpdateMode.Package when _Focus is { } kb && IsKb(kb) => !Multi ? T("Installer {0}", kb.Package)
+            : Chosen.Count == 1 ? T("Installer {0} sur 1 VM", kb.Package) : T("Installer {0} sur {1} VM", kb.Package, Chosen.Count),
+        PackageUpdateMode.Package when _Focus is { } focus => !Multi ? T("Mettre à jour {0}", focus.Package)
+            : Chosen.Count == 1 ? T("Mettre à jour {0} sur 1 VM", focus.Package) : T("Mettre à jour {0} sur {1} VM", focus.Package, Chosen.Count),
+        _ when Multi => Chosen.Count == 1 ? T("Mettre à jour 1 VM") : T("Mettre à jour {0} VM", Chosen.Count),
+        PackageUpdateMode.Security => T("Mettre à jour la sécurité"),
+        _ when Chosen.Any(g => g.Windows) => T("Mettre à jour Windows"),
+        _ => T("Mettre à jour")
+    };
+
+    /// <summary>What prevents launching, shown on hover; null when everything is ready.</summary>
+    private string? Blocker =>
+        _Plan is null ? T("Lecture des VM en cours")
+        : _Access.IsViewingAs ? T("Lecture seule (voir comme)")
+        : Chosen.Count == 0 ? (_Plan.Guests.FirstOrDefault(g => g.Blocked is not null)?.Blocked ?? T("Aucune VM cochée"))
+        : !ScheduleMode && Groups.Any(g => !_Ready.GetValueOrDefault(g.Key)) ? T("Armez le datacenter en bas de la fenêtre")
+        : AutoInvalid ? T("Délai de suppression du snapshot : un nombre entier d'heures, de 1 à {0}", SnapshotExpiryRules.CustomMaxHours)
+        : null;
+
+    /// <summary>Free delay refused (outside 1 to 2160 h): the button says so on hover, the API checks again.</summary>
+    private bool AutoInvalid => _Snapshot && !SnapshotOff && SnapshotExpiryRules.Validate(_Auto, AutoHours) is not null;
+
+    private int? AutoHours => int.TryParse(_AutoHours, out var hours) ? hours : null;
+
+    private void SetAuto(string? value) => _Auto = Enum.TryParse<SnapshotAutoDelete>(value, out var choice) ? choice : SnapshotAutoDelete.Manual;
+
+    /// <summary>What the choice does, under the list: never, right away if the QEMU agent confirms, or at the planned time (even if the application restarts).</summary>
+    private string AutoText => _Auto switch
+    {
+        SnapshotAutoDelete.Manual => T("Gardé ensuite, à supprimer à la main."),
+        SnapshotAutoDelete.Now => Chosen.Any(g => g.Type == GuestType.Lxc)
+            ? T("Supprimé tout de suite si l'agent QEMU répond après la mise à jour (ping et une commande simple), sinon gardé ; un conteneur n'a pas d'agent : son snapshot est gardé.")
+            : T("Supprimé tout de suite si l'agent QEMU répond après la mise à jour (ping et une commande simple), sinon gardé ; la raison est dite dans le résumé."),
+        _ => T("Supprimé à l'heure prévue, même si l'application redémarre ; annulable depuis le résumé de l'opération. Gardé si la mise à jour échoue.")
+    };
+
+    /// <summary>Kept VMs whose storage has no snapshot (read by Proxmox): they run without one.</summary>
+    private List<GuestPackagesGuestDto> NoSnapshot => [.. Chosen.Where(g => g.SnapshotBlocked is not null)];
+
+    /// <summary>No kept VM can take a snapshot: the box is greyed out, unticked, with the reason.</summary>
+    private bool SnapshotOff => Chosen.Count > 0 && Chosen.All(g => g.SnapshotBlocked is not null);
+
+    /// <summary>Name of the snapshot taken before, as the API will give it ("avant-maj-2210-2031", "avant-openssl-2210-2033").</summary>
+    // Name template ("avant-maj-JJMM-HHMMSS"): the exact time is taken at launch, never that of the window's opening.
+    private string SnapshotName => PackageUpdateRules.SnapshotPattern(_Mode, _Focus?.Package, T("JJMM-HHMMSS"));
+
+    private void Toggle((string, int) key, bool on)
+    {
+        if (on)
+            _Excluded.Remove(key);
+        else
+            _Excluded.Add(key);
+    }
+
+    // ------------------------------------------------------------------ texts of the squares
+
+    private string AllHint
+    {
+        get
+        {
+            if (!Multi && Chosen is [{ Windows: true }])
+                return T("tout ce que Windows Update propose");
+            var pending = Chosen.Where(g => g.Pending is not null).ToList();
+            return pending.Count > 0 && pending.Count == Chosen.Count
+                ? Words.N(pending.Sum(g => g.Pending ?? 0), T("paquet en retard"), T("paquets en retard"))
+                : T("tous les paquets en retard");
+        }
+    }
+
+    private string AllDetail => !Multi && Chosen is [{ Windows: true } w]
+        ? WindowsSize(w, PackageUpdateMode.All) + (w.Updates.Any(u => u.Kind != WindowsUpdateKind.Normal) ? T(" ; hors pilotes et mises à niveau") : "")
+        : Multi && Chosen.Any(g => g.Windows) ? T("apt, dnf ou Windows Update, en entier")
+        : Chosen.Any(g => g.Manager == "dnf") && Chosen.All(g => g.Manager == "dnf")
+        ? T("liste lue au lancement (dnf upgrade)")
+        : T("liste lue au lancement (apt-get upgrade)");
+
+    private string SecurityHint
+    {
+        get
+        {
+            if (Chosen.Count > 0 && Chosen.All(g => g.Windows) && !Multi)
+                return T("catégories Sécurité et Critique");
+            if (Multi && Chosen.Any(g => g.Windows))
+                return T("chaque VM dans son mode, ci-dessous");
+            var systems = Chosen.Select(g => g.System?.Split(' ')[0]).Where(s => s is not null).Distinct().ToList();
+            return systems.Count == 1 && !Multi ? (Chosen[0].Manager == "dnf" ? T("dnf --security ({0})", systems[0]) : T("dépôt security ({0})", systems[0]))
+                : T("dépôt security de chaque distribution");
+        }
+    }
+
+    private string SecurityDetail
+    {
+        get
+        {
+            if (!Multi && Chosen is [{ Windows: true } w])
+                return WindowsSize(w, PackageUpdateMode.Security);
+            var vulnerable = Chosen.Sum(g => g.Vulnerable.Count);
+            var known = Chosen.Where(g => g.PendingSecurity is not null).ToList();
+            var pending = known.Count > 0 && known.Count == Chosen.Count ? known.Sum(g => g.PendingSecurity ?? 0) : (int?)null;
+            return pending is { } p
+                ? (vulnerable > 0 ? T("{0} ; {1}", Words.N(p, T("mise à jour de sécurité"), T("mises à jour de sécurité")), Words.Format(vulnerable, T("{0} paquet installé a une faille connue"), T("{0} paquets installés ont une faille connue"))) : Words.N(p, T("mise à jour de sécurité en attente"), T("mises à jour de sécurité en attente")))
+                : Multi ? Words.N(vulnerable, T("paquet avec faille par VM"), T("paquets avec faille par VM")) : Words.N(vulnerable, T("paquet avec faille connue"), T("paquets avec faille connue"));
+        }
+    }
+
+    private static string FocusDetail(PackageFocus focus)
+    {
+        var others = focus.Packages.Where(p => p != focus.Package).ToList();
+        // "Fix" of the checked VMs (report): their packages or KBs, without a common vulnerability count.
+        if (focus.Fixes == 0)
+            return ObjectList.Values(focus.Packages);
+        var fixes = focus.Fixes == 1 ? T("corrige 1 faille") : T("corrige {0} failles", focus.Fixes);
+        return others.Count == 0 ? fixes : IsKb(focus) ? T("{0}, avec {1}", fixes, ObjectList.Values(others)) : T("{0}, avec {1} (même source)", fixes, ObjectList.Values(others));
+    }
+
+    private static string FocusHint(PackageFocus focus) =>
+        IsKb(focus) ? (focus.Packages.Count == 1 ? T("la KB qui corrige, elle seule") : T("les {0} KB qui corrigent, elles seules", focus.Packages.Count))
+        : focus.Version is { } v ? T("vers {0}", v) : T("vers la version qui corrige");
+
+    /// <summary>Opened from a Windows vulnerability (MSRC): KBs, not packages.</summary>
+    private static bool IsKb(PackageFocus focus) => focus.Packages.All(p => p.StartsWith("KB", StringComparison.Ordinal));
+
+    private string VmLine(GuestPackagesGuestDto g)
+    {
+        if (g.Windows)
+            return $"{g.System ?? "Windows"} · Windows Update{(_Mode == PackageUpdateMode.Security ? " · " + T("Sécurité et Critique") : "")}";
+        if (_Focus is { } focus && g.InstalledVersion is { } from)
+            return focus.Version is { } to ? $"{from} → {to}" : from;
+        // Software read but without a system (agent blocked, SELinux…): "unreadable", not "not read yet".
+        var line = $"{g.System ?? (g.SoftwareAt is null ? T("système pas encore lu") : T("système illisible"))}{(g.Manager is { } m ? $" · {m}" : "")}";
+        return g.Type == GuestType.Lxc ? $"{line} · {T("conteneur LXC (pct exec)")}" : line;
+    }
+
+    private string VmEnd(GuestPackagesGuestDto g) =>
+        g.Blocked is { } why ? T("écartée : {0}", ShortReason(why))
+        : g.Windows && g.Updates.Count == 0 ? T("liste au lancement")
+        : g.Windows ? T("{0} KB", PackageUpdateRules.Selected(g.Updates, _Mode, _Mode == PackageUpdateMode.Package ? _Focus?.Packages ?? [] : []).Count) + (g.Winget == true ? $" · winget {g.WingetApps.Count}" : "")
+        : _Focus is not null || _Targets.Select(t => t.DatacenterId).Distinct().Count() > 1 ? g.DatacenterName
+        : _Mode == PackageUpdateMode.All && g.Pending is { } p ? T("{0} en retard", p)
+        : T("{0} avec faille", g.Vulnerable.Count);
+
+    /// <summary>Short reason in the list ("Windows"): the first part, before the colon.</summary>
+    private static string ShortReason(string why) => why.Split([" : ", ": "], 2, StringSplitOptions.None)[0].Replace("VM ", "", StringComparison.Ordinal);
+
+    private static string SystemIcon(GuestPackagesGuestDto g) =>
+        g.Windows ? "bi-windows"
+        : g.System?.StartsWith("Ubuntu", StringComparison.Ordinal) == true ? "bi-ubuntu" : g.Type == GuestType.Lxc ? "bi-box" : "bi-hdd-rack";
+
+    private static string Clock(DateTimeOffset at) => DisplayFormat.DayAt(at);
+
+    // ------------------------------------------------------------------ Windows
+
+    private IReadOnlyList<WindowsUpdateDto> WindowsChosen(GuestPackagesGuestDto g) => _Mode switch
+    {
+        PackageUpdateMode.Security => PackageUpdateRules.Selected(g.Updates, PackageUpdateMode.Security, []),
+        PackageUpdateMode.Package => PackageUpdateRules.Selected(g.Updates, PackageUpdateMode.Package, _Focus?.Packages ?? []),
+        _ => PackageUpdateRules.Selected(g.Updates, PackageUpdateMode.All, _Include)
+    };
+
+    /// <summary>"6 KB · 1.1 GB": what the mode installs on this VM.</summary>
+    private string WindowsSize(GuestPackagesGuestDto g, PackageUpdateMode mode)
+    {
+        // Windows Update offered nothing at the last reading: "0 KB · 0 B" would be wrong (the search is run again at launch).
+        if (g.Updates.Count == 0)
+            return T("liste lue au lancement (Windows Update)");
+        var chosen = PackageUpdateRules.Selected(g.Updates, mode, mode == PackageUpdateMode.Security ? [] : _Include);
+        return $"{chosen.Count} KB · {Size(chosen.Sum(u => u.SizeMb))}";
+    }
+
+    private static string Size(int megabytes) => DisplayFormat.Bytes(megabytes * 1024L * 1024L);
+
+    internal static string CategoryClass(WindowsUpdateDto u) => u.Security ? (PackageUpdateRules.CategoryText(u) == Messages.Packages_Win_Critical ? "pk-cat-crit" : "pk-cat-sec") : "";
+
+    private void ToggleInclude(string id, bool on)
+    {
+        if (on)
+            _Include.Add(id);
+        else
+            _Include.Remove(id);
+    }
+
+    private string WingetText(IReadOnlyList<GuestPackagesGuestDto> withWinget)
+    {
+        if (withWinget.Count == 0)
+            return Multi ? T("winget absent de ces VM : à installer dans la VM pour le proposer ici.")
+                : T("winget absent de cette VM : {0} ne l'a pas d'office. À installer dans la VM pour le proposer ici.", Chosen.FirstOrDefault()?.System ?? "Windows");
+        if (Multi)
+        {
+            var without = Chosen.Where(g => g is { Windows: true, Winget: not true }).Select(g => g.Name).ToList();
+            var with = T("{0} seulement ({1} programmes)", ObjectList.Values(withWinget.Select(g => g.Name)), withWinget.Sum(g => g.WingetApps.Count));
+            return without.Count == 0 ? with : T("{0} ; {1} n'a pas winget.", with, ObjectList.Values(without));
+        }
+
+        var apps = withWinget[0].WingetApps;
+        return T("{0} à mettre à jour : {1}. Après Windows Update, par winget upgrade.", apps.Count, ObjectList.Values(apps.Select(a => $"{a.Name} {a.From} → {a.To}")));
+    }
+
+    private string RebootText =>
+        Chosen.Any(g => g.Windows)
+            ? (_Reboot
+                ? T("Coché : {app} redémarre la VM chaque fois que Windows le demande, reprend le suivi, cherche à nouveau, jusqu'à ce qu'il n'y ait plus rien.")
+                : T("Décoché : rien ne redémarre ; la liste des VM à redémarrer s'affiche à la fin, avec un bouton."))
+            : T("Décoché : « redémarrage nécessaire » et le bouton Redémarrer à la fin, rien n'est redémarré sans vous.");
+
+    // ------------------------------------------------------------------ lancement
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task StartAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (Blocker is not null || _Plan is null)
+                return;
+            if (ScheduleMode)
+            {
+                await OnScheduled.InvokeAsync(new ActionStepEdit { Kind = ActionStepKind.PackagesUpdate, Reboot = _Reboot });
+                if (_Dialog is not null)
+                    await _Dialog.CloseAsync();
+                return;
+            }
+
+            _Busy = true;
+            _ActionError = null;
+            var launched = 0;
+            var groups = Groups.ToList();
+            foreach (var group in groups)
+            {
+                var request = new GuestPackagesRequest
+                {
+                    Targets = [.. group.Select(g => new GuestTarget { DatacenterId = g.DatacenterId, VmId = g.VmId })], Mode = _Mode,
+                    Packages = _Mode == PackageUpdateMode.Package ? _Focus?.Packages ?? [] : [], Package = _Mode == PackageUpdateMode.Package ? _Focus?.Package : null,
+                    Version = _Mode == PackageUpdateMode.Package ? _Focus?.Version : null, Snapshot = _Snapshot && !SnapshotOff, Reboot = _Reboot,
+                    AutoDelete = _Snapshot && !SnapshotOff ? _Auto : SnapshotAutoDelete.Manual, AutoDeleteHours = _Auto == SnapshotAutoDelete.Custom ? AutoHours : null,
+                    Include = Multi ? [] : [.. _Include], Winget = _Winget
+                };
+                // Several datacenters: the refusal of one carries its name, to know which one did not go.
+                var datacenter = group.First().DatacenterName;
+                var before = _ActionError;
+                if (await _Runner.RunClientInFormAsync(() => _Api.StartGuestPackagesAsync(request), ActionLabel, null, error => _ActionError = error) is not null)
+                {
+                    launched++;
+                    // Group gone: unchecked, a new attempt does not run it again.
+                    foreach (var guest in group)
+                        _Excluded.Add((guest.DatacenterId, guest.VmId));
+                }
+                else if (groups.Count > 1 && datacenter.Length > 0 && _ActionError is { } refused && !ReferenceEquals(refused, before))
+                    _ActionError = refused with { Message = Words.Labeled(datacenter, refused.Message) };
+            }
+
+            _Busy = false;
+            if (launched > 0 && RememberNote)
+            {
+                // Remembered for next time; a failure prevents nothing (the update has started).
+                var kept = await _Api.SetMySnapshotBeforeUpdateAsync(_Snapshot);
+                if (kept is { Success: true })
+                    _SnapshotPref = _Snapshot;
+            }
+
+            // Closed only if everything went: otherwise a datacenter's refusal stays in sight.
+            if (launched > 0 && launched == groups.Count && _Dialog is not null)
+                await _Dialog.CloseAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+}

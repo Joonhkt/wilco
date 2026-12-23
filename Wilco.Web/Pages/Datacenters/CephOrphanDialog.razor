@@ -1,0 +1,161 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Wipe" the disk of an orphan OSD ("Orphan OSD" tile of a node's Storages tab), a single window: the ceph-… LVM group
+    that the API will delete (read on opening), "Ready" or "Not ready" with all the reasons, then the target and arming at the bottom
+    (OperationTargetCard) with the disk name to type again. Rules: CephOrphanRules (the API checks again just before).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="cod cod-orphan" HeaderClass="dialog-header-danger" TitleIcon="bi-exclamation-triangle" Title="@Title" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Disk is not null)
+        {
+            @if (_Info is not { } info)
+            {
+                @if (_Error is null)
+                {
+                    <LoadingSpinner/>
+                }
+            }
+            else
+            {
+                <dl class="cod-facts">
+                    <dt>@T("OSD")</dt>
+                    <dd>@(info.OsdIds.Count == 0 ? "—" : ObjectList.Values(info.OsdIds.Select(CephSetupRules.OsdName))) <span class="text-muted">@T("absent du cluster")</span></dd>
+                    <dt>@T("Groupe LVM")</dt>
+                    <dd>@if (info.VolumeGroup is { } group)
+                        {
+                            <code>@group</code>
+                        }
+                        else
+                        {
+                            <span class="text-muted">—</span>
+                        }
+                    </dd>
+                    <dt>@T("État")</dt>
+                    <dd>
+                        @if (info.Reasons.Count == 0)
+                        {
+                            <span class="badge badge-success">@T("Prêt")</span>
+                        }
+                        else
+                        {
+                            <span class="badge badge-danger">@T("Pas prêt")</span>
+                        }
+                    </dd>
+                </dl>
+                @if (info.RunningJobId is { } running)
+                {
+                    <div class="alert alert-warning">
+                        <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                        <div>@T("Opération Ceph en cours{0}.", (info.RunningJobTitle is { } title ? $" : {title}" : "")) <a href="@JobRules.PagePath(running)">@T("Voir")</a></div>
+                    </div>
+                }
+                else if (info.Reasons.Count > 0)
+                {
+                    <div class="alert alert-danger">
+                        <i class="bi bi-x-octagon" aria-hidden="true"></i>
+                        <ul class="cod-reasons">
+                            @foreach (var reason in info.Reasons)
+                            {
+                                <li>@reason</li>
+                            }
+                        </ul>
+                    </div>
+                }
+                else
+                {
+                    <div class="alert alert-danger">
+                        <i class="bi bi-exclamation-octagon" aria-hidden="true"></i>
+                        <div>@T("Le disque est effacé : il redevient libre pour un nouvel OSD.")</div>
+                    </div>
+                }
+                @if (CanAct)
+                {
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, $"{ShortName} · {Node}", Passkey: PasskeyPlan.ForTool(ToolIds.CephOsd)))" HeavyTargetName="@ShortName"
+                                         ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Disk is not null)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!CanAct)" Tone="ActionTone.Red" OnClick="RunAsync"><i class="bi bi-eraser" aria-hidden="true"></i> @T("Effacer {0}", ShortName)</ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private string? _Disk;
+    private CephOrphanInfoDto? _Info;
+    private ErrorDetail? _Error;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    /// <summary>Job started: the tab reads the disks again when it ends.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private string ShortName => _Disk is null ? "" : NodePlanRules.ShortDevice(_Disk);
+
+    private string Title => T("Effacer {0}", ShortName);
+
+    /// <summary>Act: nothing in progress, no reason to refuse.</summary>
+    private bool CanAct => _Info is { RunningJobId: null, Reasons.Count: 0, VolumeGroup: not null };
+
+    public async Task ShowAsync(string devPath)
+    {
+        _Busy = false;
+        (_Disk, _Ready, _Busy, _Info, _Error) = (devPath, false, false, null, null);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_Disk is not { } disk)
+            return;
+        _Error = null;
+        var response = await _Api.GetCephOrphanAsync(Datacenter.Id, Node, NodePlanRules.ShortDevice(disk));
+        if (_Disk != disk)
+            return;
+        (_Info, _Error) = (response.Data, response.Error);
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Disk is null)
+            return;
+        _Busy = true;
+        var name = ShortName;
+        // The name as typed: the API compares it itself (a direct call does not get around it).
+        var typed = _TargetCard?.Typed ?? "";
+        var job = await _Runner.RunClientInFormAsync(() => _Api.WipeCephOrphanAsync(Datacenter.Id, Node, name, new CephOrphanWipeRequest { Confirm = typed }), Title);
+        _Busy = false;
+        if (job is null)
+            return;
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed() => (_Disk, _Info) = (null, null);
+}

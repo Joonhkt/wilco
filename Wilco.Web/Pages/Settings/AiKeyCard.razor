@@ -1,0 +1,93 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Claude (AI) API key: "Explain" button of Health and of failed tasks. Encrypted in the database, never shown again; otherwise
+    the server's ANTHROPIC_API_KEY variable; in a demo without a key, simulated answers. Every change is audited.
+*@
+<section class="sk-card" aria-label="@T("Clé d'API Claude")">
+    <div class="sk-head">
+        <h3 class="sk-title">@T("Clé d'API Claude")<span class="sk-dot">.</span></h3>
+        <span class="sk-sub">@T("pour « Expliquer » une alerte")</span>
+    </div>
+    @if (_Status is null)
+    {
+        @if (_Error is not null)
+        {
+            <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        }
+        else
+        {
+            <LoadingSpinner Inline/>
+        }
+    }
+    else
+    {
+        <p class="sk-empty">@SourceText(_Status.Source)@(_Status.Enabled ? "" : T(" IA désactivée."))</p>
+        <div class="ak-row">
+            <input type="password" class="form-control font-mono" placeholder="sk-ant-" autocomplete="off" aria-label="@T("Nouvelle clé d'API")"
+                   @bind="_Key" @bind:event="oninput"/>
+            <button type="button" class="btn btn-primary" disabled="@(_Busy || _Key.Trim().Length == 0)" @onclick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+            @if (_Status.Source == AiKeySource.Settings)
+            {
+                <button type="button" class="btn btn-secondary" disabled="@_Busy" @onclick="DeleteAsync"><i class="bi bi-dash-circle" aria-hidden="true"></i> @T("Retirer")</button>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    private AiStatusDto? _Status;
+    private ErrorDetail? _Error;
+    private string _Key = "";
+    private bool _Busy;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    // Reading refused or failed: the error shows with "Retry", never "No key" instead.
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetAiKeyAsync();
+        (_Status, _Error) = response.Success ? (response.Data ?? new AiStatusDto(), null) : (_Status, response.Error);
+    }
+
+    private static string SourceText(AiKeySource source) => source switch
+    {
+        AiKeySource.Settings => T("Clé enregistrée."),
+        AiKeySource.Environment => T("Clé lue sur le serveur (ANTHROPIC_API_KEY)."),
+        AiKeySource.Simulated => T("Démo : réponses simulées."),
+        _ => T("Aucune clé : pas de bouton « Expliquer ».")
+    };
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetAiKeyAsync(new AiKeyRequest { Key = _Key.Trim() });
+        _Busy = false;
+        if (response.Success)
+        {
+            (_Key, _Status) = ("", response.Data);
+        }
+        else
+            _Toasts.ShowError(response.Error, T("Clé non enregistrée."));
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.DeleteAiKeyAsync();
+        _Busy = false;
+        if (response.Success)
+        {
+            _Status = response.Data;
+        }
+        else
+            _Toasts.ShowError(response.Error, T("Clé non retirée."));
+    }
+}

@@ -1,0 +1,463 @@
+@page "/clients/new"
+@attribute [Authorize(Roles = UserRoles.DeployClients)]
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "New client" wizard: on the left the new client (code, company name, parameters of the deployment operation,
+    short lists as tiles), the state of the rules and "Compute and check"; on the right the plan of what will be created, on a dotted
+    background: the datacenter (protection, storage) that contains the pool, its VLAN and one tile per VM (VMID, name, template), then
+    the Semaphore environment and the registry sheet (inactive); each block carries its free / taken badge (API collisions), and the
+    bottom of the plan the confirmation and "Deploy". The rules read from Semaphore, the failed deployments to resume and the task
+    follow-up remain on the page. Read only in "View as".
+*@
+<PageTitle>@T("Nouveau client - {app}")</PageTitle>
+
+<div class="deploy-page">
+    @* Layout of the creation pages: the title outside the card, right away, the form underneath. *@
+    <h1 class="deploy-title">@T("Nouveau client")<span class="deploy-dot">.</span></h1>
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (_Setup is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else
+    {
+        var setup = _Setup;
+        @if (setup.Denied)
+        {
+            @* Permission refusal: nothing to set up in Semaphore. *@
+            <div class="alert alert-warning" role="alert"><i class="bi bi-lock" aria-hidden="true"></i> @setup.Error</div>
+        }
+        else if (setup.Error is not null || setup.RuleProblems.Count > 0)
+        {
+            <section class="deploy-todo" role="alert" aria-labelledby="deploy-todo-title">
+                <h2 id="deploy-todo-title" class="deploy-todo-title"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("Déploiement à configurer")</h2>
+                <ul class="deploy-todo-list">
+                    @if (setup.Error is { } error)
+                    {
+                        <li>@error</li>
+                    }
+                    @foreach (var problem in setup.RuleProblems)
+                    {
+                        <li>@problem</li>
+                    }
+                </ul>
+                <AuthorizeView Roles="@UserRoles.ManageIntegrations">
+                    <a class="deploy-todo-link" href="/integrations?assistant=semaphore">@T("Assistant Semaphore") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+                </AuthorizeView>
+            </section>
+        }
+
+        @if (setup.FailedDeploys.Count > 0)
+        {
+            <section class="card-section client-deploy-failed">
+                <h2 class="section-title"><i class="bi bi-arrow-repeat"></i> @T("Déploiements en échec à reprendre")</h2>
+                <p class="small text-muted mb-1">@T("Leur code n'est pas libre : relancez-les, ou abandonnez-les pour recommencer avec ce code.")</p>
+                <ul class="client-deploy-failed-list">
+                    @foreach (var failed in setup.FailedDeploys)
+                    {
+                        <li>
+                            <button class="btn btn-link btn-sm p-0" @onclick="() => ShowRecovery(failed.Code)" title="@T("Relancer ou abandonner ce déploiement")">@failed.Name</button>
+                            <code>@failed.Code</code>
+                        </li>
+                    }
+                </ul>
+            </section>
+        }
+
+        @if (_RecoveryCode is { } recoveryCode)
+        {
+            <section class="card-section">
+                <ClientDeployRecoveryPanel @key="recoveryCode" Code="@recoveryCode" OnAbandoned="OnAbandonedAsync" OnChanged="LoadAsync"/>
+            </section>
+        }
+
+        <div class="deploy-grid @(_Plan is null ? "deploy-grid-solo" : "")">
+            <section class="deploy-form" aria-label="@T("Le nouveau client")">
+                @if (setup.Operation is { } operation && setup.Rules is not null && setup.Error is null)
+                {
+                    <div class="deploy-field">
+                        <label class="form-label" for="dep-code">@T("Code *")</label>
+                        <input id="dep-code" class="form-control font-mono" @bind="_Code" @bind:event="oninput" @bind:after="OnCodeChanged"
+                               disabled="@(_Locked || _Access.IsViewingAs)" placeholder="@T("gamma")" autocomplete="off"
+                               title="@T("Minuscules, chiffres, « _ » et « - » : il devient le pool, l'environnement Semaphore et l'identifiant du client dans les droits")"/>
+                    </div>
+                    <div class="deploy-field">
+                        <label class="form-label" for="dep-name">@T("Raison sociale *")</label>
+                        <input id="dep-name" class="form-control" @bind="_Name" @bind:event="oninput" @bind:after="ResetPlan"
+                               disabled="@(_Locked || _Access.IsViewingAs)" placeholder="@T("Gamma Conseil")"/>
+                    </div>
+                    <ClientParameterForm Parameters="operation.Parameters" Values="_Values" OnChanged="ResetPlan" Disabled="@(_Locked || _Access.IsViewingAs)"
+                                         IdPrefix="dep" ShowEmpty="false" ChoiceTiles/>
+                    <FormError Message="@_FormError"/>
+                }
+
+                <div class="deploy-form-foot">
+                    <div class="deploy-rules-row">
+                        @if (setup.RulesValidated)
+                        {
+                            <span class="deploy-rules-chip deploy-rules-ok" title="@T("Règles lues dans l'environnement Semaphore « {0} », validées par un administrateur", setup.EnvironmentName)">
+                                <i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Règles validées")
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="deploy-rules-chip deploy-rules-pending"
+                                  title="@T("Règles lues dans l'environnement Semaphore « {0} », pas encore validées par un administrateur (Paramètres › Règles de déploiement validées) : relisez le plan avant de déployer", setup.EnvironmentName)">
+                                <i class="bi bi-cone-striped" aria-hidden="true"></i> @T("Règles à valider")
+                            </span>
+                        }
+                        <button class="btn btn-link btn-sm" @onclick="() => _ShowRules = !_ShowRules" aria-expanded="@(_ShowRules ? "true" : "false")"
+                                title="@T("Règles lues dans Semaphore (lecture seule)")">@T("Règles")</button>
+                    </div>
+                    @if (setup.Operation is not null && setup.Rules is not null && setup.Error is null)
+                    {
+                        <button class="btn @(string.IsNullOrWhiteSpace(_Code) || string.IsNullOrWhiteSpace(_Name) ? "btn-outline-primary" : "btn-primary") deploy-plan-btn" @onclick="PlanAsync" disabled="@(_Busy || _Locked || _Access.IsViewingAs)"
+                                title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : T("Rien n'est créé à cette étape"))"><i class="bi bi-calculator" aria-hidden="true"></i> @T("Calculer et vérifier")</button>
+                    }
+                </div>
+
+                @if (_ShowRules)
+                {
+                    <div class="deploy-rules">
+                        @if (setup.Rules is { } rules)
+                        {
+                            <dl class="deploy-rules-list">
+                                <dt>@T("VMID")</dt><dd>@T("base {0}, pas {1}", rules.VmIdBase, rules.VmIdStep)</dd>
+                                <dt>@T("Noms des VM")</dt><dd><code>@rules.VmNamePattern</code></dd>
+                                <dt>@T("Rôles")</dt><dd>@ObjectList.Values(rules.Roles)</dd>
+                                <dt>@T("Pool")</dt><dd><code>@rules.PoolPattern</code></dd>
+                                <dt>@T("VLAN")</dt><dd>@(rules.VlanBase is { } vlan ? T("base {0}", vlan) : "—")</dd>
+                                <dt>@T("Stockage")</dt><dd>@(rules.Storage ?? "—")</dd>
+                                <dt>@T("Datacenter")</dt><dd>@(setup.Datacenter?.Name ?? rules.Datacenter ?? "—")</dd>
+                            </dl>
+                        }
+                        else
+                        {
+                            <p class="small text-muted mb-0">
+                                @(setup.SemaphoreConfigured ? T("Aucune règle lue.") : T("Aucune règle lue : Semaphore n'est pas réglé."))
+                                @if (!setup.SemaphoreConfigured)
+                                {
+                                    <a href="/integrations?assistant=semaphore">@T("Assistant Semaphore")</a>
+                                }
+                            </p>
+                        }
+                        @if (setup.RulesJson is { } json)
+                        {
+                            <details class="semaphore-vars">
+                                <summary>@(setup.EnvironmentId is { } envId ? T("Variables de l'environnement « {0} » (n° {1})", setup.EnvironmentName, envId) : T("Variables de l'environnement « {0} »", setup.EnvironmentName))</summary>
+                                <div class="copy-block">
+                                    <pre>@json</pre>
+                                    <CopyButton Text="@json" Compact Title="@T("Copier les règles")"/>
+                                </div>
+                            </details>
+                        }
+                    </div>
+                }
+            </section>
+
+            @* The plan only appears after "Compute and check". *@
+            @if (_Plan is not null)
+            {
+                <section class="deploy-plan" aria-label="@T("Plan de ce qui sera créé")">
+                    <div class="deploy-plan-head">
+                        <h2 class="deploy-plan-title">@T("Plan")<span class="deploy-dot">.</span></h2>
+                        @if (_Plan is { } head)
+                        {
+                            <span class="deploy-collisions @(head.CanDeploy ? "deploy-collisions-ok" : "deploy-collisions-ko")"
+                                  title="@(head.CanDeploy ? T("Code, pool, VMID, noms de VM, environnement Semaphore et VLAN sont libres") : string.Join(" ", head.Collisions.Select(c => c.Message)))">
+                                <i class="bi @(head.CanDeploy ? "bi-check-circle-fill" : "bi-x-octagon-fill")" aria-hidden="true"></i> @ClientDeployView.CollisionCount(head.Collisions.Count)
+                            </span>
+                            <span class="deploy-plan-spacer"></span>
+                            <span class="deploy-slot" title="@T("Rang de la tranche de VMID retenue (0 : la première)")">@T("tranche n° {0}", head.Slot)</span>
+                        }
+                    </div>
+
+                    @if (_Plan is { } plan)
+                    {
+                        var poolCollisions = ClientDeployView.Pool(plan);
+                        var vlanCollisions = ClientDeployView.Vlan(plan);
+                        var envCollisions = ClientDeployView.Environment(plan);
+                        var registryCollisions = ClientDeployView.Registry(plan);
+                        <div class="deploy-plan-grid">
+                            <div class="deploy-dc">
+                                <div class="deploy-dc-head">
+                                    <span class="deploy-dc-icon"><i class="bi bi-hdd-network-fill" aria-hidden="true"></i></span>
+                                    <span class="deploy-dc-name">@(plan.Datacenter?.Name ?? "—")</span>
+                                    @if (plan.Datacenter is { } dc)
+                                    {
+                                        <ProtectionBadge Protection="dc.Protection"/>
+                                    }
+                                    <span class="deploy-plan-spacer"></span>
+                                    @if (setup.Rules?.Storage is { } storage)
+                                    {
+                                        <span class="deploy-storage" title="@T("Stockage")">@storage</span>
+                                    }
+                                </div>
+                                <div class="deploy-pool @(poolCollisions.Count == 0 ? "" : "deploy-taken")">
+                                    <span class="deploy-pool-mark @(poolCollisions.Count == 0 ? "deploy-mark-ok" : "deploy-mark-ko")" title="@ClientDeployView.Tooltip(poolCollisions, T("Pool libre"))">
+                                        <i class="bi @(poolCollisions.Count == 0 ? "bi-check-lg" : "bi-x-lg")" aria-label="@ClientDeployView.Tooltip(poolCollisions, T("Pool libre"))"></i>
+                                    </span>
+                                    <div class="deploy-pool-name"><i class="bi bi-diagram-3" aria-hidden="true"></i> @T("pool") <code>@plan.Pool</code></div>
+                                    @if (plan.Vlan is { } vlanId)
+                                    {
+                                        <div class="deploy-vlan @(vlanCollisions.Count == 0 ? "" : "deploy-vlan-taken")" title="@ClientDeployView.Tooltip(vlanCollisions, T("VLAN libre"))">
+                                            @T("VLAN {0}", vlanId.ToString(CultureInfo.InvariantCulture))
+                                            <i class="bi @(vlanCollisions.Count == 0 ? "bi-check-lg" : "bi-x-lg")" aria-label="@ClientDeployView.Tooltip(vlanCollisions, T("VLAN libre"))"></i>
+                                        </div>
+                                    }
+                                    <div class="deploy-vms">
+                                        @foreach (var (vm, index) in plan.Vms.Select((v, i) => (v, i)))
+                                        {
+                                            var vmCollisions = ClientDeployView.Vm(plan, vm);
+                                            <div class="deploy-vm @(vmCollisions.Count == 0 ? "" : "deploy-taken")">
+                                                <span class="deploy-vm-mark @(vmCollisions.Count == 0 ? "deploy-mark-text-ok" : "deploy-mark-text-ko")"
+                                                      title="@ClientDeployView.Tooltip(vmCollisions, T("VMID et nom libres"))">
+                                                    <i class="bi @(vmCollisions.Count == 0 ? "bi-check-circle-fill" : "bi-x-circle-fill")" aria-label="@ClientDeployView.Tooltip(vmCollisions, T("VMID et nom libres"))"></i>
+                                                </span>
+                                                <span class="deploy-vm-icon @(index % 2 == 0 ? "deploy-vm-icon-blue" : "deploy-vm-icon-deep")" title="@T("Rôle {0}", vm.Role)">
+                                                    <i class="bi @ClientDeployView.RoleIcon(vm.Role, vm.Template)" aria-hidden="true"></i>
+                                                </span>
+                                                <span class="deploy-vm-id">@vm.VmId.ToString(CultureInfo.InvariantCulture)</span>
+                                                <code class="deploy-vm-name">@vm.Name</code>
+                                                <span class="deploy-vm-template">@(vm.Template ?? "—")</span>
+                                            </div>
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="deploy-side">
+                                <div class="deploy-card @(envCollisions.Count == 0 ? "" : "deploy-taken")">
+                                    <span class="deploy-card-mark @(envCollisions.Count == 0 ? "deploy-mark-text-ok" : "deploy-mark-text-ko")"
+                                          title="@ClientDeployView.Tooltip(envCollisions, T("Aucun environnement du même nom"))">
+                                        <i class="bi @(envCollisions.Count == 0 ? "bi-check-circle-fill" : "bi-x-circle-fill")" aria-label="@ClientDeployView.Tooltip(envCollisions, T("Aucun environnement du même nom"))"></i>
+                                    </span>
+                                    <span class="deploy-card-icon deploy-card-icon-yellow"><i class="bi bi-plug-fill" aria-hidden="true"></i></span>
+                                    <span class="deploy-card-label">@T("Environnement Semaphore")</span>
+                                    <code class="deploy-card-value">@plan.Code</code>
+                                    <button class="btn btn-link btn-sm p-0 deploy-card-link" @onclick="() => _ShowVariables = !_ShowVariables"
+                                            aria-expanded="@(_ShowVariables ? "true" : "false")" title="@T("Variables de l'environnement qui sera créé")">@T("Variables")</button>
+                                </div>
+                                <div class="deploy-card @(registryCollisions.Count == 0 ? "" : "deploy-taken")">
+                                    <span class="deploy-card-mark @(registryCollisions.Count == 0 ? "deploy-mark-text-ok" : "deploy-mark-text-ko")"
+                                          title="@ClientDeployView.Tooltip(registryCollisions, T("Code absent du registre"))">
+                                        <i class="bi @(registryCollisions.Count == 0 ? "bi-check-circle-fill" : "bi-x-circle-fill")" aria-label="@ClientDeployView.Tooltip(registryCollisions, T("Code absent du registre"))"></i>
+                                    </span>
+                                    <span class="deploy-card-icon deploy-card-icon-teal"><i class="bi bi-journal-text" aria-hidden="true"></i></span>
+                                    <span class="deploy-card-label">@T("Fiche du registre")</span>
+                                    <span class="deploy-card-value">@plan.Name</span>
+                                    <span class="deploy-card-state" title="@T("Active quand le déploiement réussit")"><i class="bi bi-toggle-off" aria-hidden="true"></i> @T("inactive")</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        @if (ClientDeployView.Unplaced(plan) is { Count: > 0 } unplaced)
+                        {
+                            <div class="alert alert-danger mb-0">
+                                <i class="bi bi-x-octagon"></i> @string.Join(" ", unplaced.Select(c => c.Message))
+                            </div>
+                        }
+
+                        @if (_ShowVariables)
+                        {
+                            <div class="copy-block deploy-variables">
+                                <pre>@plan.VariablesJson</pre>
+                                <CopyButton Text="@plan.VariablesJson" Compact Title="@T("Copier les variables")"/>
+                            </div>
+                        }
+
+                        @if (_Result is null && setup.Operation is { } deployOperation)
+                        {
+                            <div class="deploy-bar">
+                                <span class="deploy-bar-hint">
+                                    <i class="bi @(ClientOperationRules.RequiresRetype(deployOperation.Confirmation) ? "bi-input-cursor-text" : "bi-shield-check")" aria-hidden="true"></i>
+                                    @(ClientOperationRules.RequiresRetype(deployOperation.Confirmation) ? T("code « {0} » à ressaisir", plan.Code) : T("confirmation simple"))
+                                </span>
+                                <span class="deploy-plan-spacer"></span>
+                                <button class="btn btn-lg btn-cmd btn-primary" @onclick="DeployAsync" disabled="@(!plan.CanDeploy || _Busy || _Access.IsViewingAs)"
+                                        title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : T("Confirmation, puis création de l'environnement Semaphore, de la fiche (inactive) et lancement du déploiement"))">
+                                    <i class="bi bi-rocket-takeoff" aria-hidden="true"></i> @T("Déployer {0}", plan.Name)
+                                </button>
+                            </div>
+                        }
+                    }
+                </section>
+            }
+        </div>
+
+        @if (_Result is { } result)
+        {
+            <section class="card-section">
+                <h2 class="section-title"><i class="bi bi-rocket-takeoff"></i> @T("Déploiement de {0}", result.Client.Name)</h2>
+                <p class="small">
+                    @T("Environnement Semaphore « {0} » et fiche créés (inactive jusqu'au succès).", result.Client.SemaphoreEnvironmentName)
+                    <a href="@AppLinks.Client(result.Client.Code, "operations")">@T("Fiche du client")</a> @T(": la tâche s'y suit aussi, même après avoir quitté cette page.")
+                </p>
+                <ClientRunPanel Code="@result.Client.Code" RunId="result.Run.Id" Datacenter="@(_Plan?.Datacenter ?? setup.Datacenter!)" OnFinished="OnFinished"/>
+                @if (_Finished is { } finished)
+                {
+                    @if (finished.Status == SemaphoreTaskStatus.Success)
+                    {
+                        <div class="alert alert-success mt-2">
+                            <i class="bi bi-check2-circle"></i>
+                            <span>@T("{0} est déployé : sa fiche est active.", result.Client.Name) <a href="@AppLinks.Client(result.Client.Code)">@T("Ouvrir la fiche")</a></span>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="alert alert-danger mt-2">
+                            <i class="bi bi-x-octagon"></i> @T("Déploiement en échec : fiche inactive, Semaphore laissé tel quel. Corrigez la cause (journal), puis relancez ou abandonnez ci-dessous.")
+                        </div>
+                        <ClientDeployRecoveryPanel Code="@result.Client.Code" OnAbandoned="OnAbandonedAsync" OnChanged="LoadAsync"/>
+                    }
+                }
+            </section>
+        }
+    }
+</div>
+
+@code {
+    private ClientDeploySetupDto? _Setup;
+    private ErrorDetail? _Error;
+    private string _Code = "";
+    private string _Name = "";
+    private Dictionary<string, string?> _Values = [];
+    private ClientDeployPlanDto? _Plan;
+    private ClientDeployResultDto? _Result;
+    private ClientRunDto? _Finished;
+    private string? _FormError;
+    private bool _Busy;
+    private bool _ShowRules;
+    private bool _ShowVariables;
+
+    /// <summary>Failed deployment shown on resume (code entered, link from the list, or "?code=" address).</summary>
+    private string? _RecoveryCode;
+
+    /// <summary>Deployment launched: the form no longer changes.</summary>
+    private bool _Locked => _Result is not null;
+
+    /// <summary>Code to resume or enter on arrival ("?code=", from the page of an abandoned deployment or the register).</summary>
+    [SupplyParameterFromQuery(Name = "code")]
+    public string? QueryCode { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(QueryCode))
+            _Code = QueryCode.Trim();
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+        _RecoveryCode = FailedDeploy(_Code);
+        // Unreadable or incomplete rules: they are displayed by default.
+        _ShowRules = _Setup is { RuleProblems.Count: > 0 };
+    }
+
+    /// <summary>Code of a failed deployment of the list (ignoring case), otherwise null.</summary>
+    private string? FailedDeploy(string code) =>
+        _Setup?.FailedDeploys.FirstOrDefault(c => string.Equals(c.Code, code.Trim(), StringComparison.OrdinalIgnoreCase))?.Code;
+
+    /// <summary>The entered code is that of a failed deployment: resuming is offered instead of a new deployment.</summary>
+    private void OnCodeChanged()
+    {
+        ResetPlan();
+        _RecoveryCode = FailedDeploy(_Code);
+    }
+
+    private void ShowRecovery(string code)
+    {
+        _Code = code;
+        ResetPlan();
+        _RecoveryCode = code;
+    }
+
+    /// <summary>Deployment abandoned: the code is free, the list of failed deployments is reread.</summary>
+    private async Task OnAbandonedAsync(ClientDeployAbandonResultDto result)
+    {
+        _RecoveryCode = null;
+        _Result = null;
+        _Finished = null;
+        _Plan = null;
+        _Code = result.Code;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetClientDeploySetupAsync();
+        _Error = response.Error;
+        _Setup = response.Data ?? (_Error is null ? _Setup : null);
+        if (_Setup?.Operation is { } operation && _Values.Count == 0)
+            _Values = ClientOperationRules.Defaults(operation.Parameters);
+        StateHasChanged();
+    }
+
+    private void ResetPlan()
+    {
+        if (_Locked)
+            return;
+        _Plans.Next();
+        _Plan = null;
+        _ShowVariables = false;
+    }
+
+    private ClientDeployRequest Request(string? confirmCode = null) => new()
+    {
+        Code = _Code.Trim(), Name = _Name.Trim(), Values = new Dictionary<string, string?>(_Values), ConfirmCode = confirmCode
+    };
+
+    private async Task PlanAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Setup?.Operation is not { } operation)
+            return;
+        // Same rules as the API (which revalidates).
+        _FormError = ClientOperationValidator.Deploy(Request(), ClientOperationRules.Asked(operation.Parameters));
+        if (_FormError is not null)
+            return;
+        _Busy = true;
+        var read = _Plans.Next();
+        var response = await _Api.PlanClientDeployAsync(Request());
+        // Input changed during the read (ResetPlan): the plan of the old input is not shown.
+        if (!_Plans.IsCurrent(read))
+        {
+            _Busy = false;
+            return;
+        }
+
+        _Busy = false;
+        _Plan = response.Data;
+        _FormError = response.Error?.Message;
+    }
+
+    private readonly RequestSequence _Plans = new();
+
+    /// <summary>Common confirmation (datacenter recalled, code to type again depending on the deployment operation), then launch.</summary>
+    private async Task DeployAsync()
+    {
+        if (_Setup?.Operation is not { } operation || _Plan is not { CanDeploy: true, Datacenter: { } datacenter } plan || _Access.IsViewingAs)
+            return;
+        var retype = ClientOperationRules.RequiresRetype(operation.Confirmation);
+        var confirm = new ConfirmDialogRequest(T("Déployer {0}", plan.Name),
+            T("Créer l'environnement Semaphore « {0} », la fiche du client (inactive), puis lancer « {1} » : pool {2}{3}. VM : {4}", plan.Code, operation.TemplateName, plan.Pool,
+                plan.Vlan is { } vlan ? T(", VLAN {0}", vlan) : "", ObjectList.Below(plan.Vms.Select(v => $"{v.Name} ({v.VmId})"))),
+            T("Déployer"), Danger: true, HeavyTargetName: retype ? plan.Code : null,
+            Target: new OperationTarget(datacenter, T("Nouveau client {0} ({1})", plan.Name, plan.Code), ArmingRequired: false), Icon: CommandIcons.Deploy);
+        _Busy = true;
+        _Result = await _Runner.RunClientAsync(confirm, () => _Api.DeployClientAsync(Request(retype ? plan.Code : null)), T("Déploiement de {0}", plan.Name));
+        _Busy = false;
+        if (_Result is null)
+            await PlanAsync();
+    }
+
+    private void OnFinished(ClientRunDto run) => _Finished = run;
+}

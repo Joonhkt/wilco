@@ -1,0 +1,61 @@
+@using Entities.Settings
+@inject PublicSettingsState _Settings
+
+@*
+    Links of an operation (model: header of a task's log): datacenter, node, then what was modified, each to its
+    page, discreet icons. Beyond "taches.chemin.cibles" targets: "and N more", which leads to the operation page (MoreHref) or
+    unfolds the list in place. A click on a link does not trigger the line that holds it (banner, tasks menu).
+*@
+@{
+    var view = View;
+    var shown = _Expanded ? view.Targets : view.Visible(_Limit);
+    var more = _Expanded ? 0 : view.More(_Limit);
+}
+<span class="op-path @CssClass">
+    @Link(view.Endpoint)
+    @if (view.Node is { } node)
+    {
+        @Link(node)
+    }
+    @foreach (var target in shown)
+    {
+        @Link(target)
+    }
+    @if (more > 0)
+    {
+        var label = more == 1 ? T("et 1 autre") : T("et {0} autres", more);
+        if (MoreHref is { } href)
+        {
+            <a class="op-path-more" href="@href" title="@T("Toutes les cibles, sur la page de l'opération")" @onclick="OnNavigate" @onclick:stopPropagation="true">@label</a>
+        }
+        else
+        {
+            <button type="button" class="op-path-more" title="@T("Toutes les cibles")" @onclick="() => _Expanded = true" @onclick:stopPropagation="true">@label</button>
+        }
+    }
+</span>
+
+@code {
+    private int _Limit = (int)SettingRules.DefaultInteger(TasksSettings.PathTargets);
+    private bool _Expanded;
+
+    [Parameter, EditorRequired]
+    public OperationPathView View { get; set; } = null!;
+
+    /// <summary>Page giving all the targets (banner, menu); null: "and N more" unfolds them in place (operation page).</summary>
+    [Parameter]
+    public string? MoreHref { get; set; }
+
+    /// <summary>A link followed (the tasks menu closes).</summary>
+    [Parameter]
+    public EventCallback OnNavigate { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    protected override async Task OnInitializedAsync() =>
+        _Limit = (int)Math.Max(1, await _Settings.GetIntegerAsync(TasksSettings.PathTargets));
+
+    private RenderFragment Link(PathLink link) =>
+        @<a href="@link.Href" title="@link.Title" @onclick="OnNavigate" @onclick:stopPropagation="true"><i class="bi @link.Icon" aria-hidden="true"></i>@link.Label</a>;
+}

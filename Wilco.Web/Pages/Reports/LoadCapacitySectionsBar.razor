@@ -1,0 +1,58 @@
+@* A bar row: label, track, fill, shadow (maximum), mark (threshold), text. Values on the Max scale (0 to Max). *@
+<div class="lcs-row" title="@Tip">
+    <span class="lcs-label">@Label</span>
+    <span class="lcs-track">
+        @if (Ghost is { } ghost)
+        {
+            <span class="lcs-fill lcs-ghost" style="width: @Width(ghost)%"></span>
+        }
+        @if (Value is { } value)
+        {
+            <span class="lcs-fill lcs-tone-@Tone" style="width: @Width(value)%"></span>
+        }
+        @if (Marker is { } marker)
+        {
+            <span class="lcs-mark" style="left: @Width(marker)%" title="@MarkerTip"></span>
+        }
+    </span>
+    <span class="lcs-text">@Text</span>
+    @if (!string.IsNullOrEmpty(Detail))
+    {
+        <span class="lcs-detail">@Detail</span>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = "";
+
+    [Parameter]
+    public double? Value { get; set; }
+
+    [Parameter]
+    public double? Ghost { get; set; }
+
+    [Parameter]
+    public double? Marker { get; set; }
+
+    [Parameter]
+    public string? MarkerTip { get; set; }
+
+    [Parameter]
+    public double Max { get; set; } = 100;
+
+    /// <summary>ok, warn, bad, burst.</summary>
+    [Parameter]
+    public string Tone { get; set; } = "ok";
+
+    [Parameter]
+    public string? Text { get; set; }
+
+    [Parameter]
+    public string? Detail { get; set; }
+
+    [Parameter]
+    public string? Tip { get; set; }
+
+    private string Width(double value) => LoadCapacitySectionRules.Percent(value, Max).ToString("0.#", CultureInfo.InvariantCulture);
+}

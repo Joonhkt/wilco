@@ -1,0 +1,340 @@
+.hs-alert {
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    margin-bottom: 0.75rem;
+}
+
+.hs-alert-category {
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}
+
+.hs-why {
+    margin: 0 0 0.75rem;
+    padding-left: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.hs-ai {
+    margin-top: 0.5rem;
+}
+
+.hs-cause {
+    margin: 0 0 0.75rem;
+}
+
+.hs-why {
+    color: var(--text-muted);
+    list-style: none;
+    padding-left: 0;
+}
+
+.hs-fp {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin-bottom: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-8);
+}
+
+.hs-fp-presented {
+    border-color: var(--danger);
+}
+
+.hs-fp-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem;
+}
+
+.hs-fp-head small {
+    color: var(--text-muted);
+}
+
+.hs-fp-value {
+    display: flex;
+    flex-direction: column;
+    font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+    font-size: 0.8125rem;
+    user-select: all;
+}
+
+.hs-fp-value span span {
+    margin-right: 0.25rem;
+}
+
+.hs-fp-diff {
+    color: var(--danger-text);
+    background: var(--danger-bg);
+    border-radius: var(--radius-4);
+}
+
+/* "Add the link" corosync window */
+.hs-cs {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+}
+
+.hs-cs-nodes {
+    margin: 0.25rem 0 0;
+}
+
+.hs-cs-nodes td {
+    vertical-align: middle;
+}
+
+.hs-cs-state {
+    font-size: 0.8125rem;
+}
+
+.hs-cs-diff-title {
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}
+
+.hs-cs-diff {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-8);
+    background: var(--bg-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+}
+
+.hs-cs-diff span {
+    white-space: pre;
+}
+
+.hs-cs-add {
+    color: var(--success-text);
+    background: var(--success-bg);
+}
+
+.hs-cs-del {
+    color: var(--danger-text);
+    background: var(--danger-bg);
+}
+
+/* "Enforce 2FA on the realm": one account per line, "no 2FA" pill. */
+.hs-accounts {
+    list-style: none;
+    margin: 0.5rem 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.hs-accounts-pill {
+    padding: 0 0.5rem;
+    border-radius: var(--radius-8);
+    color: var(--warning-text);
+    background: var(--warning-bg);
+    font-size: 0.75rem;
+}
+
+.hs-cs-cut {
+    min-height: 0.5rem;
+}
+
+/* "Set up root 2FA": three steps, all centered. */
+.rt-steps {
+    display: flex;
+    justify-content: center;
+    gap: 1.25rem;
+    margin: 0 0 1rem;
+    padding: 0;
+    list-style: none;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+.rt-steps li {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+}
+
+.rt-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: 50%;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-weight: 600;
+}
+
+.rt-now {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.rt-now .rt-num {
+    background: var(--primary-fill, var(--primary));
+    color: var(--text-inverse);
+}
+
+.rt-done .rt-num {
+    background: var(--success-bg);
+    color: var(--success-text);
+}
+
+.rt-center,
+.rt-scan,
+.rt-verify,
+.rt-done-box {
+    text-align: center;
+}
+
+.rt-scan,
+.rt-verify,
+.rt-done-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.375rem;
+    margin-bottom: 0.75rem;
+}
+
+.rt-qr {
+    width: 10rem;
+    height: 10rem;
+    padding: 0.5rem;
+    border-radius: var(--radius-8);
+    background: var(--bg-card);
+}
+
+.rt-qr ::deep svg {
+    width: 100%;
+    height: 100%;
+}
+
+.rt-or {
+    margin-top: 0.5rem;
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+}
+
+.rt-key {
+    max-width: 12rem;
+    font-size: 1rem;
+    letter-spacing: 0.06em;
+    color: var(--text-primary);
+}
+
+.rt-ok {
+    margin: 0.5rem 0 0;
+    color: var(--success-text);
+}
+
+.rt-bad {
+    margin: 0.5rem 0 0;
+    color: var(--danger-text);
+}
+
+.rt-warn {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin-bottom: 0.75rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius-8);
+    background: var(--warning-bg);
+    color: var(--warning-text);
+    text-align: center;
+}
+
+.rt-codes {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+    justify-content: center;
+    gap: 0.375rem 2rem;
+    margin: 0 0 0.75rem;
+    padding-left: 1.5rem;
+}
+
+.rt-codes code {
+    font-size: 0.9375rem;
+    color: var(--text-primary);
+}
+
+/* Repositories: two choice cards, then the table per node. */
+.hs-rp {
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+}
+
+.hs-rp-choice {
+    display: flex;
+    align-items: flex-start;
+    gap: .6rem;
+    padding: .55rem .75rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-8);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    text-align: left;
+}
+
+.hs-rp-choice small {
+    display: block;
+    color: var(--text-muted);
+}
+
+.hs-rp-on {
+    border-color: var(--primary);
+    background: var(--primary-light);
+}
+
+.hs-rp-dot {
+    flex: none;
+    width: .9rem;
+    height: .9rem;
+    margin-top: .2rem;
+    border: 2px solid var(--border-color);
+    border-radius: 50%;
+}
+
+.hs-rp-on .hs-rp-dot {
+    border: 4px solid var(--primary);
+}
+
+/* Add a QDevice: chosen host, votes, three steps. */
+.hs-qd { display: flex; flex-direction: column; gap: .4rem; }
+.hs-qd-off { color: var(--text-muted); }
+.hs-qd-votes { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .4rem; }
+.hs-qd-node { display: inline-flex; align-items: center; gap: .3rem; padding: .15rem .55rem; border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.hs-qd-new { color: var(--pill-active-text, var(--primary)); background: var(--primary-light); }
+.hs-qd-steps { margin: .3rem 0 0; padding-left: 1.2rem; }
+
+/* "Spread the pools across sites": one line per pool, the list scrolls beyond 10 lines. */
+.hs-pools {
+    list-style: none;
+    margin: 0 0 .5rem;
+    padding: 0;
+    max-height: 15rem;
+    overflow-y: auto;
+}
+
+/* Console of the action (script output), collapsed. */
+.hs-console {
+    margin-top: 0.75rem;
+}
+
+.hs-console summary {
+    cursor: pointer;
+}

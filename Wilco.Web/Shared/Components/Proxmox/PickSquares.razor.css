@@ -1,0 +1,15 @@
+/* Choice squares: as a grid of equal width, or in sequence (Inline). */
+.pick-squares {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(13.5rem, 100%), 1fr));
+    gap: 0.6rem;
+    min-width: 0;
+}
+
+.pick-squares-inline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+}
+
+.pick-squares-inline ::deep .pick-square { min-width: 10rem; }

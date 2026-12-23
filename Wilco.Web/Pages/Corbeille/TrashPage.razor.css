@@ -1,0 +1,23 @@
+.trash-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+.trash-spacer { flex: 1; }
+.trash-name { display: flex; gap: 10px; align-items: center; }
+.trash-name > span:last-child { display: flex; flex-direction: column; min-width: 0; }
+.trash-name small { color: var(--text-muted); }
+.trash-icon { display: grid; place-items: center; width: 1.875rem; height: 1.875rem; font-size: 1.062rem; border-radius: var(--radius-10); background: var(--bg-secondary); color: var(--primary); flex: none; }
+.trash-soon { color: var(--danger); font-weight: 600; }
+.trash-actions { text-align: right; white-space: nowrap; }
+.trash-actions .btn + .btn { margin-left: 6px; }
+
+/* Phone: each line becomes a card (name, then one "label: value" line per column, then the buttons), without horizontal scrolling. */
+@media (max-width: 639px) {
+    .trash-table, .trash-table tbody, .trash-table tr, .trash-table td { display: block; width: 100%; }
+    .trash-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .trash-table tbody tr { margin-bottom: 12px; padding: 12px; border: 1px solid var(--border-color); border-radius: var(--radius-10); background: var(--bg-card); }
+    .trash-table td { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 4px 0; border: 0; text-align: right; }
+    .trash-table td[data-label]::before { content: attr(data-label); color: var(--text-muted); text-align: left; flex: none; }
+    .trash-table td.trash-cell-name { padding-bottom: 8px; text-align: left; }
+    .trash-table td.trash-cell-name .trash-name { min-width: 0; max-width: 100%; }
+    .trash-table .trash-name b, .trash-table .trash-name small { overflow-wrap: anywhere; }
+    .trash-table td.trash-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 8px; white-space: normal; }
+    .trash-actions .btn + .btn { margin-left: 0; }
+}

@@ -1,0 +1,39 @@
+@implements IDisposable
+
+@*
+    Close button of the footer of a form window (inside an ArmingRegion): "Close" as long as a target is read-only,
+    otherwise "Cancel" (or the given label); closing forgets the requested arming code.
+*@
+<button type="button" class="btn btn-secondary dialog-close-action" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @(Scope?.Phase == ArmingPhase.ReadOnly ? T("Fermer") : Label)</button>
+
+@code {
+    [CascadingParameter]
+    private ArmingScope? Scope { get; set; }
+
+    [Parameter]
+    public EventCallback OnClick { get; set; }
+
+    /// <summary>Label outside read-only.</summary>
+    [Parameter]
+    public string Label { get; set; } = T("Annuler");
+
+    protected override void OnInitialized()
+    {
+        if (Scope is not null)
+            Scope.Changed += OnScopeChanged;
+    }
+
+    private void OnScopeChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private async Task CloseAsync()
+    {
+        Scope?.Reset();
+        await OnClick.InvokeAsync();
+    }
+
+    public void Dispose()
+    {
+        if (Scope is not null)
+            Scope.Changed -= OnScopeChanged;
+    }
+}

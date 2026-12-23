@@ -1,0 +1,40 @@
+@*
+    Banner of the PBS pages: large title ending with an orange dot, badges and actions below; on the right, the
+    navy panel of key figures (PbsFigure), navy in both themes like the sign-in slide.
+*@
+<section class="pbs-hero @(Wide ? "pbs-hero-wide" : "")" aria-label="@AriaLabel">
+    <div class="pbs-hero-main">
+        <h1 class="pbs-hero-title">@Title<span class="pbs-hero-dot">.</span></h1>
+        @ChildContent
+    </div>
+    @if (Figures is not null)
+    {
+        <div class="pbs-panel" style="--pbs-figures:@FigureCount">@Figures</div>
+    }
+</section>
+
+@code {
+    /// <summary>Large title ("Proxmox Backup", server name).</summary>
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    /// <summary>Section name for a screen reader ("Backups in figures").</summary>
+    [Parameter]
+    public string AriaLabel { get; set; } = "";
+
+    /// <summary>Badges and actions below the title.</summary>
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>Figures of the navy panel (PbsFigure); without figures, no panel.</summary>
+    [Parameter]
+    public RenderFragment? Figures { get; set; }
+
+    /// <summary>Number of figures in the panel: one column each.</summary>
+    [Parameter]
+    public int FigureCount { get; set; } = 3;
+
+    /// <summary>Panel wider than the title (server page: four figures).</summary>
+    [Parameter]
+    public bool Wide { get; set; }
+}

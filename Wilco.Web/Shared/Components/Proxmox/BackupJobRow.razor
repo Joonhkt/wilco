@@ -1,0 +1,92 @@
+@*
+    A scheduled backup on one line (Backups tab of a datacenter, VM page): name
+    chosen at creation as title and comment in small print below, otherwise readable name and Proxmox identifier on the right; what
+    it does, next run or "disabled"; the page's actions at the end. Common dcb-* styles in proxmox.css.
+*@
+<div class="dcb-job @(Job.Enabled ? "" : "dcb-job-off") @(Focused ? "dcb-job-focus" : "")" id="@Anchor(Job.Id)" title="@Job.Comment">
+    @if (Leading is not null)
+    {
+        @Leading
+    }
+    else
+    {
+        <i class="bi bi-calendar-check dcb-job-icon" aria-hidden="true"></i>
+    }
+    <span class="dcb-job-text">
+        <b>@_Title.Title</b>
+        @if (_Title.Note is { } note)
+        {
+            <small>@note</small>
+        }
+        <small title="@Job.Schedule">@Summary</small>
+        @if (VmLines is { Count: > 0 } lines)
+        {
+            @* VMs excluded or chosen by name, one per line, folded after 5. *@
+            <details class="dcb-job-vms">
+                <summary>@VmTitle</summary>
+                @foreach (var line in _AllShown ? lines : [.. lines.Take(Folded)])
+                {
+                    <span class="obj-line">@line</span>
+                }
+                @if (!_AllShown && lines.Count > Folded)
+                {
+                    <button type="button" class="dcb-job-more" @onclick="() => _AllShown = true">@(lines.Count - Folded == 1 ? T("+ 1 autre") : T("+ {0} autres", lines.Count - Folded))</button>
+                }
+            </details>
+        }
+    </span>
+    @if (!Job.Enabled)
+    {
+        <span class="dcb-state dcb-old">@T("désactivée")</span>
+    }
+    else if (Job.NextRun is { } next)
+    {
+        <span class="dcb-next" title="@T("Prochain passage annoncé par Proxmox")">@T("prochain : {0}", T("{0:ddd d MMM} à {0:HH:mm}", next.ToLocalTime()))</span>
+    }
+    @if (_Title.Title != Job.Id)
+    {
+        <span class="dcb-job-id" title="@T("Identifiant Proxmox")">@Job.Id</span>
+    }
+    @ChildContent
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public BackupJobDto Job { get; set; } = null!;
+
+    /// <summary>What it does, in small print under the name (schedule, storage, VMs; retention on the datacenter).</summary>
+    [Parameter]
+    public string Summary { get; set; } = "";
+
+    /// <summary>The one a link asked to bring into view ("See in the datacenter" on a VM page): light background.</summary>
+    [Parameter]
+    public bool Focused { get; set; }
+
+    /// <summary>At the head of the line instead of the icon (the "Active" switch of the datacenter page).</summary>
+    [Parameter]
+    public RenderFragment? Leading { get; set; }
+
+    /// <summary>Actions at the end of the line (⋯ menu, "Enable", "See in the datacenter").</summary>
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>VMs of the datacenter, to name the VMs excluded or chosen by name; empty: no list.</summary>
+    [Parameter]
+    public IReadOnlyList<GuestSummary>? Guests { get; set; }
+
+    /// <summary>VMs of the folded list beyond which "+ n more" is shown.</summary>
+    public const int Folded = 5;
+
+    private bool _AllShown;
+
+    private IReadOnlyList<string>? VmLines => Guests is null ? null : BackupJobRules.VmLines(Job, Guests);
+
+    private string VmTitle => Job.Selection == BackupSelection.All
+        ? Words.N(Job.Excluded.Count, T("VM exclue"), T("VM exclues"))
+        : Words.N(Job.VmIds.Count, T("VM choisie"), T("VM choisies"));
+
+    private (string Title, string? Note) _Title => BackupPlannerRules.RowTitle(Job);
+
+    /// <summary>Anchor of the line (scrolling to it).</summary>
+    public static string Anchor(string jobId) => $"dcb-job-{jobId}";
+}

@@ -1,0 +1,30 @@
+/* "Remove from Proxmox": the key sentence at the top (green: data kept; red: removal refused). Theme tokens only. */
+.srd-ok, .srd-refused {
+    margin-bottom: 1rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius-md, 0.5rem);
+}
+
+.srd-ok { background: var(--success-bg); color: var(--success-text); }
+
+.srd-refused { background: var(--danger-bg); color: var(--danger-text); }
+
+.srd-ok p, .srd-refused p { margin: 0.25rem 0 0; font-size: 0.875rem; }
+
+.srd-list {
+    margin: 0.25rem 0 0.75rem;
+    padding: 0;
+    list-style: none;
+    font-size: 0.875rem;
+}
+
+.srd-list li {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.25rem 0;
+}
+
+.srd-hint { color: var(--text-muted); font-size: 0.8125rem; }
+
+.srd-error { color: var(--danger-text); font-size: 0.875rem; }

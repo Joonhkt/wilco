@@ -1,0 +1,25 @@
+/* "Edit" of the wall screen: discreet, top right, visible only when the mouse moves (wall-edit.js sets .wall-edit-on). */
+.wall-edit {
+    position: fixed;
+    top: 0.5rem;
+    right: 0.75rem;
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    height: var(--btn-h);
+    padding: 0 0.8rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    text-decoration: none;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+}
+
+.wall-edit.wall-edit-on,
+.wall-edit:focus-visible { opacity: 1; pointer-events: auto; }

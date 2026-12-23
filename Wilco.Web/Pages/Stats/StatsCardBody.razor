@@ -1,0 +1,65 @@
+@*
+    Body of a stats card: icon, title, current value, legend, curves and min / avg / max. Shared by the stats page
+    (small card and large curve) and the panel of the pages (StatsSlide).
+*@
+<div class="stats-card-head">
+    <span class="stats-icon" aria-hidden="true"><i class="bi @Card.Icon"></i></span>
+    <span class="stats-card-name"><b>@Card.Title</b><small>@Card.Subtitle</small></span>
+    @if (Card.Current.Length > 0)
+    {
+        <span class="stats-current @(Card.Paired ? "stats-current-multi" : "")">@Card.Current</span>
+    }
+</div>
+@if (Card.Series.Count > 1)
+{
+    <span class="stats-legend">
+        @foreach (var series in Card.Series)
+        {
+            <span><i class="stats-swatch stats-tone-@series.Tone"></i>@series.Label</span>
+        }
+    </span>
+}
+<StatsChart Series="Card.Series" Times="Times" Xs="Xs" Top="Card.Top" Format="Card.Format" AxisFormat="Card.AxisFormat" Ticks="Ticks" HitMax="HitMax"
+            Big="Big" Label="@Card.Title"/>
+@* One row per curve, three min / avg / max columns (titles only once): nothing wraps, even at "999.9 MB/s". *@
+<div class="stats-summary @(Card.Series.Count > 1 ? "stats-summary-multi" : null)">
+    <span class="stats-summary-head" aria-hidden="true">@T("min")</span><span class="stats-summary-head" aria-hidden="true">@T("moy")</span><span class="stats-summary-head" aria-hidden="true">@T("max")</span>
+    @foreach (var series in Card.Series)
+    {
+        var summary = StatsRules.Summary(series.Values);
+        @if (Card.Series.Count > 1)
+        {
+            <i class="stats-swatch stats-tone-@series.Tone" title="@series.Label"></i>
+        }
+        @if (summary is null)
+        {
+            <span class="stats-empty stats-summary-none">@T("pas de données")</span>
+        }
+        else
+        {
+            <b title="@($"{series.Label} : {T("min")}")">@Card.Format(summary.Min)</b><b title="@($"{series.Label} : {T("moy")}")">@Card.Format(summary.Average)</b><b title="@($"{series.Label} : {T("max")}")">@Card.Format(summary.Max)</b>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public StatsCard Card { get; set; } = null!;
+
+    [Parameter]
+    public IReadOnlyList<DateTimeOffset> Times { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<double> Xs { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<string> Ticks { get; set; } = [];
+
+    /// <summary>Maximum number of hover zones ("Chart hover zones" setting).</summary>
+    [Parameter]
+    public int HitMax { get; set; } = 60;
+
+    /// <summary>Large curve (full page, side by side, panel, side panel).</summary>
+    [Parameter]
+    public bool Big { get; set; }
+}

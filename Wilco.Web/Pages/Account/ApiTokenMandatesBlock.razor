@@ -1,0 +1,156 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    My account › API/MCP keys › Mandates: what the key can do on its own, without asking for the code again; actions, group,
+    end (days left), uses; Renew (end near or past) and Remove (right away, without a code). Lapsed: the reason in red.
+    "Give a mandate": ApiTokenMandateDialog (code by mail and bell, never displayed). "Last uses": the last audit lines
+    of the key's mandates (use or lapse), each leading to its audit line.
+*@
+<div class="mandates">
+    <div class="mandates-head">
+        <strong>@T("Mandats")</strong>
+        <span class="mandates-sub">@T("ce que la clé peut faire seule, sans redemander le code")</span>
+        @* Read-only key: no action to entrust, button greyed out with the reason. *@
+        <button type="button" class="btn btn-primary btn-sm" @onclick="() => OpenAsync(null, null)" disabled="@(_List is null || ViewAs || Token.Expired || !_List.Gestures.Any(g => g.Allowed))"
+                title="@(_List is not null && !_List.Gestures.Any(g => g.Allowed) ? T("Clé en lecture seule : aucun geste à confier") : null)"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Donner un mandat")</button>
+    </div>
+    @if (_List is null)
+    {
+        <FormError Message="@_LoadError"/>
+    }
+    else if (_List.Mandates.Count == 0)
+    {
+        <p class="mandates-note"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Sans mandat, {app} demande le code à chaque geste. Un mandat dure {0} jours, jamais plus de {1} (réglable dans Paramètres).", _List.DefaultDays, _List.MaxDays)</p>
+    }
+    else
+    {
+        <div class="mandates-table" role="table" aria-label="@T("Mandats")">
+            <div class="mandates-row mandates-hdr" role="row">
+                <span role="columnheader">@T("Gestes")</span><span role="columnheader">@T("Groupe")</span><span role="columnheader">@T("Fin")</span><span role="columnheader">@T("Utilisations")</span><span></span>
+            </div>
+            @foreach (var mandate in _List.Mandates)
+            {
+                <div class="mandates-row @RowCss(mandate)" role="row">
+                    <span class="mandates-gestures" role="cell">
+                        <span class="mandates-chips">@foreach (var label in mandate.GestureLabels) { <span class="mandates-chip">@label</span> }</span>
+                        @if (mandate.FallText is { } fall)
+                        {
+                            <span class="mandates-fall"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @fall</span>
+                        }
+                    </span>
+                    <span role="cell"><span class="mandates-chip mandates-group"><i class="bi bi-folder2-open" aria-hidden="true"></i> @mandate.GroupName</span></span>
+                    <span class="mandates-end" role="cell"><strong>@DisplayFormat.Date(mandate.EndsAt)</strong><small>@EndText(mandate)</small></span>
+                    <span role="cell">@T("{0} fois", mandate.Uses)</span>
+                    <span class="mandates-actions" role="cell">
+                        @if (mandate.State is ApiTokenMandateState.EndingSoon or ApiTokenMandateState.Ended)
+                        {
+                            <button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="() => OpenAsync(mandate, null)" disabled="@(_Busy || ViewAs || Token.Expired)"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Renouveler")</button>
+                        }
+                        @if (mandate.State is ApiTokenMandateState.Active or ApiTokenMandateState.EndingSoon)
+                        {
+                            <button type="button" class="btn btn-outline-danger btn-sm" @onclick="() => WithdrawAsync(mandate)" disabled="@(_Busy || ViewAs)"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Retirer")</button>
+                        }
+                    </span>
+                </div>
+            }
+        </div>
+        <p class="mandates-note"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Sans mandat, {app} demande le code à chaque geste. Un mandat dure {0} jours, jamais plus de {1} (réglable dans Paramètres).", _List.DefaultDays, _List.MaxDays)</p>
+    }
+    @if (_List is { Uses.Count: > 0 } withUses)
+    {
+        <div class="mandates-head">
+            <strong>@T("Derniers usages")</strong>
+            <span class="mandates-sub">@T("chaque usage est dans le journal d'audit")</span>
+            @* The audit is reserved to its right; the link only targets the uses and lapses of this key. *@
+            <AuthorizeView Roles="@UserRoles.ReadAudit">
+                <a class="btn btn-outline-secondary btn-sm" href="@AppLinks.AuditTarget(ApiTokenMandateRules.AuditTarget(Token.Id))"><i class="bi bi-journal-text" aria-hidden="true"></i> @T("Voir dans l'audit")</a>
+            </AuthorizeView>
+        </div>
+        <div class="mandates-uses">
+            @foreach (var use in withUses.Uses)
+            {
+                <span class="mandates-time">@DisplayFormat.DateTime(use.At)</span>
+                <span class="@(use.Used ? "mandates-ok" : "mandates-bad")"><i class="bi @(use.Used ? "bi-check-circle" : "bi-exclamation-triangle")" aria-hidden="true"></i> @(use.Used ? T("Mandat") : T("Tombé"))</span>
+                <AuthorizeView Roles="@UserRoles.ReadAudit">
+                    <Authorized><a href="@use.Link">@use.Text</a></Authorized>
+                    <NotAuthorized><span>@use.Text</span></NotAuthorized>
+                </AuthorizeView>
+            }
+        </div>
+    }
+    <FormError Message="@_Error"/>
+</div>
+
+<ApiTokenMandateDialog @ref="_Dialog" TokenId="@Token.Id" OnGiven="LoadAsync"/>
+
+@code {
+    private ApiTokenMandateListDto? _List;
+    private ApiTokenMandateDialog? _Dialog;
+    private string? _Error;
+    private string? _LoadError;
+    private bool _Busy;
+    private bool _Opened;
+
+    [Parameter, EditorRequired] public ApiTokenDto Token { get; set; } = null!;
+
+    /// <summary>"View as": read-only.</summary>
+    [Parameter] public bool ViewAs { get; set; }
+
+    /// <summary>"Renew" reminder (bell): the window opens filled like this mandate.</summary>
+    [Parameter] public long? Renew { get; set; }
+
+    /// <summary>Link with an action ("?gesture=stop"): the window opens with that action.</summary>
+    [Parameter] public string? Gesture { get; set; }
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Bell link: the window opens once, already filled.
+        if (_Opened || _List is null || _Dialog is null || ViewAs || (Renew is null && string.IsNullOrEmpty(Gesture)))
+            return;
+        _Opened = true;
+        await _Dialog.OpenAsync(_List, _List.Mandates.FirstOrDefault(m => m.Id == Renew), Gesture);
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetMyTokenMandatesAsync(Token.Id);
+        _LoadError = response.Error?.Message;
+        _List = response.Data;
+    }
+
+    private async Task OpenAsync(ApiTokenMandateDto? from, string? gesture)
+    {
+        if (_List is { } list && _Dialog is not null)
+            await _Dialog.OpenAsync(list, from, gesture);
+    }
+
+    private string RowCss(ApiTokenMandateDto mandate) => mandate.State switch
+    {
+        ApiTokenMandateState.EndingSoon => "low",
+        ApiTokenMandateState.Fallen => "gone",
+        ApiTokenMandateState.Ended or ApiTokenMandateState.Withdrawn => "ended",
+        _ => ""
+    };
+
+    private string EndText(ApiTokenMandateDto mandate) => mandate.State switch
+    {
+        ApiTokenMandateState.Fallen => T("tombé le {0}", DisplayFormat.Date(mandate.StoppedAt ?? mandate.EndsAt)),
+        ApiTokenMandateState.Withdrawn => T("retiré le {0}", DisplayFormat.Date(mandate.StoppedAt ?? mandate.EndsAt)),
+        ApiTokenMandateState.Ended => T("terminé"),
+        _ => T("dans {0}", Words.N(mandate.DaysLeft ?? 0, T("jour"), T("jours")))
+    };
+
+    private async Task WithdrawAsync(ApiTokenMandateDto mandate)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.WithdrawMyTokenMandateAsync(Token.Id, mandate.Id);
+        _Error = response.Error?.Message;
+        await LoadAsync();
+        _Busy = false;
+    }
+}

@@ -1,0 +1,816 @@
+@page "/account"
+@attribute [Authorize]
+@using Microsoft.Extensions.Options
+@using Entities.Localization
+@using Wilco.Pages.Rights
+@using Wilco.Services.Auth
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject NavigationManager _Navigation
+@inject IOptions<UiAuthenticationOptions> _AuthOptions
+@inject IJSRuntime _Js
+@inject PasswordChangeTickets _Tickets
+@inject PublicSettingsState _Settings
+@inject AuthenticationStateProvider _AuthState
+@inject AccessState _AccessState
+@inject BulkBarPlacement _Placement
+@inject ThemeCatalog _ThemeCatalog
+
+<PageTitle>@T("Mon compte - {app}")</PageTitle>
+
+@*
+    My account: header (initials, name, kind of account, login), key figures (roles, spaces, groups, functions: detail on hover),
+    identity (display name of a local account), password, then the detail of permissions, function by function with their scopes. An
+    Entra ID, configuration or Dev mode account is managed elsewhere: the page says so.
+*@
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+@if (_Account is null)
+{
+    @* Page opened right away: the title known in advance, the account loads underneath with its spinner. *@
+    <SheetShellHeader Name="@T("Mon compte")" Icon="bi-person" Label="@T("Identité du compte")"/>
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    var local = _Account.Kind == AccountKind.Local;
+    var roles = _Account.Profiles.Select(p => RightsPage.RoleLabel(p, _Account.RoleNames)).ToList();
+    var functions = _Account.Grants.GroupBy(g => g.Capability).OrderBy(g => FunctionCatalog.Rank(g.Key)).ToList();
+    <div class="account-page">
+        @if (_Account.ViewAs)
+        {
+            <div class="labo-banner"><i class="bi bi-eye"></i> @T("Compte de") <strong>@_Account.DisplayName</strong>@T(", vu en « voir comme » : lecture seule.")</div>
+        }
+
+        @* Header like that of a VM page (sheet-* sizing): initials in a badge, name, badges (roles, kind of account), an info line. *@
+        <section class="sheet-head" aria-label="@T("Identité du compte")">
+            <div class="sheet-head-top">
+                <span class="sheet-icon account-initials" aria-hidden="true">@PersonInitials.Of(_Account.DisplayName)</span>
+                <div class="sheet-identity">
+                    <div class="sheet-name">
+                        <h1 class="sheet-title">@_Account.DisplayName<span class="title-accent" aria-hidden="true">.</span></h1>
+                        @foreach (var role in roles)
+                        {
+                            <a class="sheet-chip account-chip-role" href="#account-rights-title" title="@T("Voir mes droits")" @onclick="@(() => ScrollToAsync("account-rights-title"))" @onclick:preventDefault>
+                                <i class="bi bi-person-badge-fill" aria-hidden="true"></i> @role
+                            </a>
+                        }
+                        <span class="sheet-chip account-chip-kind" title="@KindHint(_Account.Kind)"><i class="bi bi-shield-check" aria-hidden="true"></i> @KindLabel(_Account.Kind)</span>
+                    </div>
+                    <div class="sheet-meta">
+                        <code title="@T("Identifiant : ne change que par un administrateur (page Droits)")">@_Account.Login</code>
+                        @if (!string.IsNullOrWhiteSpace(_Account.Email))
+                        {
+                            <span title="@T("Adresse mail")"><i class="bi bi-envelope" aria-hidden="true"></i> @_Account.Email</span>
+                        }
+                        <span title="@(_Account.LastLoginAt is { } loginAt ? T("Dernière connexion : {0}", DisplayFormat.DateTime(loginAt)) : T("Jamais connecté"))">
+                            <i class="bi bi-clock" aria-hidden="true"></i> @T("Connexion : {0}", _Account.LastLoginAt is { } lastAt ? DisplayFormat.Date(lastAt) + " " + DisplayFormat.Time(lastAt) : T("jamais"))
+                        </span>
+                        @if (_Account.CreatedAt is { } createdOn)
+                        {
+                            <span title="@T("Compte créé le {0}", DisplayFormat.DateTime(createdOn))"><i class="bi bi-calendar-event" aria-hidden="true"></i> @T("Membre depuis le {0}", DisplayFormat.Date(createdOn))</span>
+                        }
+                    </div>
+                </div>
+                @* Shortcuts to the sections further down the page. *@
+                <div class="sheet-actions" data-row-fit="actions">
+                    @if (SeesSshKeys)
+                    {
+                        <button type="button" class="btn btn-secondary btn-sm" title="@T("Aller à Mes clés SSH")" @onclick="@(() => ScrollToAsync("cles-ssh"))"><i class="bi bi-key-fill" aria-hidden="true"></i> @T("Clés SSH · {0}", _KeyCount)</button>
+                    }
+                    <button type="button" class="btn btn-secondary btn-sm" title="@T("Aller aux clés API/MCP")" @onclick="GoToTokensAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Clés API/MCP")</button>
+                </div>
+            </div>
+        </section>
+
+        @* Account managed elsewhere (Entra ID, configuration, demo): a single discreet line instead of the Identity and Password cards. *@
+        @if (!local)
+        {
+            <p class="account-managed"><i class="bi bi-info-circle"></i> @ManagedElsewhere(_Account.Kind)</p>
+        }
+
+        @* Language: for every account, Entra ID included; separate from Identity (display name), which is only shown for local accounts. *@
+        <div class="account-columns">
+            @* My SSH keys, at the top: ticked by default in New VM, Clone and Lab. *@
+            @if (SeesSshKeys)
+            {
+                <section class="account-block account-keys" id="cles-ssh" aria-labelledby="account-keys-title">
+                    <div class="account-keys-head">
+                        <h2 id="account-keys-title" class="account-block-title"><i class="bi bi-key" aria-hidden="true"></i>@T("Mes clés SSH")</h2>
+                        @if (_KeyCount > 0)
+                        {
+                            <span class="account-keys-count">@Words.N(_KeyCount, T("clé"), T("clés"))</span>
+                        }
+                    </div>
+                    <MySshKeysBlock ViewAs="_Account.ViewAs" CountChanged="n => _KeyCount = n"/>
+                    <span class="account-hint">@(SeesSettings ? T("Cochées d'office dans Nouvelle VM, Cloner et Labo, pour vous seul ; décochables à chaque fois. Celles de l'équipe se règlent dans Paramètres.") : T("Cochées d'office dans Nouvelle VM, Cloner et Labo, pour vous seul ; décochables à chaque fois."))</span>
+                </section>
+            }
+
+            @* Passkeys: they sign what I permit in production; for any logged-in person. *@
+            <section class="account-block account-keys" id="passkeys" aria-labelledby="account-passkeys-title">
+                <div class="account-keys-head">
+                    <h2 id="account-passkeys-title" class="account-block-title"><i class="bi bi-fingerprint" aria-hidden="true"></i>@T("Passkeys")</h2>
+                    @if (_PasskeyCount > 0)
+                    {
+                        <span class="account-keys-count">@Words.N(_PasskeyCount, T("passkey"), T("passkeys"))</span>
+                    }
+                </div>
+                <MyPasskeysBlock ViewAs="_Account.ViewAs" CountChanged="n => _PasskeyCount = n"/>
+                <span class="account-hint">@T("Elles signent ce que vous permettez en production et restent sur vos appareils.")</span>
+            </section>
+
+            @* Notifications by channel: a family × bell, mail, Teams, webhook grid; my destinations underneath. *@
+            <section class="account-block" id="notifications" aria-labelledby="account-notifications-title">
+                <NotificationGrid @ref="_NotificationGrid" ProfileName="@ObjectList.Values(roles)">
+                    <Title><h2 id="account-notifications-title" class="account-block-title"><i class="bi bi-bell" aria-hidden="true"></i>@T("Où recevoir chaque alerte")</h2></Title>
+                </NotificationGrid>
+                <span class="account-hint">@(SeesSettings ? T("Pour vous seul, sur tous vos appareils. Les canaux des administrateurs (mail commun, Teams du service, webhooks) : Paramètres › Notifications.") : T("Pour vous seul, sur tous vos appareils."))</span>
+                <span class="account-hint">@(SeesPagesBehindBell ? T("Par défaut : les valeurs de votre profil. Une famille coupée dans la cloche ne sonne plus ; ses pages restent (Alertes, Santé, Tâches).") : T("Par défaut : les valeurs de votre profil. Une famille coupée dans la cloche ne sonne plus."))</span>
+            </section>
+            @if (!_Account.ViewAs)
+            {
+                <section class="account-block" id="destinations" aria-labelledby="account-destinations-title">
+                    <h2 id="account-destinations-title" class="account-block-title"><i class="bi bi-person" aria-hidden="true"></i>@T("Mes destinations")</h2>
+                    <NotificationDestinationsBlock Changed="() => _NotificationGrid?.ReloadAsync() ?? Task.CompletedTask"/>
+                </section>
+            }
+            @* In "View as", these three choices come from the API for the logged-in administrator, not for the person viewed: hidden. *@
+            @if (!_Account.ViewAs)
+            {
+            <div class="account-pair">
+                @* Appearance: one theme per card, light and dark previews; the choice applies to the person only. *@
+                <section class="account-block" aria-labelledby="account-theme-title">
+                    <h2 id="account-theme-title" class="account-block-title"><i class="bi bi-palette" aria-hidden="true"></i>@T("Apparence")</h2>
+                    @if (_Themes is not null)
+                    {
+                        @* Preview: the hovered theme, otherwise the ticked one; nothing is saved before "Apply". *@
+                        var picked = _PickedTheme ?? _MyTheme?.Effective;
+                        var shown = _Themes.FirstOrDefault(t => t.Id == (_HoverTheme ?? picked));
+                        <div class="thm-split" @onmouseleave="() => _HoverTheme = null">
+                            <div class="thm-list" role="radiogroup" aria-label="@T("Thème")">
+                                @foreach (var theme in _Themes)
+                                {
+                                    var on = picked == theme.Id;
+                                    <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="thm-card @(on ? "on" : "")"
+                                            disabled="@(_Busy || _Account.ViewAs)" @onclick="() => _PickedTheme = theme.Id"
+                                            @onmouseenter="() => _HoverTheme = theme.Id" @onfocusin="() => _HoverTheme = theme.Id">
+                                        <span class="thm-card-foot">
+                                            <span class="thm-card-name">@theme.Name</span>
+                                            <span class="thm-tag">@(theme.BuiltIn ? T("De base") : T("Importé"))</span>
+                                            @if (on)
+                                            {
+                                                <i class="bi bi-check-circle-fill thm-check" aria-hidden="true"></i>
+                                            }
+                                        </span>
+                                    </button>
+                                }
+                            </div>
+                            <div class="thm-split-prev">
+                                <ThemePreview Theme="shown"/>
+                                @if (picked is not null && picked != _MyTheme?.Effective && _Themes.FirstOrDefault(t => t.Id == picked) is { } toApply)
+                                {
+                                    <button type="button" class="btn act-blue btn-sm thm-apply" disabled="@(_Busy || _Account.ViewAs)"
+                                            @onclick="() => SetThemeAsync(toApply)"><i class="bi bi-check2" aria-hidden="true"></i> @T("Appliquer ce thème")</button>
+                                }
+                            </div>
+                        </div>
+                    }
+                    <span class="account-hint">@T("Pour vous seul, sur tous vos appareils. Clair ou sombre : l'interrupteur en haut.")</span>
+                    @if (SeesSettings)
+                    {
+                        <span class="account-hint">@T("Un autre thème s'ajoute dans Paramètres › Interface, par un administrateur.")</span>
+                    }
+                    @* Display size: zoom of the whole interface, for the person only. *@
+                    <div class="account-scale">
+                        <label class="account-scale-label" for="account-scale">@T("Taille d'affichage")</label>
+                        <SingleSelect Icon="bi-aspect-ratio" TValue="string" Id="account-scale" Options="ScaleOptions" Value="@(_Scale?.Effective)" ValueChanged="SetScaleAsync"
+                                      Disabled="@(_Busy || _Scale is null || _Account.ViewAs)"/>
+                    </div>
+                    <span class="account-hint">@T("Petit, moyen (d'office), grand ou très grand : l'interface entière, sur tous vos appareils.")</span>
+                </section>
+                @* Preferences: language, CPU/RAM tiles and bulk actions bar, to the right of Appearance (the display size is under Appearance: the two cards have almost the same height). *@
+                <section class="account-block" aria-labelledby="account-prefs-title">
+                    <h2 id="account-prefs-title" class="account-block-title"><i class="bi bi-sliders" aria-hidden="true"></i>@T("Préférences")</h2>
+                    <div class="account-pref">
+                        <span class="account-scale-label" id="account-language-title"><i class="bi bi-translate" aria-hidden="true"></i> @T("Langue")</span>
+                        <div class="account-segmented" role="radiogroup" aria-label="@T("Langue")">
+                            @foreach (var (code, label) in _LanguageChoices)
+                            {
+                                var on = _Language?.Effective == code;
+                                <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="@(on ? "active" : "")"
+                                        disabled="@(_Busy || _Language is null || _Account.ViewAs)" @onclick="() => SetLanguageAsync(code)">@label</button>
+                            }
+                        </div>
+                        <span class="account-hint">@T("Pour vous seul, sur tous vos appareils. Pris en compte tout de suite.")</span>
+                        @if (_Language is not null)
+                        {
+                            <span class="account-hint">@T("Par défaut : celle des Paramètres ({0}).", LanguageLabel(_Language.Default))</span>
+                        }
+                    </div>
+                    @* CPU and RAM tiles of the VM page: 4 designs (number 1 by default), details under the circle as an option. *@
+                    <div class="account-tiles">
+                        <span class="account-scale-label"><i class="bi bi-speedometer2" aria-hidden="true"></i> @T("Style des tuiles CPU et RAM")</span>
+                        <div class="account-tilepick" role="radiogroup" aria-label="@T("Style des tuiles CPU et RAM")">
+                            @foreach (var style in UsageTileStyles.All)
+                            {
+                                var on = _TileStyle?.Style == (int)style;
+                                <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="@(on ? "active" : "")" title="@TileStyleLabel(style)"
+                                        disabled="@(_Busy || _TileStyle is null || _Account.ViewAs)" @onclick="() => SetTileStyleAsync((int)style, null)">
+                                    <UsageTileThumb Style="style"/>
+                                    <span>@T("Style {0}", (int)style)</span>
+                                </button>
+                            }
+                        </div>
+                        <div class="account-tiles-opt">
+                            <button type="button" class="account-switch" role="switch" aria-checked="@(_TileStyle?.ShowDetails == true ? "true" : "false")"
+                                    aria-label="@T("Détails sous le cercle")" disabled="@(_Busy || _TileStyle is null || _Account.ViewAs)"
+                                    @onclick="() => SetTileStyleAsync(null, _TileStyle?.ShowDetails != true)"><span class="account-switch-thumb"></span></button>
+                            <span class="account-scale-label"><i class="bi bi-card-text" aria-hidden="true"></i> @T("Détails sous le cercle")</span>
+                        </div>
+                    </div>
+                    <span class="account-hint">@T("Dans la fiche d'une VM : le dessin des tuiles CPU et RAM. Par défaut le style 1, sans texte sous le cercle (tout est au survol).")</span>
+                    <HiddenOperationsBlock ReadOnly="_Account.ViewAs"/>
+                    <div class="account-pref">
+                        <span class="account-scale-label" id="account-bulkbar-title"><i class="bi bi-ui-checks" aria-hidden="true"></i> @T("Barre des actions groupées")</span>
+                        <div class="account-segmented" role="radiogroup" aria-label="@T("Barre des actions groupées")">
+                            @foreach (var (code, label) in BulkBarChoices)
+                            {
+                                @* "Default": goes back to the one in Settings, which then follows its changes. *@
+                                var on = _BulkBar is not null && _BulkBar.Chosen == code;
+                                <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="@(on ? "active" : "")"
+                                        disabled="@(_Busy || _BulkBar is null || _Account.ViewAs)" @onclick="() => SetBulkBarAsync(code)">@label</button>
+                            }
+                        </div>
+                        <span class="account-hint">@T("Dès qu'une ligne est cochée (Inventaire, Docker, Failles, PBS). Pour vous seul, sur tous vos appareils.")</span>
+                        @if (_BulkBar is not null)
+                        {
+                            <span class="account-hint">@T("Par défaut : celle des Paramètres ({0}).", BulkBarLabel(_BulkBar.Default))</span>
+                        }
+                    </div>
+                    @* Snapshot before a package update: the checkbox of the "Update packages" window (single VM, checked VMs, vulnerabilities) starts from this choice. *@
+                    <div class="account-pref" id="account-snapshot-pref">
+                        <span class="account-scale-label" id="account-snapshot-title"><i class="bi bi-camera" aria-hidden="true"></i> @T("Snapshot avant une mise à jour des paquets")</span>
+                        <div class="account-segmented" role="radiogroup" aria-labelledby="account-snapshot-title">
+                            @foreach (var (on, label) in SnapshotChoices)
+                            {
+                                var selected = _SnapshotPref?.Enabled == on;
+                                <button type="button" role="radio" aria-checked="@(selected ? "true" : "false")" class="@(selected ? "active" : "")"
+                                        disabled="@(_Busy || _SnapshotPref is null || _Account.ViewAs)" @onclick="() => SetSnapshotPrefAsync(on)">@label</button>
+                            }
+                        </div>
+                        <span class="account-hint">@T("La case de la fenêtre de mise à jour des paquets (une VM, plusieurs VM, failles) part de ce choix ; elle retient aussi ce que vous y changez. Oui d'office.")</span>
+                    </div>
+                </section>
+            </div>
+            }
+            @if (local)
+            {
+                @* Email address: mandatory, verified by a code received by mail; never required of the break-glass account. *@
+                var verified = _Account.EmailVerifiedAt is not null && SameAddress(_MailInput, _Account.Email);
+                var noMailNeeded = _Account.BreakGlass && string.IsNullOrWhiteSpace(_MailInput);
+                <section class="account-block" id="adresse-mail" aria-labelledby="account-mail-title">
+                    <h2 id="account-mail-title" class="account-block-title">
+                        <i class="bi bi-envelope-fill" aria-hidden="true"></i>@T("Adresse mail")
+                        @if (!noMailNeeded)
+                        {
+                            <span class="account-mail-state @(verified ? "ok" : "warn")">
+                                <i class="bi @(verified ? "bi-patch-check-fill" : "bi-exclamation-circle-fill")" aria-hidden="true"></i>@(verified ? T("Vérifiée") : T("À vérifier"))
+                            </span>
+                        }
+                    </h2>
+                    <label class="form-label">
+                        <span>@T("E-mail")@if (_Account.BreakGlass) { <text>&nbsp;</text><span class="text-muted">@T("(facultatif)")</span> }</span>
+                        <input class="form-control" type="email" @bind="_MailInput" @bind:event="oninput" disabled="@(_Account.ViewAs || _Busy)" autocomplete="email"/>
+                    </label>
+                    @if (_CodeSent is { } sent && SameAddress(_MailInput, _CodeFor))
+                    {
+                        <span class="account-hint">@T("Code envoyé à {0}, valable jusqu'à {1}.", sent.SentTo, DisplayFormat.Time(sent.ExpiresAt))</span>
+                        <div class="account-code-row">
+                            <input class="form-control font-num" @bind="_Code" @bind:event="oninput" inputmode="numeric" maxlength="7" autocomplete="one-time-code"
+                                   placeholder="123456" aria-label="@T("Code reçu")" disabled="@_Busy"/>
+                            <button class="btn act-blue" disabled="@(_Busy || string.IsNullOrWhiteSpace(_Code))" @onclick="VerifyEmailAsync"><i class="bi bi-patch-check" aria-hidden="true"></i> @T("Vérifier")</button>
+                        </div>
+                    }
+                    else if (verified && _Account.EmailVerifiedAt is { } verifiedAt)
+                    {
+                        <span class="account-hint">@T("Vérifiée le {0}.", DisplayFormat.Date(verifiedAt))</span>
+                    }
+                    else if (!noMailNeeded)
+                    {
+                        <span class="account-hint">@T("Un code vous est envoyé par mail pour la vérifier.")</span>
+                    }
+                    <FormError Message="@_MailError"/>
+                    @if (!verified)
+                    {
+                        <div class="account-actions">
+                            <button class="btn @(_CodeSent is not null && SameAddress(_MailInput, _CodeFor) ? "btn-secondary" : "btn-primary")"
+                                    disabled="@(_Busy || _Account.ViewAs || string.IsNullOrWhiteSpace(_MailInput))" @onclick="SendCodeAsync">
+                                <i class="bi bi-send" aria-hidden="true"></i> @(_CodeSent is not null && SameAddress(_MailInput, _CodeFor) ? T("Renvoyer un code") : T("Envoyer un code"))
+                            </button>
+                        </div>
+                    }
+                </section>
+
+                <section class="account-block" aria-labelledby="account-identity-title">
+                    <h2 id="account-identity-title" class="account-block-title"><i class="bi bi-person-fill" aria-hidden="true"></i>@T("Identité")</h2>
+                    <label class="form-label">@T("Nom affiché")<input class="form-control" @bind="_DisplayName" @bind:event="oninput" disabled="@_Account.ViewAs"/></label>
+                    <FormError Message="@_IdentityError"/>
+                    <div class="account-actions">
+                        <button class="btn btn-primary" @onclick="SaveIdentityAsync" disabled="@(_Busy || _Account.ViewAs || !IdentityChanged)"
+                                title="@(IdentityChanged ? null : T("Rien à enregistrer"))"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                    </div>
+                </section>
+
+                <section class="account-block" id="mot-de-passe" aria-labelledby="account-password-title">
+                    <h2 id="account-password-title" class="account-block-title"><i class="bi bi-key-fill" aria-hidden="true"></i>@T("Mot de passe")</h2>
+                    @if (_Account.PasswordChangedAt is null && !_Account.BreakGlass)
+                    {
+                        <p class="account-warning"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("Jamais changé par vous : il vous a été donné par un administrateur, qui le connaît. Choisissez le vôtre.")</p>
+                    }
+                    @if (_Account.PasswordChangedAt is { } passwordChanged)
+                    {
+                        <p class="account-managed"><i class="bi bi-clock-history" aria-hidden="true"></i> @T("Mot de passe changé le {0}", DisplayFormat.DateTime(passwordChanged))</p>
+                    }
+                    @if (_Account.BreakGlass)
+                    {
+                        <p class="account-managed"><i class="bi bi-info-circle"></i> @T("Compte de secours : son mot de passe se renouvelle dans Paramètres › Sécurité, depuis un autre compte.")</p>
+                    }
+                    else
+                    {
+                        <PasswordChangeForm @key="_FormKey" Login="@_Account.Login" ReadOnly="_Account.ViewAs" OnChanged="OnPasswordChangedAsync"/>
+                        <p class="account-managed"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Un nouveau mot de passe révoque vos clés API/MCP et ferme vos autres sessions.")</p>
+                    }
+                </section>
+            }
+        </div>
+
+        <section class="account-block" id="jetons" aria-labelledby="account-tokens-title">
+            <h2 id="account-tokens-title" class="account-block-title"><i class="bi bi-code-square" aria-hidden="true"></i>@T("Clés API/MCP")</h2>
+            @if (_Account.Kind == AccountKind.Entra)
+            {
+                <p class="account-managed"><i class="bi bi-info-circle"></i> @T("Entra ID : rôles et groupes figés à la création de la clé, d'où sa courte durée de vie.")</p>
+            }
+            <ApiTokensBlock ViewAs="_Account.ViewAs"/>
+        </section>
+
+        <section class="account-block" aria-labelledby="account-rights-title">
+            <div class="account-rights-head">
+                <h2 id="account-rights-title" class="account-block-title"><i class="bi bi-shield-lock-fill" aria-hidden="true"></i>@T("Mes droits")</h2>
+                <span class="account-rights-roles">
+                    @foreach (var role in roles)
+                    {
+                        <span class="account-role">@role</span>
+                    }
+                    <span class="account-rights-info" role="img" aria-label="@RightsInfo" title="@RightsInfo"><i class="bi bi-info-circle-fill" aria-hidden="true"></i></span>
+                </span>
+            </div>
+            @if (functions.Count == 0)
+            {
+                <EmptyState Icon="bi-inbox" Title="@T("Aucune fonction pour l'instant : un administrateur vous en donne dans la page Droits.")" AdditionalClass="empty-state-compact"/>
+            }
+            else
+            {
+                @* A summary ("37 functions, on everything"), the detail in one click. *@
+                var scopes = functions.SelectMany(f => f).Select(RightsPage.GrantScopeText).Distinct().ToList();
+                <p class="account-rights-summary">
+                    @Words.N(functions.Count, T("fonction"), T("fonctions")), @(scopes.Count == 1 ? T("sur {0}", scopes[0]) : T("sur {0} périmètres", scopes.Count))
+                    <button type="button" class="btn btn-link btn-sm" aria-expanded="@(_ShowFunctions ? "true" : "false")" @onclick="() => _ShowFunctions = !_ShowFunctions">
+                        @(_ShowFunctions ? T("Masquer le détail") : T("Voir le détail"))
+                    </button>
+                </p>
+            }
+            @if (functions.Count > 0 && _ShowFunctions)
+            {
+                <ul class="account-functions">
+                    @foreach (var function in functions)
+                    {
+                        <li class="account-function" title="@FunctionCatalog.Find(function.Key)?.Description">
+                            <i class="bi @FunctionIcons.Of(function.Key)" aria-hidden="true"></i>
+                            <span class="account-function-label">@RightsPage.CapabilityLabel(function.Key)</span>
+                            @foreach (var grant in function)
+                            {
+                                <span class="account-scope @ScopeClass(grant.ScopeType)">@RightsPage.GrantScopeText(grant)</span>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+        </section>
+    </div>
+}
+
+@code {
+    private static string RightsInfo => T("Un droit de plus ou de moins se demande à un administrateur : il l'applique dans la page Droits, sans reconnexion.");
+
+    private bool _ShowFunctions;
+
+    private static readonly (string Code, string Label)[] _LanguageChoices = [(Languages.French, "Français"), (Languages.English, "English")];
+
+    private MyAccountDto? _Account;
+    private MyLanguageDto? _Language;
+    private MyBulkBarDto? _BulkBar;
+    private MySnapshotBeforeUpdateDto? _SnapshotPref;
+    private MyDisplayScaleDto? _Scale;
+    private MyTileStyleDto? _TileStyle;
+    private IReadOnlyList<ThemeDto>? _Themes;
+    private MyThemeDto? _MyTheme;
+    private string? _PickedTheme;
+    private string? _HoverTheme;
+    private ErrorDetail? _Error;
+    private string _DisplayName = "";
+    private string? _IdentityError;
+    private string _MailInput = "";
+    private string? _MailError;
+    private EmailCodeSentDto? _CodeSent;
+    private string? _CodeFor;
+    private string _Code = "";
+    private bool _Busy;
+    private int _FormKey;
+    private int _KeyCount;
+
+    private bool IdentityChanged => _Account is not null && _DisplayName.Trim() != _Account.DisplayName;
+
+    private static bool SameAddress(string? a, string? b) => string.Equals((a ?? "").Trim(), (b ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Return from a password change (the page is reloaded to keep the session): the message is said here.</summary>
+    [SupplyParameterFromQuery(Name = "password")]
+    public string? PasswordChanged { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+        // "My notifications" link (Settings, bell): /account#notifications; the page loads after navigation, we scroll afterwards.
+        _PendingFragment = new Uri(_Navigation.Uri).Fragment.TrimStart('#') is { Length: > 0 } fragment ? fragment : null;
+        if (PasswordChanged == "1")
+        {
+            _Toasts.ShowSuccess(T("Mot de passe changé : vos clés API/MCP sont révoquées"));
+            _Navigation.NavigateTo("/account", replace: true);
+        }
+    }
+
+    private string? _PendingFragment;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_PendingFragment is not { } id)
+            return;
+        _PendingFragment = null;
+        await ScrollToAsync(id);
+    }
+
+    /// <summary>"API/MCP keys" link of the header: scrolls down to the keys section, without changing page.</summary>
+    private async Task ScrollToAsync(string id)
+    {
+        try
+        {
+            await _Js.TryVoidAsync("scrollHelper.scrollToElement", id);
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit closed: nothing to scroll.
+        }
+    }
+
+    private Task GoToTokensAsync() => ScrollToAsync("jetons");
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetMyAccountAsync();
+        _Error = response.Error;
+        _Account = response.Data;
+        _DisplayName = _Account?.DisplayName ?? "";
+        _MailInput = _Account?.Email ?? "";
+        _Language = (await _Api.GetMyLanguageAsync()).Data;
+        _BulkBar = (await _Api.GetMyBulkBarAsync()).Data;
+        _SnapshotPref = (await _Api.GetMySnapshotBeforeUpdateAsync()).Data;
+        _Scale = (await _Api.GetMyDisplayScaleAsync()).Data;
+        _TileStyle = (await _Api.GetMyTileStyleAsync()).Data;
+        _Themes = (await _Api.GetThemesAsync()).Data;
+        _MyTheme = (await _Api.GetMyThemeAsync()).Data;
+        _View = _AccessState.Ui((await _AuthState.GetAuthenticationStateAsync()).User);
+    }
+
+    // What the person can use: neither Lab SSH keys nor links to Settings without the permission. "View as": what the viewed person has, read only.
+    private UiAccess? _View;
+
+    /// <summary>Alerts, Health and Tasks open with read access to the inventory; without it, the text does not mention them.</summary>
+    private bool SeesPagesBehindBell => _View?.InAny(UserRoles.ReadInventory) == true;
+    private bool SeesSettings => _View?.InAny(UserRoles.OpenSettings) == true;
+
+    private int _PasskeyCount;
+    private bool SeesSshKeys => _View is { } view && (view.InAny(UserRoles.UseLabo) || view.InAny(UserRoles.CreateVm));
+
+    /// <summary>Theme ticked then applied ("Apply this theme" button): saved for all their devices and applied right away, without reloading the page.</summary>
+    private async Task SetThemeAsync(ThemeDto theme)
+    {
+        if (_Busy)
+            return;
+
+        if (_MyTheme?.Effective == theme.Id)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetMyThemeAsync(theme.Id);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Thème non enregistré"));
+            return;
+        }
+
+        _MyTheme = response.Data;
+        _PickedTheme = null;
+        var (id, css) = await _ThemeCatalog.StyleAsync(response.Data.Effective, _Api, await _Settings.GetTextAsync(Entities.Settings.InterfaceSettings.SpinnerMotion));
+        try
+        {
+            await _Js.InvokeVoidAsync("wilcoTheme.apply", id, css);
+        }
+        catch (JSDisconnectedException)
+        {
+            return;
+        }
+
+    }
+
+    /// <summary>Chosen language: saved for all their devices, then the page is reloaded in that language.</summary>
+    private async Task SetLanguageAsync(string language)
+    {
+        if (_Busy)
+            return;
+
+        if (_Language?.Effective == language)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetMyLanguageAsync(language);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Langue non enregistrée"));
+            return;
+        }
+
+        _Navigation.NavigateTo(LanguageCookie.Url(response.Data.Effective, "/account"), forceLoad: true);
+    }
+
+    private NotificationGrid? _NotificationGrid;
+
+    private static IReadOnlyList<(string? Code, string Label)> BulkBarChoices =>
+        [(null, T("Par défaut")), (BulkBarPositions.Bottom, T("En bas")), (BulkBarPositions.Top, T("En haut"))];
+
+    private static IReadOnlyList<SelectOption<string>> ScaleOptions =>
+    [
+        new(DisplayScales.Small, T("Petit (90 %)")), new(DisplayScales.Medium, T("Moyen (100 %)")),
+        new(DisplayScales.Large, T("Grand (110 %)")), new(DisplayScales.XLarge, T("Très grand (120 %)"))
+    ];
+
+    /// <summary>Chosen size: saved for all their devices, applied to the page right away without reloading it.</summary>
+    private async Task SetScaleAsync(string scale)
+    {
+        if (_Scale?.Effective == scale)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetMyDisplayScaleAsync(scale);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Taille d'affichage non enregistrée"));
+            return;
+        }
+
+        _Scale = response.Data;
+        try
+        {
+            await _Js.InvokeVoidAsync("wilcoScale.apply", response.Data.Effective, DisplayScales.Css(response.Data.Effective));
+        }
+        catch (JSDisconnectedException)
+        {
+            // Page left: the size will be read again on the next one.
+        }
+    }
+
+    private static string TileStyleLabel(UsageTileStyle style) => style switch
+    {
+        UsageTileStyle.DiscNoMark => T("Disque, sans repère du max sur l'anneau"),
+        UsageTileStyle.DiscLow => T("Aire sous le chiffre, avec délimiteur"),
+        UsageTileStyle.Bars => T("Un anneau et cinq barres"),
+        _ => T("Disque seul")
+    };
+
+    /// <summary>Tile style (or details under the circle): saved for all their devices, read when the page of a VM is opened.</summary>
+    private async Task SetTileStyleAsync(int? style, bool? showDetails)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetMyTileStyleAsync(style, showDetails);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Style des tuiles non enregistré"));
+            return;
+        }
+
+        _TileStyle = response.Data;
+    }
+
+    private static IReadOnlyList<(bool On, string Label)> SnapshotChoices => [(true, T("Oui")), (false, T("Non"))];
+
+    private static string BulkBarLabel(string position) => BulkBarChoices.FirstOrDefault(c => c.Code == position).Label ?? position;
+
+    /// <summary>Chosen bar position (none: that of Settings): saved for all their devices, followed right away by the bars of this circuit.</summary>
+    private async Task SetBulkBarAsync(string? position)
+    {
+        if (_Busy)
+            return;
+
+        if (_BulkBar is not null && _BulkBar.Chosen == position)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetMyBulkBarAsync(position);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Place de la barre non enregistrée"));
+            return;
+        }
+
+        _BulkBar = response.Data;
+        _Placement.Remember(response.Data);
+    }
+
+    /// <summary>Snapshot before an update: Yes or No, remembered for all their devices.</summary>
+    private async Task SetSnapshotPrefAsync(bool enabled)
+    {
+        if (_Busy)
+            return;
+
+        if (_SnapshotPref?.Enabled == enabled)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SetMySnapshotBeforeUpdateAsync(enabled);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, T("Choix du snapshot non enregistré"));
+            return;
+        }
+
+        _SnapshotPref = response.Data;
+    }
+
+    private static string LanguageLabel(string language) => _LanguageChoices.FirstOrDefault(c => c.Code == language).Label ?? language;
+
+    private async Task SaveIdentityAsync()
+    {
+        if (_Busy)
+            return;
+
+        // The address is changed through "Send a code": here the name only (an empty address keeps the saved one).
+        var request = new MyAccountUpdateRequest { DisplayName = _DisplayName.Trim() };
+        _IdentityError = RightsValidator.Account(request);
+        if (_IdentityError is not null || _Account is null)
+            return;
+
+        _Busy = true;
+        var response = await _Api.UpdateMyAccountAsync(request);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _IdentityError = response.Error?.Message;
+            return;
+        }
+
+        var renamed = response.Data.DisplayName != _Account.DisplayName;
+        _Toasts.ShowSuccess(T("Compte enregistré"));
+        // New name: the session is reread (sidebar, header) without logging in again.
+        if (renamed && _AuthOptions.Value.IsLocal)
+        {
+            _Navigation.NavigateTo(LocalAuthentication.RefreshUrl("/account"), forceLoad: true);
+            return;
+        }
+
+        _Account = response.Data;
+        _DisplayName = _Account.DisplayName;
+    }
+
+    /// <summary>"Send a code": to the typed address (the new one, or the current one to verify), by mail.</summary>
+    private async Task SendCodeAsync()
+    {
+        // A double click arrives before the greyed button is displayed: the second click launches nothing.
+        if (_Busy)
+            return;
+        var email = _MailInput.Trim();
+        _MailError = email.Length == 0 ? T("Adresse mail obligatoire.") : RightsValidator.Email(email);
+        if (_MailError is not null)
+            return;
+
+        var resend = _CodeSent is not null && SameAddress(email, _CodeFor);
+        _Busy = true;
+        var response = await _Api.SendEmailCodeAsync(new EmailCodeRequest { Email = email, Channel = VerificationChannel.Mail });
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _MailError = response.Error?.Message ?? T("Code non envoyé.");
+            return;
+        }
+
+        if (response.Data.AlreadySent)
+        {
+            // Nothing was resent: the code already typed, partly or fully, stays there.
+            (_CodeSent, _CodeFor) = (response.Data, email);
+            _Toasts.ShowInfo(T("Code déjà envoyé à {0} : un nouveau code sera possible dans {1} s.", response.Data.SentTo, response.Data.RetryAfterSeconds));
+            return;
+        }
+
+        (_CodeSent, _CodeFor, _Code) = (response.Data, email, "");
+        _Toasts.ShowSuccess(resend ? T("Nouveau code envoyé à {0} : l'ancien ne compte plus.", response.Data.SentTo) : T("Code envoyé à {0}", response.Data.SentTo));
+    }
+
+    private async Task VerifyEmailAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.VerifyEmailAsync(new EmailVerifyRequest { Code = _Code });
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _MailError = response.Error?.Message ?? T("Code refusé.");
+            _Code = "";
+            return;
+        }
+
+        (_CodeSent, _CodeFor, _Code, _MailError) = (null, null, "", null);
+        _Account = response.Data;
+        _MailInput = _Account.Email ?? "";
+        _Toasts.ShowSuccess(T("Adresse mail vérifiée"));
+        // "address to check" banner removed right away.
+        await _AccessState.ReloadAsync();
+    }
+
+    private async Task OnPasswordChangedAsync()
+    {
+        // Local mode: other sessions and tokens cut by the API; this one is reread with its ticket to stay open.
+        if (_AuthOptions.Value.IsLocal
+            && (await _AuthState.GetAuthenticationStateAsync()).User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value is { } subject)
+        {
+            _Navigation.NavigateTo(LocalAuthentication.RefreshUrl("/account?password=1", _Tickets.Issue(subject, TimeSpan.FromSeconds(await _Settings.GetIntegerAsync(Entities.Settings.SecuritySettings.PasswordChangeTicketSeconds)))), forceLoad: true);
+            return;
+        }
+
+        _Toasts.ShowSuccess(T("Mot de passe changé : vos clés API/MCP sont révoquées"));
+        _FormKey++;
+        await LoadAsync();
+    }
+
+    private static string KindLabel(AccountKind kind) => kind switch
+    {
+        AccountKind.Local => T("Compte local"),
+        AccountKind.Configuration => T("Compte de configuration"),
+        AccountKind.Entra => T("Compte Entra ID"),
+        AccountKind.OpenId => T("Compte OpenID"),
+        AccountKind.Directory => T("Compte de l'annuaire"),
+        _ => T("Démo")
+    };
+
+    private static string KindHint(AccountKind kind) => kind switch
+    {
+        AccountKind.Local => T("Compte local, créé dans la page Droits"),
+        AccountKind.Configuration => T("Compte de la configuration du serveur (administrateur de secours)"),
+        AccountKind.Entra => T("Compte Microsoft Entra ID"),
+        AccountKind.OpenId => T("Compte d'un fournisseur OpenID Connect"),
+        AccountKind.Directory => T("Compte Active Directory"),
+        _ => T("Compte de démonstration")
+    };
+
+    private static string ManagedElsewhere(AccountKind kind) => kind switch
+    {
+        AccountKind.Entra => T("Nom, e-mail et mot de passe se gèrent dans votre compte Microsoft."),
+        AccountKind.OpenId => T("Nom, e-mail et mot de passe se gèrent chez votre fournisseur de connexion."),
+        AccountKind.Directory => T("Nom, e-mail et mot de passe se gèrent dans l'annuaire de votre entreprise."),
+        AccountKind.Configuration => T("Compte de la configuration du serveur : nom et mot de passe s'y gèrent."),
+        _ => T("Compte de démonstration : nom et mot de passe fixes.")
+    };
+
+    /// <summary>Hue of a scope badge: the lab in yellow, "everything" neutral, a datacenter, a client, a pool or a VM in blue.</summary>
+    private static string ScopeClass(ScopeType scope) => scope switch
+    {
+        ScopeType.Labo => "scope-labo",
+        ScopeType.All => "scope-all",
+        _ => ""
+    };
+
+}

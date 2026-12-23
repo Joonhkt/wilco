@@ -1,0 +1,166 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+
+@*
+    "Add a disk" window (… menu of the VM page): size, storage of the node as squares (free space), then target and arming at the bottom;
+    the disk goes to the first free drive of the bus of the other disks (the API picks it and checks everything again: DiskAddRules).
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Ajouter un disque")" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadStoragesAsync"/>
+
+        <div class="vmx-section">
+            <label class="vmx-label" for="add-disk-size">@T("Taille")</label>
+            <div class="vmx-inline">
+                <input id="add-disk-size" type="number" class="form-control vmx-number" min="@DiskAddRules.MinGb" max="@DiskAddRules.MaxGb" @bind="_SizeGb"
+                       @bind:event="oninput" aria-label="@T("Taille (Go)")"/>
+                <span>@T("Go")</span>
+                @* "Advanced" next to the disk: its boxes just below. *@
+                <DiskAdvancedToggle Open="_AdvancedOpen" OnToggle="() => _AdvancedOpen = !_AdvancedOpen"
+                                    Changes="DiskAddRules.Changes(_DiskOptions, _DefaultWriteBack, IoThreadAccepted)"/>
+            </div>
+            @if (DiskAddRules.SizeRefusal(_SizeGb) is { } sizeRefusal)
+            {
+                <span class="form-text text-danger">@sizeRefusal</span>
+            }
+            @if (_AdvancedOpen)
+            {
+                <div class="add-disk-options">
+                    <DiskOptionsFields @bind-Options="_DiskOptions" IoThreadAccepted="IoThreadAccepted"/>
+                </div>
+            }
+        </div>
+
+        @if (_Loading)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Storages.Count == 0 && _Error is null)
+        {
+            <EmptyState Icon="bi-inbox" Title="@(_Access.LimitedToGroups(Capabilities.VmConfig, Datacenter.Id) ? T("Aucun stockage de vos groupes d'objets sur {0}.", Guest.Summary.Node) : T("Aucun stockage de disques sur {0}.", Guest.Summary.Node))" AdditionalClass="empty-state-compact"/>
+        }
+        else
+        {
+            <PickSquares Label="@T("Stockage")" CssClass="vmx-squares">
+                @foreach (var storage in _Storages)
+                {
+                    var fits = DiskMovePlanner.Fits(storage, Bytes);
+                    <StorageSquare Icon="bi-database-fill" Storage="storage" Selected="@(storage.Storage == _Storage)" Disabled="@(!fits)"
+                                   DisabledReason="@(T("{0} libres : trop petit", DisplayFormat.Bytes(DiskMovePlanner.Free(storage))))" ShowReason
+                                   Hint="@StorageSquare.FreePlaceText(storage)" OnClick="() => _Storage = storage.Storage"/>
+                }
+            </PickSquares>
+        }
+
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.AddDisk))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        @* Button greyed out by the size: the reason written next to it, like "Clone". *@
+        @if (DiskAddRules.SizeRefusal(_SizeGb) is { } footerRefusal)
+        {
+            <span class="vm-dialog-hint text-danger">@footerRefusal</span>
+        }
+        else
+        {
+            <span class="vm-dialog-hint">@VmDetail.DiskHotplugHint(Guest)</span>
+        }
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : null)" Above="true" CssClass="vm-dialog-primary">
+            <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(!CanAdd)" @onclick="AddAsync">
+                <i class="bi bi-device-hdd" aria-hidden="true"></i> @T("Ajouter {0}", (DiskAddRules.SizeRefusal(_SizeGb) is null && _SizeGb is { } size ? T("{0} Go", size) : ""))
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private IReadOnlyList<StorageSummary> _Storages = [];
+    private ErrorDetail? _Error;
+    private string? _Storage;
+    private int? _SizeGb = 20;
+    private bool _Loading;
+    private bool _Busy;
+    private bool _Ready;
+
+    // "Advanced" boxes: write back by default according to Settings, discard and IO thread ticked.
+    private bool _AdvancedOpen;
+    private bool _DefaultWriteBack = true;
+    private DiskOptions _DiskOptions = DiskOptions.Default(true);
+
+    /// <summary>The drive the disk will take accepts an IO thread (bus and controller of the VM); unknown: the box stays enabled.</summary>
+    private bool IoThreadAccepted => Guest.NewDiskKey is not { } key || DiskAddRules.AcceptsIoThread(key, Guest.ScsiController);
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private long Bytes => NewVmRules.DiskBytes(_SizeGb ?? 0);
+
+    private bool CanAdd => _SizeGb is >= DiskAddRules.MinGb and <= DiskAddRules.MaxGb && _Storages.FirstOrDefault(s => s.Storage == _Storage) is { } storage
+                           && DiskMovePlanner.Fits(storage, Bytes) && !_Busy && !Locked && !_Access.IsViewingAs && _Ready;
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_SizeGb, _Storage, _Busy, _AdvancedOpen, _ActionError) = (20, null, false, false, null);
+        _DefaultWriteBack = SettingRules.AsBoolean(await _Settings.GetTextAsync(NouvelleVmSettings.DiskWriteBack));
+        _DiskOptions = DiskOptions.Default(_DefaultWriteBack);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        await LoadStoragesAsync();
+    }
+
+    private async Task LoadStoragesAsync()
+    {
+        _Loading = true;
+        StateHasChanged();
+        var response = await _Api.GetDiskTargetStoragesAsync(Datacenter.Id, Guest.Summary.VmId, "config");
+        (_Storages, _Error) = response.Success ? (response.Data ?? [], null) : (_Storages, response.Error);
+        // Proposed: the storage of the first data disk if it has room, otherwise the one with the most.
+        var first = Guest.Disks.Where(GuestFacts.IsDataDisk).Select(d => d.Storage).FirstOrDefault();
+        _Storage = _Storages.FirstOrDefault(s => s.Storage == first && DiskMovePlanner.Fits(s, Bytes))?.Storage
+                   ?? _Storages.OrderByDescending(DiskMovePlanner.Free).FirstOrDefault()?.Storage;
+        _Loading = false;
+        StateHasChanged();
+    }
+
+
+    private async Task AddAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (!CanAdd || _Storage is not { } storage || _SizeGb is not { } size)
+            return;
+        var g = Guest.Summary;
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.AddDiskAsync(Datacenter.Id, g.VmId, new AddDiskRequest { Storage = storage, SizeGb = size, Options = _DiskOptions }),
+            T("Disque — {0}", g.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

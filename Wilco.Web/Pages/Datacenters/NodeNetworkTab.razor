@@ -1,0 +1,295 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    Network of a node: bridges, bonds, VLANs and cards, with addresses, gateways, ports, bond mode, state.
+    "Create" (bridge, bond, VLAN), pencil and bin per line (bin greyed out for management), changes pending
+    until "Apply"; applied with automatic rollback (countdown, Keep, Revert now).
+*@
+@if (!Detail.Node.Summary.Online)
+{
+    <p class="text-muted">@T("Nœud hors ligne : son réseau n'est pas lisible.")</p>
+}
+else if (_Error is not null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+else if (_Interfaces is null)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    @if (_State is { } state)
+    {
+        @if (CanEdit)
+        {
+            <div class="net-toolbar">
+                <div class="net-create">
+                    <button type="button" class="btn btn-secondary btn-sm" aria-expanded="@(_CreateOpen ? "true" : "false")" disabled="@(state.Guard is { Expired: false })"
+                            @onclick="() => _CreateOpen = !_CreateOpen">
+                        <i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Créer")
+                    </button>
+                    @if (_CreateOpen)
+                    {
+                        <div class="net-create-menu" role="menu">
+                            <button type="button" role="menuitem" class="btn btn-link btn-sm" @onclick="() => CreateAsync(NodeIfaceKind.Bridge)"><i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Pont")</button>
+                            <button type="button" role="menuitem" class="btn btn-link btn-sm" @onclick="() => CreateAsync(NodeIfaceKind.Bond)"><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Bond")</button>
+                            <button type="button" role="menuitem" class="btn btn-link btn-sm" @onclick="() => CreateAsync(NodeIfaceKind.Vlan)"><i class="bi bi-tag" aria-hidden="true"></i> VLAN</button>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+        @if (state.Guard is { Expired: false } guard)
+        {
+            <div class="net-banner net-banner-applied" role="status">
+                <span><strong>@T("Appliqué.")</strong> @T("Vérification que le nœud répond toujours : sans réponse, retour automatique dans") <strong class="font-mono">@NodeNetworkEditRules.Countdown(Remaining(guard))</strong></span>
+                @if (CanEdit)
+                {
+                    <span class="net-banner-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="@(() => _Action!.ShowAsync("revert"))"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Revenir maintenant")</button>
+                        <button type="button" class="btn btn-primary btn-sm" @onclick="@(() => _Action!.ShowAsync("keep"))"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Garder")</button>
+                    </span>
+                }
+            </div>
+        }
+        else if (state.Guard is { Expired: true } expired)
+        {
+            <div class="net-banner net-banner-reverted" role="status">
+                <span><strong>@T("Retour automatique fait.")</strong> @T("Sans « Garder » au bout de {0} s, {1} a remis seul l'ancienne configuration. Vérifier l'adresse et la passerelle, puis recommencer.", expired.Seconds, Detail.Node.Summary.Name)</span>
+            </div>
+        }
+        else if (state.Pending)
+        {
+            <div class="net-banner net-banner-pending" role="status">
+                <span><strong>@T("Changements en attente")</strong> @T(": rien n'est appliqué tant que vous n'avez pas cliqué.")</span>
+                @if (CanEdit)
+                {
+                    <span class="net-banner-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="@(() => _Action!.ShowAsync("cancel"))"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler les changements")</button>
+                        <DisabledReason Reason="@(state.ApplyBlocked ?? (state.OtherNodeGuarded is { } other ? T("Un nœud à la fois : {0} attend encore « Garder » ou son retour.", other) : null))">
+                            <button type="button" class="btn act-blue btn-sm" disabled="@(state.ApplyBlocked is not null || state.OtherNodeGuarded is not null)"
+                                    @onclick="@(() => _Action!.ShowAsync("apply"))"><i class="bi bi-play-fill" aria-hidden="true"></i> @T("Appliquer")</button>
+                        </DisabledReason>
+                    </span>
+                }
+            </div>
+        }
+    }
+    <div class="net-table">
+        <SortableTable TItem="NodeInterfaceDto" ExportFileName="@($"reseau-{Detail.Node.Summary.Name}")" Items="_Interfaces" ColumnCount="10" ContainerCssClass="px-table-auto"
+                       RowCssClass="@(i => i.Autostart && !i.Active ? "node-row-warning" : "")">
+            <HeaderTemplate Context="sort">
+                @sort.Header("Interface", i => i.Name)
+                @sort.Header("Type", i => i.Type, null, i => NodeInterfaceRules.Type(i.Type))
+                @sort.Header("État", i => i.Active, null, i => i.Active ? "active" : "inactive")
+                @sort.Header("Adresse", i => i.Cidr, null, i => string.Join(" ", new[] { i.Cidr, i.Cidr6 }.Where(a => a is not null)))
+                @sort.Header("Passerelle", i => i.Gateway, null, i => string.Join(" ", new[] { i.Gateway, i.Gateway6 }.Where(a => a is not null)))
+                @sort.Header("Ports / membres", null, null, i => string.Join(" ", i.BridgePorts.Concat(i.Slaves)))
+                @sort.Header("VLAN", i => i.VlanId, null, i => VlanText(i))
+                @sort.Header("MTU", i => i.Mtu)
+                @sort.Header("Commentaire", null, null, i => i.Comments)
+                <th><span class="visually-hidden">@T("Actions")</span></th>
+            </HeaderTemplate>
+            <RowTemplate Context="iface">
+                <td class="fw-semibold text-nowrap">
+                    <i class="bi @TypeIcon(iface.Type) text-muted"></i> @iface.Name
+                    @if (_State?.Management.Contains(iface.Name) == true)
+                    {
+                        <span class="net-mgmt">@T("gestion")</span>
+                    }
+                </td>
+                <td class="text-nowrap">@NodeInterfaceRules.Type(iface.Type)</td>
+                <td class="text-nowrap">
+                    @if (iface.Active)
+                    {
+                        <span class="text-success"><i class="bi bi-check-circle"></i> @T("active")</span>
+                        @if (NicSpeedRules.Text(iface.LinkSpeedMbps) is { Length: > 0 } speed)
+                        {
+                            <span class="text-muted small" title="@T("Vitesse négociée de la carte")">@speed</span>
+                        }
+                    }
+                    else if (iface.Exists == false)
+                    {
+                        <span class="text-danger" title="@T("Déclarée dans /etc/network/interfaces mais absente du matériel")"><i class="bi bi-x-circle"></i> @T("absente")</span>
+                    }
+                    else
+                    {
+                        <span class="text-muted"><i class="bi bi-dash-circle"></i> @T("inactive")</span>
+                    }
+                    @if (NodeInterfaceRules.Boot(iface.Autostart, iface.Type) is { Length: > 0 })
+                    {
+                        <span aria-hidden="true"> · </span>
+                        <span class="text-muted small" title="@T("Pas montée au démarrage (pas de « auto »)")">@NodeInterfaceRules.Boot(iface.Autostart, iface.Type)</span>
+                    }
+                </td>
+                <td class="net-addr">
+                    @if (iface.Cidr is not null)
+                    {
+                        <div><code class="text-nowrap">@iface.Cidr</code> <span class="text-muted small">@NodeInterfaceRules.Method(iface.Method)</span></div>
+                    }
+                    @if (iface.Cidr6 is not null)
+                    {
+                        <div><code class="text-nowrap">@iface.Cidr6</code></div>
+                    }
+                </td>
+                <td class="text-nowrap">
+                    @if (iface.Gateway is not null)
+                    {
+                        <div><code>@iface.Gateway</code></div>
+                    }
+                    @if (iface.Gateway6 is not null)
+                    {
+                        <div><code>@iface.Gateway6</code></div>
+                    }
+                </td>
+                <td>
+                    @if (iface.BridgePorts.Count > 0)
+                    {
+                        <span>@ObjectList.Values(iface.BridgePorts)</span>
+                    }
+                    @if (iface.Slaves.Count > 0)
+                    {
+                        <span>@ObjectList.Values(iface.Slaves)</span>
+                    }
+                    @if (iface.BondMode is not null)
+                    {
+                        <div class="text-muted small">@T("mode {0}{1}", iface.BondMode, (iface.HashPolicy is null ? "" : $" · {iface.HashPolicy}"))</div>
+                    }
+                </td>
+                <td class="text-nowrap">@VlanText(iface)</td>
+                <td>@iface.Mtu</td>
+                <td class="text-muted small net-comment">@iface.Comments</td>
+                <td class="text-nowrap">
+                    @if (CanEdit && _State is { } s && NodeNetworkEditRules.KindOf(iface.Type) is { } kind && s.Guard is not { Expired: false })
+                    {
+                        var protectedIface = s.ManagementChain.Contains(iface.Name);
+                        <button type="button" class="btn btn-icon" title="@T("Modifier {0}", iface.Name)" aria-label="@T("Modifier {0}", iface.Name)"
+                                @onclick="() => _Iface!.ShowAsync(kind, iface)"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+                        <DisabledReason Reason="@(protectedIface ? T("{0} sert à la gestion : retrait refusé.", iface.Name) : null)">
+                            <button type="button" class="btn btn-icon" disabled="@protectedIface" title="@T("Retirer {0}", iface.Name)" aria-label="@T("Retirer {0}", iface.Name)"
+                                    @onclick="@(() => _Action!.ShowAsync("delete", iface.Name))"><i class="bi bi-trash" aria-hidden="true"></i></button>
+                        </DisabledReason>
+                    }
+                </td>
+            </RowTemplate>
+            <EmptyTemplate>@T("Aucune interface.")</EmptyTemplate>
+        </SortableTable>
+    </div>
+    @if (!CanEdit)
+    {
+        <p class="text-muted small mt-2 mb-0">@T("Lecture seule : vos droits ne permettent pas de modifier le réseau des nœuds.")</p>
+    }
+}
+
+<NodeIfaceDialog @ref="_Iface" Datacenter="DcRef" Node="@Detail.Node.Summary.Name" State="_State" OnSaved="SetStateAsync"/>
+<NodeNetworkActionDialog @ref="_Action" Datacenter="DcRef" Node="@Detail.Node.Summary.Name" Seconds="@(_State?.RevertSeconds ?? 90)" Changes="@_State?.Changes"
+                         OnDone="ActionDoneAsync"/>
+
+@code {
+    private IReadOnlyList<NodeInterfaceDto>? _Interfaces;
+    private ErrorDetail? _Error;
+    private int? _LoadedKey;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Changes on the page's Refresh button: the network is read again.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Node offline: nothing is read or retained, the reading happens when it comes back online (otherwise the spinner would spin forever).
+        if (_LoadedKey == ReloadKey || !Detail.Node.Summary.Online)
+            return;
+        _LoadedKey = ReloadKey;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (!Detail.Node.Summary.Online)
+            return;
+        var response = await _Api.GetNodeNetworkAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        (_Interfaces, _Error) = response.Success ? (response.Data, null) : (_Interfaces, response.Error);
+        var state = await _Api.GetNodeNetworkStateAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        if (state.Success)
+            _State = state.Data;
+        Tick();
+    }
+
+    // ------------------------------------------------------------------ editing
+
+    private NodeNetworkStateDto? _State;
+    private NodeIfaceDialog? _Iface;
+    private NodeNetworkActionDialog? _Action;
+    private bool _CreateOpen;
+    private Timer? _Timer;
+
+    private DatacenterRef DcRef => new(Detail.Datacenter.Id, Detail.Datacenter.Name, Detail.Datacenter.Protection);
+
+    private bool CanEdit => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Detail.Datacenter.Id) && !_Access.IsViewingAs;
+
+    private static int Remaining(NodeNetworkGuardDto guard) => NodeNetworkEditRules.Remaining(guard, DateTimeOffset.UtcNow);
+
+    private async Task CreateAsync(NodeIfaceKind kind)
+    {
+        _CreateOpen = false;
+        if (_Iface is not null)
+            await _Iface.ShowAsync(kind);
+    }
+
+    private async Task SetStateAsync(NodeNetworkStateDto state)
+    {
+        _State = state;
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    private async Task ActionDoneAsync(NodeNetworkStateDto? state)
+    {
+        if (state is not null)
+            _State = state;
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>Countdown read again every second while a rollback is running; at zero, the tab is read again (rollback done by the
+    /// node).</summary>
+    private void Tick()
+    {
+        if (_State?.Guard is { Expired: false })
+        {
+            _Timer ??= new Timer(_ => _ = InvokeAsync(async () =>
+            {
+                if (_State?.Guard is { Expired: false } guard && Remaining(guard) == 0)
+                    await LoadAsync();
+                StateHasChanged();
+            }), null, 1000, 1000);
+        }
+        else
+        {
+            _Timer?.Dispose();
+            _Timer = null;
+        }
+    }
+
+    public void Dispose() => _Timer?.Dispose();
+
+    private static string TypeIcon(string type) => type switch
+    {
+        "bridge" or "OVSBridge" or "vnet" => "bi-diagram-3",
+        "bond" or "OVSBond" => "bi-link-45deg",
+        "vlan" or "OVSIntPort" => "bi-tag",
+        "eth" or "OVSPort" => "bi-ethernet",
+        _ => "bi-question-circle"
+    };
+
+    private static string VlanText(NodeInterfaceDto iface) =>
+        iface.VlanId is { } id
+            ? $"{id}{(iface.VlanRawDevice is null ? "" : T(" sur {0}", iface.VlanRawDevice))}"
+            : iface.VlanAware ? $"aware{(iface.BridgeVids is null ? "" : $" ({iface.BridgeVids})")}" : "";
+}

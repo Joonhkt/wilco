@@ -1,0 +1,32 @@
+@* "Extensions" entry (extension requests) of the Lab (admins), with the number of pending requests, read again on every page change. *@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+
+<NavItem Href="/lab/requests" Icon="bi-envelope-paper" Text="@T("Prolongations")" Badge="@(_Pending > 0 ? _Pending.ToString(CultureInfo.CurrentCulture) : null)"
+         BadgeTitle="@T("{0} en attente", Words.N(_Pending, T("demande"), T("demandes")))"/>
+
+@code {
+    private int _Pending;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Navigation.LocationChanged += OnLocationChanged;
+        await RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        // Indicative counter: an error (API unavailable) simply leaves the entry without a badge.
+        var response = await _Api.CountLaboPendingRequestsAsync();
+        _Pending = response.Success ? response.Data : 0;
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => _ = InvokeAsync(async () =>
+    {
+        await RefreshAsync();
+        StateHasChanged();
+    });
+
+    public void Dispose() => _Navigation.LocationChanged -= OnLocationChanged;
+}

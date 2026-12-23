@@ -1,0 +1,79 @@
+@* Capacity › Simultaneous builds: histogram (hours per number of builds at the same time) and small hour × day heat map of the average concurrency. *@
+@{
+    var builds = Capacity.Builds;
+    var trace = LoadCapacitySectionRules.Trace(builds.Trace);
+    var bars = builds.Histogram.OrderBy(b => b.Builds).ToList();
+    var hoursMax = LoadCapacitySectionRules.NiceMax(bars.Select(b => LoadCapacitySectionRules.Hours(b.Seconds ?? 0)).DefaultIfEmpty(0).Max());
+    var heatMax = builds.Heat.Select(c => c.Average).DefaultIfEmpty(0).Max();
+    var cells = builds.Heat.ToDictionary(c => (c.Day, c.Hour));
+}
+<LoadCapacitySectionsBox Title="@T("Builds simultanés")" Sub="@T("heures par nombre de VM dev à plus de {0} vCPU utilisés", Capacity.Thresholds.BuildVcpu)">
+    @if (!builds.HasDevGroup)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Groupe dev non réglé : aucun build à compter (Paramètres, Interface, Charge).")" AdditionalClass="empty-state-compact"/>
+    }
+    else if (bars.Count == 0)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Pas de mesure sur la période.")" AdditionalClass="empty-state-compact"/>
+    }
+    else if (bars.Any(b => b.Seconds is null))
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Durée inconnue : Proxmox n'a pas donné l'intervalle des mesures.")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        var slot = 460d / bars.Count;
+        var barWidth = Math.Min(36, slot * 0.7);
+        <svg class="lcs-area lcs-hist" viewBox="0 0 460 190" role="img" aria-label="@T("Heures par nombre de builds en même temps")">
+            @for (var i = 0; i < bars.Count; i++)
+            {
+                var hours = LoadCapacitySectionRules.Hours(bars[i].Seconds ?? 0);
+                var height = hoursMax > 0 ? hours / hoursMax * 140 : 0;
+                var centre = slot * i + slot / 2;
+                <rect class="lcs-hbar" x="@((centre - barWidth / 2).ToString("0.#", CultureInfo.InvariantCulture))" y="@((160 - height).ToString("0.#", CultureInfo.InvariantCulture))" width="@barWidth.ToString("0.#", CultureInfo.InvariantCulture)" height="@height.ToString("0.#", CultureInfo.InvariantCulture)" rx="4">
+                    <title>@T("{0} builds en même temps : {1} h cumulées", bars[i].Builds, LoadReportDisplay.Number(hours)) (@trace)</title>
+                </rect>
+                <g>
+                    <text x="@centre.ToString("0.#", CultureInfo.InvariantCulture)" y="@((154 - height).ToString("0.#", CultureInfo.InvariantCulture))" text-anchor="middle" class="lcs-axis">@LoadReportDisplay.Number(hours, 0)</text>
+                    <text x="@centre.ToString("0.#", CultureInfo.InvariantCulture)" y="180" text-anchor="middle" class="lcs-axis">@bars[i].Builds</text>
+                </g>
+            }
+        </svg>
+        <p class="lr-note">@T("En abscisse, le nombre de builds en même temps ; en ordonnée, les heures cumulées sur la période. Pic : {0}.", builds.Peak)</p>
+        @if (builds.Heat.Count > 0)
+        {
+            <h4 class="lcs-subtitle">@T("Builds en même temps, en moyenne, par heure et par jour")</h4>
+            <div class="lh-wrap">
+                <div class="lh-grid" role="img" aria-label="@T("Carte de chaleur des builds simultanés, par jour de la semaine et heure")">
+                    <span class="lh-corner"></span>
+                    @for (var hour = 0; hour < 24; hour++)
+                    {
+                        <span class="lh-hour">@(hour % 3 == 0 ? hour.ToString("00", CultureInfo.InvariantCulture) : "")</span>
+                    }
+                    @foreach (var day in LoadCapacitySectionRules.DayOrder)
+                    {
+                        <span class="lh-day">@LoadReportDisplay.DayName(day)</span>
+                        @for (var hour = 0; hour < 24; hour++)
+                        {
+                            var cell = cells.GetValueOrDefault((day, hour));
+                            <span class="lh-cell lh-@(cell is null ? 0 : LoadReportDisplay.HeatLevel(cell.Average, heatMax))" title="@(cell is null ? null : CellTip(cell, trace))"></span>
+                        }
+                    }
+                </div>
+                <div class="lh-scale" aria-hidden="true">
+                    <span>0</span>
+                    <span class="lh-ramp"></span>
+                    <span>@T("{0} builds", LoadReportDisplay.Number(heatMax, 2))</span>
+                </div>
+            </div>
+        }
+    }
+</LoadCapacitySectionsBox>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadCapacityDto Capacity { get; set; } = null!;
+
+    private static string CellTip(LoadBuildCellDto cell, string trace) =>
+        T("{0} {1:00}:00 : {2} builds en moyenne, maximum {3}", LoadReportDisplay.DayName(cell.Day), cell.Hour, LoadReportDisplay.Number(cell.Average, 2), cell.Max) + " (" + trace + ")";
+}

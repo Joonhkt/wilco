@@ -1,0 +1,299 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Wizard for a notification channel (Integrations page): email, Teams or Odoo, one step per group of settings, then a test
+    sending. Nothing is saved before "Save and enable", which waits for a successful test.
+*@
+<SetupWizard Steps="Steps" Current="_Step" Busy="_Busy" CanFinish="@(_Test is { Success: true })" FinishLabel="@T("Enregistrer et activer")"
+             OnPrevious="Previous" OnNext="Next" OnFinish="SaveAsync">
+    @switch (Integration.Type, _Step)
+    {
+        case (IntegrationType.Smtp, 0):
+            <p class="setup-lead">@T("Le serveur de messagerie.")</p>
+            <label class="form-label">@T("Serveur SMTP")
+                <input class="form-control" @bind="_Url" @bind:after="Changed" placeholder="@T("smtp.office365.com")" autocomplete="off"/>
+            </label>
+            <div class="form-label">
+                <label for="wiz-smtp-security">@T("Chiffrement")</label>
+                <SingleSelect Icon="bi-shield-lock" TValue="SmtpSecurity" Id="wiz-smtp-security" Options="SecurityOptions" @bind-Value="_Security" @bind-Value:after="Changed"/>
+            </div>
+            <label class="form-label">@T("Port") <span class="text-muted">@T("(vide : {0})", IntegrationValidator.DefaultSmtpPort(_Security))</span>
+                <input class="form-control" type="number" min="1" max="65535" @bind="_Port" @bind:after="Changed"/>
+            </label>
+            break;
+        case (IntegrationType.Smtp, 1):
+            <p class="setup-lead">@T("Le compte d'envoi. Vide : relais sans authentification.")</p>
+            <label class="form-label">@T("Identifiant")
+                <input class="form-control" @bind="_Username" @bind:after="Changed" autocomplete="off"/>
+            </label>
+            <label class="form-label">@T("Mot de passe")
+                <input class="form-control" type="password" @bind="_Secret" @bind:after="Changed" autocomplete="new-password"
+                       placeholder="@(Integration.HasSecret ? T("Mot de passe enregistré (vide : le garder)") : "")"/>
+            </label>
+            @if (_Security == SmtpSecurity.None && !string.IsNullOrWhiteSpace(_Username))
+            {
+                <p class="setup-note text-warning">@T("Sans chiffrement, le mot de passe circule en clair.")</p>
+            }
+            break;
+        case (IntegrationType.Smtp, 2):
+            <p class="setup-lead">@T("L'expéditeur, et qui reçoit les demandes adressées aux administrateurs.")</p>
+            <label class="form-label">@T("Expéditeur")
+                <input class="form-control" @bind="_FromAddress" @bind:after="Changed" placeholder="wilco@example.com"/>
+            </label>
+            <label class="form-label">@T("Nom de l'expéditeur")
+                <input class="form-control" @bind="_FromName" @bind:after="Changed" placeholder="@AppIdentity.Name"/>
+            </label>
+            <label class="form-label">@T("Destinataires de la messagerie") <span class="text-muted">@T("(une adresse par ligne)")</span>
+                <textarea class="form-control" rows="2" @bind="_Recipients" @bind:after="Changed" placeholder="it@example.com"></textarea>
+            </label>
+            break;
+        case (IntegrationType.Teams, 0):
+            <p class="setup-lead">
+                @T("Dans Teams : « ••• » du canal ›") <strong>@T("Workflows")</strong> @T("› « Publier dans un canal quand une requête webhook est reçue », puis l'URL donnée à la fin.")
+            </p>
+            <label class="form-label">@T("URL du webhook")
+                <input class="form-control" type="password" @bind="_Secret" @bind:after="Changed" autocomplete="new-password"
+                       placeholder="@(Integration.HasSecret ? T("Webhook enregistré (vide : le garder)") : T("https://example.org/workflows/abc123"))"/>
+            </label>
+            break;
+        case (IntegrationType.Odoo, 0):
+            <p class="setup-lead">@T("L'adresse d'Odoo et sa base.")</p>
+            <label class="form-label">@T("URL d'Odoo")
+                <input class="form-control" @bind="_Url" @bind:after="Changed" placeholder="https://example.odoo.com" autocomplete="off"/>
+            </label>
+            <label class="form-label">@T("Base de données")
+                <input class="form-control" @bind="_Database" @bind:after="Changed" placeholder="@T("monentreprise")" autocomplete="off"/>
+            </label>
+            break;
+        case (IntegrationType.Odoo, 1):
+            <p class="setup-lead">@T("Le compte technique et sa clé d'API (Préférences › Sécurité du compte › Nouvelle clé d'API).")</p>
+            <label class="form-label">@T("Identifiant")
+                <input class="form-control" @bind="_Username" @bind:after="Changed" placeholder="wilco@example.com" autocomplete="off"/>
+            </label>
+            <label class="form-label">@T("Clé d'API")
+                <input class="form-control" type="password" @bind="_Secret" @bind:after="Changed" autocomplete="new-password"
+                       placeholder="@(Integration.HasSecret ? T("Clé enregistrée (vide : la garder)") : "")"/>
+            </label>
+            break;
+        case (IntegrationType.Odoo, 2):
+            <p class="setup-lead">@T("Où créer les tickets.")</p>
+            <label class="form-label">@T("Modèle des tickets")
+                <input class="form-control" @bind="_Model" @bind:after="Changed" placeholder="@IntegrationValidator.DefaultOdooModel"/>
+            </label>
+            <label class="form-label">@T("Équipe du helpdesk") <span class="text-muted">@T("(team_id, facultatif)")</span>
+                <input class="form-control" type="number" min="1" @bind="_TeamId" @bind:after="Changed"/>
+            </label>
+            <label class="form-label">@T("Champ e-mail du demandeur") <span class="text-muted">@T("(facultatif)")</span>
+                <input class="form-control" @bind="_RequesterField" @bind:after="Changed" placeholder="@IntegrationValidator.DefaultRequesterEmailField"/>
+            </label>
+            break;
+        default:
+            <p class="setup-lead">@TestLead</p>
+            @if (Integration.Type == IntegrationType.Smtp)
+            {
+                <label class="form-label">@T("Adresse du message de test")
+                    <input class="form-control" @bind="_TestTo" @bind:after="() => _Test = null" autocomplete="off"/>
+                </label>
+            }
+            else if (Integration.Type == IntegrationType.Odoo)
+            {
+                <label class="form-check">
+                    <input type="checkbox" class="form-check-input" @bind="_CreateTicket"/> @T("Créer aussi un ticket de test")
+                </label>
+            }
+            <button type="button" class="btn btn-outline-primary setup-test" disabled="@_Busy" @onclick="TestAsync"><i class="bi @CommandIcons.TestIntegration" aria-hidden="true"></i> @TestLabel</button>
+            @if (_Test is { } test)
+            {
+                <div class="setup-checks">
+                    <SetupCheck State="@(test.Success ? ReadinessState.Ok : ReadinessState.ToFix)" Text="@test.Message" Title="@test.TechnicalDetails" IsTestResult="true"/>
+                </div>
+                @if (test.ReferenceUrl is { } ticket)
+                {
+                    <a class="setup-link" href="@ticket" target="_blank" rel="noopener">@T("Ouvrir le ticket")</a>
+                }
+            }
+            break;
+    }
+    <FormError Message="@_Error"/>
+</SetupWizard>
+
+@code {
+    [Parameter, EditorRequired]
+    public IntegrationDto Integration { get; set; } = null!;
+
+    /// <summary>Channel name ("Email"), for the confirmation message.</summary>
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    /// <summary>Address of the signed-in user: recipient proposed for the test message.</summary>
+    [Parameter]
+    public string? CurrentUserEmail { get; set; }
+
+    /// <summary>Settings saved and enabled: the page updates the tile and closes the window.</summary>
+    [Parameter]
+    public EventCallback<IntegrationDto> OnSaved { get; set; }
+
+    private static readonly IReadOnlyList<string> _SmtpSteps = ["Serveur", "Compte", "Expéditeur", "Tester"];
+    private static readonly IReadOnlyList<string> _TeamsSteps = ["Webhook", "Tester"];
+    private static readonly IReadOnlyList<string> _OdooSteps = ["Adresse", "Compte", "Tickets", "Tester"];
+
+    private static IReadOnlyList<SelectOption<SmtpSecurity>> SecurityOptions =>
+    [
+        new(SmtpSecurity.StartTls, "STARTTLS (port 587)"), new(SmtpSecurity.Ssl, "SSL / TLS (port 465)"),
+        new(SmtpSecurity.None, T("Aucun (relais interne, port 25)"))
+    ];
+
+    private IntegrationType? _LoadedType;
+    private int _Step;
+    private bool _Busy;
+    private string? _Error;
+    private IntegrationTestResult? _Test;
+    private string _Url = "";
+    private int? _Port;
+    private SmtpSecurity _Security = SmtpSecurity.StartTls;
+    private string _Username = "";
+    private string _Secret = "";
+    private string _FromAddress = "";
+    private string _FromName = "";
+    private string _Recipients = "";
+    private string _Database = "";
+    private string _Model = "";
+    private int? _TeamId;
+    private string _RequesterField = "";
+    private string _TestTo = "";
+    private bool _CreateTicket;
+
+    private IReadOnlyList<string> Steps => Integration.Type switch
+    {
+        IntegrationType.Smtp => _SmtpSteps,
+        IntegrationType.Teams => _TeamsSteps,
+        _ => _OdooSteps
+    };
+
+    private string TestLead => Integration.Type switch
+    {
+        IntegrationType.Smtp => T("Un message de test, envoyé avec ces réglages."),
+        IntegrationType.Teams => T("Un message de test, publié dans le canal."),
+        _ => T("La connexion, le modèle et ses champs, sans rien créer.")
+    };
+
+    private string TestLabel => Integration.Type switch
+    {
+        IntegrationType.Smtp => T("Envoyer le message de test"),
+        IntegrationType.Teams => T("Publier le message de test"),
+        _ => T("Tester la connexion")
+    };
+
+    protected override void OnParametersSet()
+    {
+        if (_LoadedType == Integration.Type)
+            return;
+        // Opened on existing settings: everything is prefilled, the wizard starts again from the first step.
+        _LoadedType = Integration.Type;
+        var options = Integration.Options;
+        _Step = 0;
+        (_Error, _Test) = (null, null);
+        _Url = Integration.Type == IntegrationType.Teams ? "" : Integration.Url;
+        _Port = Integration.Port;
+        _Security = options.Security;
+        _Username = Integration.Username;
+        _Secret = "";
+        _FromAddress = options.FromAddress ?? "";
+        _FromName = options.FromName ?? "";
+        _Recipients = string.Join("\n", options.ItRecipients);
+        _Database = options.Database ?? "";
+        _Model = options.Model ?? IntegrationValidator.DefaultOdooModel;
+        _TeamId = options.TeamId;
+        _RequesterField = options.RequesterEmailField ?? "";
+        _TestTo = CurrentUserEmail is { } email && IntegrationValidator.Email(email) is null ? email : "";
+        _CreateTicket = false;
+    }
+
+    private void Changed() => (_Error, _Test) = (null, null);
+
+    private void Previous()
+    {
+        _Error = null;
+        _Step = Math.Max(0, _Step - 1);
+    }
+
+    /// <summary>Moves forward if the step is good: what it requires is entered, and everything entered is valid.</summary>
+    private void Next()
+    {
+        var request = Request();
+        _Error = StepError(request) ?? IntegrationValidator.Settings(Integration.Type, request, Integration.HasSecret, requireComplete: _Step == Steps.Count - 2);
+        if (_Error is null)
+            _Step++;
+    }
+
+    private string? StepError(IntegrationUpsertRequest request) => (Integration.Type, _Step) switch
+    {
+        (IntegrationType.Smtp, 0) => IntegrationValidator.Host(request.Url),
+        (IntegrationType.Odoo, 0) => IntegrationValidator.OdooUrl(request.Url) ?? IntegrationValidator.OdooDatabase(request.Options.Database),
+        (IntegrationType.Odoo, 1) when string.IsNullOrWhiteSpace(request.Username) => Messages.Validation_Integration_OdooLogin,
+        _ => null
+    };
+
+    private async Task TestAsync()
+    {
+        var request = Request();
+        _Error = IntegrationValidator.Settings(Integration.Type, request, Integration.HasSecret, requireComplete: true);
+        if (_Error is null && Integration.Type == IntegrationType.Smtp && IntegrationValidator.Email(_TestTo.Trim()) is not null)
+            _Error = Messages.Validation_Integration_TestRecipient;
+        if (_Error is not null)
+            return;
+
+        _Busy = true;
+        _Test = null;
+        var response = await _Api.TestIntegrationAsync(Integration.Type, new IntegrationTestRequest
+        {
+            Settings = request, To = Integration.Type == IntegrationType.Smtp ? _TestTo.Trim() : null, CreateTicket = _CreateTicket
+        });
+        _Busy = false;
+        _Error = response.Error?.Message;
+        _Test = response.Data;
+        // One test ticket is enough: the box gets unchecked so that another one is not created.
+        if (_Test?.Reference is not null)
+            _CreateTicket = false;
+    }
+
+    private async Task SaveAsync()
+    {
+        var request = Request();
+        _Error = IntegrationValidator.Settings(Integration.Type, request, Integration.HasSecret, requireComplete: true);
+        if (_Error is not null)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SaveIntegrationAsync(Integration.Type, request);
+        _Busy = false;
+        if (response.Data is { } saved)
+        {
+            _Toasts.ShowSuccess(T("{0} : réglages enregistrés et activés", Title));
+            await OnSaved.InvokeAsync(saved);
+        }
+        else
+            _Error = response.Error?.Message;
+    }
+
+    /// <summary>Entered settings, enabled; what the wizard does not ask for is kept.</summary>
+    private IntegrationUpsertRequest Request() => IntegrationOverview.ToRequest(Integration, enabled: true) with
+    {
+        Url = _Url.Trim(),
+        Port = _Port,
+        Username = _Username.Trim(),
+        Secret = string.IsNullOrWhiteSpace(_Secret) ? null : Integration.Type == IntegrationType.Smtp ? _Secret : _Secret.Trim(),
+        Options = Integration.Options with
+        {
+            Security = _Security,
+            FromAddress = TextRules.NullIfBlank(_FromAddress),
+            FromName = TextRules.NullIfBlank(_FromName),
+            ItRecipients = IntegrationOverview.SplitList(_Recipients),
+            Database = TextRules.NullIfBlank(_Database),
+            Model = TextRules.NullIfBlank(_Model),
+            TeamId = _TeamId,
+            RequesterEmailField = TextRules.NullIfBlank(_RequesterField)
+        }
+    };
+}

@@ -1,0 +1,343 @@
+@implements IDisposable
+@inject UiState _Ui
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+@inject IJSRuntime _Js
+@inject IConfiguration _Config
+@using System.Security.Claims
+
+<nav class="sidebar @(_Ui.SidebarCollapsed ? "collapsed" : "") @(_Ui.MobileMenuOpen ? "mobile-open" : "")">
+    <div class="sidebar-header">
+        <a href="/" class="brand-link">
+            <img src="/logo.svg" alt="@AppIdentity.Name" class="sidebar-logo"/>
+            @if (!_Ui.SidebarCollapsed)
+            {
+                <span class="brand-stack">
+                    <span class="brand-text">@AppIdentity.Name</span>
+                    @if (_Config["Ui:Edition"] is { Length: > 0 } edition)
+                    {
+                        <span class="brand-edition">@edition</span>
+                    }
+                    <span class="brand-build" title="@T("Build {0} (version, puis heure et date du build)", _Build)">@(_Version.Contains("beta", StringComparison.OrdinalIgnoreCase) ? _Version : T("bêta {0}", _Version))</span>
+                </span>
+            }
+        </a>
+        <button class="collapse-btn d-none d-md-flex" @onclick="ToggleSidebarAsync"
+                title="@(_Ui.SidebarCollapsed ? T("Déplier le menu") : T("Réduire le menu aux icônes"))"
+                aria-label="@(_Ui.SidebarCollapsed ? T("Déplier le menu") : T("Réduire le menu aux icônes"))">
+            <i class="bi @(_Ui.SidebarCollapsed ? "bi-chevron-right" : "bi-chevron-left")"></i>
+        </button>
+    </div>
+
+    @{
+        // Menus computed from the person's rights (those of the viewed person in "view as"): nothing that would be refused.
+        var view = View;
+        var current = ShownSpace(view);
+    }
+    @if (view.Spaces.Count > 1)
+    {
+        @* Person's spaces: a single one does not justify a selector. *@
+        <div class="space-switcher @(_Ui.SidebarCollapsed ? "collapsed" : "")" role="tablist" aria-label="@T("Espace")">
+            @foreach (var space in view.Spaces)
+            {
+                <a href="@SpaceHome(space)" class="space-tab @(space == current ? "active" : "")" role="tab" aria-selected="@(space == current ? "true" : "false")"
+                   title="@SpaceLabel(space)">
+                    <i class="bi @SpaceIcon(space)"></i>
+                    @if (!_Ui.SidebarCollapsed)
+                    {
+                        <span>@SpaceShortLabel(space)</span>
+                    }
+                </a>
+            }
+        </div>
+    }
+
+    @* Both lists scroll together: on a short screen, the end of the space menu stays just above the web links and Help. *@
+    <div class="sidebar-menus">
+    <ul class="nav-list">
+        @if (current == Spaces.Labo)
+        {
+            @* Another person's environment is not "My environments": it goes under "All environments" (if it is
+               offered), otherwise under no entry. *@
+            var environmentEntry = LaboHome.EnvironmentNavHref(!OthersLaboEnvironment, !view.ViewingAs && view.InAny(UserRoles.ManageLabo));
+            <NavItem Href="/lab" Icon="bi-house" Text="@T("Mon labo")" Prefix="@(environmentEntry == "/lab" ? "/lab/environments/" : null)" Exact/>
+            <NavItem Href="/lab/new" Icon="bi-plus-square" Text="@T("Nouvel environnement")"/>
+            @if (!view.ViewingAs && (view.InAny(UserRoles.ManageLabo) || view.InAny(UserRoles.ApproveLaboExtensions)))
+            {
+                @* "Grant extensions" is given without Lab administration: each entry follows its own function. *@
+                <NavSection Text="@T("Labo")"/>
+                @if (view.InAny(UserRoles.ManageLabo))
+                {
+                    <NavItem Href="/lab/all" Icon="bi-boxes" Text="@T("Tous les environnements")" Prefix="@(environmentEntry == "/lab/all" ? "/lab/environments/" : null)"/>
+                }
+                @if (view.InAny(UserRoles.ApproveLaboExtensions))
+                {
+                    <LaboRequestsNavItem/>
+                }
+                @if (view.InAny(UserRoles.ManageLabo))
+                {
+                    <NavItem Href="/lab/templates" Icon="bi-person-check" Text="@T("Templates et modèles")"/>
+                    <NavItem Href="/lab/settings" Icon="bi-sliders" Text="@T("Réglages du labo")"/>
+                }
+            }
+        }
+        else if (current == Spaces.Clients)
+        {
+            @* Clients home; the registry, the catalogue and the deployment wizard have their entry. *@
+            @* On a client page, "Home" is no longer marked (the breadcrumb trail locates the page). *@
+            <NavItem Href="/clients" Icon="bi-house" Text="@T("Accueil")" Exact/>
+            @* Client alerts: before, filed under "Tasks", impossible to find. *@
+            <ClientAlertsNavItem/>
+            @if (!view.ViewingAs && view.InAny(UserRoles.DeployClients))
+            {
+                <NavItem Href="/clients/new" Icon="bi-plus-square" Text="@T("Nouveau client")"/>
+            }
+            @if (!view.ViewingAs && (view.InAny(UserRoles.ManageClientsRegistry) || view.InAny(UserRoles.ManageClientsCatalog)))
+            {
+                <NavSection Text="Clients"/>
+                @if (view.InAny(UserRoles.ManageClientsRegistry))
+                {
+                    <NavItem Href="/clients/registry" Icon="bi-journal-text" Text="@T("Registre")"/>
+                }
+                @if (view.InAny(UserRoles.ManageClientsCatalog))
+                {
+                    <NavItem Href="/clients/catalog" Icon="bi-ui-checks-grid" Text="@T("Catalogue")"/>
+                }
+            }
+        }
+        else if (view.InAny(UserRoles.ReadInventory) || view.InAny(UserRoles.ReadPbs))
+        {
+            @if (view.InAny(UserRoles.ReadInventory))
+            {
+                <NavItem Href="/" Icon="bi-speedometer2" Text="@T("Tableau de bord")"/>
+                <NavItem Href="/health" Icon="bi-heart-pulse" Text="@T("Santé")"/>
+                <NavItem Href="/datacenters" Icon="bi-buildings" Text="Datacenters" Exclude="/datacenters/*/vms/"/>
+                <NavItem Href="/inventory" Icon="bi-hdd-stack" Text="@T("Inventaire")" Prefix="/datacenters/*/vms/"/>
+                <NavItem Href="/docker" Icon="bi-box-seam" Text="Docker"/>
+                <NavItem Href="/reverse-proxy" Icon="bi-signpost-split" Text="Reverse proxy"/>
+
+                @* Plain line, no title: tools and files go underneath. *@
+                <NavSection Text=""/>
+                <NavItem Href="/tools" Icon="bi-tools" Text="@T("Outils")"/>
+                <NavItem Href="/reports" Icon="bi-clipboard-data" Text="@T("Rapports")"/>
+                @foreach (var modulePage in Entities.Modules.ModuleCatalog.Pages.Where(p => view.InAny(p.Roles)))
+                {
+                    <NavItem Href="@modulePage.Href" Icon="@modulePage.Icon" Text="@T(modulePage.Label)"/>
+                }
+            }
+            @* A custom role can grant only the PBS servers (without "See the infrastructure"). *@
+            @if (view.InAny(UserRoles.ReadPbs))
+            {
+                <NavItem Href="/pbs" Icon="bi-archive" Text="@T("Sauvegardes")"/>
+            }
+            @if (view.InAny(UserRoles.ReadInventory))
+            {
+                @* ISOs and images: next to Backups, two file repositories. *@
+                <NavItem Href="/isos" Icon="bi-disc" Text="@T("ISO et images")"/>
+            }
+        }
+        @if (!view.InAny(UserRoles.ReadInventory) && view.InAny(UserRoles.ReadPilotage))
+        {
+            @* Management without the infrastructure: its steering dashboard (the only page it has, along with the help and its account). *@
+            @if (view.Spaces.Count > 0)
+            {
+                <NavSection Text="@T("Pilotage")"/>
+            }
+            <NavItem Href="/" Icon="bi-speedometer2" Text="@T("Tableau de bord")"/>
+        }
+    </ul>
+
+    @* Bottom of the bar, just above the footer (version, account, administration): the web links and Help (same place whatever space is
+       shown), then, after a line, the Tasks of the Infrastructure space: they end with the Administration button. *@
+    <ul class="nav-list nav-list-bottom">
+        @if (current is not (Spaces.Labo or Spaces.Clients) && view.InAny(UserRoles.ReadInventory))
+        {
+            <NavItem Href="/links" Icon="bi-link-45deg" Text="@T("Liens web")"/>
+        }
+        @* Book: the help index; the "?" of the header (screen help) keeps bi-question-circle, so they are no longer confused. *@
+        <NavItem Href="@HelpHref(view, current)" Icon="bi-book" Text="@T("Aide")"/>
+        @if (current is not (Spaces.Labo or Spaces.Clients) && view.InAny(UserRoles.ReadInventory))
+        {
+            <NavSection Text=""/>
+            <NavItem Href="/tasks" Icon="bi-list-task" Text="@T("Tâches")" Prefix="/jobs/"/>
+        }
+    </ul>
+    </div>
+
+    <div class="sidebar-footer">
+        <AuthorizeView>
+            <Authorized>
+                @if (AdministrationMenu.Home(view) is { } administration)
+                {
+                    @* A single button at the foot of the bar: it opens the Administration page (or the only allowed page), and stays lit on all of them. *@
+                    var inAdministration = AdministrationMenu.IsAdministration(CurrentPath);
+                    <a href="@administration" class="admin-btn @(inAdministration ? "active" : "")" title="@T("Administration : paramètres, infra, droits, log")"
+                       aria-current="@(inAdministration ? "true" : null)" @onclick="() => _Ui.SetMobileMenuOpen(false)">
+                        <i class="bi bi-gear"></i>
+                        @if (!_Ui.SidebarCollapsed)
+                        {
+                            <span>Administration</span>
+                        }
+                    </a>
+                }
+            </Authorized>
+        </AuthorizeView>
+    </div>
+</nav>
+
+@if (_Ui.MobileMenuOpen)
+{
+    <div class="sidebar-overlay" @onclick="() => _Ui.SetMobileMenuOpen(false)"></div>
+}
+
+@code {
+    private ClaimsPrincipal _User = new();
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    private UiAccess View => _Access.Ui(_User);
+
+    /// <summary>The open page is another person's Lab environment (read by its page).</summary>
+    private bool OthersLaboEnvironment =>
+        CurrentPath.Split('/', StringSplitOptions.RemoveEmptyEntries) is ["lab", "environments", var id, ..] && _Ui.IsOthersLaboEnvironment(id);
+
+    private string CurrentPath => UriPathHelper.WithoutQueryOrFragment("/" + _Navigation.ToBaseRelativePath(_Navigation.Uri));
+
+    /// <summary>
+    ///     Space shown: on the help, that of the open help; on the administration (common to the spaces), the one come from;
+    ///     elsewhere, that of the address (the Lab and Clients pages have their prefix). A space the person does not have (refused
+    ///     page, typed address) gives way to their home space.
+    /// </summary>
+    private string ShownSpace(UiAccess view)
+    {
+        var path = CurrentPath;
+        var space = KeepsSpace(path) ? _Ui.Space ?? view.Home ?? Spaces.Infrastructure : SpaceOf(path);
+        return view.Spaces.Count == 0 || view.Spaces.Contains(space) ? space : view.Home ?? space;
+    }
+
+    private static string SpaceOf(string path)
+    {
+        // Readable address of a datacenter ("/lab/vm/web1" when the datacenter is called "Lab"): always Infrastructure.
+        if (ReadableUrlRules.Parse(path) is not null)
+            return Spaces.Infrastructure;
+        if (path.StartsWith("/lab", StringComparison.OrdinalIgnoreCase))
+            return Spaces.Labo;
+        return path.StartsWith("/clients", StringComparison.OrdinalIgnoreCase) ? Spaces.Clients : Spaces.Infrastructure;
+    }
+
+    private static bool IsHelp(string path) =>
+        path.Equals(DocsLinks.BasePath, StringComparison.OrdinalIgnoreCase) || path.StartsWith(DocsLinks.BasePath + "/", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The help, the administration and "My account" belong to no space: the sidebar keeps that of the previous page.</summary>
+    private static bool KeepsSpace(string path) =>
+        IsHelp(path) || AdministrationMenu.IsAdministration(path) || path.StartsWith("/account", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The help of the space shown (otherwise that of the home space); without any space, the common pages.</summary>
+    private static string HelpHref(UiAccess view, string space) =>
+        view.Spaces.Contains(space) ? DocsSections.HelpUrl(space) : view.Home is { } home ? DocsSections.HelpUrl(home) : DocsLinks.BasePath;
+
+    private static string SpaceHome(string space) => space switch
+    {
+        Spaces.Labo => "/lab",
+        Spaces.Clients => "/clients",
+        _ => "/"
+    };
+
+    internal static string SpaceIcon(string space) => space switch
+    {
+        Spaces.Labo => "bi-eyedropper",
+        Spaces.Clients => "bi-buildings",
+        _ => "bi-hdd-rack"
+    };
+
+    private static string SpaceLabel(string space) => space switch
+    {
+        Spaces.Labo => T("Labo : environnements de test"),
+        Spaces.Clients => T("Clients"),
+        _ => T("Infrastructure")
+    };
+
+    private static string SpaceShortLabel(string space) => space switch
+    {
+        Spaces.Labo => T("Labo"),
+        Spaces.Clients => T("Clients"),
+        _ => "Infra"
+    };
+
+    // Version (Directory.Build.props, without the "+abc123" commit suffix) shown; build number (build time in local time) on hover.
+    private static readonly string _Version =
+        (typeof(Sidebar).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "0.0.0").Split('+')[0];
+
+    private static readonly string _Build = BuildVersion.Format(_Version,
+        BuildVersion.ParseBuildTime(typeof(Sidebar).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+            .OfType<System.Reflection.AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == BuildVersion.BuildTimeKey)?.Value)?.ToLocalTime());
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Ui.Changed += OnChanged;
+        _Access.Changed += OnChanged;
+        // Application name changed (here or in another tab): shown right away, without waiting for the next navigation.
+        AppIdentity.Changed += OnAppNameChanged;
+        _Navigation.LocationChanged += OnLocationChanged;
+        RememberSpace();
+        await LoadUserAsync();
+        await _Access.EnsureLoadedAsync();
+    }
+
+    protected override Task OnParametersSetAsync() => LoadUserAsync();
+
+    private async Task LoadUserAsync()
+    {
+        if (_AuthenticationState is not null)
+            _User = (await _AuthenticationState).User;
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        RememberSpace();
+        OnChanged();
+    }
+
+    /// <summary>
+    ///     Outside the help and the administration, the page's space becomes the current space: the help will open on it (the Help page
+    ///     sets its own).
+    /// </summary>
+    private void RememberSpace()
+    {
+        var path = CurrentPath;
+        _Ui.NoteFirstPath(path);
+        if (!KeepsSpace(path))
+            _Ui.SetSpace(SpaceOf(path));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _Ui.SetSidebarCollapsed(await _Js.TryAsync(_Ui.SidebarCollapsed, "sidebarState.isCollapsed"));
+            StateHasChanged();
+        }
+    }
+
+    private async Task ToggleSidebarAsync()
+    {
+        _Ui.ToggleSidebar();
+        await _Js.TryVoidAsync("sidebarState.setCollapsed", _Ui.SidebarCollapsed);
+    }
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private void OnAppNameChanged(string before, string after) => OnChanged();
+
+    internal static string DisplayName(string? fullName) => string.IsNullOrEmpty(fullName) ? T("Utilisateur") : fullName.Split('@')[0];
+
+    public void Dispose()
+    {
+        _Ui.Changed -= OnChanged;
+        _Access.Changed -= OnChanged;
+        AppIdentity.Changed -= OnAppNameChanged;
+        _Navigation.LocationChanged -= OnLocationChanged;
+    }
+}

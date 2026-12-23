@@ -1,0 +1,627 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    Hardware of a host, outside Proxmox, through its IPMI:
+    step 5 "Hardware" of "Add a node", and Hardware window of the
+    node page. Card (iDRAC, iLO, Redfish, IPMI) and address at the top, optional: entered here if the Access step did not give it;
+    installed and latest firmwares (Settings catalog), "up to date" or "to update" (IPMI does not read them: said on one
+    line); "Update BIOS and iLO" (job: one firmware at a time, reboot), or "Drain then update" if VMs are running
+    (Node maintenance); host powered off: "Start" through the card; on, on the page: "Stop" (clean shutdown, empty node). Component
+    without a window: the hosting window carries the target and arming (OperationTargetCard) and says it through Ready. Rules:
+    NodeHardwareRules.
+*@
+<div class="nhw">
+    @if (_Hardware is null)
+    {
+        <p class="nhw-muted">@T("Lecture de l'IPMI")</p>
+    }
+    else if (_Saved && _Hardware.Card is { } configured)
+    {
+        @* Card saved in a window that asked for its "OK": what is configured, a single button, no more form. *@
+        <div class="nhw-done" role="status">
+            <span class="nhw-done-text">
+                <b><i class="bi bi-check-circle-fill nhw-ok" aria-hidden="true"></i> @T("IPMI configuré")</b>
+                <small class="nhw-muted">@NodeHardwareRules.KindName(configured.Kind) · @configured.Address</small>
+            </span>
+            <button type="button" class="btn btn-primary btn-sm" @onclick="ConfirmAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("OK")</button>
+        </div>
+    }
+    else
+    {
+        var card = _Hardware.Card;
+        <div class="nhw-card">
+            <div class="nhw-field">
+                <span class="nhw-label">@T("IPMI")</span>
+                <div class="nhw-kinds" role="radiogroup" aria-label="@T("IPMI")">
+                    @foreach (var kind in Enum.GetValues<ManagementCardKind>())
+                    {
+                        var on = (_Editing ? _Kind : card?.Kind) == kind && (_Editing || card is not null);
+                        <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="nhw-kind @(on ? "on" : "")"
+                                disabled="@(!_Editing)" @onclick="() => _Kind = kind">@NodeHardwareRules.KindName(kind)</button>
+                    }
+                </div>
+            </div>
+            <div class="nhw-field">
+                <label class="nhw-label" for="nhw-address-@_Id">@T("Adresse")</label>
+                @if (_Editing)
+                {
+                    <input id="nhw-address-@_Id" class="form-control nhw-input" @bind="_Address" @bind:event="oninput" maxlength="@NodeHardwareValidator.AddressMax"
+                           spellcheck="false" placeholder="10.0.9.14"/>
+                }
+                else if (card is not null)
+                {
+                    <span id="nhw-address-@_Id" class="nhw-value">@card.Address</span>
+                    @* The saved address serves as a link to the card's console (no more separate "Hardware console"). *@
+                    @if (NodeHardwareRules.ConsoleUrl(card.Kind, card.Address) is { } console)
+                    {
+                        <a class="nhw-console" href="@console" target="_blank" rel="noopener noreferrer" title="@T("Console web de la carte, dans un nouvel onglet")">
+                            <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir la console")
+                        </a>
+                    }
+                }
+                else
+                {
+                    <span id="nhw-address-@_Id" class="nhw-muted">@T("facultatif")</span>
+                }
+            </div>
+            @if (!_Editing && CanManage)
+            {
+                <button type="button" class="btn btn-link btn-sm nhw-edit" @onclick="StartEdit">@(card is null ? T("Saisir") : T("Modifier"))</button>
+            }
+        </div>
+
+        @if (_Editing)
+        {
+            <div class="nhw-card">
+                <div class="nhw-field">
+                    <label class="nhw-label" for="nhw-user-@_Id">@T("Compte")</label>
+                    <input id="nhw-user-@_Id" class="form-control nhw-input" @bind="_Username" @bind:event="oninput"
+                           maxlength="@(_Kind == ManagementCardKind.Ipmi ? NodeHardwareValidator.IpmiUsernameMax : NodeHardwareValidator.UsernameMax)"
+                           spellcheck="false" autocomplete="off"/>
+                </div>
+                <div class="nhw-field">
+                    <label class="nhw-label" for="nhw-password-@_Id">@T("Mot de passe")</label>
+                    <input id="nhw-password-@_Id" type="password" class="form-control nhw-input" @bind="_Password" @bind:event="oninput" autocomplete="new-password"
+                           placeholder="@(card is { HasPassword: true } ? T("inchangé") : "")"/>
+                </div>
+                <span class="nhw-actions">
+                    <button type="button" class="btn btn-outline-secondary btn-sm btn-cmd" disabled="@(_Busy || !Filled || _Access.IsViewingAs)" @onclick="TestAsync"
+                            title="@T("Tester contacte la carte, sans rien changer.")"><i class="bi bi-send-check" aria-hidden="true"></i> @T("Tester")</button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="CancelEdit"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@(_Busy || !Filled || _Access.IsViewingAs)" @onclick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                </span>
+            </div>
+        }
+
+        @if (_Editing)
+        {
+            @* Test: the entered card read without saving anything; Save remains possible after a failure (the line stays "To check"). *@
+            <p class="nhw-test @(_Test is null ? "nhw-muted" : _Test.Ok ? "nhw-ok" : "nhw-warn")" role="status">
+                @if (_Test is null)
+                {
+                    <span>@T("Pas encore testée")</span><small>@T("Tester contacte la carte, sans rien changer.")</small>
+                }
+                else if (_Test.Ok)
+                {
+                    <span><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Carte joignable")</span><small>@TestDetail(_Test)</small>
+                }
+                else
+                {
+                    <span><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("Pas de réponse de {0}", _Address.Trim())</span><small>@_Test.Error</small>
+                    <small>@T("Enregistrer reste possible : la ligne restera « À vérifier ».")</small>
+                }
+            </p>
+        }
+
+        <ApiErrorAlert Error="_Error"/>
+
+        @* Fingerprint of the IPMI certificate retained on first contact, copyable. *@
+        @if (!_Editing && card is { CertificateFingerprint: { } fingerprint })
+        {
+            <div class="nhw-fingerprint">
+                <span class="nhw-label">@T("Empreinte retenue")</span>
+                <small class="nhw-muted">@(card.CertificatePinnedAt is { } pinned ? T("SHA-256 · depuis le {0}", pinned.ToLocalTime().ToString("dd/MM HH:mm", System.Globalization.CultureInfo.CurrentCulture)) : "SHA-256")</small>
+                <code class="nhw-fingerprint-value">@foreach (var line in IpmiCertificateRules.Lines(fingerprint)) { <span>@line</span> }</code>
+                <small class="nhw-muted">@T("Retenue à la première lecture de l'IPMI.")</small>
+            </div>
+        }
+
+        @if (_Hardware.Error is { } error)
+        {
+            <div class="alert alert-warning nhw-alert" role="status">
+                <i class="bi bi-plug" aria-hidden="true"></i>
+                <span>@error</span>
+            </div>
+        }
+
+        @if (_Hardware.Read)
+        {
+            @if (card is { Kind: ManagementCardKind.Ipmi })
+            {
+                <p class="nhw-muted">@T("Les firmwares ne se lisent pas en IPMI.")</p>
+            }
+            else if (_Hardware.Firmwares.Count > 0)
+            {
+                <div class="nhw-table" role="table" aria-label="@T("Firmwares")">
+                    <div class="nhw-row nhw-head" role="row">
+                        <span role="columnheader">@T("Firmware")</span>
+                        <span role="columnheader">@T("Installé")</span>
+                        <span role="columnheader">@T("Dernier")</span>
+                        <span role="columnheader"></span>
+                    </div>
+                    @foreach (var row in _Hardware.Firmwares)
+                    {
+                        @* The name read on the card and the full versions as a tooltip: a long version is cut. *@
+                        <div class="nhw-row" role="row">
+                            <span role="cell" title="@row.Name">@Label(row, card!.Kind)</span>
+                            <span role="cell" class="nhw-mono" title="@row.Installed">@row.Installed</span>
+                            <span role="cell" class="nhw-mono" title="@row.Latest">@(row.Latest ?? "—")</span>
+                            <span role="cell" class="@StatusClass(row.Status)">@StatusLabel(row.Status)</span>
+                        </div>
+                    }
+                </div>
+            }
+            else
+            {
+                <p class="nhw-muted">@T("Aucun firmware lu sur la carte.")</p>
+            }
+
+            @if (_Hardware.ActiveJobId is { } job)
+            {
+                <div class="nhw-line">
+                    <a class="btn btn-outline-secondary btn-sm" href="@JobRules.PagePath(job)"><i class="bi bi-eye" aria-hidden="true"></i> @T("Voir la mise à jour en cours")</a>
+                </div>
+            }
+            else if (_Hardware.Outdated > 0 && _Hardware.RunningGuests > 0)
+            {
+                @* VMs are running: Maintenance drains the node, updates, reboots and brings the VMs back. *@
+                @if (_Arrivals.Count > 0)
+                {
+                    @* Local disks: destination storage per target node, empty at the start, like the maintenance of a node; never by default. *@
+                    <section class="nhw-arrival" aria-label="@T("Stockage d'arrivée")">
+                        <p class="nhw-hint">@T("Disques locaux : choisissez leur stockage d'arrivée.")</p>
+                        @foreach (var choice in _Arrivals)
+                        {
+                            <div class="nhw-arrival-row">
+                                <span class="nhw-arrival-node">@choice.Node <small>@(choice.VmIds.Count == 1 ? T("1 VM") : T("{0} VM", choice.VmIds.Count))</small></span>
+                                <SingleSelect TValue="string" Icon="bi-device-hdd" Options="StorageSquare.ArrivalOptions(choice)" Value="@(_ArrivalStorages.GetValueOrDefault(choice.Node) ?? "")"
+                                              ValueChanged="v => SetArrival(choice.Node, v)" AriaLabel="@T("Stockage d'arrivée sur {0}", choice.Node)"
+                                              Placeholder="@(choice.Storages.Count == 0 ? T("Aucun stockage avec la place sur ce nœud") : T("Choisir un stockage"))"/>
+                            </div>
+                        }
+                    </section>
+                }
+                <div class="nhw-line">
+                    <button type="button" class="btn btn-sm act-blue" disabled="@(!CanAct || ArrivalReason is not null)" @onclick="UpdateAsync"
+                            title="@(!CanAct ? Denied : ArrivalReason ?? T("Maintenance du nœud : VM déplacées, firmwares mis à jour, redémarrage, VM ramenées"))">
+                        <i class="bi bi-arrow-down-circle" aria-hidden="true"></i> @UpdateLabel(_Hardware, card!.Kind, drain: true)
+                    </button>
+                    <span class="nhw-hint">@(ArrivalReason ?? (_Hardware.RunningGuests == 1 ? T("1 VM déplacée, puis ramenée") : T("{0} VM déplacées, puis ramenées", _Hardware.RunningGuests)))</span>
+                </div>
+            }
+            else if (_Hardware.Outdated > 0)
+            {
+                <div class="nhw-line">
+                    <button type="button" class="btn btn-sm act-blue" disabled="@(!CanAct)" @onclick="UpdateAsync"
+                            title="@(CanAct ? T("Firmwares mis à jour par l'IPMI, dans une opération") : Denied)">
+                        <i class="bi bi-arrow-down-circle" aria-hidden="true"></i> @UpdateLabel(_Hardware, card!.Kind, drain: false)
+                    </button>
+                    <span class="nhw-hint">@T("un firmware à la fois, puis redémarrage")</span>
+                </div>
+            }
+
+            @if (_Hardware.Power == HostPowerState.Off)
+            {
+                <div class="alert alert-info nhw-alert" role="status">
+                    <i class="bi bi-power" aria-hidden="true"></i>
+                    <span class="nhw-grow">@(FromSheet ? T("Nœud éteint : il se démarre par son IPMI.") : T("Nœud éteint : il se démarre par son IPMI, depuis sa fiche."))</span>
+                    <button type="button" class="btn btn-cmd btn-sm act-green" disabled="@(!CanAct || !_Hardware.CanPowerOn)" @onclick="PowerOnAsync"
+                            title="@(CanAct ? T("Démarrer le nœud par son IPMI") : Denied)"><i class="bi bi-play-fill" aria-hidden="true"></i> @T("Démarrer")</button>
+                </div>
+            }
+            else if (_Hardware is { Power: HostPowerState.On, CanPowerOff: true } && FromSheet)
+            {
+                @* Clean shutdown through the card (ACPI), empty node only: otherwise Maintenance (Stop preset) drains it first. *@
+                <div class="nhw-line">
+                    <span class="nhw-hint nhw-grow"><i class="bi bi-power" aria-hidden="true"></i> @T("Nœud allumé")</span>
+                    <button type="button" class="btn btn-cmd btn-sm act-red" disabled="@(!CanAct || _Hardware.RunningGuests > 0)" @onclick="PowerOffAsync"
+                            title="@(!CanAct ? Denied : _Hardware.RunningGuests > 0 ? T("VM en marche : videz-le d'abord (Maintenance)") : T("Arrêt propre du nœud par son IPMI"))">
+                        <i class="bi bi-stop-fill" aria-hidden="true"></i> @T("Arrêter")
+                    </button>
+                </div>
+            }
+
+            @* Card log: the latest entries, read on demand, read-only. *@
+            <div class="nhw-line">
+                <button type="button" class="btn btn-outline-secondary btn-sm" aria-expanded="@(_Events is not null ? "true" : "false")" disabled="@_EventsLoading" @onclick="ToggleEventsAsync"
+                        title="@T("Dernières entrées du journal d'événements de la carte, sans rien modifier")">
+                    <i class="bi bi-journal-text" aria-hidden="true"></i> @T("Journal de la carte")
+                </button>
+                @if (_EventsLoading)
+                {
+                    <span class="nhw-hint">@T("Lecture du journal")</span>
+                }
+            </div>
+            <ApiErrorAlert Error="_EventsError"/>
+            @if (_Events is { } events)
+            {
+                @if (events.Count == 0)
+                {
+                    <p class="nhw-muted">@T("Journal vide.")</p>
+                }
+                else
+                {
+                    <div class="nhw-events" role="table" aria-label="@T("Journal de la carte")">
+                        @foreach (var e in events)
+                        {
+                            <div class="nhw-event" role="row">
+                                <span role="cell" class="nhw-mono">@(e.When is { } when ? when.ToLocalTime().ToString("dd/MM/yy HH:mm", System.Globalization.CultureInfo.CurrentCulture) : "—")</span>
+                                <span role="cell" class="@(e.Severity is "Critical" ? "nhw-warn" : e.Severity is "Warning" ? "nhw-hint" : "")" title="@e.Text">@e.Text</span>
+                            </div>
+                        }
+                    </div>
+                }
+            }
+
+            @if (_Hardware is { Power: HostPowerState.On, ProxmoxOnline: false } && FromSheet)
+            {
+                @* Frozen host: on according to its card, offline for Proxmox; forced reboot, node name typed, no running VM visible. *@
+                <div class="alert alert-warning nhw-alert" role="status">
+                    <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                    <span class="nhw-grow">@T("Allumé mais hors ligne pour Proxmox : redémarrage forcé par son IPMI.")</span>
+                </div>
+                <div class="nhw-line">
+                    <label class="nhw-confirm" for="nhw-cycle-@_Id">@T("Tapez") <strong>@Node</strong> @T("pour confirmer")</label>
+                    <input id="nhw-cycle-@_Id" type="text" class="form-control form-control-sm nhw-confirm-input" @bind="_CycleName" @bind:event="oninput"
+                           autocomplete="off" spellcheck="false" disabled="@(!CanAct)"/>
+                    <button type="button" class="btn btn-cmd btn-sm act-yellow" disabled="@(!CanAct || _Hardware.RunningGuests > 0 || _CycleName.Trim() != Node)" @onclick="PowerCycleAsync"
+                            title="@(!CanAct ? Denied : _Hardware.RunningGuests > 0 ? T("VM en marche visibles : refusé") : T("Coupure et redémarrage de l'hôte par son IPMI"))">
+                        <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Redémarrer de force")
+                    </button>
+                </div>
+            }
+        }
+    }
+</div>
+
+@code {
+    private readonly string _Id = Guid.NewGuid().ToString("N")[..8];
+    private NodeHardwareDto? _Hardware;
+    private ManagementCardTestDto? _Test;
+    private ErrorDetail? _Error;
+    private string? _LoadedKey;
+    private bool _Editing;
+    private bool _Busy;
+    private bool _Saved;
+    private string _CycleName = "";
+    private IReadOnlyList<HardwareEventDto>? _Events;
+    private ErrorDetail? _EventsError;
+    private bool _EventsLoading;
+    private ManagementCardKind _Kind = ManagementCardKind.Idrac;
+    private string _Address = "";
+    private string _Username = "";
+    private string _Password = "";
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    /// <summary>Target and arming ready in the window hosting the step (OperationTargetCard): Start and Update possible.</summary>
+    [Parameter]
+    public bool Ready { get; set; }
+
+    /// <summary>Opened from the node page: the "Host powered off" alert does not point back to it.</summary>
+    [Parameter]
+    public bool FromSheet { get; set; }
+
+    /// <summary>
+    ///     "OK" after saving the card: the window closes (and the page reads the card again). Without a callback (the "Add a
+    ///     node" wizard), no "OK": the step keeps its Next and Back buttons.
+    /// </summary>
+    [Parameter]
+    public EventCallback OnOk { get; set; }
+
+    /// <summary>The card has just been saved (true) or the step starts over (false): the window removes its footer "Close" during the
+    /// "OK".</summary>
+    [Parameter]
+    public EventCallback<bool> SavedChanged { get; set; }
+
+    /// <summary>After a requested start or a started update (the window can close).</summary>
+    [Parameter]
+    public EventCallback OnLaunched { get; set; }
+
+    // Member node: its IPMI card as the API allows (FunctionCheck.Node).
+    private bool CanManage => _Access.CanMaintain(Datacenter.Id, Node);
+
+    private bool CanAct => Ready && CanManage && !_Busy;
+
+    private string Denied => _Access.IsViewingAs ? T("« Voir comme » : lecture seule")
+        : !CanManage ? T("Droit « Maintenance des nœuds » requis") : T("Armez le datacenter d'abord");
+
+    private bool Filled => _Address.Trim().Length > 0 && _Username.Trim().Length > 0 && (_Password.Length > 0 || _Hardware?.Card is { HasPassword: true });
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        var key = $"{Datacenter.Id}|{Node}";
+        if (key == _LoadedKey || string.IsNullOrWhiteSpace(Node))
+            return;
+        _LoadedKey = key;
+        await ReloadAsync();
+    }
+
+    /// <summary>Reads the card and hardware again (after the Access step, or at the end of an update).</summary>
+    public async Task ReloadAsync()
+    {
+        (_Hardware, _Error, _Editing, _Saved) = (null, null, false, false);
+        StateHasChanged();
+        var response = await _Api.GetNodeHardwareAsync(Datacenter.Id, Node);
+        _Hardware = response.Data ?? new NodeHardwareDto();
+        _Error = response.Success ? null : response.Error;
+        // No card: the input opens by default for those who can do it.
+        if (_Hardware.Card is null && CanManage && response.Success)
+            StartEdit();
+        StateHasChanged();
+        await LoadArrivalsAsync();
+    }
+
+    private List<ArrivalChoiceDto> _Arrivals = [];
+
+    private readonly Dictionary<string, string> _ArrivalStorages = new(StringComparer.Ordinal);
+
+    private bool _ArrivalsLoading;
+
+    private string? _ArrivalsError;
+
+    /// <summary>"Drain then update": target nodes of the VMs with local disks and their possible storages (maintenance preview,
+    /// read-only).</summary>
+    private async Task LoadArrivalsAsync()
+    {
+        (_Arrivals, _ArrivalsError) = ([], null);
+        _ArrivalStorages.Clear();
+        if (_Hardware is not { Outdated: > 0, RunningGuests: > 0, ActiveJobId: null } || !CanManage)
+            return;
+        _ArrivalsLoading = true;
+        StateHasChanged();
+        var read = await _Api.PreviewMaintenanceAsync(Datacenter.Id, Node,
+            new MaintenanceRequest { Operations = MaintenanceOperations.All, Reboot = MaintenanceRebootMode.Always });
+        _ArrivalsLoading = false;
+        _Arrivals = read is { Success: true, Data: { } preview } ? [.. preview.ArrivalChoices] : [];
+        _ArrivalsError = read.Success ? null : read.Error?.Message ?? T("Lecture impossible");
+        StateHasChanged();
+    }
+
+    private void SetArrival(string node, string? storage)
+    {
+        if (string.IsNullOrEmpty(storage))
+            _ArrivalStorages.Remove(node);
+        else
+            _ArrivalStorages[node] = storage;
+    }
+
+    /// <summary>Button greyed out as long as a target node awaits its destination storage (or has none with enough room).</summary>
+    private string? ArrivalReason =>
+        _ArrivalsLoading ? T("Lecture des disques locaux")
+        : _ArrivalsError is { } error ? error
+        : _Arrivals.FirstOrDefault(c => c.Storages.Count == 0) is { } full ? T("Aucun stockage avec la place sur {0}", full.Node)
+        : _Arrivals.Any(c => !c.Storages.Any(s => s.Storage == _ArrivalStorages.GetValueOrDefault(c.Node))) ? T("Choisissez le stockage d'arrivée des disques locaux")
+        : null;
+
+    private void StartEdit()
+    {
+        var card = _Hardware?.Card;
+        (_Kind, _Address, _Username, _Password, _Editing, _Test) = (card?.Kind ?? ManagementCardKind.Idrac, card?.Address ?? "", card?.Username ?? "", "", true, null);
+    }
+
+    private ManagementCardRequest Request() =>
+        new() { Kind = _Kind, Address = _Address.Trim(), Username = _Username.Trim(), Password = _Password.Length > 0 ? _Password : null };
+
+    /// <summary>"Test": the entered card read by the API, nothing saved; the result stays displayed until the next input.</summary>
+    private async Task TestAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = Request();
+        if (NodeHardwareValidator.Validate(request, _Hardware?.Card) is { } invalid)
+        {
+            _Error = new ErrorDetail { Code = ApiErrorCodes.ValidationError, Message = invalid };
+            return;
+        }
+
+        (_Busy, _Error, _Test) = (true, null, null);
+        var response = await _Api.TestManagementCardAsync(Datacenter.Id, Node, request);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Error = response.Error;
+            return;
+        }
+
+        _Test = response.Data;
+    }
+
+    private string TestDetail(ManagementCardTestDto test) => string.Join(" · ", new[]
+    {
+        NodeHardwareRules.KindName(_Kind), test.Power switch { HostPowerState.On => T("hôte allumé"), HostPowerState.Off => T("hôte éteint"), _ => null },
+        T("compte accepté")
+    }.OfType<string>());
+
+    // Cancel: the typed password of the management card does not stay in the step.
+    private void CancelEdit() => (_Editing, _Error, _Password) = (false, null, "");
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = Request();
+        if (NodeHardwareValidator.Validate(request, _Hardware?.Card) is { } invalid)
+        {
+            _Error = new ErrorDetail { Code = ApiErrorCodes.ValidationError, Message = invalid };
+            return;
+        }
+
+        _Busy = true;
+        var response = await _Api.SaveManagementCardAsync(Datacenter.Id, Node, request);
+        _Busy = false;
+        _Password = "";
+        if (!response.Success || response.Data is null)
+        {
+            _Error = response.Error;
+            return;
+        }
+
+        (_Hardware, _Error, _Editing) = (response.Data, null, false);
+        if (OnOk.HasDelegate && response.Data.Card is not null)
+        {
+            _Saved = true;
+            await SavedChanged.InvokeAsync(true);
+        }
+    }
+
+    /// <summary>"OK": the window closes; the step starts again from the card read at its next opening.</summary>
+    private async Task ConfirmAsync()
+    {
+        _Saved = false;
+        await SavedChanged.InvokeAsync(false);
+        await OnOk.InvokeAsync();
+    }
+
+    private async Task UpdateAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var drain = _Hardware!.RunningGuests > 0;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.UpdateNodeFirmwareAsync(Datacenter.Id, Node, new FirmwareUpdateRequest
+            {
+                Drain = drain, ArrivalStorages = drain ? new Dictionary<string, string>(_ArrivalStorages, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal)
+            }),
+            drain ? T("Vider {0} puis mettre à jour ses firmwares", Node) : T("Mettre à jour les firmwares de {0}", Node), null, error => _Error = error);
+        _Busy = false;
+        if (job is null)
+            return;
+        _Hardware = _Hardware! with { ActiveJobId = job.Id };
+        await OnLaunched.InvokeAsync();
+    }
+
+    private async Task PowerOnAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var hardware = await _Runner.RunClientInFormAsync(() => _Api.PowerOnNodeAsync(Datacenter.Id, Node), T("Démarrer {0}", Node),
+            T("Démarrage de {0} demandé à son IPMI.", Node), error => _Error = error);
+        _Busy = false;
+        if (hardware is null)
+            return;
+        _Hardware = hardware;
+        await OnLaunched.InvokeAsync();
+    }
+
+    private async Task PowerOffAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var hardware = await _Runner.RunClientInFormAsync(() => _Api.PowerOffNodeAsync(Datacenter.Id, Node), T("Arrêter {0}", Node),
+            T("Arrêt propre de {0} demandé à son IPMI.", Node), error => _Error = error);
+        _Busy = false;
+        if (hardware is null)
+            return;
+        _Hardware = hardware;
+        await OnLaunched.InvokeAsync();
+    }
+
+    /// <summary>Opens (reading the card) or closes the log; nothing is written.</summary>
+    private async Task ToggleEventsAsync()
+    {
+        if (_Events is not null)
+        {
+            (_Events, _EventsError) = (null, null);
+            return;
+        }
+
+        (_EventsLoading, _EventsError) = (true, null);
+        var response = await _Api.GetNodeHardwareEventsAsync(Datacenter.Id, Node);
+        _EventsLoading = false;
+        if (response.Success)
+            _Events = response.Data ?? [];
+        else
+            _EventsError = response.Error;
+    }
+
+    private async Task PowerCycleAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_CycleName.Trim() != Node)
+            return;
+        _Busy = true;
+        var hardware = await _Runner.RunClientInFormAsync(() => _Api.PowerCycleNodeAsync(Datacenter.Id, Node), T("Redémarrer de force {0}", Node),
+            T("Redémarrage forcé de {0} demandé à son IPMI.", Node), error => _Error = error);
+        _Busy = false;
+        if (hardware is null)
+            return;
+        (_Hardware, _CycleName) = (hardware, "");
+        await OnLaunched.InvokeAsync();
+    }
+
+    /// <summary>Short label of the line: the family, the card by its name; several components: their number.</summary>
+    private static string Label(FirmwareRowDto row, ManagementCardKind kind)
+    {
+        var label = row.Category switch
+        {
+            FirmwareCategory.Bios => "BIOS",
+            FirmwareCategory.ManagementCard => NodeHardwareRules.KindName(kind),
+            FirmwareCategory.Controller => T("Carte RAID"),
+            FirmwareCategory.Disk => T("Disques"),
+            FirmwareCategory.Network => T("Carte réseau"),
+            _ => NodeHardwareRules.ShortName(row.Name)
+        };
+        return row.Count > 1 ? $"{label} ({row.Count})" : label;
+    }
+
+    /// <summary>
+    ///     Update button: the firmwares named up to two ("Update BIOS and iLO"), their number beyond that;
+    ///     node to drain first: "Drain then update …".
+    /// </summary>
+    private static string UpdateLabel(NodeHardwareDto hardware, ManagementCardKind kind, bool drain)
+    {
+        // In the sentence, "Carte RAID" is written "carte RAID"; an acronym (BIOS, iLO) stays as is.
+        var names = hardware.Firmwares.Where(f => f.CanUpdate).Select(f => Label(f, kind))
+            .Select(n => n.Length > 1 && char.IsUpper(n[0]) && char.IsLower(n[1]) ? char.ToLower(n[0], CultureInfo.CurrentCulture) + n[1..] : n).ToList();
+        return (names.Count, drain) switch
+        {
+            (1, false) => T("Mettre à jour {0}", names[0]),
+            (2, false) => T("Mettre à jour {0} et {1}", names[0], names[1]),
+            (_, false) => T("Mettre à jour les {0}", names.Count),
+            (1, true) => T("Vider puis mettre à jour {0}", names[0]),
+            (2, true) => T("Vider puis mettre à jour {0} et {1}", names[0], names[1]),
+            _ => T("Vider puis mettre à jour les {0}", names.Count)
+        };
+    }
+
+    private static string StatusLabel(FirmwareStatus status) => status switch
+    {
+        FirmwareStatus.UpToDate => T("à jour"),
+        FirmwareStatus.Outdated => T("à mettre à jour"),
+        _ => T("hors catalogue")
+    };
+
+    private static string StatusClass(FirmwareStatus status) => status switch
+    {
+        FirmwareStatus.UpToDate => "nhw-ok",
+        FirmwareStatus.Outdated => "nhw-warn",
+        _ => "nhw-muted"
+    };
+}

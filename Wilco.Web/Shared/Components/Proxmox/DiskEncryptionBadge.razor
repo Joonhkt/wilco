@@ -1,0 +1,80 @@
+@*
+    Encryption of a disk or an OSD: SED enabled, SED possible, dm-crypt (Ceph), none, unknown; the standard read or the reason
+    in the tooltip. Disks tab of a node, list of OSDs on the Ceph page, "Add disks" window.
+*@
+@switch (Kind)
+{
+    case DiskEncryptionKind.SedEnabled:
+        <span class="badge badge-success text-nowrap" title="@Tip"><i class="bi bi-shield-lock" aria-hidden="true"></i> @T("SED activé")</span>
+        break;
+    case DiskEncryptionKind.DmCrypt:
+        <span class="badge badge-success text-nowrap" title="@Tip"><i class="bi bi-lock" aria-hidden="true"></i> @T("dm-crypt (Ceph)")</span>
+        break;
+    case DiskEncryptionKind.SedPossible:
+        <span class="badge badge-info text-nowrap" title="@Tip"><i class="bi bi-shield" aria-hidden="true"></i> @T("SED possible ({0})", Sed?.Standard ?? "Opal")</span>
+        break;
+    case DiskEncryptionKind.None:
+        <span class="text-muted text-nowrap" title="@Tip">@T("aucun")</span>
+        break;
+    default:
+        <span class="text-muted text-nowrap" title="@Tip">@(Loading ? "—" : T("inconnu"))</span>
+        break;
+}
+
+@code {
+    /// <summary>SED of the disk read through the SSH key; null as long as it is not read (or node unreadable).</summary>
+    [Parameter]
+    public DiskSedDto? Sed { get; set; }
+
+    /// <summary>OSD encrypted by Ceph (dm-crypt); null for a disk without an OSD or if Proxmox does not say.</summary>
+    [Parameter]
+    public bool? DmCrypt { get; set; }
+
+    /// <summary>Reason for an unreadable node (no SSH key, old script), stated in the tooltip.</summary>
+    [Parameter]
+    public string? Error { get; set; }
+
+    /// <summary>Reading in progress: a dash rather than "unknown".</summary>
+    [Parameter]
+    public bool Loading { get; set; }
+
+    /// <summary>Why a disk's SED is not read, in one sentence (tooltip of the pill, visible line of the Ceph page).</summary>
+    public static string ReasonText(DiskSedReason reason) => reason switch
+    {
+        DiskSedReason.NoTool => T("Ni nvme, ni smartctl, ni sedutil-cli n'ont répondu sur le nœud"),
+        DiskSedReason.DiscoveryUnreadable => T("Commandes de sécurité annoncées, découverte TCG illisible"),
+        DiskSedReason.TypeUnread => T("Commandes TCG présentes : la norme se lit avec sedutil-cli"),
+        DiskSedReason.Usb => T("Disque USB : le pont ne laisse pas passer les commandes de sécurité"),
+        _ => T("Disque SAS : lisible avec sedutil-cli seulement")
+    };
+
+    private DiskEncryptionKind Kind => DiskSedRules.Kind(Sed, DmCrypt);
+
+    private string Tip
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (Sed?.Standard is { } standard)
+                parts.Add(Sed.Locking switch
+                {
+                    DiskSedLocking.Enabled => T("{0}, verrouillage activé : plage globale pas vérifiable par {app}", standard),
+                    DiskSedLocking.Disabled => T("{0}, verrouillage pas activé : chiffrement matériel possible, plus rapide que dm-crypt", standard),
+                    _ => T("{0}, verrouillage pas lu", standard)
+                });
+            else if (Sed?.Support is DiskSedSupport.AtaSecurity)
+                parts.Add(T("Mot de passe ATA seulement : pas un SED Opal"));
+            else if (Sed?.Support is DiskSedSupport.None)
+                parts.Add(T("Le disque ne sait pas chiffrer par lui-même"));
+            if (Sed?.Locked == true)
+                parts.Add(T("Disque verrouillé (Locked) : illisible tant qu'il n'est pas déverrouillé"));
+            if (Sed?.Reason is { } reason && reason != DiskSedReason.None)
+                parts.Add(ReasonText(reason));
+            if (DmCrypt == true)
+                parts.Add(T("OSD chiffré par Ceph (dm-crypt)"));
+            if (Error is not null)
+                parts.Add(Error);
+            return string.Join(" · ", parts);
+        }
+    }
+}

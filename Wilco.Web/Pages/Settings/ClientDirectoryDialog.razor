@@ -1,0 +1,638 @@
+@using Entities.Settings
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject IToastService _Toasts
+@*
+    Client directory of the portal: a single window, from the form (4 choices) to the notified portal. "Client
+    portal" target and arming at the bottom (OperationTargetCard: the API requires being armed on production), sign-in to Microsoft with a
+    code (copied, page opened in a new tab), then the 6 steps live (the state is re-read every 2 s and the next part restarted as long
+    as the window lives); a step in error carries "Resume" (or "Other account" for an account without rights). Renew the secret:
+    same window, same sign-in. The secret is never shown.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="vm-dialog cd-dialog" Title="@Title" CloseButton="@(!Finished)" CloseLabel="@CloseLabel">
+    <ChildContent>
+        @if (_State is not { } state)
+        {
+            <LoadingSpinner/>
+        }
+        else
+        {
+            @if (View == ClientDirectoryView.Form && !_Renew)
+            {
+                <div class="cd-form">
+                    <label class="cd-field">
+                        <span class="cd-label">@T("Nom de l'annuaire")</span>
+                        <span class="cd-input-row">
+                            <input class="form-control font-mono" @bind="_Name" @bind:event="oninput" spellcheck="false" autocomplete="off" maxlength="26"/>
+                            <span class="cd-suffix">.onmicrosoft.com</span>
+                        </span>
+                        @if (state.NameTaken && _Name == _TakenName)
+                        {
+                            <span class="cd-bad">@T("« {0} » est déjà pris par un autre annuaire Microsoft.", _TakenName)</span>
+                            <span class="cd-hint">@T("Essayez :")
+                                @foreach (var name in ClientDirectoryRules.Suggestions(_TakenName, _Country))
+                                {
+                                    <button type="button" class="btn btn-outline-secondary btn-sm cd-chip" @onclick="() => _Name = name">@name</button>
+                                }
+                            </span>
+                        }
+                        else if (_Name.Length > 0 && !ClientDirectoryRules.NameValid(_Name))
+                        {
+                            <span class="cd-bad">@T("Minuscules et chiffres seulement, 26 au plus.")</span>
+                        }
+                        else
+                        {
+                            <span class="cd-hint">@T("Adresse de connexion des clients :") <span class="font-mono">@(_Name.Length > 0 ? _Name : T("nom")).ciamlogin.com</span></span>
+                        }
+                    </label>
+                    <div class="cd-field">
+                        <span class="cd-label">@T("Lieu des données")</span>
+                        <span class="cd-input-row">
+                            <SingleSelect Icon="bi-globe" TValue="string" Value="_Region" ValueChanged="v => _Region = v" Options="RegionOptions" AriaLabel="@T("Lieu des données")"/>
+                            <input class="form-control cd-country" @bind="_Country" @bind:event="oninput" maxlength="2" aria-label="@T("Pays")" spellcheck="false"/>
+                        </span>
+                        <span class="cd-hint">@T("Les données des clients restent dans cette zone. Non modifiable ensuite.")</span>
+                    </div>
+                    <div class="cd-field">
+                        <span class="cd-label">@T("Durée du secret")</span>
+                        <SingleSelect Icon="bi-calendar-event" TValue="int" Value="_Days" ValueChanged="v => _Days = v" Options="DayOptions" AriaLabel="@T("Durée du secret")"/>
+                        <span class="cd-hint">@T("{app} prévient avant la fin et le renouvelle sans coupure.")</span>
+                    </div>
+                    <label class="cd-field">
+                        <span class="cd-label">@T("Adresse publique du portail")</span>
+                        <span class="cd-input-row">
+                            <span class="cd-suffix">https://</span>
+                            <input class="form-control font-mono" @bind="_Host" @bind:event="oninput" spellcheck="false" autocomplete="off" placeholder="portail.example.com"/>
+                        </span>
+                        <span class="cd-hint">@T("{app} en déduit les adresses de retour :") <span class="font-mono">/signin-oidc</span> @T("et") <span class="font-mono">/signout-callback-oidc</span>.</span>
+                    </label>
+                    <p class="cd-note">@T("{app} vous demande ensuite de vous connecter à Microsoft par un code : il ne voit jamais votre mot de passe.")</p>
+                </div>
+            }
+            else if (_Renew && !_RenewStarted)
+            {
+                <div class="cd-form">
+                    <div class="cd-kv"><span class="cd-label">@T("Secret actuel")</span><span>@(state.SecretExpiresAt is { } end ? T("expire le {0}", DisplayFormat.Date(end)) : T("absent du coffre"))</span></div>
+                    <div class="cd-field">
+                        <span class="cd-label">@T("Nouvelle durée")</span>
+                        <SingleSelect Icon="bi-calendar-event" TValue="int" Value="_Days" ValueChanged="v => _Days = v" Options="DayOptions" AriaLabel="@T("Nouvelle durée")"/>
+                    </div>
+                    @RenewSteps(false)
+                    <p class="cd-note">@T("Même connexion à Microsoft par code que pour la création. Rappel : {app} prévient 30 jours avant l'échéance.")</p>
+                </div>
+            }
+            else if (View == ClientDirectoryView.Code || state.SignInError is not null)
+            {
+                <div class="cd-summary">
+                    <span class="font-mono">@_Name</span><span>@RegionText</span><span class="font-mono">@_Host</span><span>@T("secret {0} mois", _Days / 30)</span>
+                </div>
+            }
+
+            @if (state.SignInError is { } refused && state.SignIn is null)
+            {
+                <div class="cd-alert">
+                    <strong>@T("Accès refusé chez Microsoft.")</strong>
+                    <span>@(ClientDirectoryRules.ConsentRefused(refused) ? T("Vous n'avez pas accepté l'accès demandé à {app}. Rien n'a été créé.") : refused)</span>
+                </div>
+            }
+
+            @if (View == ClientDirectoryView.Code && state.SignIn is { } pending)
+            {
+                <div class="cd-code">
+                    <span>@T("Allez sur cette page et saisissez le code") <span class="font-mono">@ShortUri(pending.VerificationUri)</span></span>
+                    <div class="cd-letters" aria-label="@pending.UserCode">
+                        @foreach (var c in pending.UserCode)
+                        {
+                            <span class="cd-letter font-mono">@c</span>
+                        }
+                    </div>
+                    <div class="cd-code-actions">
+                        <CopyButton Text="@pending.UserCode" Label="@T("Copier le code")" CssClass="btn btn-outline-secondary btn-sm"/>
+                        <a class="btn btn-primary btn-sm" href="@pending.VerificationUri" target="_blank" rel="noopener noreferrer"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir la page")</a>
+                    </div>
+                    <span class="cd-wait"><LoadingSpinner Inline/> @T("En attente de votre connexion, le code expire dans {0}", Countdown(pending.ExpiresAt))</span>
+                    <span class="cd-hint">@(pending.Tenant ? T("Connectez-vous au nouvel annuaire avec le même compte : il en est l'administrateur.") : T("Utilisez un compte qui peut créer un annuaire sur l'abonnement Azure de la société."))</span>
+                </div>
+            }
+            else if (_Renew && _RenewStarted)
+            {
+                @RenewSteps(true)
+            }
+            else if (View is ClientDirectoryView.Steps or ClientDirectoryView.Done && !(state.SignInError is not null && ClientDirectoryRules.NeverStarted(state)))
+            {
+                <div class="cd-who">
+                    @if (state.SignedIn || state.SignedInTenant)
+                    {
+                        <span><i class="bi bi-person-check" aria-hidden="true"></i> @T("connecté à Microsoft")</span>
+                    }
+                    @if (SubscriptionName is { } sub)
+                    {
+                        <span class="cd-muted">@T("abonnement")</span> <strong>@sub</strong>
+                    }
+                </div>
+                @if (_Subscriptions is { Count: > 1 } && _AskSubscription)
+                {
+                    <div class="cd-field">
+                        <span class="cd-label">@T("Abonnement Azure")</span>
+                        <SingleSelect Icon="bi-credit-card" TValue="string" Value="_Subscription" ValueChanged="v => _Subscription = v" Options="SubscriptionOptions" AriaLabel="@T("Abonnement Azure")"/>
+                    </div>
+                }
+                @if (Rows.FirstOrDefault(r => r.Rights) is { } refusal)
+                {
+                    <div class="cd-alert">
+                        <strong>@T("Ce compte ne peut pas créer d'annuaire")</strong>
+                        <span>@(SubscriptionName is { } s ? T("sur l'abonnement « {0} » : il lui manque le droit Contributeur. Connectez un autre compte, ou demandez ce droit à l'administrateur Azure.", s) : refusal.Reason)</span>
+                    </div>
+                }
+                <ol class="cd-steps">
+                    @foreach (var row in Rows)
+                    {
+                        <li class="cd-step cd-@row.Status.ToLowerInvariant()">
+                            <span class="cd-ico">@StatusIcon(row.Status)</span>
+                            <span class="cd-step-text">
+                                <strong>@RowTitle(row.Row)</strong>
+                                <span class="cd-muted">@(row.Status == ClientDirectoryRules.Failed && !row.Rights ? T("{0} Rien n'est perdu.", row.Reason ?? "") : RowDetail(row.Row, row.Status == ClientDirectoryRules.Done))</span>
+                            </span>
+                            @if (row.Status == ClientDirectoryRules.Failed)
+                            {
+                                <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@_Busy" @onclick="@(row.Rights ? SignInAgainAsync : ResumeAsync)">
+                                    <i class="bi @(row.Rights ? "bi-person" : "bi-arrow-clockwise")" aria-hidden="true"></i> @(row.Rights ? T("Autre compte") : T("Reprendre"))
+                                </button>
+                            }
+                            else if (row.Row == ClientDirectoryRow.Portal && row.Status == ClientDirectoryRules.Done && state.PortalLastExchange is { } at)
+                            {
+                                <span class="cd-muted">@Ago(at)</span>
+                            }
+                        </li>
+                    }
+                </ol>
+                @if (Rows.Any(r => r.Status == ClientDirectoryRules.Failed && !r.Rights))
+                {
+                    <p class="cd-note">@T("Reprendre repart de l'étape en erreur : l'annuaire et l'application déjà créés sont gardés.")</p>
+                }
+                else if (View == ClientDirectoryView.Steps)
+                {
+                    <p class="cd-note">@T("Vous pouvez fermer cette fenêtre : la création continue tant que la page Paramètres reste ouverte.")</p>
+                }
+            }
+            <FormError Message="@_Error"/>
+            @if (_Target is not null && (!_Started || NeedsAction))
+            {
+                <OperationTargetCard @ref="_TargetCard" Target="_Target" ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_State is { } s)
+        {
+            @if (Finished)
+            {
+                <button type="button" class="btn btn-cmd act-green" @onclick="CloseAsync"><i class="bi bi-check2" aria-hidden="true"></i> @T("Terminer")</button>
+            }
+            else if (_Subscriptions is { Count: > 1 } && _AskSubscription && s.SignIn is null)
+            {
+                <button type="button" class="btn btn-primary" disabled="@(_Busy || string.IsNullOrEmpty(_Subscription))" @onclick="ChooseSubscriptionAsync"><i class="bi bi-play" aria-hidden="true"></i> @T("Continuer")</button>
+            }
+            else if (_Halted && _Started && s.SignIn is null && View == ClientDirectoryView.Steps && !ClientDirectoryRules.NeedsSignIn(s))
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" OnClick="ResumeAsync">
+                    <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Reprendre")
+                </ArmedSubmit>
+            }
+            else if (s.SignIn is null && (View == ClientDirectoryView.Form || (_Renew && !_RenewStarted)))
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!_Renew && !FormValid)" OnClick="StartAsync">
+                    <i class="bi bi-microsoft" aria-hidden="true"></i> @T("Se connecter à Microsoft")
+                </ArmedSubmit>
+            }
+            else if (s.SignIn is null && (s.SignInError is not null || (ClientDirectoryRules.NeedsSignIn(s) && !Rows.Any(r => r.Status == ClientDirectoryRules.Failed))))
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" OnClick="SignInAgainAsync">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @(s.SignInError is not null ? T("Recommencer la connexion") : T("Se connecter à Microsoft"))
+                </ArmedSubmit>
+            }
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private OperationTarget? _Target;
+    private ClientDirectoryStateDto? _State;
+    private IReadOnlyList<ClientDirectorySubscriptionDto>? _Subscriptions;
+    private System.Threading.Timer? _Timer;
+    private string _Name = "";
+    private string _TakenName = "";
+    private string _Region = "Europe";
+    private string _Country = "";
+    private string _Host = "";
+    private int _Days = 365;
+    private string _Subscription = "";
+    private string? _Error;
+    private bool _Renew;
+    private bool _RenewStarted;
+    private bool _Rotated;
+    private bool _Started;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _InFlight;
+    private bool _AskSubscription;
+    private bool _SubscriptionChosen;
+    private bool _TenantSignInAsked;
+
+    // A refusal from the API (not armed, missing setting) stops the automatic continuation until the next action: never calls in a loop.
+    private bool _Halted;
+    private DateTimeOffset _LastRun;
+
+    /// <summary>Catalog settings (form values); a setting saved here goes back up to the page.</summary>
+    [Parameter]
+    public IReadOnlyList<SettingDto> Settings { get; set; } = [];
+
+    [Parameter]
+    public EventCallback<SettingDto> OnSettingChanged { get; set; }
+
+    /// <summary>State re-read (card up to date when the window closes or everything is done).</summary>
+    [Parameter]
+    public EventCallback<ClientDirectoryStateDto> OnState { get; set; }
+
+    /// <summary>End of the window: creation fully done, or secret renewed.</summary>
+    private bool Finished => _Renew ? _Rotated : View == ClientDirectoryView.Done;
+
+    private ClientDirectoryView View => _State is { } s ? ClientDirectoryRules.View(s, _Started) : ClientDirectoryView.Form;
+
+    private IReadOnlyList<ClientDirectoryRowState> Rows => _State is { } s ? ClientDirectoryRules.Rows(s, _InFlight || s.SignIn is null && !ClientDirectoryRules.NeedsSignIn(s)) : [];
+
+    /// <summary>The arming card stays as long as an action awaits the operator (sign-in, resume); hidden while it runs by itself.</summary>
+    private bool NeedsAction => _State is { } s && s.SignIn is null && (_Halted || s.SignInError is not null || ClientDirectoryRules.NeedsSignIn(s) || Rows.Any(r => r.Status == ClientDirectoryRules.Failed));
+
+    private string Title => _Renew ? T("Renouveler le secret")
+        : View == ClientDirectoryView.Done ? T("Annuaire des clients créé")
+        : View == ClientDirectoryView.Steps ? T("Création de l'annuaire des clients") : T("Créer l'annuaire des clients");
+
+    private string CloseLabel => View == ClientDirectoryView.Steps && !Rows.Any(r => r.Status == ClientDirectoryRules.Failed) ? T("Masquer")
+        : Rows.Any(r => r.Status == ClientDirectoryRules.Failed) ? T("Fermer") : T("Annuler");
+
+    private bool FormValid => ClientDirectoryRules.NameValid(_Name) && ClientDirectoryRules.HostValid(ClientDirectoryRules.HostOf(_Host))
+                              && ClientDirectoryRules.CountryValid(_Country) && !(_State?.NameTaken == true && _Name == _TakenName);
+
+    private IReadOnlyList<SelectOption<string>> RegionOptions =>
+    [
+        .. (Setting(PortailSettings.DirectoryLocation.Key)?.Choices ?? []).Select(c => new SelectOption<string>(c.Value, T(c.Label)))
+    ];
+
+    private IReadOnlyList<SelectOption<int>> DayOptions => [.. ClientDirectoryRules.SecretDays.Select(d => new SelectOption<int>(d, T("{0} mois", d / 30)))];
+
+    private IReadOnlyList<SelectOption<string>> SubscriptionOptions => [.. (_Subscriptions ?? []).Select(s => new SelectOption<string>(s.Id, s.Name))];
+
+    private string? SubscriptionName => _Subscriptions?.FirstOrDefault(s => s.Id == _Subscription)?.Name;
+
+    private string RegionText => $"{RegionOptions.FirstOrDefault(o => o.Value == _Region)?.Label ?? _Region}, {CountryName(_Country)}";
+
+    private SettingDto? Setting(string key) => Settings.FirstOrDefault(s => s.Key == key);
+
+    private string Value(SettingDefinition definition) => Setting(definition.Key)?.Value ?? definition.Default;
+
+    /// <summary>Opens the window: creation (or resume if already started), or secret renewal.</summary>
+    public async Task ShowAsync(bool renew, ClientDirectoryStateDto? state = null)
+    {
+        _Busy = false;
+        (_Renew, _RenewStarted, _Rotated, _Error, _Busy, _InFlight, _Ready) = (renew, false, false, null, false, false, false);
+        (_AskSubscription, _SubscriptionChosen, _TenantSignInAsked, _Subscriptions) = (false, false, false, null);
+        _Name = Value(PortailSettings.DirectoryName);
+        _Region = Value(PortailSettings.DirectoryLocation);
+        _Country = Value(PortailSettings.DirectoryCountry);
+        _Host = Value(PortailSettings.DirectoryPortalHost);
+        _Subscription = Value(PortailSettings.DirectorySubscription);
+        _Days = int.TryParse(Value(PortailSettings.DirectorySecretDays), out var days) ? ClientDirectoryRules.SecretDays.MinBy(d => Math.Abs(d - days)) : 365;
+        _State = state ?? (await _Api.GetClientDirectoryAsync()).Data;
+        _Started = !renew && _State is { } s && !ClientDirectoryRules.NeverStarted(s);
+        _TakenName = _State?.NameTaken == true ? _Name : "";
+        _Target = await TargetAsync();
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        _Timer ??= new System.Threading.Timer(_ => _ = InvokeAsync(TickAsync), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+    }
+
+    /// <summary>Target of the client portal: the first production datacenter to arm (the API requires production to be armed).</summary>
+    private async Task<OperationTarget?> TargetAsync()
+    {
+        var all = (await _Api.GetDatacentersAsync()).Data ?? [];
+        var dc = ProductionArmingRules.ToArm(all, d => d.Protection).FirstOrDefault();
+        return dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), _Renew ? T("secret du portail") : T("annuaire Microsoft, une fois"));
+    }
+
+    /// <summary>"Sign in to Microsoft": form settings saved, then sign-in (or straight to the next part if the token is there).</summary>
+    private async Task StartAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Halted = false;
+        _Busy = true;
+        _Error = null;
+        if (!await SaveFormAsync())
+        {
+            _Busy = false;
+            return;
+        }
+
+        _Started = !_Renew;
+        _RenewStarted = _Renew;
+        _TakenName = "";
+        if (_State is { } s && !_Renew && !ClientDirectoryRules.NeedsSignIn(s))
+            await ActAsync(() => _Api.ClientDirectoryRunAsync(), T("création de l'annuaire des clients"), T("Création de l'annuaire des clients relancée."));
+        else
+            await ActAsync(() => _Api.ClientDirectorySignInAsync(), T("connexion à Microsoft"), T("Code de Microsoft prêt."));
+        _Busy = false;
+    }
+
+    private async Task SignInAgainAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Halted = false;
+        _Busy = true;
+        _Error = null;
+        _SubscriptionChosen = false;
+        await ActAsync(() => _Api.ClientDirectorySignInAsync(), T("connexion à Microsoft"), T("Code de Microsoft prêt."));
+        _Busy = false;
+    }
+
+    private async Task ResumeAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Halted = false;
+        _Busy = true;
+        _Error = null;
+        _InFlight = true;
+        await ActAsync(() => _Api.ClientDirectoryRunAsync(), T("reprise de l'annuaire des clients"), T("Annuaire des clients repris."));
+        (_InFlight, _Busy, _LastRun) = (false, false, DateTimeOffset.UtcNow);
+    }
+
+    /// <summary>Operator action: arming of the card, then the call; a refusal stays in the window.</summary>
+    private async Task ActAsync(Func<Task<ApiResponse<ClientDirectoryStateDto>>> call, string label, string done)
+    {
+        ApiResponse<ClientDirectoryStateDto>? last = null;
+        await _Runner.RunInFormAsync(async () =>
+        {
+            last = await call();
+            return last.Success ? ApiResponse<OperationResult>.Ok(new OperationResult()) : ApiResponse<OperationResult>.Fail(last.Error?.Code ?? "error", last.Error?.Message ?? "");
+        }, label, done, error => _Error = error?.Message);
+        if (last?.Data is { } state)
+            await SetStateAsync(state);
+    }
+
+    private async Task<bool> SaveFormAsync()
+    {
+        var values = _Renew
+            ? new (SettingDefinition, string)[] { (PortailSettings.DirectorySecretDays, _Days.ToString(System.Globalization.CultureInfo.InvariantCulture)) }
+            :
+            [
+                (PortailSettings.DirectoryName, _Name.Trim()), (PortailSettings.DirectoryLocation, _Region), (PortailSettings.DirectoryCountry, _Country.Trim().ToUpperInvariant()),
+                (PortailSettings.DirectoryPortalHost, ClientDirectoryRules.HostOf(_Host)), (PortailSettings.DirectorySecretDays, _Days.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            ];
+        foreach (var (definition, value) in values.Where(v => v.Item2 != Value(v.Item1)))
+        {
+            var saved = await _Api.SaveSettingAsync(definition.Key, value);
+            if (saved is not { Success: true, Data: { } dto })
+            {
+                _Error = saved.Error?.Message ?? T("Réglage non enregistré.");
+                return false;
+            }
+
+            await OnSettingChanged.InvokeAsync(dto);
+        }
+
+        return true;
+    }
+
+    private async Task ChooseSubscriptionAsync()
+    {
+        _Halted = false;
+        _Busy = true;
+        if (await SaveSubscriptionAsync(_Subscription))
+            _AskSubscription = false;
+        _Busy = false;
+    }
+
+    private async Task<bool> SaveSubscriptionAsync(string id)
+    {
+        if (id != Value(PortailSettings.DirectorySubscription))
+        {
+            var saved = await _Api.SaveSettingAsync(PortailSettings.DirectorySubscription.Key, id);
+            if (saved is not { Success: true, Data: { } dto })
+            {
+                _Error = saved.Error?.Message ?? T("Réglage non enregistré.");
+                return false;
+            }
+
+            await OnSettingChanged.InvokeAsync(dto);
+        }
+
+        (_Subscription, _SubscriptionChosen) = (id, true);
+        return true;
+    }
+
+    /// <summary>
+    ///     Every 2 s, window open or hidden on the page: state re-read, then the next part without operator action (choice of the
+    ///     subscription, sign-in to the new tenant, remaining steps, tenant being created retried every 10 s, renewed secret).
+    /// </summary>
+    private async Task TickAsync()
+    {
+        if (_InFlight || _Halted || (!_Started && !_RenewStarted))
+            return;
+        _InFlight = true;
+        try
+        {
+            if ((await _Api.GetClientDirectoryAsync()).Data is not { } state)
+                return;
+            await SetStateAsync(state);
+            if (ClientDirectoryRules.PollingDone(state, _RenewStarted, _Rotated))
+            {
+                StopTimer();
+                return;
+            }
+
+            if (state.SignIn is not null || state.SignInError is not null || _Busy)
+                return;
+            if (_RenewStarted)
+            {
+                if (state.SignedInTenant && !_Rotated)
+                {
+                    var rotated = await _Api.ClientDirectoryRotateSecretAsync();
+                    if (rotated.Data is { } after)
+                        await SetStateAsync(after);
+                    _Rotated = rotated.Success && SecretDone(rotated.Data);
+                    if (_Rotated)
+                        _Toasts.ShowSuccess(T("Secret du portail renouvelé : l'ancien reste valable 24 h."));
+                    else
+                        (_Error, _RenewStarted) = (rotated.Error?.Message ?? rotated.Data?.Steps.FirstOrDefault(s => s.Step == "Secret")?.Reason, false);
+                }
+
+                return;
+            }
+
+            if (state.Ready || Rows.Any(r => r.Status == ClientDirectoryRules.Failed) || state.NameTaken)
+                return;
+            var tenantDone = state.Steps.Any(s => s.Step == "Locataire" && s.Status == ClientDirectoryRules.Done);
+            if (!tenantDone && state.SignedIn && !_SubscriptionChosen)
+            {
+                _Subscriptions ??= (await _Api.GetClientDirectorySubscriptionsAsync()).Data ?? [];
+                if (_Subscriptions.Count == 1)
+                    await SaveSubscriptionAsync(_Subscriptions[0].Id);
+                else if (_Subscriptions.Count > 1)
+                {
+                    if (!_Subscriptions.Any(s => s.Id == _Subscription))
+                        _Subscription = _Subscriptions[0].Id;
+                    _AskSubscription = true;
+                }
+                else
+                    (_Error, _Halted) = (T("Aucun abonnement Azure actif pour ce compte."), true);
+                return;
+            }
+
+            if (ClientDirectoryRules.NeedsSignIn(state))
+            {
+                // Tenant created, tenant token not obtained by exchange: one sign-in to the new directory, once, without any action.
+                if (tenantDone && state.SignedIn && !_TenantSignInAsked)
+                {
+                    _TenantSignInAsked = true;
+                    var signIn = await _Api.ClientDirectorySignInAsync();
+                    if (signIn.Data is { } next)
+                        await SetStateAsync(next);
+                    else
+                        (_Error, _Halted) = (signIn.Error?.Message, true);
+                }
+
+                return;
+            }
+
+            var waiting = state.Steps.Any(s => s.Step == "Locataire" && s.Status == ClientDirectoryRules.Running);
+            if (waiting && DateTimeOffset.UtcNow - _LastRun < TimeSpan.FromSeconds(10))
+                return;
+            var run = await _Api.ClientDirectoryRunAsync();
+            _LastRun = DateTimeOffset.UtcNow;
+            if (run.Data is { } ran)
+                await SetStateAsync(ran);
+            else
+                (_Error, _Halted) = (run.Error?.Message, true);
+        }
+        finally
+        {
+            _InFlight = false;
+            StateHasChanged();
+        }
+
+        static bool SecretDone(ClientDirectoryStateDto? s) => s?.Steps.FirstOrDefault(x => x.Step == "Secret")?.Status == ClientDirectoryRules.Done;
+    }
+
+    private async Task SetStateAsync(ClientDirectoryStateDto state)
+    {
+        _State = state;
+        if (state.NameTaken && _TakenName.Length == 0)
+            _TakenName = _Name;
+        await OnState.InvokeAsync(state);
+    }
+
+    private async Task CloseAsync()
+    {
+        await _Dialog.CloseAsync();
+    }
+
+    private RenderFragment RenewSteps(bool live) => __builder =>
+    {
+        var done = _Rotated;
+        <ol class="cd-steps">
+            <li class="cd-step @(done ? "cd-faite" : live ? "cd-encours" : "cd-afaire")">
+                <span class="cd-ico">@StatusIcon(done ? ClientDirectoryRules.Done : live ? ClientDirectoryRules.Running : ClientDirectoryRules.ToDo)</span>
+                <span class="cd-step-text"><strong>@T("Nouveau secret créé")</strong><span class="cd-muted">@T("l'ancien reste valable")</span></span>
+            </li>
+            <li class="cd-step @(done ? "cd-faite" : "cd-afaire")">
+                <span class="cd-ico">@StatusIcon(done ? ClientDirectoryRules.Done : ClientDirectoryRules.ToDo)</span>
+                <span class="cd-step-text"><strong>@T("Rangé au coffre, portail prévenu")</strong><span class="cd-muted">@T("sans coupure de connexion")</span></span>
+            </li>
+            <li class="cd-step cd-afaire">
+                <span class="cd-ico">@StatusIcon(ClientDirectoryRules.ToDo)</span>
+                <span class="cd-step-text"><strong>@T("Ancien secret retiré")</strong><span class="cd-muted">@(_State?.OldSecretRemovalAt is { } at ? T("le {0}", DisplayFormat.DateMinutes(at)) : T("après 24 h"))</span></span>
+            </li>
+        </ol>
+    };
+
+    private static RenderFragment StatusIcon(string status) => __builder =>
+    {
+        switch (status)
+        {
+            case ClientDirectoryRules.Done:
+                <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+                break;
+            case ClientDirectoryRules.Running:
+                <LoadingSpinner Inline/>
+                break;
+            case ClientDirectoryRules.Failed:
+                <i class="bi bi-exclamation-octagon-fill" aria-hidden="true"></i>
+                break;
+            default:
+                <i class="bi bi-circle" aria-hidden="true"></i>
+                break;
+        }
+    };
+
+    private static string RowTitle(ClientDirectoryRow row) => row switch
+    {
+        ClientDirectoryRow.Directory => T("Annuaire créé"), ClientDirectoryRow.Application => T("Application enregistrée"),
+        ClientDirectoryRow.Email => T("Connexion par e-mail et code"), ClientDirectoryRow.Groups => T("Groupes dans le jeton"),
+        ClientDirectoryRow.Secret => T("Secret rangé au coffre"), _ => T("Portail prévenu")
+    };
+
+    private string RowDetail(ClientDirectoryRow row, bool done) => row switch
+    {
+        ClientDirectoryRow.Directory => _State?.Domain ?? $"{_Name}.onmicrosoft.com",
+        ClientDirectoryRow.Application => done ? T("{app} Portail, adresses de retour posées") : T("{app} Portail"),
+        ClientDirectoryRow.Email => done ? T("inscription et connexion réglées") : T("réglage de l'inscription et de la connexion des clients"),
+        ClientDirectoryRow.Groups => done ? T("chaque client voit ses seuls serveurs") : T("{app} saura de quel client est chaque personne"),
+        ClientDirectoryRow.Secret => done && _State?.SecretExpiresAt is { } end ? T("expire le {0}", DisplayFormat.Date(end)) : T("secret de {0} mois, jamais affiché", _Days / 30),
+        _ => done ? T("connexion réelle active") : _State?.Ready == true ? T("en attente du portail") : T("il bascule sur la connexion réelle")
+    };
+
+    internal static string ShortUri(string uri) => uri.Replace("https://", "", StringComparison.OrdinalIgnoreCase).TrimEnd('/');
+
+    internal static string Countdown(DateTimeOffset end)
+    {
+        var left = end - DateTimeOffset.UtcNow;
+        return left <= TimeSpan.Zero ? "0:00" : $"{(int)left.TotalMinutes}:{left.Seconds:00}";
+    }
+
+    private static string Ago(DateTimeOffset at)
+    {
+        var seconds = Math.Max(0, (int)(DateTimeOffset.UtcNow - at).TotalSeconds);
+        return seconds < 60 ? T("il y a {0} s", seconds) : T("il y a {0} min", seconds / 60);
+    }
+
+    internal static string CountryName(string code)
+    {
+        try
+        {
+            return new System.Globalization.RegionInfo(code).DisplayName;
+        }
+        catch (ArgumentException)
+        {
+            return code;
+        }
+    }
+
+    /// <summary>Polling stopped (step finished or page left); the next opening restarts it.</summary>
+    private void StopTimer()
+    {
+        _Timer?.Dispose();
+        _Timer = null;
+    }
+
+    public void Dispose() => StopTimer();
+}

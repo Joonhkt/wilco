@@ -1,0 +1,24 @@
+.hg { display: flex; flex-direction: column; align-items: center; gap: 0.15rem; min-width: 0; text-align: center; }
+.hg-arc { position: relative; width: 100%; max-width: 190px; }
+.hg-small .hg-arc { max-width: 92px; }
+.hg-arc svg { display: block; width: 100%; height: auto; overflow: visible; }
+.hg-track, .hg-fill { fill: none; stroke-width: 11; stroke-linecap: round; }
+.hg-small .hg-track, .hg-small .hg-fill { stroke-width: 13; }
+/* Common rail of the gauges (--bar-track): --border-light equals the card color in dark mode, the rail disappeared there. */
+.hg-track { stroke: var(--bar-track); }
+.hg-fill { stroke: var(--primary); }
+.hg-fill.hg-warning { stroke: var(--warning); }
+.hg-fill.hg-critical { stroke: var(--danger); }
+.hg-peak { stroke: var(--text-primary); stroke-width: 2; stroke-linecap: round; }
+.hg-value { position: absolute; right: 0; bottom: 0; left: 0; color: var(--text-primary); font-size: 1.75rem; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
+.hg-value span { font-size: 0.875rem; }
+.hg-small .hg-value { font-size: 1.125rem; }
+.hg-small .hg-value span { display: none; }
+.hg-label { font-size: 0.875rem; font-weight: 600; color: var(--text-primary); }
+.hg-small .hg-label { font-size: 0.75rem; font-weight: 500; color: var(--text-muted); }
+.hg-sub { font-size: 0.75rem; color: var(--text-muted); }
+.hg-dark .hg-track { stroke: var(--gauge-track-dark); }
+.hg-dark .hg-value, .hg-dark .hg-label { color: var(--text-inverse); }
+.hg-dark .hg-peak { stroke: var(--text-inverse); }
+.hg-value.hg-unreadable { color: var(--warning-text); font-size: 0.9375rem; font-weight: 600; }
+.hg-small .hg-value.hg-unreadable { font-size: 0.75rem; }

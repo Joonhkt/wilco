@@ -1,0 +1,13 @@
+/* Miniature preview of a theme. */
+.thm-mini { display: flex; width: 100%; aspect-ratio: 16 / 10; border-radius: var(--radius-6); overflow: hidden; background: var(--p); }
+.thm-mini-side { display: flex; flex-direction: column; gap: 3px; width: 22%; padding: 5px 4px; background: var(--s); }
+.thm-mini-logo { flex: 0 0 auto; width: 9px; height: 9px; margin-bottom: 3px; border-radius: 50%; background: var(--brand-accent); }
+.thm-mini-nav { flex: 0 0 auto; height: 3px; border-radius: 2px; background: var(--thm-mini-nav); }
+.thm-mini-nav.on { background: var(--a); }
+.thm-mini-main { display: flex; flex: 1 1 0%; flex-direction: column; gap: 4px; min-width: 0; padding: 6px; }
+.thm-mini-hero { position: relative; flex: 0 0 auto; height: 36%; overflow: hidden; border-radius: var(--r); background: var(--h); }
+.thm-mini-bub { position: absolute; top: -55%; right: -14%; width: 52%; aspect-ratio: 1 / 1; border-radius: 50%; background: var(--b); }
+.thm-mini-bub2 { position: absolute; bottom: -70%; left: 12%; width: 34%; aspect-ratio: 1 / 1; border-radius: 50%; background: var(--b); }
+.thm-mini-row { display: flex; flex: 1 1 0%; gap: 4px; }
+.thm-mini-card { flex: 1 1 0%; border-radius: var(--r); background: var(--c); }
+.thm-mini-btn { flex: 0 0 auto; align-self: flex-end; width: 30%; height: 7px; border-radius: 2px; background: var(--a); }

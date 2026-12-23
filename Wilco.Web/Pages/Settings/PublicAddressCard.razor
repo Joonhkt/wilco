@@ -1,0 +1,231 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject NavigationManager _Navigation
+@inject IConfiguration _Configuration
+
+@*
+    Settings › Security › Application address (highlighted):
+    the address in force and its source at the top of the theme (and as one line at the entry of Settings), "Change" opens a
+    single window: the new address, "Test" (the API calls it: is it really this {app}?), what changes (links in mails, return
+    addresses of the sign-ins to update at their provider), then the arming (OperationTargetCard) and "Save" (the API requires
+    the arming and audits). The interface's trusted proxies (TRUSTED_PROXIES) are shown, read-only. "?action=public-address"
+    opens the window on arrival ("address not set" alerts).
+*@
+@if (Compact)
+{
+    <div class="pa-strip">
+        <i class="bi bi-link-45deg" aria-hidden="true"></i>
+        <span class="pa-label">@T("Adresse de l'application")</span>
+        @if (_State is { Url: { } url })
+        {
+            <code class="pa-url" title="@url">@url</code>
+        }
+        else if (_State is not null)
+        {
+            <span class="pa-missing">@T("Non réglée : les mails partent sans lien")</span>
+        }
+        <button type="button" class="btn btn-sm @ActionTones.Css(ActionTone.Neutral) pa-open" @onclick="OpenAsync"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Changer")</button>
+    </div>
+}
+else
+{
+    <section class="sk-card pa-card" id="@Anchor" aria-labelledby="pa-title">
+        <div class="sk-head">
+            <h3 class="sk-title" id="pa-title">@T("Adresse de l'application")<span class="sk-dot">.</span></h3>
+            <span class="sk-sub">@T("Où l'équipe ouvre {app} : liens des mails et adresses de retour des connexions.")</span>
+        </div>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_State is { } state)
+        {
+            <div class="pa-row">
+                @if (state.Url is { } url)
+                {
+                    <code class="pa-url" title="@url">@url</code>
+                }
+                else
+                {
+                    <span class="pa-missing"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("Non réglée : les mails partent sans lien")</span>
+                }
+                <span class="pa-source">@Source(state)</span>
+                <button type="button" class="btn btn-sm @ActionTones.Css(ActionTone.Neutral) pa-open" @onclick="OpenAsync"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Changer")</button>
+            </div>
+            <div class="pa-row pa-proxies">
+                <span class="pa-label">@T("Proxys de confiance")</span>
+                <code>@(TrustedProxies ?? T("aucun"))</code>
+                <span class="pa-source">@T("TRUSTED_PROXIES du serveur, lecture seule : le reverse proxy dont l'interface croit l'adresse transmise.")</span>
+            </div>
+        }
+        else if (_Error is null)
+        {
+            <LoadingSpinner Inline/>
+        }
+    </section>
+}
+
+<ArmedDialog @ref="_Dialog" Title="@T("Adresse de l'application")" CloseLabel="@(_Saved ? T("Fermer") : T("Annuler"))" OnClose="Closed">
+    <ChildContent>
+        @if (_State is { } current)
+        {
+            @if (_Saved)
+            {
+                <p class="pa-ok"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @(current.Url is { } now ? T("Adresse enregistrée : {0}.", now) : T("Adresse retirée : les mails partent sans lien."))</p>
+            }
+            else
+            {
+                <label class="form-label" for="pa-input">@T("Nouvelle adresse")</label>
+                <div class="pa-edit">
+                    <input id="pa-input" class="form-control" @bind="_Draft" @bind:event="oninput" @bind:after="Typed" placeholder="https://wilco.example.com" autocomplete="off" spellcheck="false"/>
+                    <button type="button" class="btn btn-sm btn-cmd @ActionTones.Css(ActionTone.Blue)" disabled="@(_Testing || DraftError is not null || string.IsNullOrWhiteSpace(_Draft))" @onclick="TestAsync">
+                        <i class="bi bi-send-check" aria-hidden="true"></i> @T("Tester")
+                    </button>
+                </div>
+                @if (DraftError is { } error)
+                {
+                    <p class="pa-err" role="alert">@error</p>
+                }
+                else if (_Test is { } test)
+                {
+                    <p class="@(test.SameInstance ? "pa-ok" : "pa-warn")" role="status"><i class="bi @(test.SameInstance ? "bi-check-circle-fill" : "bi-exclamation-triangle-fill")" aria-hidden="true"></i> @test.Message</p>
+                }
+                @if (string.IsNullOrWhiteSpace(_Draft) && current.EnvironmentUrl is { } env)
+                {
+                    <p class="pa-note">@T("Vide : PUBLIC_URL du serveur ({0}).", env)</p>
+                }
+
+                <p class="pa-head">@T("Ce qui change")</p>
+                <ul class="pa-list">
+                    <li><i class="bi bi-envelope" aria-hidden="true"></i> @T("Liens des mails, cartes Teams et tickets : tout de suite.")</li>
+                    @if (Moves(current))
+                    {
+                        @foreach (var provider in current.ReturnProviders)
+                        {
+                            <li><i class="bi bi-box-arrow-in-right" aria-hidden="true"></i> @T("{0} : adresse de retour à mettre à jour chez le fournisseur.", provider)</li>
+                        }
+                    }
+                </ul>
+                @if (_Target is { } target)
+                {
+                    <OperationTargetCard @ref="_Card" Target="target" ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+            @if (_SaveError is { } saveError)
+            {
+                <p class="pa-err" role="alert">@saveError</p>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (!_Saved)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Target is null || DraftError is not null || Unchanged)" OnClick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    /// <summary>Anchor of the card in Settings › Security.</summary>
+    public const string Anchor = "adresse-application";
+
+    /// <summary>One line (entry of Settings) rather than the theme card.</summary>
+    [Parameter] public bool Compact { get; set; }
+
+    /// <summary>Opens the window on arrival when the address carries "action=public-address" (only one of the two instances does it).</summary>
+    [Parameter] public bool OpenFromQuery { get; set; }
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _Card;
+    private OperationTarget? _Target;
+    private PublicAddressDto? _State;
+    private ErrorDetail? _Error;
+    private PublicAddressTestDto? _Test;
+    private string _Draft = "";
+    private string? _SaveError;
+    private bool _Ready, _Busy, _Testing, _Saved, _Opened;
+
+    private string? TrustedProxies => _Configuration["ForwardedHeaders:TrustedProxies"] is { Length: > 0 } list ? list : null;
+
+    private string? DraftError => PublicAddressRules.Error(_Draft);
+
+    private bool Unchanged => string.Equals(PublicAddressRules.Normalize(_Draft), _State?.Source == PublicAddressSource.Setting ? _State.Url : null, StringComparison.Ordinal);
+
+    /// <summary>The host changes: the return addresses registered at the providers no longer lead here.</summary>
+    private bool Moves(PublicAddressDto state) =>
+        !PublicAddressRules.SameHost(state.Url, PublicAddressRules.Normalize(_Draft) ?? state.EnvironmentUrl);
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!OpenFromQuery || _Opened || _State is null)
+            return;
+        _Opened = true;
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(_Navigation.Uri).Query);
+        if (query.TryGetValue("action", out var action) && action == PublicAddressRules.OpenAction)
+            await OpenAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetPublicAddressAsync();
+        (_State, _Error) = (response.Data ?? _State, response.Data is null ? response.Error : null);
+    }
+
+    private string Source(PublicAddressDto state) => state.Source switch
+    {
+        PublicAddressSource.Setting => state.UpdatedBy is { } by && state.UpdatedAt is { } at ? T("Réglée ici par {0}, le {1}", by, DisplayFormat.DateTime(at)) : T("Réglée ici"),
+        PublicAddressSource.Environment => T("Variable PUBLIC_URL du serveur"),
+        _ => T("Ni réglée ici ni PUBLIC_URL")
+    };
+
+    private async Task OpenAsync()
+    {
+        await LoadAsync();
+        (_Draft, _Test, _SaveError, _Saved, _Ready, _Target) = (_State?.Source == PublicAddressSource.Setting ? _State.Url ?? "" : "", null, null, false, false, null);
+        // The API requires being armed on production: the card offers the first production datacenter.
+        var all = (await _Api.GetDatacentersAsync()).Data ?? [];
+        var dc = ProductionArmingRules.ToArm(all, d => d.Protection).FirstOrDefault();
+        _Target = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("adresse de l'application, une fois"));
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_Card is not null)
+            await _Card.ResetAsync();
+    }
+
+    private void Typed() => _Test = null;
+
+    private async Task TestAsync()
+    {
+        if (_Testing)
+            return;
+
+        _Testing = true;
+        try
+        {
+            var response = await _Api.TestPublicAddressAsync(_Draft);
+            _Test = response.Data ?? new PublicAddressTestDto { Message = response.Error?.Message ?? "" };
+        }
+        finally
+        {
+            _Testing = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _SaveError) = (true, null);
+        ApiResponse<PublicAddressDto>? response = null;
+        await _Runner.RunInFormAsync(async () =>
+        {
+            response = await _Api.SetPublicAddressAsync(TextRules.NullIfBlank(_Draft));
+            return response.Success ? ApiResponse<OperationResult>.Ok(new OperationResult()) : ApiResponse<OperationResult>.Fail(response.Error?.Code ?? "error", response.Error?.Message ?? "");
+        }, T("changer l'adresse de l'application"), T("Adresse de l'application enregistrée."), error => _SaveError = error?.Message);
+        if (response?.Data is { } saved)
+            (_State, _Saved) = (saved, true);
+        _Busy = false;
+    }
+
+    private void Closed() => (_Test, _SaveError) = (null, null);
+}

@@ -1,0 +1,68 @@
+@*
+    Nodes as rings: the RAM of each online node, its number of VMs and since when it has been running (or its 24 h RAM peak if it
+    exceeds the threshold), and its CPU curve over 24 h.
+*@
+@{
+    var dc = Board.DatacenterOf(Widget);
+    var now = DateTimeOffset.UtcNow;
+    var nodes = Board.Data.NodesOf(dc);
+}
+@if (Board.Data.Dashboard(dc) is null)
+{
+    <LoadingSpinner Inline/>
+}
+else if (Board.Data.Dashboard(dc) is { Success: false } failed)
+{
+    @* Failed dashboard reading: its error, never "No online node". *@
+    <ApiErrorAlert Error="failed.Error"/>
+}
+else if (nodes.Count == 0)
+{
+    <div class="chart-empty">@T("Aucun nœud en ligne.")</div>
+}
+else
+{
+    <div class="tile-grid-s">
+        @foreach (var node in nodes)
+        {
+            var ram = DisplayFormat.Ratio(node.MemUsed, node.MemTotal);
+            var unreadable = node.StatsUnavailable;
+            var hot = !unreadable && node.MemPeak is { } peak && peak >= Board.RamThreshold;
+            var cpu = Board.Data.NodeDays.GetValueOrDefault(DashboardData.NodeKey(node.DatacenterId, node.Name))?.Data is { } data
+                ? DashboardCharts.CpuSeries(data, now)
+                : [];
+            <a class="nr-card @(hot ? "nr-hot" : "")" href="@AppLinks.Node(node.DatacenterId, node.Name)">
+                <UsageRing Fraction="ram" Peak="@(unreadable ? null : node.MemPeak)" Unreadable="unreadable" Title="@(unreadable ? UnreadableStats.Cause : null)"
+                           AriaLabel="@(unreadable ? $"RAM {T("Illisible")}" : $"RAM {DisplayFormat.WholePercent(ram)}")"/>
+                <span class="nr-text">
+                    <strong>@node.Name</strong>
+                    @if (hot)
+                    {
+                        <span class="nr-sub nr-warning">@T("pic à {0} sur {1} h", DisplayFormat.WholePercent(node.MemPeak!.Value), Board.Data.PeakHours)</span>
+                    }
+                    else
+                    {
+                        <span class="nr-sub">@T("{0} VM · en ligne depuis {1}", node.GuestCount, Uptime(node.UptimeSeconds))</span>
+                    }
+                    @if (cpu.Count > 1)
+                    {
+                        <svg viewBox="0 0 120 24" class="nr-spark" role="img"
+                             aria-label="@T("CPU sur 24 h, de {0} à {1}", DisplayFormat.WholePercent(cpu.Min(p => p.Value)), DisplayFormat.WholePercent(cpu.Max(p => p.Value)))">
+                            <polyline points="@string.Join(' ', cpu.Select(p => $"{InvariantNumber.Tenths(Math.Clamp(1 - (now - p.Time).TotalHours / 24, 0, 1) * 120)},{InvariantNumber.Tenths(22 - p.Value * 20)}"))"/>
+                        </svg>
+                    }
+                </span>
+            </a>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private static string Uptime(long seconds) => seconds >= 86400 ? T("{0} j", seconds / 86400) : $"{seconds / 3600} h";
+}

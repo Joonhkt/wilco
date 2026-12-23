@@ -1,0 +1,14 @@
+.ndv-iommu {
+    border-radius: var(--radius-8);
+    padding: .6rem 1rem;
+}
+
+.ndv-on {
+    background: var(--success-bg);
+    color: var(--success-text);
+}
+
+.ndv-off {
+    background: var(--warning-bg);
+    color: var(--warning-text);
+}

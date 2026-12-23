@@ -1,0 +1,188 @@
+@inject IJSRuntime _Js
+@inject IProxmoxApiClient _Api
+
+@*
+    "Add a node" (Nodes tab of the datacenter page): a single window, five steps as pills
+    (Access, Checks, Network, Cluster, Hardware), the target and arming at the bottom from the opening (OperationTargetCard). Access: name,
+    address, SSH key (command to paste if missing), "Check". Checks: each health point, "Fix" shows what
+    changes then fixes. Network: bond, VLAN and jumbo of the model host, automatic rollback with countdown; nothing applied: "Skip the
+    network". Cluster: pvecm add then
+    each action with its "Cancel", in reverse order. Hardware: NodeHardwareStep. Shared state: NodeWizard. "Back" from
+    Checks and Network; a step left without applying anything has its neutral "skipped" pill.
+*@
+<dialog @ref="_DialogRef" class="form-dialog nwz" @onclose="OnClosed" data-esc-text="@T("Échap encore pour abandonner la saisie")">
+    <ArmingRegion>
+    <header class="dialog-header">
+        <h3>@T("Ajouter un nœud")</h3>
+        <button type="button" class="dialog-close-btn" @onclick="CloseAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
+    </header>
+    <div class="dialog-content">
+        @if (_Open && _Wizard is { } wizard)
+        {
+            @* Step left without applying anything: neutral "skipped" pill, NodeWizard numbers mapped back to the timeline (Access = 0). *@
+            <StepPills Steps="Steps" Current="@(wizard.Step - NodeWizard.Access)" Skipped="@(wizard.Skipped.Select(s => s - NodeWizard.Access).ToList())"/>
+            @switch (wizard.Step)
+            {
+                case NodeWizard.Access:
+                    <NodeAccessStep @ref="_AccessStep" Wizard="wizard" Changed="Refresh"/>
+                    break;
+                case NodeWizard.Checks:
+                    <NodeChecksStep @ref="_ChecksStep" Wizard="wizard" Ready="_Ready" Changed="Refresh"/>
+                    break;
+                case NodeWizard.Network:
+                    <NodeNetworkStep @ref="_NetworkStep" Wizard="wizard" Ready="_Ready" Changed="Refresh"/>
+                    break;
+                case NodeWizard.Cluster:
+                    <NodeClusterStep @ref="_ClusterStep" Wizard="wizard" Ready="_Ready" Changed="Refresh"/>
+                    break;
+                default:
+                    <NodeHardwareStep Datacenter="wizard.Datacenter" Node="@wizard.Name.Trim()" Ready="_Ready"/>
+                    break;
+            }
+            <OperationTargetCard Target="@(new OperationTarget(wizard.Datacenter, wizard.Name.Trim() is { Length: > 0 } name ? T("Ajout de {0}", name) : T("Ajout d'un nœud"), Passkey: PasskeyPlan.ForTool(ToolIds.NodeAdd)))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </div>
+    <footer class="dialog-footer">
+        @if (_Wizard is not { Step: NodeWizard.Hardware })
+        {
+            <ArmingCloseButton OnClick="CloseAsync" Label="@T("Fermer")"/>
+        }
+        @if (_Wizard is { } w)
+        {
+            @switch (w.Step)
+            {
+                case NodeWizard.Access:
+                    @if (_AccessStep?.Verified == true)
+                    {
+                        <button type="button" class="btn btn-primary" @onclick="() => GoAsync(NodeWizard.Checks)"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Continuer")</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn act-blue" @onclick="() => _AccessStep!.CheckAsync()" disabled="@(_AccessStep is not { CanCheck: true })">
+                            <i class="bi bi-patch-check" aria-hidden="true"></i> @T("Vérifier")
+                        </button>
+                    }
+                    break;
+                case NodeWizard.Checks:
+                    <button type="button" class="btn btn-outline-secondary" @onclick="() => GoAsync(NodeWizard.Access)" disabled="@(_ChecksStep is { Busy: true })">
+                        <i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")
+                    </button>
+                    @if (_ChecksStep is { FixCount: > 1 })
+                    {
+                        <button type="button" class="btn btn-outline-secondary" @onclick="() => _ChecksStep!.OpenAll()" disabled="@(!_Ready || _ChecksStep.Busy)">
+                            <i class="bi bi-wrench" aria-hidden="true"></i> @T("Tout corriger")
+                        </button>
+                    }
+                    <button type="button" class="btn btn-primary" @onclick="() => GoAsync(NodeWizard.Network)" disabled="@(_ChecksStep is not { Loaded: true, Busy: false })">
+                        <i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Continuer")
+                    </button>
+                    break;
+                case NodeWizard.Network:
+                    <button type="button" class="btn btn-outline-secondary" @onclick="() => GoAsync(NodeWizard.Checks)" disabled="@(_NetworkStep is not { CanLeave: true })">
+                        <i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")
+                    </button>
+                    @* Nothing applied (blocked, or "Apply" not done): the network is skipped, saying so, without bond, VLAN or MTU. *@
+                    @if (_NetworkStep is { Skips: true })
+                    {
+                        <button type="button" class="btn btn-outline-secondary" @onclick="() => GoAsync(NodeWizard.Cluster)" disabled="@(!_NetworkStep.CanLeave)"
+                                title="@T("Le nœud entre au cluster sans bond, VLAN ni MTU du modèle")">
+                            <i class="bi bi-skip-forward" aria-hidden="true"></i> @T("Passer le réseau")
+                        </button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-primary" @onclick="() => GoAsync(NodeWizard.Cluster)" disabled="@(_NetworkStep is not { CanLeave: true })">
+                            <i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Continuer")
+                        </button>
+                    }
+                    break;
+                case NodeWizard.Cluster:
+                    <button type="button" class="btn btn-cmd act-green" @onclick="() => GoAsync(NodeWizard.Hardware)" disabled="@(!w.Joined || _ClusterStep is { Busy: true })">
+                        <i class="bi bi-check2-all" aria-hidden="true"></i> @T("Terminer")
+                    </button>
+                    break;
+                default:
+                    <button type="button" class="btn btn-primary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+                    break;
+            }
+        }
+    </footer>
+    </ArmingRegion>
+</dialog>
+
+@code {
+    private ElementReference _DialogRef;
+    private NodeWizard? _Wizard;
+    private NodeAccessStep? _AccessStep;
+    private NodeChecksStep? _ChecksStep;
+    private NodeNetworkStep? _NetworkStep;
+    private NodeClusterStep? _ClusterStep;
+    private bool _Open;
+    private bool _Ready;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Cluster nodes: next name and address suggested as an example at the Access step.</summary>
+    [Parameter]
+    public IReadOnlyList<NodeSummary> Nodes { get; set; } = [];
+
+    /// <summary>Node joined the cluster, or window closed after a change: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    /// <summary>The five steps, in the order of NodeWizard (Access = 1).</summary>
+    private static IReadOnlyList<string> Steps => [T("Accès"), T("Vérifications"), T("Réseau"), T("Cluster"), T("Matériel")];
+
+    public async Task ShowAsync()
+    {
+        (_Open, _Ready, _Wizard) = (true, false, new NodeWizard(Datacenter) { Suggested = NodeJoinRules.Suggest(Nodes.Select(n => (n.Name, n.Ip))) });
+        StateHasChanged();
+        await _Js.InvokeVoidAsync("dialogHelper.showModal", _DialogRef);
+        // The cluster alone: its number of Corosync links shows the second link address by default.
+        if ((await _Api.PreviewNodeJoinAsync(Datacenter.Id, new NodeJoinRequest())).Data is { } cluster && _Wizard is { } wizard)
+        {
+            wizard.Links = cluster.Links;
+            StateHasChanged();
+        }
+    }
+
+    private void Refresh() => StateHasChanged();
+
+    private Task GoAsync(int step)
+    {
+        if (_Wizard is { } wizard)
+        {
+            // When moving forward, the step left is "skipped" if nothing was applied there; redone later, it becomes done again.
+            if (step > wizard.Step)
+            {
+                var skipped = wizard.Step switch
+                {
+                    NodeWizard.Checks => _ChecksStep is { FixCount: > 0 },
+                    NodeWizard.Network => _NetworkStep is not { Skips: false },
+                    _ => false
+                };
+                if (skipped)
+                    wizard.Skipped.Add(wizard.Step);
+                else
+                    wizard.Skipped.Remove(wizard.Step);
+            }
+
+            wizard.Step = step;
+        }
+
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private async Task CloseAsync() => await _Js.InvokeVoidAsync("dialogHelper.close", _DialogRef);
+
+    private async Task OnClosed()
+    {
+        var changed = _Wizard is { Joined: true } || _Wizard?.Step > NodeWizard.Access;
+        (_Open, _Wizard) = (false, null);
+        if (changed)
+            await OnDone.InvokeAsync();
+    }
+}

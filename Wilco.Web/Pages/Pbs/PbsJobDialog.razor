@@ -1,0 +1,346 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    New PBS job or its edit (Jobs tab): a single window. Sync, prune or verification;
+    "Remove what has disappeared" unchecked by default; checked: its consequence in figures and the job name to type; prune: the preview of what
+    it would remove. Refusals said as you type (PbsConfigRules), validated again by the API; target and arming at the bottom.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="pbj" Title="@Title" TitleIcon="bi-calendar-plus" OnClose="() => _Open = false">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Open)
+        {
+            var error = Refusal;
+            @if (_Existing is null)
+            {
+                <div class="pbj-kinds" role="radiogroup" aria-label="@T("Type de job")">
+                    @foreach (var (kind, label, hint, icon) in Kinds)
+                    {
+                        <button type="button" role="radio" aria-checked="@(_Kind == kind ? "true" : "false")" class="pbj-kind @(_Kind == kind ? "active" : "")"
+                                @onclick="() => PickKind(kind)">
+                            <i class="bi @icon" aria-hidden="true"></i>
+                            <strong>@label</strong>
+                            <small>@hint</small>
+                        </button>
+                    }
+                </div>
+            }
+
+            <div class="pbj-grid">
+                <label>
+                    <span class="form-label">@T("Nom du job")</span>
+                    <input type="text" class="form-control" maxlength="@PbsConfigRules.MaxJobIdLength" @bind="_Id" @bind:event="oninput" disabled="@(_Existing is not null)"/>
+                </label>
+                @if (_Kind == PbsJobKind.Sync)
+                {
+                    <div>
+                        <span class="form-label">@T("Remote")</span>
+                        <SingleSelect TValue="string" Icon="bi-hdd-network" AriaLabel="@T("Remote")" Options="RemoteOptions" @bind-Value="_Remote"/>
+                    </div>
+                    <label>
+                        <span class="form-label">@T("Datastore distant")</span>
+                        <input type="text" class="form-control" maxlength="64" @bind="_RemoteStore" @bind:event="oninput"/>
+                    </label>
+                }
+                <div>
+                    <span class="form-label">@(_Kind == PbsJobKind.Sync ? T("Datastore local") : T("Datastore"))</span>
+                    <SingleSelect TValue="string" Icon="bi-database" AriaLabel="@T("Datastore")" Options="StoreOptions" @bind-Value="_Store" @bind-Value:after="PreviewAsync"/>
+                </div>
+                <label>
+                    <span class="form-label">@T("Planification")</span>
+                    <input type="text" class="form-control" maxlength="128" @bind="_Schedule" @bind:event="oninput"/>
+                    <small class="pbj-hint">@T("daily, 02:00, sat 05:00, *:0/30")</small>
+                </label>
+            </div>
+
+            @switch (_Kind)
+            {
+                case PbsJobKind.Sync:
+                    <label class="form-check form-switch pbj-switch">
+                        <input type="checkbox" class="form-check-input" @bind="_RemoveVanished"/>
+                        <span><strong>@T("Retirer ce qui a disparu à la source")</strong><small>@T("Supprime ici les sauvegardes absentes du remote : irréversible.")</small></span>
+                    </label>
+                    @if (_RemoveVanished && Store is { } local)
+                    {
+                        <div class="pbj-danger" role="alert">
+                            <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                            <span>
+                                @T("Si le remote se vide ou si son accès est coupé, {0} peut perdre jusqu'à", _Store)
+                                <strong>@Words.N(local.SnapshotCount ?? 0, T("sauvegarde"), T("sauvegardes"))</strong>
+                                @if (local.UsageReadable)
+                                {
+                                    <span>(@DisplayFormat.Bytes(local.Used))</span>
+                                }
+                                @T(". Vérifier le remote avant d'activer, ou garder cette case décochée.")
+                            </span>
+                        </div>
+                    }
+                    break;
+                case PbsJobKind.Prune:
+                    <div class="pbj-keeps">
+                        @foreach (var keep in _Keeps.Where(k => k.Main || _Advanced))
+                        {
+                            <div>
+                                <span class="form-label">@keep.Label</span>
+                                <div class="pbj-step">
+                                    <button type="button" class="btn btn-secondary btn-icon btn-sm" aria-label="@T("Un de moins")" disabled="@(keep.Value <= 0)" @onclick="() => StepAsync(keep, -1)"><i class="bi bi-dash" aria-hidden="true"></i></button>
+                                    <span class="pbj-step-value">@keep.Value</span>
+                                    <button type="button" class="btn btn-secondary btn-icon btn-sm" aria-label="@T("Un de plus")" @onclick="() => StepAsync(keep, 1)"><i class="bi bi-plus" aria-hidden="true"></i></button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                    @if (_Preview is { } preview)
+                    {
+                        <p class="pbj-preview">
+                            <i class="bi bi-eye" aria-hidden="true"></i>
+                            @T("Aperçu :") <strong>@Words.N(preview.RemovedCount, T("sauvegarde"), T("sauvegardes"))</strong>
+                            @* "0 protected kept": protected ones are only mentioned if there are any, with agreement. *@
+                            @if (preview.ProtectedKept > 0)
+                            {
+                                @T("seraient supprimées au prochain passage,") <strong>@Words.N(preview.ProtectedKept, T("protégée"), T("protégées"))</strong>
+                                @(preview.ProtectedKept == 1 ? T("gardée quoi qu'il arrive.") : T("gardées quoi qu'il arrive."))
+                            }
+                            else
+                            {
+                                @T("seraient supprimées au prochain passage.")
+                            }
+                        </p>
+                    }
+                    break;
+                default:
+                    <label class="form-check form-switch pbj-switch">
+                        <input type="checkbox" class="form-check-input" @bind="_IgnoreVerified"/>
+                        <span><strong>@T("Sauter les sauvegardes déjà vérifiées")</strong><small>@T("Moins long ; une vérification trop vieille est refaite.")</small></span>
+                    </label>
+                    @if (_IgnoreVerified)
+                    {
+                        <label class="pbj-inline">
+                            <span>@T("Revérifier après")</span>
+                            <input type="number" class="form-control" min="1" max="@PbsConfigRules.MaxOutdatedDays" @bind="_OutdatedAfter" @bind:event="oninput"/>
+                            <span>@T("jours")</span>
+                        </label>
+                    }
+                    break;
+            }
+
+            <button type="button" class="pbj-fold" aria-expanded="@(_Advanced ? "true" : "false")" @onclick="() => _Advanced = !_Advanced">
+                <i class="bi @(_Advanced ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Réglages avancés")
+            </button>
+            @if (_Advanced)
+            {
+                <div class="pbj-grid pbj-advanced">
+                    <label>
+                        <span class="form-label">@T("Namespace")</span>
+                        <input type="text" class="form-control" maxlength="256" placeholder="@T("racine")" @bind="_Ns" @bind:event="oninput" @bind:after="PreviewAsync"/>
+                    </label>
+                    @if (_Kind == PbsJobKind.Sync)
+                    {
+                        <label>
+                            <span class="form-label">@T("Namespace source")</span>
+                            <input type="text" class="form-control" maxlength="256" placeholder="@T("racine")" @bind="_RemoteNs" @bind:event="oninput"/>
+                        </label>
+                        <label>
+                            <span class="form-label">@T("Limite de débit (Mio/s)")</span>
+                            <input type="number" class="form-control" min="0" max="@PbsConfigRules.MaxRateMib" @bind="_Rate" @bind:event="oninput"/>
+                            <small class="pbj-hint">@T("0 : sans limite.")</small>
+                        </label>
+                    }
+                    <label>
+                        <span class="form-label">@T("Note")</span>
+                        <input type="text" class="form-control" maxlength="@PbsConfigRules.MaxCommentLength" @bind="_Comment" @bind:event="oninput"/>
+                    </label>
+                </div>
+            }
+
+            @* Validated on click: nothing in red before the first attempt. *@
+            <FormError Message="@(_Tried ? error : null)"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(new DatacenterRef(Server.Id, Server.Name, Server.Protection), T("job {0}", _Id), EndpointKind.Pbs, Passkey: PasskeyPlan.ForAudits([AuditActions.PbsJob], count: 1, kind: EndpointKind.Pbs)))"
+                                 HeavyTargetName="@(AskName ? _Id : null)" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Refusal is not null)" Title="@Refusal" OnBlocked="() => _Tried = true" Tone="@(_RemoveVanished && AskName ? ActionTone.Red : ActionTone.Neutral)" OnClick="RunAsync">
+            <i class="bi bi-check-lg" aria-hidden="true"></i> @(_Existing is null ? T("Créer le job") : T("Enregistrer"))
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private sealed class Keep(string label, bool main, int value)
+    {
+        public string Label { get; } = label;
+        public bool Main { get; } = main;
+        public int Value { get; set; } = value;
+    }
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private ErrorDetail? _Error;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _Advanced;
+    private PbsJobConfigDto? _Existing;
+    private PbsJobKind _Kind;
+    private bool _Tried;
+    private string _Id = "";
+    private string _Store = "";
+    private string _Schedule = "";
+    private string _Ns = "";
+    private string _Comment = "";
+    private string _Remote = "";
+    private string _RemoteStore = "";
+    private string _RemoteNs = "";
+    private bool _RemoveVanished;
+    private int _Rate;
+    private bool _IgnoreVerified = true;
+    private int _OutdatedAfter = 30;
+    private List<Keep> _Keeps = [];
+    private PbsPruneSimulationDto? _Preview;
+    private int _PreviewSeq;
+
+    [Parameter, EditorRequired]
+    public DatacenterDto Server { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public PbsOverviewDto Overview { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public PbsConfigDto Config { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private string Title => _Existing is { } job ? T("Modifier le job {0}", job.Id) : _Kind switch
+    {
+        PbsJobKind.Sync => T("Nouveau job de synchronisation"),
+        PbsJobKind.Prune => T("Nouveau job de purge"),
+        _ => T("Nouveau job de vérification")
+    };
+
+    private static IReadOnlyList<(PbsJobKind Kind, string Label, string Hint, string Icon)> Kinds =>
+    [
+        (PbsJobKind.Sync, T("Synchro"), T("Copier depuis un autre PBS"), "bi-arrow-left-right"),
+        (PbsJobKind.Prune, T("Purge"), T("Garder les N derniers"), "bi-scissors"),
+        (PbsJobKind.Verify, T("Vérification"), T("Relire les données"), "bi-check2-circle")
+    ];
+
+    private IReadOnlyList<SelectOption<string>> StoreOptions =>
+        [.. Overview.Datastores.Select(d => new SelectOption<string>(d.Name, d.Name) { Hint = d.UsageReadable ? DisplayFormat.Bytes(d.Total) : null, Icon = "bi-database" })];
+
+    private IReadOnlyList<SelectOption<string>> RemoteOptions =>
+        [.. Config.Remotes.Select(r => new SelectOption<string>(r.Name, r.Name) { Hint = r.Host, Icon = "bi-hdd-network" })];
+
+    private PbsDatastoreDto? Store => Overview.Datastores.FirstOrDefault(d => d.Name == _Store);
+
+    /// <summary>The job name to type: dangerous box checked now (a job that already had it asks for nothing again).</summary>
+    private bool AskName => _Kind == PbsJobKind.Sync && _RemoveVanished && _Existing?.RemoveVanished != true;
+
+    private int? KeepOf(int index) => _Kind == PbsJobKind.Prune && _Keeps.Count > index && _Keeps[index].Value > 0 ? _Keeps[index].Value : null;
+
+    private PbsJobRequest Request => new()
+    {
+        Kind = _Kind, Id = _Id.Trim(), Existing = _Existing is not null, Store = _Store, Ns = _Ns.Trim().Trim('/'), Schedule = _Schedule.Trim(),
+        Comment = TextRules.NullIfBlank(_Comment), Remote = _Kind == PbsJobKind.Sync ? _Remote : null,
+        RemoteStore = _Kind == PbsJobKind.Sync ? _RemoteStore.Trim() : null, RemoteNs = _Kind == PbsJobKind.Sync ? _RemoteNs.Trim().Trim('/') : "",
+        RemoveVanished = _Kind == PbsJobKind.Sync && _RemoveVanished, RateIn = _Kind == PbsJobKind.Sync && _Rate > 0 ? _Rate : null,
+        KeepLast = KeepOf(0), KeepDaily = KeepOf(1), KeepWeekly = KeepOf(2), KeepMonthly = KeepOf(3), KeepHourly = KeepOf(4), KeepYearly = KeepOf(5),
+        IgnoreVerified = _Kind == PbsJobKind.Verify && _IgnoreVerified, OutdatedAfter = _Kind == PbsJobKind.Verify && _IgnoreVerified ? _OutdatedAfter : null,
+        Confirm = _TargetCard?.Typed
+    };
+
+    /// <summary>The refusal of the input (the name confirmation is carried by the target card, not repeated here).</summary>
+    private string? Refusal => PbsConfigRules.JobRefusal(Request with { Confirm = _Id.Trim() }, [.. Overview.Datastores.Select(d => d.Name)],
+        [.. Config.Remotes.Select(r => r.Name)], Config.Jobs);
+
+    /// <summary>Opens the window: a new job (<paramref name="job" /> null) or the edit of a job from the configuration.</summary>
+    public async Task ShowAsync(PbsJobConfigDto? job)
+    {
+        _Busy = false;
+        (_Open, _Busy, _Ready, _Error, _Advanced, _Existing, _Preview, _Tried) = (true, false, false, null, false, job, null, false);
+        // Without a remote, a sync has no source: the window opens on prune.
+        if (job is null)
+            PickKind(Config.Remotes.Count > 0 ? PbsJobKind.Sync : PbsJobKind.Prune);
+        else
+            Fill(job);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        await PreviewAsync();
+    }
+
+    private void PickKind(PbsJobKind kind)
+    {
+        _Kind = kind;
+        _Store = Overview.Datastores.FirstOrDefault()?.Name ?? "";
+        _Remote = Config.Remotes.FirstOrDefault()?.Name ?? "";
+        (_RemoteStore, _RemoteNs, _Ns, _Comment, _RemoveVanished, _Rate, _IgnoreVerified, _OutdatedAfter) = ("", "", "", "", false, 0, true, 30);
+        _Schedule = kind switch { PbsJobKind.Sync => "02:00", PbsJobKind.Prune => "sun 03:00", _ => "sat 05:00" };
+        _Keeps = Keeps(kind == PbsJobKind.Prune ? [3, 7, 4, 6, 0, 0] : [0, 0, 0, 0, 0, 0]);
+        var prefix = kind switch { PbsJobKind.Sync => "sync-" + _Remote, PbsJobKind.Prune => "purge-" + _Store, _ => "verif-" + _Store };
+        _Id = Enumerable.Range(1, 50).Select(i => i == 1 ? prefix : $"{prefix}-{i}").FirstOrDefault(id => Config.Jobs.All(j => j.Id != id)) ?? prefix;
+        _Preview = null;
+        _ = PreviewAsync();
+    }
+
+    private void Fill(PbsJobConfigDto job)
+    {
+        (_Kind, _Id, _Store, _Schedule, _Ns, _Comment) = (job.Kind, job.Id, job.Store, job.Schedule ?? "", job.Ns, job.Comment ?? "");
+        (_Remote, _RemoteStore, _RemoteNs, _RemoveVanished, _Rate) = (job.Remote ?? "", job.RemoteStore ?? "", job.RemoteNs, job.RemoveVanished, job.RateIn ?? 0);
+        (_IgnoreVerified, _OutdatedAfter) = (job.IgnoreVerified, job.OutdatedAfter ?? 30);
+        _Keeps = Keeps([job.KeepLast ?? 0, job.KeepDaily ?? 0, job.KeepWeekly ?? 0, job.KeepMonthly ?? 0, job.KeepHourly ?? 0, job.KeepYearly ?? 0]);
+    }
+
+    private static List<Keep> Keeps(int[] values) =>
+    [
+        new(T("Dernières"), true, values[0]), new(T("Par jour"), true, values[1]), new(T("Par semaine"), true, values[2]), new(T("Par mois"), true, values[3]),
+        new(T("Par heure"), false, values[4]), new(T("Par an"), false, values[5])
+    ];
+
+    private async Task StepAsync(Keep keep, int delta)
+    {
+        keep.Value = Math.Max(0, keep.Value + delta);
+        await PreviewAsync();
+    }
+
+    /// <summary>Preview of the prune (nothing is written); a response older than the last input is ignored.</summary>
+    private async Task PreviewAsync()
+    {
+        if (!_Open || _Kind != PbsJobKind.Prune || string.IsNullOrEmpty(_Store) || _Keeps.All(k => k.Value == 0))
+        {
+            _Preview = null;
+            return;
+        }
+
+        var seq = ++_PreviewSeq;
+        var response = await _Api.PreviewPbsPruneJobAsync(Server.Id, new PbsPrunePreviewRequest
+        {
+            Store = _Store, Ns = _Ns.Trim().Trim('/'), KeepLast = KeepOf(0), KeepDaily = KeepOf(1), KeepWeekly = KeepOf(2), KeepMonthly = KeepOf(3),
+            KeepHourly = KeepOf(4), KeepYearly = KeepOf(5)
+        });
+        if (seq != _PreviewSeq)
+            return;
+        _Preview = response.Data;
+        StateHasChanged();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (Refusal is not null)
+            return;
+        var request = Request;
+        _Busy = true;
+        var done = await _Runner.RunInFormAsync(() => _Api.SavePbsJobAsync(Server.Id, request), Title, T("Job {0} enregistré.", request.Id), error => _Error = error);
+        _Busy = false;
+        if (done is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+}

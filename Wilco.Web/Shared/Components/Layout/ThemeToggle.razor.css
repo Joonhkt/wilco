@@ -1,0 +1,71 @@
+/* Light / dark switch of the header: sun on the left, moon on the right, the slider covers the active theme. */
+.theme-switch {
+    display: inline-flex;
+    align-items: center;
+    padding: 0;
+    border: none;
+    background: none;
+    cursor: pointer;
+    border-radius: var(--radius-pill);
+}
+
+.theme-switch:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+}
+
+.theme-switch-track {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 3.25rem;
+    height: 1.75rem;
+    padding: 0 0.4rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-pill);
+    background: var(--bg-secondary);
+    transition: background-color 0.2s, border-color 0.2s;
+}
+
+.theme-switch:hover .theme-switch-track {
+    border-color: var(--primary);
+}
+
+.theme-switch-track i {
+    position: relative;
+    z-index: 1;
+    font-size: 0.75rem;
+    line-height: 1;
+    transition: color 0.2s;
+}
+
+.theme-switch-sun { color: var(--warning); }
+.theme-switch-moon { color: var(--text-muted); }
+
+.theme-switch-thumb {
+    position: absolute;
+    top: 50%;
+    left: 0.15rem;
+    width: 1.35rem;
+    height: 1.35rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-md);
+    transform: translateY(-50%);
+    transition: transform 0.2s ease;
+}
+
+/*
+    The slider sits under the icon of the active theme: sun (light) on the left, moon (dark) on the right. The look follows the page's
+    effective theme (saved choice, otherwise the system's), like theme.css: right from the first display, without waiting for the browser.
+*/
+:root[data-theme="dark"] .theme-switch-thumb { transform: translate(1.5rem, -50%); }
+:root[data-theme="dark"] .theme-switch-sun { color: var(--text-muted); }
+:root[data-theme="dark"] .theme-switch-moon { color: var(--primary); }
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .theme-switch-thumb { transform: translate(1.5rem, -50%); }
+    :root:not([data-theme="light"]) .theme-switch-sun { color: var(--text-muted); }
+    :root:not([data-theme="light"]) .theme-switch-moon { color: var(--primary); }
+}

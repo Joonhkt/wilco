@@ -1,0 +1,88 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Partner page ("Edit"): code (at creation only), name, datacenter and pool of its own
+    servers (optional, together). wilco data only; the API validates again and audits it.
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Code is null ? T("Ajouter un partenaire") : T("Modifier {0}", _Name))" CssClass="vm-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        <div class="pf-grid">
+            <label class="form-label" for="pf-name">@T("Nom")</label>
+            <input id="pf-name" class="form-control" @bind="_Name" @bind:event="oninput" maxlength="200" placeholder="Delta Conseil"/>
+            <label class="form-label" for="pf-code">@T("Code")</label>
+            <input id="pf-code" class="form-control" @bind="_NewCode" @bind:event="oninput" maxlength="40" disabled="@(_Code is not null)" placeholder="delta"/>
+            <label class="form-label" for="pf-dc">@T("Datacenter de ses serveurs")</label>
+            <SingleSelect Icon="bi-buildings" TValue="string" Id="pf-dc" Options="DatacenterOptions" @bind-Value="_Datacenter" Placeholder="@T("Aucun")"/>
+            <label class="form-label" for="pf-pool">@T("Pool de ses serveurs")</label>
+            <input id="pf-pool" class="form-control" @bind="_Pool" @bind:event="oninput" maxlength="64" placeholder="delta"/>
+        </div>
+        <ApiErrorAlert Error="_Error"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || _Name.Trim().Length == 0 || (_Code ?? _NewCode).Trim().Length == 0)" @onclick="SaveAsync">
+            <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private const string NoDatacenter = "";
+    private DetailDialog? _Dialog;
+    private string? _Code;
+    private string _NewCode = "";
+    private string _Name = "";
+    private string _Datacenter = NoDatacenter;
+    private string _Pool = "";
+    private ErrorDetail? _Error;
+    private bool _Busy;
+
+    [Parameter]
+    public IReadOnlyList<DatacenterRef> Datacenters { get; set; } = [];
+
+    [Parameter]
+    public EventCallback<PartnerDto> OnSaved { get; set; }
+
+    private IReadOnlyList<SelectOption<string>> DatacenterOptions =>
+        [new(NoDatacenter, T("Aucun")), .. Datacenters.Select(d => new SelectOption<string>(d.Id, d.Name))];
+
+    public async Task ShowAsync(PartnerDto? partner)
+    {
+        _Busy = false;
+        _Code = partner?.Code;
+        _NewCode = partner?.Code ?? "";
+        _Name = partner?.Name ?? "";
+        _Datacenter = partner?.DatacenterId ?? NoDatacenter;
+        _Pool = partner?.Pool ?? "";
+        _Error = null;
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        // Second click sent before the render of the greyed button: a single submission.
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var request = new PartnerUpsertRequest
+        {
+            Code = (_Code ?? _NewCode).Trim(), Name = _Name.Trim(), DatacenterId = _Datacenter.Length == 0 ? null : _Datacenter,
+            Pool = _Pool.Trim().Length == 0 ? null : _Pool.Trim()
+        };
+        var response = _Code is null ? await _Api.CreatePartnerAsync(request) : await _Api.UpdatePartnerAsync(_Code, request);
+        _Busy = false;
+        if (response is not { Success: true, Data: { } saved })
+        {
+            _Error = response.Error;
+            return;
+        }
+
+        _Toasts.ShowSuccess(_Code is null ? T("Partenaire {0} créé.", saved.Name) : T("Partenaire {0} enregistré.", saved.Name), T("Partenaire"));
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync(saved);
+    }
+}

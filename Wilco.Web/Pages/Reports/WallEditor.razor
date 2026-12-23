@@ -1,0 +1,1175 @@
+@page "/reports/walls/{Name}"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject IJSRuntime _Js
+@inject IDialogService _Dialogs
+@inject AccessState _Access
+@inject UiState _Ui
+@inject PublicSettingsState _PublicSettings
+@using System.Text.Json
+@using Entities.Settings
+@using Wilco.Shared.Components.Walls
+
+<PageTitle>@T("Configurateur d'écran mural - {app}")</PageTitle>
+
+@*
+    Netvibes-style wall screen editor: one tab per page (they rotate on the TV), 2, 3 or 4
+    equal columns, blocks with their real content and a bar (handle, title, settings, collapse, remove); they are dragged from one slot
+    to another or moved with the keyboard (arrows). "Add a block" opens the gallery; the gear opens the block's own panel with its
+    live preview; "Preview" shows the TV screen in 16/9. An older wall (X/Y grid) is arranged into columns when opened
+    (WallColumns.Arrange); the TV keeps the old grid until the next save. Pure rules: WallColumns.
+*@
+<NavigationLock ConfirmExternalNavigation="Dirty" OnBeforeInternalNavigation="ConfirmLeaveAsync"/>
+<div class="wc-head">
+    <a class="sheet-back" href="/reports/walls" title="@T("Retour aux écrans muraux")" aria-label="@T("Retour aux écrans muraux")"><i class="bi bi-arrow-left" aria-hidden="true"></i></a>
+    <h1 class="wc-title">@(string.IsNullOrWhiteSpace(_Title) ? Name : _Title)<span class="wc-dot" aria-hidden="true">.</span></h1>
+    @if (Dirty)
+    {
+        <span class="wc-dirty" role="status">@T("Modifications non enregistrées")</span>
+    }
+    <span class="wc-spacer"></span>
+    <DisabledReason Reason="@WriteReason">
+        <button type="button" class="btn btn-sm btn-cmd wc-add" data-tone="none" aria-expanded="@(_Gallery ? "true" : "false")" disabled="@(!_CanWrite || _Wall is null)" @onclick="ToggleGallery">
+            <i class="bi bi-columns-gap" aria-hidden="true"></i> @T("Ajouter un bloc") <i class="bi bi-chevron-down" aria-hidden="true"></i>
+        </button>
+    </DisabledReason>
+    <DisabledReason Reason="@PreviewReason">
+        <button type="button" class="btn btn-sm btn-cmd" data-tone="none" aria-pressed="@(_Preview ? "true" : "false")" disabled="@(PreviewReason is not null)" @onclick="TogglePreview">
+            <i class="bi bi-eye" aria-hidden="true"></i> @T("Aperçu")
+        </button>
+    </DisabledReason>
+    <DisabledReason Reason="@WriteReason">
+        <button type="button" class="btn btn-sm btn-cmd" data-tone="none" disabled="@(!_CanWrite || _Wall is null)" @onclick="ShareAsync"><i class="bi bi-share" aria-hidden="true"></i> @T("Partager")</button>
+    </DisabledReason>
+    <DisabledReason Reason="@SaveReason">
+        <button type="button" class="btn btn-primary btn-sm" disabled="@(SaveReason is not null)" @onclick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+    </DisabledReason>
+</div>
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+<ApiErrorAlert Error="_Stale" OnRetry="ReloadAsync" RetryLabel="@T("Recharger")"/>
+@if (_Wall is not null)
+{
+    <WallShareDialog @ref="_Share" Wall="_Wall"/>
+}
+
+@if (_Wall is null && _Error is null)
+{
+    <LoadingSpinner/>
+}
+else if (_Wall is not null)
+{
+    <section class="wc-bar" aria-label="@T("Réglages du mur")">
+        <label class="wc-field">
+            <span>@T("Titre du mur")</span>
+            <input type="text" class="form-control form-control-sm" maxlength="80" value="@_Title" disabled="@(!_CanWrite)" @onchange="e => _Title = e.Value?.ToString() ?? string.Empty"/>
+        </label>
+        <span class="wc-field">
+            <span>@T("Adresse")</span>
+            <a class="wc-address" href="@Address" target="_blank" rel="noopener">@Address</a>
+        </span>
+        <span class="wc-field">
+            <span>@T("Rafraîchissement")</span>
+            <SingleSelect TValue="int" Icon="bi-arrow-repeat" AriaLabel="Rafraîchissement" Options="RefreshOptions" Value="@(_Refresh ?? 0)" Disabled="@(!_CanWrite)"
+                          ValueChanged="v => _Refresh = v == 0 ? null : v"/>
+        </span>
+        <label class="wc-check">
+            <input type="checkbox" checked="@_ForceDark" disabled="@(!_CanWrite)" @onchange="e => _ForceDark = (bool)(e.Value ?? false)"/>
+            <span>@T("Thème sombre forcé")</span>
+        </label>
+    </section>
+    @if (_Legacy)
+    {
+        <p class="wc-hint wc-legacy"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Mur rangé en colonnes : la télé garde l'ancienne grille jusqu'au prochain enregistrement.")</p>
+    }
+
+    <div class="wc-tabs-row">
+        <div class="wc-tabs" role="tablist" aria-label="@T("Pages du mur")">
+            @for (var p = 0; p < _Pages.Count; p++)
+            {
+                var page = p;
+                <button type="button" role="tab" class="wc-tab" aria-selected="@(page == _EditPage ? "true" : "false")" @onclick="() => SelectPage(page)">
+                    @T("Page {0}", page + 1) <small>@Words.N(BlocksOn(page), T("bloc"), T("blocs"))</small>
+                </button>
+            }
+            @if (_Pages.Count < WallRules.MaxPages)
+            {
+                <button type="button" class="wc-tab wc-tab-add" disabled="@(!_CanWrite)" @onclick="AddPage"><i class="bi bi-file-earmark" aria-hidden="true"></i> @T("Nouvelle page")</button>
+            }
+            @if (_Pages.Count > 1)
+            {
+                <button type="button" class="btn btn-icon btn-sm" disabled="@(!_CanWrite)" title="@T("Retirer la page {0}", _EditPage + 1)" aria-label="@T("Retirer la page {0}", _EditPage + 1)"
+                        @onclick="RemovePageAsync"><i class="bi bi-trash3" aria-hidden="true"></i></button>
+            }
+        </div>
+        <span class="wc-spacer"></span>
+        <span class="wc-cols-label">@T("Colonnes")</span>
+        <span class="wc-seg" role="group" aria-label="@T("Colonnes de la page")">
+            @for (var n = WallColumns.MinColumns; n <= WallColumns.MaxColumns; n++)
+            {
+                var count = n;
+                <button type="button" aria-pressed="@(Columns == count ? "true" : "false")" disabled="@(!_CanWrite)" @onclick="() => SetColumns(count)">@count</button>
+            }
+        </span>
+        <span class="wc-rotate wc-hint"><i class="bi bi-clock" aria-hidden="true"></i> @(_Pages.Count > 1 ? T("Change toutes les {0} s", _PageSeconds) : T("Une seule page"))</span>
+    </div>
+
+    @if (_Gallery)
+    {
+        @Gallery()
+    }
+
+    <section class="wc-stage @(Dragging ? "wc-dragging" : "")" aria-label="@T("Page {0} du mur", _EditPage + 1)" ondragstart="event.dataTransfer && event.dataTransfer.setData('text/plain', '')">
+        <WallBoard Wall="Draft" Preview="true" Bare="true" FixedPage="_EditPage" Frame="@(f => ModFrame(f))" ColumnEnd="@(slot => ColumnEnd(slot))"/>
+        @if (_Blocks.Count == 0)
+        {
+            <div class="wc-empty" role="status">
+                <span class="wc-empty-icon"><i class="bi bi-layers" aria-hidden="true"></i></span>
+                <strong>@T("Ce mur est vide")</strong>
+                <p>@T("Ajoutez un premier bloc : il se place en haut de la colonne 1.")</p>
+                <button type="button" class="btn btn-primary btn-sm" disabled="@(!_CanWrite)" @onclick="() => _Gallery = true"><i class="bi bi-columns-gap" aria-hidden="true"></i> @T("Ajouter un bloc")</button>
+                <small>@T("ou en un clic")</small>
+                <span class="wc-empty-chips">
+                    @foreach (var kind in new[] { WallBlockKind.Problems, WallBlockKind.HealthAlerts, WallBlockKind.Datacenters })
+                    {
+                        var entry = new CatalogEntry(kind, null);
+                        <button type="button" class="wc-chip" disabled="@(!_CanWrite)" @onclick="() => AddBlock(entry, 0)"><i class="bi @BlockIcon(kind, null)" aria-hidden="true"></i> @BlockLabel(kind, null)</button>
+                    }
+                </span>
+            </div>
+        }
+    </section>
+
+    <SidePanel Title="@PanelTitle" Open="@(PanelBlock is not null)" OpenChanged="open => { if (!open) _Panel = null; }" Wide="true">
+        @if (PanelBlock is { } chosen)
+        {
+            @Settings(chosen)
+        }
+    </SidePanel>
+
+    @if (_Preview)
+    {
+        <div class="wc-tv" role="dialog" aria-modal="true" aria-label="@T("Aperçu de l'écran")" tabindex="-1" @ref="_TvRef" data-own-enter @onkeydown="OnTvKey">
+            <div class="wc-tv-bar">
+                <strong>@T("Aperçu : {0}", string.IsNullOrWhiteSpace(_Title) ? Name : _Title)</strong>
+                <small class="wc-hint">@T("L'écran de la télé en 16/9, avec vos changements non enregistrés.")</small>
+                <span class="wc-spacer"></span>
+                @if (_Pages.Count > 1)
+                {
+                    <span class="wc-seg" role="group" aria-label="@T("Page montrée")">
+                        @for (var p = 0; p < _Pages.Count; p++)
+                        {
+                            var page = p;
+                            <button type="button" aria-pressed="@(_TvPage == page ? "true" : "false")" @onclick="() => _TvPage = page">@T("Page {0}", page + 1)</button>
+                        }
+                    </span>
+                }
+                <button type="button" class="btn btn-sm btn-cmd" data-tone="none" @onclick="TogglePreview"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+            </div>
+            <div id="@PreviewId" class="wc-tv-frame">
+                <WallBoard Wall="Draft" Preview="true" Framed="true" FixedPage="_TvPage"/>
+            </div>
+        </div>
+    }
+}
+
+@code {
+    private WallShareDialog? _Share;
+
+    private Task ShareAsync() => _Share?.ShowAsync() ?? Task.CompletedTask;
+
+    /// <summary>An entry of the block catalog: a built-in kind, or a module's block (kind Module and its identifier).</summary>
+    private sealed record CatalogEntry(WallBlockKind Kind, string? Module);
+
+    /// <summary>Gallery categories.</summary>
+    private enum Category { All, Machines, Nodes, Storage, Health, Clients, Activity, Modules }
+
+    private static readonly (WallBlockKind Kind, Category Category)[] Kinds =
+    [
+        (WallBlockKind.Problems, Category.Machines), (WallBlockKind.VmList, Category.Machines), (WallBlockKind.Chart, Category.Nodes),
+        (WallBlockKind.ProblemCount, Category.Machines), (WallBlockKind.NodeRam, Category.Nodes), (WallBlockKind.NodeCpu, Category.Nodes),
+        (WallBlockKind.Datacenters, Category.Health), (WallBlockKind.NodeLoss, Category.Nodes), (WallBlockKind.NodeIoWait, Category.Nodes),
+        (WallBlockKind.RunningVms, Category.Machines), (WallBlockKind.HealthAlerts, Category.Health), (WallBlockKind.Certificates, Category.Health),
+        (WallBlockKind.Probes, Category.Health), (WallBlockKind.FailedBackups, Category.Storage), (WallBlockKind.CephState, Category.Storage),
+        (WallBlockKind.ClientIncidents, Category.Clients), (WallBlockKind.Ongoing, Category.Activity), (WallBlockKind.FailedTasks, Category.Activity)
+    ];
+
+    // Built-in blocks, then those of the modules (Entities/Modules, WallBlocks).
+    private static readonly (CatalogEntry Entry, Category Category)[] Catalog =
+        [.. Kinds.Select(k => (new CatalogEntry(k.Kind, null), k.Category)), .. Entities.Modules.ModuleCatalog.WallBlocks.Select(b => (new CatalogEntry(WallBlockKind.Module, b.Id), Category.Modules))];
+
+    private static string CategoryLabel(Category category) => category switch
+    {
+        Category.Machines => T("Machines"),
+        Category.Nodes => T("Nœuds"),
+        Category.Storage => T("Stockage et sauvegardes"),
+        Category.Health => T("Santé"),
+        Category.Clients => T("Clients"),
+        Category.Activity => T("Activité"),
+        Category.Modules => T("Modules"),
+        _ => T("Tous")
+    };
+
+    private static string BlockLabel(WallBlockKind kind, string? module) =>
+        kind == WallBlockKind.Module ? Entities.Modules.ModuleCatalog.WallBlock(module) is { } declared ? T(declared.Title) : module ?? "" : KindLabel(kind);
+
+    private static string BlockIcon(WallBlockKind kind, string? module) =>
+        kind == WallBlockKind.Module ? Entities.Modules.ModuleCatalog.WallBlock(module)?.Icon ?? "bi-puzzle" : KindIcon(kind);
+
+    // The blocks that read chosen datacenters (by number): all except those the server counts globally (probes, clients, In progress).
+    private static bool HasDatacenters(WallBlockKind kind) =>
+        kind is not (WallBlockKind.Probes or WallBlockKind.ClientIncidents or WallBlockKind.Ongoing);
+
+    // Scope by node: node and VM blocks.
+    private static bool HasNodes(WallBlockKind kind) =>
+        kind is WallBlockKind.Datacenters or WallBlockKind.Problems or WallBlockKind.ProblemCount or WallBlockKind.NodeRam or WallBlockKind.NodeCpu
+            or WallBlockKind.NodeIoWait or WallBlockKind.RunningVms or WallBlockKind.FailedTasks or WallBlockKind.VmList or WallBlockKind.Chart or WallBlockKind.Module;
+
+    // Scope by tag, pool and client: blocks that list or count VMs.
+    private static bool HasGuests(WallBlockKind kind) =>
+        kind is WallBlockKind.Problems or WallBlockKind.ProblemCount or WallBlockKind.RunningVms or WallBlockKind.VmList or WallBlockKind.Module;
+
+    private static bool HasThresholds(WallBlockKind kind) =>
+        kind is WallBlockKind.Datacenters or WallBlockKind.Problems or WallBlockKind.NodeRam or WallBlockKind.NodeCpu or WallBlockKind.NodeIoWait or WallBlockKind.NodeLoss
+            or WallBlockKind.VmList or WallBlockKind.Chart;
+
+    private static bool HasRows(WallBlockKind kind) =>
+        kind is not (WallBlockKind.RunningVms or WallBlockKind.ProblemCount or WallBlockKind.CephState or WallBlockKind.NodeLoss or WallBlockKind.Datacenters
+            or WallBlockKind.Chart or WallBlockKind.Module);
+
+    private WallDto? _Wall;
+    private ErrorDetail? _Error;
+
+    /// <summary>The wall was saved by someone else since it was read: nothing is overwritten, "Reload" re-reads the version in the database.</summary>
+    private ErrorDetail? _Stale;
+    private string _Title = "";
+    private int? _Refresh;
+    private bool _ForceDark;
+    private IReadOnlyList<WallBlockDto> _Blocks = [];
+    private IReadOnlyList<WallPageDto> _Pages = [new(WallColumns.DefaultColumns)];
+    private string _SavedJson = "";
+    // Older wall (X/Y grid) arranged into columns on opening: can be saved without any other change.
+    private bool _Legacy;
+    private int _EditPage;
+    private int? _Panel;
+    private int? _DragIndex;
+    private CatalogEntry? _DragEntry;
+    private string? _Over;
+    private bool _Gallery;
+    private string _Query = "";
+    private Category _Category = Category.All;
+    private const string PreviewId = "wc-preview";
+    private bool _Preview;
+    private int _TvPage;
+    private ElementReference _TvRef;
+    // The preview opens over the page: it takes focus once rendered (Escape closes it).
+    private bool _RevealPreview;
+    private bool _CanWrite;
+    private bool _Busy;
+    private bool _ReadsProbes;
+    private int _GlobalWarning = (int)SettingRules.DefaultInteger(DashboardSettings.RamThresholdPercent);
+    private int _GlobalCritical = (int)SettingRules.DefaultInteger(DashboardSettings.CriticalPercent);
+    private int _GlobalRefresh = (int)SettingRules.DefaultInteger(DashboardSettings.RefreshSeconds);
+    private int _PageSeconds = (int)SettingRules.DefaultInteger(DashboardSettings.WallPageSeconds);
+    private int _DefaultColumns = (int)SettingRules.DefaultInteger(DashboardSettings.WallColumns);
+    private IReadOnlyList<SelectOption<int>> _DatacenterOptions = [];
+    private IReadOnlyList<SelectOption<string>> _NodeOptions = [];
+    private IReadOnlyList<SelectOption<string>> _TagOptions = [];
+    private IReadOnlyList<SelectOption<string>> _PoolOptions = [];
+    private IReadOnlyList<SelectOption<string>> _ClientOptions = [];
+    private IReadOnlyList<SelectOption<string>> _GroupOptions = [];
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    /// <summary>Name of the wall (address /reports/walls/{nom}).</summary>
+    [Parameter]
+    public string Name { get; set; } = "";
+
+    private WallBlockDto? PanelBlock => _Panel is { } i && i < _Blocks.Count ? _Blocks[i] : null;
+
+    private string PanelTitle => PanelBlock is { } b ? T("Réglages : {0}", BlockLabel(b.Kind, b.Module)) : T("Réglages");
+
+    private int Columns => _EditPage < _Pages.Count ? _Pages[_EditPage].Columns : WallColumns.DefaultColumns;
+
+    private bool Dragging => _DragIndex is not null || _DragEntry is not null;
+
+    private int BlocksOn(int page) => _Blocks.Count(b => b.Page == page);
+
+    private string Address => WallDefaults.Path(Name, _Wall?.IsMain ?? false);
+
+    private WallDto Draft => _Wall! with { Title = _Title, RefreshSeconds = _Refresh, ForceDark = _ForceDark, Blocks = _Blocks, Pages = _Pages };
+
+    private bool Dirty => _Wall is not null && Json() != _SavedJson;
+
+    // "View as": read-only (the API refuses any submission), stated instead of a refusal by toast.
+    private string? WriteReason => _CanWrite ? null
+        : _Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly
+        : T("Il faut le droit de régler les tableaux de bord.");
+
+    private string? PreviewReason => _Wall is null ? T("Le mur n'est pas encore lu.") : _Blocks.Count == 0 ? T("Ajoutez un bloc d'abord.") : null;
+
+    private string? SaveReason =>
+        WriteReason is { } why ? why
+        : _Wall is null ? T("Le mur n'est pas encore lu.")
+        : _Busy ? T("Enregistrement en cours.")
+        : _Blocks.Count == 0 ? T("Ajoutez un bloc d'abord.")
+        : !Dirty && !_Legacy ? T("Rien n'a changé.")
+        : null;
+
+    private IReadOnlyList<SelectOption<int>> RefreshOptions =>
+    [
+        new(0, T("Réglage général ({0} s)", _GlobalRefresh)), new(10, T("10 s")), new(30, T("30 s")), new(60, T("1 min")), new(300, T("5 min"))
+    ];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        var user = _AuthenticationState is null ? new System.Security.Claims.ClaimsPrincipal() : (await _AuthenticationState).User;
+        var view = _Access.Ui(user);
+        _CanWrite = view.InAny(UserRoles.ManageDashboards) && !_Access.IsViewingAs;
+        _ReadsProbes = view.InAny(UserRoles.ReadProbes);
+        if ((await _PublicSettings.GetValuesAsync()) is { } values)
+        {
+            _GlobalWarning = (int)SettingRules.IntegerOf(DashboardSettings.RamThresholdPercent, values);
+            _GlobalCritical = (int)SettingRules.IntegerOf(DashboardSettings.CriticalPercent, values);
+            _GlobalRefresh = (int)SettingRules.IntegerOf(DashboardSettings.RefreshSeconds, values);
+            _PageSeconds = (int)SettingRules.IntegerOf(DashboardSettings.WallPageSeconds, values);
+            _DefaultColumns = (int)SettingRules.IntegerOf(DashboardSettings.WallColumns, values);
+        }
+
+        if ((await _Api.GetDatacentersAsync()).Data is { } datacenters)
+            _DatacenterOptions = [.. datacenters.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).Select(d => new SelectOption<int>(d.Number, d.Name))];
+        _Wall = null;
+        await LoadAsync();
+        await LoadScopeAsync(view.InAny(UserRoles.UseClients));
+    }
+
+    /// <summary>Scope choices for the blocks: nodes, tags and pools from the inventory, visible clients.</summary>
+    private async Task LoadScopeAsync(bool readsClients)
+    {
+        if ((await _Api.GetDashboardAsync()).Data is { } all)
+        {
+            _NodeOptions = Choices(all.Nodes.Select(n => n.Name));
+            _TagOptions = Choices(all.Guests.SelectMany(g => g.Tags));
+            _PoolOptions = Choices(all.Guests.Select(g => g.Pool).OfType<string>());
+        }
+
+        if (readsClients && (await _Api.GetVisibleClientsAsync()).Data is { } clients)
+            _ClientOptions = [.. clients.Where(c => c.Pool is not null).OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).Select(c => new SelectOption<string>(c.Code, c.Name))];
+
+        static IReadOnlyList<SelectOption<string>> Choices(IEnumerable<string> values) =>
+            [.. values.Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).Select(v => new SelectOption<string>(v, v))];
+    }
+
+    private void TogglePreview()
+    {
+        _Preview = !_Preview && PreviewReason is null;
+        _TvPage = _EditPage;
+        _RevealPreview = _Preview;
+    }
+
+    private void OnTvKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            _Preview = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_RevealPreview)
+            return;
+        _RevealPreview = false;
+        try
+        {
+            await _Js.InvokeVoidAsync("sidePanel.open", _TvRef);
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or InvalidOperationException)
+        {
+            // Rendering without a browser: the preview stays open, without focus.
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetWallAsync(Name);
+        if (response.Data is not { } wall)
+        {
+            _Error = response.Error;
+            return;
+        }
+
+        (_Wall, _Error) = (wall, null);
+        (_Title, _Refresh, _ForceDark, _Panel) = (wall.Title, wall.RefreshSeconds, wall.ForceDark, null);
+        // Wall from an older version, as a grid (an empty wall has no grid to keep): arranged into columns here, saved only on "Save" (its X/Y stay in the database until then).
+        _Legacy = wall.Pages is null && wall.Blocks.Count > 0;
+        (_Blocks, _Pages) = wall.Pages is { Count: > 0 } pages ? (wall.Blocks, pages) : WallColumns.Arrange(wall.Blocks, _DefaultColumns);
+        _EditPage = Math.Min(_EditPage, _Pages.Count - 1);
+        _SavedJson = Json();
+        _Ui.SetPageTitle($"/reports/walls/{Name}", wall.Title);
+    }
+
+    private string Json() => JsonSerializer.Serialize(new object?[] { _Title.Trim(), _Refresh, _ForceDark, _Blocks, _Pages });
+
+    private static string KindLabel(WallBlockKind kind) => kind switch
+    {
+        WallBlockKind.Datacenters => T("Datacenters"),
+        WallBlockKind.HealthAlerts => T("Alertes Santé"),
+        WallBlockKind.RunningVms => T("VM en marche"),
+        WallBlockKind.ClientIncidents => T("Clients en incident"),
+        WallBlockKind.Problems => T("Machines à problème"),
+        WallBlockKind.ProblemCount => T("Chiffre"),
+        WallBlockKind.NodeRam => T("RAM par nœud"),
+        WallBlockKind.NodeCpu => T("Pression CPU"),
+        WallBlockKind.NodeIoWait => T("IOwait par nœud"),
+        WallBlockKind.FailedBackups => T("Sauvegardes ratées"),
+        WallBlockKind.CephState => T("État Ceph"),
+        WallBlockKind.Probes => T("Sondes en panne"),
+        WallBlockKind.FailedTasks => T("Tâches en échec"),
+        WallBlockKind.Certificates => T("Certificats qui expirent"),
+        WallBlockKind.NodeLoss => T("Si un nœud tombe"),
+        WallBlockKind.VmList => T("Liste de VM"),
+        WallBlockKind.Chart => T("Graphique"),
+        _ => T("En cours")
+    };
+
+    private static string KindIcon(WallBlockKind kind) => kind switch
+    {
+        WallBlockKind.Datacenters => "bi-hdd-rack",
+        WallBlockKind.HealthAlerts => "bi-heart-pulse",
+        WallBlockKind.RunningVms => "bi-pc-display",
+        WallBlockKind.ClientIncidents => "bi-people",
+        WallBlockKind.Problems => "bi-exclamation-triangle",
+        WallBlockKind.ProblemCount => "bi-123",
+        WallBlockKind.NodeRam => "bi-memory",
+        WallBlockKind.NodeCpu => "bi-cpu",
+        WallBlockKind.NodeIoWait => "bi-hdd",
+        WallBlockKind.FailedBackups => "bi-cloud-arrow-up",
+        WallBlockKind.CephState => "bi-diagram-3",
+        WallBlockKind.Probes => "bi-broadcast",
+        WallBlockKind.FailedTasks => "bi-x-octagon",
+        WallBlockKind.Certificates => "bi-shield-lock",
+        WallBlockKind.NodeLoss => "bi-hdd-network",
+        WallBlockKind.VmList => "bi-list-ol",
+        WallBlockKind.Chart => "bi-graph-up",
+        _ => "bi-activity"
+    };
+
+    private static string KindText(WallBlockKind kind) => kind switch
+    {
+        WallBlockKind.Datacenters => T("Une jauge par datacenter, ses nœuds en pastilles"),
+        WallBlockKind.HealthAlerts => T("Points critiques et avertissements de Santé"),
+        WallBlockKind.RunningVms => T("Le nombre de VM en marche"),
+        WallBlockKind.ClientIncidents => T("Les clients en incident"),
+        WallBlockKind.Problems => T("Les VM en défaut, une pastille par mesure"),
+        WallBlockKind.ProblemCount => T("Un chiffre : machines à problème, alertes, échecs"),
+        WallBlockKind.NodeRam => T("Une barre par nœud, seuils orange et rouge"),
+        WallBlockKind.NodeCpu => T("La charge CPU de chaque nœud"),
+        WallBlockKind.NodeIoWait => T("L'attente disque de chaque nœud"),
+        WallBlockKind.FailedBackups => T("Sauvegardes ratées ou en retard"),
+        WallBlockKind.CephState => T("La santé de Ceph par datacenter"),
+        WallBlockKind.Probes => T("Les sondes qui ne répondent plus"),
+        WallBlockKind.FailedTasks => T("Tâches Proxmox et PBS en échec"),
+        WallBlockKind.Certificates => T("Certificats à renouveler"),
+        WallBlockKind.NodeLoss => T("Ce qui tourne tient-il sur les autres nœuds"),
+        WallBlockKind.VmList => T("Les N VM les plus chargées, colonnes au choix"),
+        WallBlockKind.Chart => T("Une mesure des nœuds sur 1 h à 7 j"),
+        WallBlockKind.Module => T("Bloc d'un module"),
+        _ => T("Les opérations en cours")
+    };
+
+    private static int DefaultRows(WallBlockKind kind) => kind switch
+    {
+        WallBlockKind.Ongoing or WallBlockKind.Problems => 4,
+        WallBlockKind.NodeRam or WallBlockKind.NodeCpu or WallBlockKind.NodeIoWait => 6,
+        WallBlockKind.VmList => 5,
+        WallBlockKind.FailedBackups or WallBlockKind.Probes or WallBlockKind.FailedTasks or WallBlockKind.Certificates => WallGrid.ListCap,
+        _ => 3
+    };
+
+    // --- Pages and columns ---
+
+    private void SelectPage(int page) => (_EditPage, _Panel) = (page, null);
+
+    private void AddPage()
+    {
+        if (!_CanWrite || _Pages.Count >= WallRules.MaxPages)
+            return;
+        _Pages = [.. _Pages, new WallPageDto(_DefaultColumns)];
+        (_EditPage, _Panel) = (_Pages.Count - 1, null);
+    }
+
+    private async Task RemovePageAsync()
+    {
+        if (!_CanWrite || _Pages.Count <= 1)
+            return;
+        if (BlocksOn(_EditPage) > 0 && !await _Dialogs.ConfirmAsync(T("Retirer la page"), T("Retirer la page {0} et ses {1} ?", _EditPage + 1, Words.N(BlocksOn(_EditPage), T("bloc"), T("blocs"))), T("Retirer"), danger: true))
+            return;
+        (_Blocks, _Pages) = WallColumns.RemovePage(_Blocks, _Pages, _EditPage);
+        (_EditPage, _Panel) = (Math.Min(_EditPage, _Pages.Count - 1), null);
+    }
+
+    private void SetColumns(int columns)
+    {
+        if (_CanWrite)
+            (_Blocks, _Pages) = WallColumns.SetColumns(_Blocks, _Pages, _EditPage, columns);
+        _Panel = null;
+    }
+
+    // --- Blocks: adding, moving, settings ---
+
+    private void ToggleGallery() => (_Gallery, _Query, _Category) = (!_Gallery, "", Category.All);
+
+    private void AddBlock(CatalogEntry entry, int column)
+    {
+        if (!_CanWrite)
+            return;
+        (_Blocks, var index) = WallColumns.Add(_Blocks, entry.Kind, _EditPage, Math.Min(column, Columns - 1), entry.Module);
+        _Gallery = false;
+        _Panel = entry.Kind is WallBlockKind.VmList or WallBlockKind.Chart ? index : null;
+    }
+
+    private void Change(int index, Func<WallBlockDto, WallBlockDto> change)
+    {
+        if (_CanWrite && index >= 0 && index < _Blocks.Count)
+            _Blocks = [.. _Blocks.Select((b, i) => i == index ? change(b) : b)];
+    }
+
+    private void Remove(int index)
+    {
+        if (!_CanWrite || index < 0 || index >= _Blocks.Count)
+            return;
+        _Blocks = [.. _Blocks.Where((_, i) => i != index)];
+        _Panel = null;
+    }
+
+    private void OpenPanel(int index)
+    {
+        _Panel = index;
+        if (_ReadsProbes && _Blocks[index].Kind == WallBlockKind.Probes && _GroupOptions.Count == 0)
+            _ = InvokeAsync(LoadProbeGroupsAsync);
+    }
+
+    private async Task LoadProbeGroupsAsync()
+    {
+        if ((await _Api.GetProbeStatusAsync()).Data is { } probes)
+            _GroupOptions = [.. probes.Select(p => p.Group).Where(g => g.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).Select(g => new SelectOption<string>(g, g))];
+        StateHasChanged();
+    }
+
+    /// <summary>A block or a gallery card dropped into a slot: before the block <paramref name="before" />, or at the bottom of the column.</summary>
+    private void Drop(int page, int column, int? before)
+    {
+        if (!_CanWrite)
+            return;
+        if (_DragEntry is { } entry)
+        {
+            // Added at the top of the column (it shifts the blocks of the list by one), then placed at the targeted slot.
+            (_Blocks, var added) = WallColumns.Add(_Blocks, entry.Kind, page, column, entry.Module);
+            var position = before is { } b ? WallColumns.PositionOf(_Blocks, b + (b >= added ? 1 : 0)) - 1 : int.MaxValue;
+            (_Blocks, _) = WallColumns.MoveTo(_Blocks, added, page, column, Math.Max(0, position));
+            _Gallery = false;
+        }
+        else if (_DragIndex is { } index && index < _Blocks.Count)
+        {
+            var dragged = _Blocks[index];
+            var position = before is { } b ? WallColumns.PositionOf(_Blocks, b) : int.MaxValue;
+            // The dragged block is removed before being placed: if it was above in the same column, the targeted position moves up one rank.
+            if (before is { } target && dragged.Page == page && dragged.Column == column && index < target)
+                position--;
+            (_Blocks, var moved) = WallColumns.MoveTo(_Blocks, index, page, column, position);
+            if (_Panel == index)
+                _Panel = moved;
+        }
+
+        (_DragEntry, _DragIndex, _Over) = (null, null, null);
+    }
+
+    private void EndDrag() => (_DragEntry, _DragIndex, _Over) = (null, null, null);
+
+    /// <summary>Keyboard on a block: Enter opens its settings, the arrows move it (up and down: rank, left and right: column).</summary>
+    private void OnKey(KeyboardEventArgs e, int index)
+    {
+        if (e.Key == "Enter")
+        {
+            OpenPanel(index);
+            return;
+        }
+
+        var (dc, dr) = e.Key switch { "ArrowLeft" => (-1, 0), "ArrowRight" => (1, 0), "ArrowUp" => (0, -1), "ArrowDown" => (0, 1), _ => (0, 0) };
+        if (!_CanWrite || dc == 0 && dr == 0)
+            return;
+        (_Blocks, var moved) = WallColumns.MoveBy(_Blocks, index, Columns, dc, dr);
+        if (_Panel == index)
+            _Panel = moved;
+    }
+
+    /// <summary>A block in its column: the slot above, its bar (handle, name, settings, collapse, remove) and its real content.</summary>
+    private RenderFragment ModFrame(WallBlockFrame frame) => __builder =>
+    {
+        var block = frame.Block;
+        var index = block.Index;
+        var dto = index < _Blocks.Count ? _Blocks[index] : null;
+        var title = dto?.Title ?? BlockLabel(block.Kind, block.Module);
+        var key = $"b{index}";
+        <div class="wc-slot @(_Over == key ? "wc-slot-hot" : "")" @ondragenter="() => _Over = key" @ondragover:preventDefault="true" @ondrop="() => Drop(block.Page, block.Column, index)">
+            @if (_Over == key)
+            {
+                <span><i class="bi bi-chevron-down" aria-hidden="true"></i> @T("Déposer ici")</span>
+            }
+        </div>
+        <article class="wc-mod @(_Panel == index ? "wc-mod-on" : "") @(_DragIndex == index ? "wc-mod-drag" : "")" tabindex="0"
+                 aria-label="@T("{0}, colonne {1}, rang {2}", title, block.Column + 1, (dto is null ? 0 : WallColumns.PositionOf(_Blocks, index)) + 1)"
+                 draggable="@(_CanWrite ? "true" : "false")" @ondragstart="() => _DragIndex = index" @ondragend="EndDrag" data-own-enter @onkeydown="e => OnKey(e, index)">
+            <header class="wc-mod-bar">
+                <i class="bi bi-grip-vertical wc-grip" aria-hidden="true"></i>
+                <span class="wc-mod-icon"><i class="bi @BlockIcon(block.Kind, block.Module)" aria-hidden="true"></i></span>
+                <strong class="wc-mod-title">@title</strong>
+                <button type="button" class="btn btn-icon btn-sm wc-mod-gear" title="@T("Réglages")" aria-label="@T("Réglages : {0}", title)" aria-pressed="@(_Panel == index ? "true" : "false")" @onclick="() => OpenPanel(index)">
+                    <i class="bi bi-gear" aria-hidden="true"></i>
+                </button>
+                <button type="button" class="btn btn-icon btn-sm" disabled="@(!_CanWrite)" title="@(block.Collapsed ? T("Déplier") : T("Replier"))" aria-label="@(block.Collapsed ? T("Déplier : {0}", title) : T("Replier : {0}", title))"
+                        @onclick="() => Change(index, b => b with { Collapsed = !b.Collapsed })">
+                    <i class="bi @(block.Collapsed ? "bi-chevron-down" : "bi-chevron-up")" aria-hidden="true"></i>
+                </button>
+                <button type="button" class="btn btn-icon btn-sm" disabled="@(!_CanWrite)" title="@T("Retirer")" aria-label="@T("Retirer : {0}", title)" @onclick="() => Remove(index)">
+                    <i class="bi bi-x-lg" aria-hidden="true"></i>
+                </button>
+            </header>
+            @if (!block.Collapsed)
+            {
+                <div class="wc-mod-body">@frame.Body</div>
+            }
+        </article>
+    };
+
+    /// <summary>Bottom of a column: the slot where a block dropped below the last one lands; an empty column shows its name.</summary>
+    private RenderFragment ColumnEnd(WallColumnSlot slot) => __builder =>
+    {
+        var key = $"e{slot.Page}.{slot.Column}";
+        var empty = !_Blocks.Any(b => b.Page == slot.Page && b.Column == slot.Column);
+        <div class="wc-slot wc-slot-end @(empty ? "wc-slot-empty" : "") @(_Over == key ? "wc-slot-hot" : "")" @ondragenter="() => _Over = key" @ondragover:preventDefault="true"
+             @ondrop="() => Drop(slot.Page, slot.Column, null)">
+            @if (_Over == key)
+            {
+                <span><i class="bi bi-chevron-down" aria-hidden="true"></i> @T("Déposer ici")</span>
+            }
+            else if (empty)
+            {
+                <span><i class="bi bi-chevron-down" aria-hidden="true"></i> @T("Colonne {0}", slot.Column + 1)</span>
+            }
+        </div>
+    };
+
+    // --- "Add a block" gallery ---
+
+    private IEnumerable<(CatalogEntry Entry, Category Category)> Found =>
+        Catalog.Where(c => _Query.Length == 0 || Matches(c.Entry, _Query.Trim()));
+
+    private static bool Matches(CatalogEntry entry, string query) =>
+        BlockLabel(entry.Kind, entry.Module).Contains(query, StringComparison.CurrentCultureIgnoreCase)
+        || KindText(entry.Kind).Contains(query, StringComparison.CurrentCultureIgnoreCase)
+        || entry.Kind.ToString().Contains(query, StringComparison.OrdinalIgnoreCase);
+
+    private void OnGalleryKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            _Gallery = false;
+    }
+
+    private RenderFragment Gallery() => __builder =>
+    {
+        var found = Found.ToList();
+        <section class="wc-gallery" aria-label="@T("Ajouter un bloc")" data-own-enter @onkeydown="OnGalleryKey" ondragstart="event.dataTransfer && event.dataTransfer.setData('text/plain', '')">
+            <label class="wc-search">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input type="search" class="form-control form-control-sm" placeholder="@T("Chercher un bloc : CPU, sauvegarde, Ceph")" aria-label="@T("Chercher un bloc")" value="@_Query"
+                       @oninput="e => { _Query = e.Value?.ToString() ?? string.Empty; _Category = Category.All; }" autofocus/>
+                <small class="wc-hint">@T("Échap pour fermer")</small>
+            </label>
+            <div class="wc-cats" role="group" aria-label="@T("Catégories")">
+                @foreach (var category in Enum.GetValues<Category>().Where(c => c == Category.All || found.Any(f => f.Category == c)))
+                {
+                    var current = category;
+                    <button type="button" class="wc-chip" aria-pressed="@(_Category == current ? "true" : "false")" @onclick="() => _Category = current">
+                        @CategoryLabel(current) <small>@(current == Category.All ? found.Count : found.Count(f => f.Category == current))</small>
+                    </button>
+                }
+            </div>
+            <ul class="wc-cards tile-grid-s">
+                @foreach (var (entry, _) in found.Where(f => _Category == Category.All || f.Category == _Category))
+                {
+                    var chosen = entry;
+                    var thumb = Thumb(chosen.Kind);
+                    <li>
+                        <button type="button" class="wc-gcard" draggable="true" disabled="@(!_CanWrite)" @onclick="() => AddBlock(chosen, 0)" @ondragstart="() => _DragEntry = chosen" @ondragend="EndDrag">
+                            <span class="wc-thumb wc-thumb-@thumb" aria-hidden="true">
+                                @if (thumb == "num")
+                                {
+                                    <b>0</b>
+                                }
+                                else if (thumb == "chart")
+                                {
+                                    <svg viewBox="0 0 100 40" preserveAspectRatio="none"><polyline points="0,32 20,28 35,30 55,16 70,14 85,20 100,6" fill="none"/></svg>
+                                }
+                                else
+                                {
+                                    <i></i><i></i><i></i>
+                                }
+                            </span>
+                            <span class="wc-gname"><i class="bi @BlockIcon(chosen.Kind, chosen.Module)" aria-hidden="true"></i> @BlockLabel(chosen.Kind, chosen.Module)
+                                @if (chosen.Kind is WallBlockKind.VmList or WallBlockKind.Chart)
+                                {
+                                    <span class="wc-new">@T("nouveau")</span>
+                                }
+                            </span>
+                            <small>@KindText(chosen.Kind)</small>
+                        </button>
+                    </li>
+                }
+            </ul>
+            @if (found.Count == 0)
+            {
+                <p class="wc-hint">@T("Aucun bloc ne correspond.")</p>
+            }
+            <p class="wc-hint">@T("Un clic ajoute le bloc en haut de la colonne 1 ; glissez la carte pour le poser ailleurs.")</p>
+        </section>
+    };
+
+    // Thumbnail of a gallery card: lines, bars, rings, figure, curve or badges.
+    private static string Thumb(WallBlockKind kind) => kind switch
+    {
+        WallBlockKind.ProblemCount or WallBlockKind.RunningVms or WallBlockKind.ClientIncidents => "num",
+        WallBlockKind.Chart or WallBlockKind.NodeCpu or WallBlockKind.NodeIoWait => "chart",
+        WallBlockKind.NodeRam or WallBlockKind.VmList => "bars",
+        WallBlockKind.Datacenters or WallBlockKind.CephState => "ring",
+        WallBlockKind.NodeLoss or WallBlockKind.Probes => "dots",
+        _ => "lines"
+    };
+
+    // --- Settings panel of a block ---
+
+    private static readonly int[] HourChoices = [1, 6, 12, 24, 48, 168];
+
+    private IReadOnlyList<SelectOption<int>> BlockRefreshOptions =>
+    [
+        new(0, T("Comme le mur ({0} s)", _Refresh ?? _GlobalRefresh)), new(30, T("Toutes les 30 s")), new(60, T("Toutes les minutes")),
+        new(300, T("Toutes les 5 minutes")), new(900, T("Toutes les 15 minutes"))
+    ];
+
+    private IReadOnlyList<SelectOption<WallSort>> SortOptions =>
+    [
+        new(WallSort.Severity, T("Gravité, la pire d'abord")), new(WallSort.Longest, T("Depuis le plus longtemps")),
+        new(WallSort.Newest, T("Les plus récentes d'abord")), new(WallSort.Name, T("Nom"))
+    ];
+
+    private IReadOnlyList<SelectOption<WallSort>> NodeSortOptions => [new(WallSort.Severity, T("Les plus chargés d'abord")), new(WallSort.Name, T("Nom"))];
+
+    private static IReadOnlyList<SelectOption<WallMetric>> MetricOptions(params WallMetric[] metrics) =>
+        [.. metrics.Select(m => new SelectOption<WallMetric>(m, m switch { WallMetric.Ram => "RAM", WallMetric.Disk => T("Disque"), WallMetric.IoWait => "IOwait", _ => "CPU" }))];
+
+    private IReadOnlyList<SelectOption<WallCount>> CountOptions =>
+    [
+        new(WallCount.Problems, T("Machines à problème")), new(WallCount.Alerts, T("Alertes Santé")), new(WallCount.FailedTasks, T("Tâches en échec")),
+        new(WallCount.FailedBackups, T("Sauvegardes en retard")), new(WallCount.RunningVms, T("VM en marche"))
+    ];
+
+    private IReadOnlyList<SelectOption<WallVmColumn>> VmColumnOptions =>
+    [
+        new(WallVmColumn.Node, T("Nœud")), new(WallVmColumn.Datacenter, T("Datacenter")), new(WallVmColumn.Cpu, "CPU"), new(WallVmColumn.Ram, "RAM"),
+        new(WallVmColumn.Disk, T("Disque"))
+    ];
+
+    private IReadOnlyList<SelectOption<WallMeasure>> MeasureOptions =>
+    [
+        new(WallMeasure.Cpu, "CPU"), new(WallMeasure.Ram, "RAM"), new(WallMeasure.Disk, T("Disque")), new(WallMeasure.ServiceStopped, T("Service arrêté")),
+        new(WallMeasure.Stopped, T("Arrêtée"))
+    ];
+
+    private IReadOnlyList<SelectOption<WallTaskFamily>> FamilyOptions =>
+    [
+        new(WallTaskFamily.Backup, T("Sauvegarde")), new(WallTaskFamily.Migration, T("Migration")), new(WallTaskFamily.Start, T("Démarrage")),
+        new(WallTaskFamily.Stop, T("Arrêt")), new(WallTaskFamily.Other, T("Autre"))
+    ];
+
+    private static IReadOnlyList<SelectOption<EndpointKind>> SourceOptions => [new(EndpointKind.Pve, "Proxmox"), new(EndpointKind.Pbs, "PBS")];
+
+    private IReadOnlyList<SelectOption<int>> HourOptions => [.. HourChoices.Select(h => new SelectOption<int>(h, h == 168 ? T("7 jours") : T("{0} h", h)))];
+
+    private static IReadOnlyList<string>? ListOf(IReadOnlySet<string> values) => values.Count == 0 ? null : [.. values.Order(StringComparer.Ordinal)];
+
+    private static IReadOnlyList<TEnum>? ListOf<TEnum>(IReadOnlySet<TEnum> values, int all) where TEnum : struct, Enum =>
+        values.Count == 0 || values.Count == all ? null : [.. values.Order()];
+
+    private RenderFragment Settings(WallBlockDto block) => __builder =>
+    {
+        var i = _Panel!.Value;
+        var kind = block.Kind;
+        <div class="wc-panel">
+            <section class="wc-live" aria-label="@T("Aperçu en direct")">
+                <small class="wc-hint"><i class="bi bi-eye" aria-hidden="true"></i> @T("Aperçu en direct")</small>
+                <WallBoard Wall="@(_Wall! with { Blocks = [block with { Page = 0, Column = 0, Collapsed = false }], Pages = [new WallPageDto(1)] })" Preview="true" Bare="true" FixedPage="0"/>
+            </section>
+
+            <section class="wc-group">
+                <h3><i class="bi bi-funnel" aria-hidden="true"></i> @T("Quoi")</h3>
+                <label class="wc-field">
+                    <span>@T("Titre du bloc")</span>
+                    <input type="text" class="form-control form-control-sm" maxlength="@WallColumns.MaxTitleLength" placeholder="@BlockLabel(kind, block.Module)" value="@block.Title" disabled="@(!_CanWrite)"
+                           @onchange="e => Change(i, b => b with { Title = string.IsNullOrWhiteSpace(e.Value?.ToString()) ? null : e.Value!.ToString()!.Trim() })"/>
+                </label>
+                <div class="wc-pair">
+                    @if (HasDatacenters(kind))
+                    {
+                        <span class="wc-field">
+                            <span>@T("Datacenters")</span>
+                            <MultiSelect TValue="int" Icon="bi-building" Label="Datacenters" AllLabel="Tous les datacenters" Options="_DatacenterOptions" Disabled="@(!_CanWrite)"
+                                         Selected="@((block.DatacenterIds ?? []).ToHashSet())" SelectedChanged="ids => Change(i, b => b with { DatacenterIds = ids.Count == 0 ? null : [.. ids.Order()] })"/>
+                        </span>
+                    }
+                    @if (HasNodes(kind))
+                    {
+                        <span class="wc-field">
+                            <span>@T("Nœuds")</span>
+                            <MultiSelect TValue="string" Icon="bi-diagram-3" Label="Nœuds" AllLabel="Tous les nœuds" Options="_NodeOptions" Disabled="@(!_CanWrite)"
+                                         Selected="@((block.Nodes ?? []).ToHashSet())" SelectedChanged="v => Change(i, b => b with { Nodes = ListOf(v) })"/>
+                        </span>
+                    }
+                    @if ((HasGuests(kind) || kind == WallBlockKind.ClientIncidents) && _ClientOptions.Count > 0)
+                    {
+                        <span class="wc-field">
+                            <span>@T("Client")</span>
+                            <MultiSelect TValue="string" Icon="bi-people" Label="Clients" AllLabel="Tous les clients" Options="_ClientOptions" Disabled="@(!_CanWrite)"
+                                         Selected="@((block.Clients ?? []).ToHashSet())" SelectedChanged="v => Change(i, b => b with { Clients = ListOf(v) })"/>
+                        </span>
+                    }
+                    @if (HasGuests(kind))
+                    {
+                        <span class="wc-field">
+                            <span>@T("Pools")</span>
+                            <MultiSelect TValue="string" Icon="bi-collection" Label="Pools" AllLabel="Tous les pools" Options="_PoolOptions" Disabled="@(!_CanWrite)"
+                                         Selected="@((block.Pools ?? []).ToHashSet())" SelectedChanged="v => Change(i, b => b with { Pools = ListOf(v) })"/>
+                        </span>
+                        <span class="wc-field">
+                            <span>@T("Étiquettes")</span>
+                            <MultiSelect TValue="string" Icon="bi-tag" Label="Étiquettes" AllLabel="Toutes les étiquettes" Options="_TagOptions" Disabled="@(!_CanWrite)"
+                                         Selected="@((block.Tags ?? []).ToHashSet())" SelectedChanged="v => Change(i, b => b with { Tags = ListOf(v) })"/>
+                        </span>
+                    }
+                    @if (kind == WallBlockKind.Chart)
+                    {
+                        <span class="wc-field">
+                            <span>@T("Mesure")</span>
+                            <SingleSelect TValue="WallMetric" Icon="bi-cpu" AriaLabel="Mesure" Options="MetricOptions(WallMetric.Cpu, WallMetric.Ram, WallMetric.IoWait)" Value="@(block.Measure ?? WallMetric.Cpu)"
+                                          Disabled="@(!_CanWrite)" ValueChanged="v => Change(i, b => b with { Measure = v })"/>
+                        </span>
+                    }
+                    @if (kind == WallBlockKind.ProblemCount)
+                    {
+                        <span class="wc-field">
+                            <span>@T("Compter")</span>
+                            <SingleSelect TValue="WallCount" Icon="bi-123" AriaLabel="Compter" Options="CountOptions" Value="@(block.Count ?? WallCount.Problems)" Disabled="@(!_CanWrite)"
+                                          ValueChanged="v => Change(i, b => b with { Count = v == WallCount.Problems ? null : v })"/>
+                        </span>
+                    }
+                    @if (kind == WallBlockKind.FailedTasks)
+                    {
+                        <span class="wc-field">
+                            <span>@T("Source")</span>
+                            <MultiSelect TValue="EndpointKind" Icon="bi-cloud-arrow-up" Label="Source" AllLabel="Proxmox et PBS" Options="SourceOptions" Disabled="@(!_CanWrite)"
+                                         Selected="@((block.Sources ?? []).ToHashSet())" SelectedChanged="v => Change(i, b => b with { Sources = ListOf(v, 2) })"/>
+                        </span>
+                        <span class="wc-field">
+                            <span>@T("Période")</span>
+                            <SingleSelect TValue="int" Icon="bi-clock" AriaLabel="Période" Options="HourOptions" Value="@(block.Hours ?? 24)" Disabled="@(!_CanWrite)"
+                                          ValueChanged="v => Change(i, b => b with { Hours = v == 24 ? null : v })"/>
+                        </span>
+                        <span class="wc-field">
+                            <span>@T("Types de tâche")</span>
+                            <MultiSelect TValue="WallTaskFamily" Icon="bi-list-task" Label="Types de tâche" AllLabel="Tous les types" Options="FamilyOptions" Disabled="@(!_CanWrite)"
+                                         Selected="@((block.Families ?? []).ToHashSet())" SelectedChanged="v => Change(i, b => b with { Families = ListOf(v, 5) })"/>
+                        </span>
+                    }
+                    @if (kind == WallBlockKind.Probes && _GroupOptions.Count > 0)
+                    {
+                        <span class="wc-field">
+                            <span>@T("Groupe de sondes")</span>
+                            <SingleSelect TValue="string" Icon="bi-broadcast" AriaLabel="Groupe de sondes" Options="@([new SelectOption<string>("", T("Toutes les sondes")), .. _GroupOptions])"
+                                          Value="@(block.Group ?? "")" Disabled="@(!_CanWrite)" ValueChanged="v => Change(i, b => b with { Group = v.Length == 0 ? null : v })"/>
+                        </span>
+                    }
+                    @if (kind == WallBlockKind.NodeLoss)
+                    {
+                        <span class="wc-field">
+                            <span>@T("Nœud perdu")</span>
+                            <SingleSelect TValue="string" Icon="bi-hdd-network" AriaLabel="Nœud perdu" Options="@([new SelectOption<string>("", T("Le plus gros de chaque datacenter")), .. _NodeOptions])"
+                                          Value="@(block.LossNode ?? "")" Disabled="@(!_CanWrite)" ValueChanged="v => Change(i, b => b with { LossNode = v.Length == 0 ? null : v })"/>
+                        </span>
+                    }
+                </div>
+                @if (kind == WallBlockKind.HealthAlerts)
+                {
+                    @Check(T("Seulement les critiques"), block.CriticalOnly, v => Change(i, b => b with { CriticalOnly = v }))
+                }
+            </section>
+
+            <section class="wc-group">
+                <h3><i class="bi bi-list-ul" aria-hidden="true"></i> @T("Comment")</h3>
+                <div class="wc-pair">
+                    @if (kind == WallBlockKind.VmList)
+                    {
+                        <span class="wc-field">
+                            <span>@T("Classer par")</span>
+                            <SingleSelect TValue="WallMetric" Icon="bi-sort-down" AriaLabel="Classer par" Options="MetricOptions(WallMetric.Cpu, WallMetric.Ram, WallMetric.Disk)" Value="@(block.Measure ?? WallMetric.Cpu)"
+                                          Disabled="@(!_CanWrite)" ValueChanged="v => Change(i, b => b with { Measure = v })"/>
+                        </span>
+                        <span class="wc-field">
+                            <span>@T("Ordre")</span>
+                            <SingleSelect TValue="bool" Icon="bi-arrow-down-up" AriaLabel="Ordre" Options="@([new SelectOption<bool>(false, T("Les plus chargées")), new SelectOption<bool>(true, T("Les moins chargées"))])"
+                                          Value="block.Ascending" Disabled="@(!_CanWrite)" ValueChanged="v => Change(i, b => b with { Ascending = v })"/>
+                        </span>
+                        <span class="wc-field">
+                            <span>@T("Colonnes affichées")</span>
+                            <MultiSelect TValue="WallVmColumn" Icon="bi-layout-three-columns" Label="Colonnes" AllLabel="Aucune" Options="VmColumnOptions" Disabled="@(!_CanWrite)"
+                                         Selected="@((block.VmColumns ?? [WallVmColumn.Node]).ToHashSet())" SelectedChanged="v => Change(i, b => b with { VmColumns = [.. v.Order()] })"/>
+                        </span>
+                    }
+                    @if (kind == WallBlockKind.Chart)
+                    {
+                        <span class="wc-field">
+                            <span>@T("Valeur retenue")</span>
+                            <SingleSelect TValue="bool" Icon="bi-graph-up" AriaLabel="Valeur retenue" Options="@([new SelectOption<bool>(false, T("Moyenne")), new SelectOption<bool>(true, T("La plus haute"))])"
+                                          Value="block.Peak" Disabled="@(!_CanWrite || block.PerNode)" ValueChanged="v => Change(i, b => b with { Peak = v })"/>
+                        </span>
+                        <span class="wc-field">
+                            <span>@T("Courbes")</span>
+                            <SingleSelect TValue="bool" Icon="bi-layers" AriaLabel="Courbes" Options="@([new SelectOption<bool>(false, T("Une seule")), new SelectOption<bool>(true, T("Une par nœud"))])"
+                                          Value="block.PerNode" Disabled="@(!_CanWrite)" ValueChanged="v => Change(i, b => b with { PerNode = v })"/>
+                        </span>
+                    }
+                    @if (kind == WallBlockKind.Datacenters)
+                    {
+                        <span class="wc-field">
+                            <span>@T("Jauge")</span>
+                            <SingleSelect TValue="WallMetric" Icon="bi-speedometer2" AriaLabel="Jauge" Options="MetricOptions(WallMetric.Ram, WallMetric.Cpu, WallMetric.Disk)" Value="@(block.Measure ?? WallMetric.Ram)"
+                                          Disabled="@(!_CanWrite)" ValueChanged="v => Change(i, b => b with { Measure = v == WallMetric.Ram ? null : v })"/>
+                        </span>
+                    }
+                    @if (kind == WallBlockKind.Problems)
+                    {
+                        <span class="wc-field">
+                            <span>@T("Mesures surveillées")</span>
+                            <MultiSelect TValue="WallMeasure" Icon="bi-check2-square" Label="Mesures surveillées" AllLabel="Toutes les mesures" Options="MeasureOptions" Disabled="@(!_CanWrite)"
+                                         Selected="@((block.Measures ?? []).ToHashSet())" SelectedChanged="v => Change(i, b => b with { Measures = ListOf(v, 5) })"/>
+                        </span>
+                        <span class="wc-field">
+                            <span>@T("Tri")</span>
+                            <SingleSelect TValue="WallSort" Icon="bi-sort-down" AriaLabel="Tri" Options="SortOptions" Value="block.Sort" Disabled="@(!_CanWrite)" ValueChanged="v => Change(i, b => b with { Sort = v })"/>
+                        </span>
+                    }
+                    @if (kind is WallBlockKind.NodeRam or WallBlockKind.NodeCpu or WallBlockKind.NodeIoWait)
+                    {
+                        <span class="wc-field">
+                            <span>@T("Tri")</span>
+                            <SingleSelect TValue="WallSort" Icon="bi-sort-down" AriaLabel="Tri" Options="NodeSortOptions" Value="@(block.Sort == WallSort.Name ? WallSort.Name : WallSort.Severity)" Disabled="@(!_CanWrite)"
+                                          ValueChanged="v => Change(i, b => b with { Sort = v })"/>
+                        </span>
+                    }
+                </div>
+                @if (kind == WallBlockKind.Chart)
+                {
+                    <span class="wc-field">
+                        <span>@T("Fenêtre affichée")</span>
+                        <span class="wc-seg wc-seg-wide" role="group" aria-label="@T("Fenêtre affichée")">
+                            @foreach (var (window, label) in new[] { (WallWindow.Hour, T("1 h")), (WallWindow.SixHours, T("6 h")), (WallWindow.Day, T("24 h")), (WallWindow.Week, T("7 j")) })
+                            {
+                                var w = window;
+                                <button type="button" aria-pressed="@(block.Window == w ? "true" : "false")" disabled="@(!_CanWrite)" @onclick="() => Change(i, b => b with { Window = w })">@label</button>
+                            }
+                        </span>
+                    </span>
+                }
+                @if (kind == WallBlockKind.Problems)
+                {
+                    @Check(T("Masquer les VM arrêtées"), block.HideStopped, v => Change(i, b => b with { HideStopped = v }))
+                    @Check(T("Grouper par datacenter"), block.Grouped, v => Change(i, b => b with { Grouped = v }))
+                }
+                @if (kind == WallBlockKind.Datacenters)
+                {
+                    @Check(T("Ligne CPU et Ceph"), !block.HideDetail, v => Change(i, b => b with { HideDetail = !v }))
+                }
+                @if (kind == WallBlockKind.CephState)
+                {
+                    @Check(T("Afficher la capacité"), !block.HideDetail, v => Change(i, b => b with { HideDetail = !v }))
+                }
+                @if (kind == WallBlockKind.RunningVms)
+                {
+                    @Check(T("Compter aussi les arrêtées"), block.WithStopped, v => Change(i, b => b with { WithStopped = v }))
+                }
+                <div class="wc-pair">
+                    @if (kind == WallBlockKind.Datacenters)
+                    {
+                        <span class="wc-field">
+                            <span>@T("Cartes affichées")</span>
+                            @Stepper(block.MaxRows ?? 0, block.MaxRows is not null, v => Change(i, b => b with { MaxRows = v <= 0 ? null : Math.Min(v, 24) }), T("Cartes affichées"), "", T("toutes"))
+                        </span>
+                    }
+                    else if (HasRows(kind) || kind == WallBlockKind.Chart && block.PerNode)
+                    {
+                        <span class="wc-field">
+                            <span>@(kind == WallBlockKind.VmList ? T("Nombre de lignes (N)") : kind == WallBlockKind.Chart ? T("Courbes au plus") : T("Lignes"))</span>
+                            @Stepper(block.MaxRows ?? DefaultRows(kind), block.MaxRows is not null, v => Change(i, b => b with { MaxRows = Math.Clamp(v, 1, kind == WallBlockKind.VmList ? 20 : 12) }), T("Lignes"), "")
+                        </span>
+                    }
+                    <span class="wc-field">
+                        <span>@T("Taille")</span>
+                        <span class="wc-seg" role="group" aria-label="@T("Taille")">
+                            @foreach (var size in Enum.GetValues<WallBlockSize>())
+                            {
+                                var s = size;
+                                <button type="button" aria-pressed="@(block.Size == s ? "true" : "false")" disabled="@(!_CanWrite)" @onclick="() => Change(i, b => b with { Size = s })">@s</button>
+                            }
+                        </span>
+                    </span>
+                </div>
+            </section>
+
+            <section class="wc-group">
+                <h3><i class="bi bi-bell" aria-hidden="true"></i> @T("Alerte et rafraîchissement")</h3>
+                @if (kind == WallBlockKind.Chart)
+                {
+                    @Check(T("Tracer les seuils"), !block.HideThresholds, v => Change(i, b => b with { HideThresholds = !v }))
+                }
+                @if (kind == WallBlockKind.Problems)
+                {
+                    @* Thresholds per metric: CPU, RAM (those of the block) and Disk; without a setting, those from Settings. Stopped service: always red. *@
+                    @ThresholdRow(i, T("CPU"), block.CpuWarning, block.CpuCritical, (w, c) => b => b with { CpuWarning = w, CpuCritical = c }, block)
+                    @ThresholdRow(i, T("RAM"), block.WarningPercent, block.CriticalPercent, (w, c) => b => b with { WarningPercent = w, CriticalPercent = c }, block)
+                    @ThresholdRow(i, T("Disque"), block.DiskWarning, block.DiskCritical, (w, c) => b => b with { DiskWarning = w, DiskCritical = c }, block)
+                    <p class="wc-hint">@T("Sans réglage, ceux des Paramètres : {0} % et {1} %. Service arrêté : toujours rouge.", _GlobalWarning, _GlobalCritical)</p>
+                }
+                else if (HasThresholds(kind) && !(kind == WallBlockKind.Chart && block.HideThresholds))
+                {
+                    <div class="wc-pair">
+                        <span class="wc-field">
+                            <span>@T("Orange dès")</span>
+                            @Stepper(block.WarningPercent ?? _GlobalWarning, block.WarningPercent is not null, v => Change(i, b => b with { WarningPercent = Math.Clamp(v, 1, (b.CriticalPercent ?? _GlobalCritical) - 1) }),
+                                T("Orange dès"), "%", reset: () => Change(i, b => b with { WarningPercent = null }))
+                        </span>
+                        <span class="wc-field">
+                            <span>@T("Rouge dès")</span>
+                            @Stepper(block.CriticalPercent ?? _GlobalCritical, block.CriticalPercent is not null, v => Change(i, b => b with { CriticalPercent = Math.Clamp(v, (b.WarningPercent ?? _GlobalWarning) + 1, 100) }),
+                                T("Rouge dès"), "%", reset: () => Change(i, b => b with { CriticalPercent = null }))
+                        </span>
+                    </div>
+                    <p class="wc-hint">@T("Sans réglage, ceux des Paramètres : {0} % et {1} %.", _GlobalWarning, _GlobalCritical)</p>
+                }
+                <span class="wc-field">
+                    <span>@T("Rafraîchissement")</span>
+                    <SingleSelect TValue="int" Icon="bi-arrow-repeat" AriaLabel="Rafraîchissement du bloc" Options="BlockRefreshOptions" Value="@(block.RefreshSeconds ?? 0)" Disabled="@(!_CanWrite)"
+                                  ValueChanged="v => Change(i, b => b with { RefreshSeconds = v == 0 ? null : v })"/>
+                </span>
+            </section>
+
+            <footer class="wc-panel-foot">
+                <button type="button" class="btn btn-sm btn-cmd" data-tone="none" disabled="@(!_CanWrite)" @onclick="() => ResetBlock(i)"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Valeurs par défaut")</button>
+                <button type="button" class="btn btn-primary btn-sm" @onclick="() => _Panel = null"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Terminé")</button>
+            </footer>
+        </div>
+    };
+
+    /// <summary>Default values: the block as added, at its position (page, column, rank) and size.</summary>
+    private void ResetBlock(int index) => Change(index, b =>
+        new WallBlockDto(b.Kind, b.X, b.Y, b.W, b.H, null, null, null, null, b.Page, Module: b.Module) { Column = b.Column, Size = b.Size });
+
+    private RenderFragment Check(string label, bool value, Action<bool> set) => __builder =>
+    {
+        <label class="wc-check">
+            <input type="checkbox" checked="@value" disabled="@(!_CanWrite)" @onchange="e => set((bool)(e.Value ?? false))"/>
+            <span>@label</span>
+        </label>
+    };
+
+    /// <summary>Numeric setting with a step of 1: minus, value (greyed out while it follows the default), plus, and back to default (reset).</summary>
+    private RenderFragment Stepper(int value, bool custom, Action<int> set, string label, string unit, string? zeroLabel = null, Action? reset = null) => __builder =>
+    {
+        <span class="wc-stepper">
+            <button type="button" class="btn btn-icon btn-sm" aria-label="@T("Moins : {0}", label)" disabled="@(!_CanWrite)" @onclick="() => set(value - 1)"><i class="bi bi-dash-lg" aria-hidden="true"></i></button>
+            <b class="@(custom ? "" : "wc-default")">@(value == 0 && zeroLabel is not null ? zeroLabel : $"{value}{(unit.Length > 0 ? " " + unit : "")}")</b>
+            <button type="button" class="btn btn-icon btn-sm" aria-label="@T("Plus : {0}", label)" disabled="@(!_CanWrite)" @onclick="() => set(value + 1)"><i class="bi bi-plus-lg" aria-hidden="true"></i></button>
+            @if (reset is not null && custom)
+            {
+                <button type="button" class="btn btn-icon btn-sm" aria-label="@T("Revenir au réglage général : {0}", label)" title="@T("Revenir au réglage général")" disabled="@(!_CanWrite)" @onclick="() => reset()"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i></button>
+            }
+        </span>
+    };
+
+    /// <summary>A metric of Problem machines: its orange and its red (step of 1, back to the general setting).</summary>
+    private RenderFragment ThresholdRow(int index, string label, int? warning, int? critical, Func<int?, int?, Func<WallBlockDto, WallBlockDto>> set, WallBlockDto block) => __builder =>
+    {
+        var w = warning ?? block.WarningPercent ?? _GlobalWarning;
+        var c = critical ?? block.CriticalPercent ?? _GlobalCritical;
+        <div class="wc-setting">
+            <span>@label</span>
+            <span class="wc-stepper-pair">
+                @Stepper(w, warning is not null, v => Change(index, set(Math.Clamp(v, 1, c - 1), critical ?? c)), T("Orange dès : {0}", label), "%", reset: () => Change(index, set(null, null)))
+                @Stepper(c, critical is not null, v => Change(index, set(warning ?? w, Math.Clamp(v, w + 1, 100))), T("Rouge dès : {0}", label), "%", reset: () => Change(index, set(null, null)))
+            </span>
+        </div>
+    };
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (SaveReason is not null || _Wall is null)
+            return;
+        _Busy = true;
+        try
+        {
+            // What is sent is noted before sending: a block moved during the save stays "to be saved".
+            var sent = Json();
+            var response = await _Api.SaveWallAsync(Name, new WallSaveRequest(Name, _Title.Trim(), _Refresh, _ForceDark, _Blocks, _Pages, _Wall.UpdatedAt));
+            if (response.Data is { } saved)
+            {
+                (_Wall, _Stale) = (saved, null);
+                // Nothing moved during the send: blocks and pages taken from the response (the API removes empty pages and renumbers).
+                if (Json() == sent)
+                {
+                    (_Blocks, _Pages) = (saved.Blocks, saved.Pages is { Count: > 0 } kept ? kept : _Pages);
+                    _EditPage = Math.Min(_EditPage, _Pages.Count - 1);
+                    sent = Json();
+                }
+
+                _SavedJson = sent;
+                _Legacy = false;
+                _Ui.SetPageTitle($"/reports/walls/{Name}", saved.Title);
+                _Toasts.ShowSuccess(T("Mur enregistré."));
+            }
+            else
+            {
+                // The wall changed in the meantime (409): the banner offers to reload it, the pending changes stay on screen until then.
+                _Stale = response.Error is { Code: ApiErrorCodes.Conflict } ? response.Error : null;
+                _Toasts.ShowError(response.Error, T("Mur non enregistré."));
+            }
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        _Stale = null;
+        await LoadAsync();
+    }
+
+    private async Task ConfirmLeaveAsync(LocationChangingContext context)
+    {
+        if (Dirty && !await _Dialogs.ConfirmAsync(T("Quitter sans enregistrer"), T("Des changements du mur ne sont pas enregistrés. Quitter quand même ?"), T("Quitter"), danger: true))
+            context.PreventNavigation();
+    }
+}

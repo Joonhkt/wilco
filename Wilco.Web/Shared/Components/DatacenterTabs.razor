@@ -1,0 +1,85 @@
+@inject ContextMenuService _Menu
+@*
+    Datacenter bar of a page, to be placed next to the title (Inventory, Vulnerabilities, Services): "All" (if several datacenters)
+    then one tab per datacenter (color badge, icon, name, number). Never on two lines: "⋯" then icons only
+    (TabFitMore, tab-fit.js). A single choice: OnSelect receives the identifier, or AllKey for "All".
+*@
+<div class="dc-tabs dc-tabs-head" role="tablist" aria-label="@T("Datacenters")" data-tab-fit>
+    @if (Items.Count > 1)
+    {
+        var all = Selected == AllKey;
+        <button role="tab" aria-selected="@(all ? "true" : "false")" class="dc-tab @(all ? "active" : "")" title="@(AllTitle ?? T("Tous les datacenters"))"
+                aria-label="@T("Tout")" @onclick="() => OnSelect.InvokeAsync(AllKey)" data-fit-item>
+            <i class="bi bi-grid" aria-hidden="true"></i> <span class="tab-fit-label">@T("Tout")</span>
+            @if (AllCount is { } allCount)
+            {
+                <span class="dc-tab-count">@allCount</span>
+            }
+        </button>
+    }
+    @foreach (var dc in Items)
+    {
+        var active = dc.Id == Selected;
+        var id = dc.Id;
+        <button role="tab" aria-selected="@(active ? "true" : "false")" class="dc-tab @(active ? "active" : "")" title="@dc.Name"
+                @onclick="() => OnSelect.InvokeAsync(id)" data-fit-item
+                @oncontextmenu="e => ShowMenu(e, dc)" @oncontextmenu:preventDefault="@ContextMenu">
+            @if (dc.Color.Length > 0)
+            {
+                <span class="dc-tab-swatch" style="background:@dc.Color" aria-hidden="true"></span>
+            }
+            <i class="bi bi-buildings" aria-hidden="true"></i> <span class="tab-fit-label">@dc.Name</span>
+            @if (dc.Count is { } count)
+            {
+                <span class="dc-tab-count">@count</span>
+            }
+            @if (dc.Warning is { } warning)
+            {
+                <i class="bi bi-exclamation-triangle-fill text-danger" title="@warning"></i>
+            }
+        </button>
+    }
+    <TabFitMore Items="MenuItems" Current="@Selected" OnSelect="@((string k) => OnSelect.InvokeAsync(k))"/>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DatacenterTabItem> Items { get; set; } = [];
+
+    /// <summary>Identifier of the chosen datacenter, or <see cref="AllKey" /> for "All".</summary>
+    [Parameter]
+    public string Selected { get; set; } = "";
+
+    /// <summary>Value of "All" (empty by default).</summary>
+    [Parameter]
+    public string AllKey { get; set; } = "";
+
+    /// <summary>Number of "All"; null: none.</summary>
+    [Parameter]
+    public int? AllCount { get; set; }
+
+    /// <summary>Tooltip of "All"; null: "All datacenters".</summary>
+    [Parameter]
+    public string? AllTitle { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnSelect { get; set; }
+
+    /// <summary>Right-click on a datacenter: the datacenter menu (Inventory).</summary>
+    [Parameter]
+    public bool ContextMenu { get; set; }
+
+    // Entries of the "⋯" menu, in the order of the bar.
+    private IReadOnlyList<SheetTab> MenuItems =>
+    [
+        .. Items.Count > 1 ? [new SheetTab(AllKey, "Tout", "bi-grid", AllCount?.ToString(CultureInfo.InvariantCulture))] : Array.Empty<SheetTab>(),
+        .. Items.Select(dc => new SheetTab(dc.Id, dc.Name, "bi-buildings", dc.Count?.ToString(CultureInfo.InvariantCulture),
+            dc.Warning is null ? null : "critical", dc.Warning))
+    ];
+
+    private void ShowMenu(MouseEventArgs e, DatacenterTabItem dc)
+    {
+        if (ContextMenu)
+            _Menu.ShowDatacenter(e, dc.Id, dc.Name);
+    }
+}

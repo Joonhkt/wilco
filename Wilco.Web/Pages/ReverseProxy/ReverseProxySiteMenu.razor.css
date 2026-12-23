@@ -1,0 +1,2 @@
+.rps-more { position: relative; display: inline-flex; }
+.rps-menu-hint { display: block; max-width: 15rem; padding: 0.35rem 0.75rem 0.5rem; color: var(--text-muted); font-size: 0.75rem; white-space: normal; }

@@ -1,0 +1,177 @@
+/* "Where the VMs go" flow: evacuated node (navy panel) → arrows with the number of VMs → target nodes (VMs already there, VMs arriving,
+   RAM before → after on its track, threshold). Return: the same flow, in the other direction. */
+.mf {
+    display: grid;
+    grid-template-columns: minmax(0, 300px) minmax(80px, 1fr) minmax(0, 320px);
+    align-items: stretch;
+    gap: 0;
+}
+
+.mf-in { grid-template-columns: minmax(0, 300px) minmax(80px, 1fr) minmax(0, 300px); }
+
+/* Node under maintenance: navy panel in both themes, centred at the height of the targets. */
+.mf-node {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    align-self: center;
+    min-width: 0;
+    padding: 1.25rem 1.5rem;
+    border-radius: var(--radius-22);
+    background: var(--np-navy);
+    color: var(--np-navy-text);
+}
+
+.mf-node-name { font-size: 1.125rem; font-weight: 600; overflow-wrap: anywhere; }
+.mf-node-count { font-size: 0.75rem; color: var(--np-navy-muted); }
+
+.mf-stuck {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 0.4rem;
+    padding: 0.2rem 0.75rem;
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--np-amber) 20%, var(--np-navy));
+    color: var(--np-amber);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+/* Column of targets (or of the nodes the VMs come back from): one row per node, same height for all, card centred in its
+   row (no gap between rows: each arrow reaches the middle of its own). */
+.mf-side { display: grid; gap: 0; min-width: 0; }
+.mf-side > .mf-target { align-self: center; margin: 0.5rem 0; }
+
+.mf-target {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+    padding: 1rem 1.25rem;
+    border-radius: var(--radius-20);
+    background: var(--bg-secondary);
+}
+
+.mf-target-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; min-width: 0; }
+.mf-target-head > b { overflow: hidden; font-size: 1rem; text-overflow: ellipsis; white-space: nowrap; }
+.mf-target-head > span { flex-shrink: 0; font-size: 0.75rem; color: var(--text-muted); }
+.mf-arrive-count { color: var(--primary-text); }
+
+/* Dots: VM running (turquoise), stopped (grey square), arriving (blue), non-migratable (yellow). */
+.mf-dots { display: flex; flex-wrap: wrap; gap: 4px; }
+
+.mf-dot { display: inline-block; flex-shrink: 0; width: 12px; height: 12px; border-radius: 50%; }
+.mf-dot-on { background: var(--np-teal); }
+.mf-dot-off { border-radius: 3px; background: var(--text-disabled); }
+.mf-dot-in { background: var(--primary-fill); }
+.mf-dot-warn { width: 10px; height: 10px; border-radius: 2px; background: var(--np-amber); }
+.mf-node .mf-dot-off { background: var(--np-navy-muted); }
+
+.mf-ram { font-size: 0.75rem; color: var(--text-muted); }
+.mf-ram b { color: var(--text-primary); }
+.mf-ram-over b { color: var(--warning-text); }
+.mf-ram-warn { color: var(--warning-text); font-size: 0.75rem; font-weight: 600; }
+
+/* In the navy panel (Bring back): RAM and track readable on the dark background. */
+.mf-node .mf-ram { color: var(--np-navy-muted); }
+.mf-node .mf-ram b { color: var(--np-navy-text); }
+.mf-node .mf-ram-over b, .mf-node .mf-ram-warn { color: var(--np-amber); }
+.mf-node .mf-bar { background: color-mix(in srgb, var(--np-navy-text) 18%, var(--np-navy)); }
+
+/* RAM track: before (green), added (blue), threshold line (yellow); the track stays visible. */
+.mf-bar { position: relative; display: block; height: 10px; border-radius: var(--radius-5); background: var(--bar-track); }
+.mf-bar-before { position: absolute; top: 0; bottom: 0; left: 0; border-radius: var(--radius-5) 0 0 var(--radius-5); background: var(--np-ok); }
+.mf-bar-added { position: absolute; top: 0; bottom: 0; background: var(--primary-fill); }
+.mf-bar-mark { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--warning); }
+
+/* Arrows: one curve per row (stretched 100 × 100 frame), the number of VMs placed on the curve. */
+.mf-links { position: relative; min-height: 80px; }
+
+.mf-links svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+}
+
+.mf-links path { fill: none; stroke: var(--primary-fill); stroke-width: 4; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+
+.mf-count {
+    position: absolute;
+    left: 50%;
+    min-width: 3.5rem;
+    padding: 0.25rem 0.75rem;
+    border-radius: var(--radius-pill);
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 0.875rem;
+    font-weight: 600;
+    text-align: center;
+    transform: translate(-50%, -50%);
+}
+
+/* End of each arrow: a small triangle at the edge of the target. */
+.mf:not(.mf-in) .mf-target { position: relative; }
+
+.mf:not(.mf-in) .mf-target::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: -10px;
+    border-top: 7px solid transparent;
+    border-bottom: 7px solid transparent;
+    border-left: 10px solid var(--primary-fill);
+    transform: translateY(-50%);
+}
+
+.mf-in .mf-node { position: relative; }
+
+.mf-in .mf-node::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: -10px;
+    border-top: 7px solid transparent;
+    border-bottom: 7px solid transparent;
+    border-left: 10px solid var(--primary-fill);
+    transform: translateY(-50%);
+}
+
+.mf-legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.125rem; font-size: 0.75rem; color: var(--text-muted); }
+.mf-legend > span { display: inline-flex; align-items: center; gap: 0.4rem; }
+.mf-legend .mf-dot { width: 10px; height: 10px; }
+.mf-legend-bar { display: inline-block; width: 14px; height: 6px; border-radius: 3px; background: var(--primary-fill); }
+.mf-legend-mark { display: inline-block; width: 2px; height: 12px; background: var(--warning); }
+
+@media (max-width: 900px) {
+    .mf,
+    .mf-in { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+    .mf-links { display: none; }
+    .mf:not(.mf-in) .mf-target::before,
+    .mf-in .mf-node::before { display: none; }
+    .mf-node { align-self: stretch; }
+}
+
+/* Clickable destination host: a click excludes it from the plan; excluded, it is greyed out, without an arrow, and a click
+   puts it back. */
+.mf-clickable { cursor: pointer; }
+.mf-clickable:hover { background: var(--bg-hover); }
+.mf-clickable:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.mf-excluded { opacity: 0.75; color: var(--text-muted); }
+.mf-target-head > .mf-excluded-chip {
+    padding: 0.1rem 0.6rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+.mf-target-head > .mf-spacer { flex: 1; }
+.mf:not(.mf-in) .mf-excluded::before { display: none; }
+
+/* Click on a host: greyed out at once, "recomputing" while waiting for the new preview; the rest of the diagram fades a little. */
+.mf-pending { opacity: 0.55; }
+.mf-recalc { color: var(--pill-active-text, var(--primary)); font-size: 0.75rem; font-weight: 600; }
+.mf-busy .mf-target:not(.mf-pending), .mf-busy svg { opacity: 0.7; transition: opacity 0.2s; }

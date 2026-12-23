@@ -1,0 +1,6 @@
+/* "Free host RAM" as a dedicated page: the content of the panel (RamReclaimPanel.razor.css), title at the top, footer under the content. */
+.ramr-page { display: flex; flex-direction: column; gap: 1rem; }
+.ramr-page-head { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.ramr-page-title { margin: 0; font-size: var(--page-title-size); font-weight: 600; color: var(--text-primary); }
+.ramr-page-body { display: flex; flex-direction: column; gap: 1rem; padding: 1rem 1.125rem; border-radius: var(--radius-16); background: var(--bg-card); }
+.ramr-page-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .5rem; }

@@ -1,0 +1,188 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "New datastore" (Datastores tab): a single window. On a free disk (formatted for the occasion:
+    model, size, serial number and what it holds shown, erasure announced, disk name to type) or in an existing folder of a disk
+    already mounted. Refusals said as you type (PbsConfigRules), validated again by the API on the disks read again; one job, armed.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="pbn" HeaderClass="@(Formats ? "dialog-header-danger" : "")" Title="@T("Nouveau datastore")" TitleIcon="bi-database-add"
+             OnClose="() => _Open = false">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Open)
+        {
+            <label class="d-block mb-2">
+                <span class="form-label">@T("Nom")</span>
+                <input type="text" class="form-control" maxlength="@PbsConfigRules.MaxJobIdLength" @bind="_Name" @bind:event="oninput"/>
+                <small class="pbn-hint">@T("Lettres, chiffres, tiret.")</small>
+            </label>
+
+            <span class="form-label">@T("Où le créer")</span>
+            <div class="pbn-sources" role="radiogroup" aria-label="@T("Où le créer")">
+                <button type="button" role="radio" aria-checked="@(_Source == PbsDatastoreSource.Disk ? "true" : "false")"
+                        class="pbn-source @(_Source == PbsDatastoreSource.Disk ? "active" : "")" disabled="@(FreeDisks.Count == 0)" @onclick="() => _Source = PbsDatastoreSource.Disk">
+                    <i class="bi bi-device-hdd" aria-hidden="true"></i>
+                    <strong>@T("Disque libre")</strong>
+                    <small>@(FreeDisks.Count == 0 ? T("aucun disque libre") : T("formaté pour l'occasion"))</small>
+                </button>
+                <button type="button" role="radio" aria-checked="@(_Source == PbsDatastoreSource.Directory ? "true" : "false")"
+                        class="pbn-source @(_Source == PbsDatastoreSource.Directory ? "active" : "")" @onclick="() => _Source = PbsDatastoreSource.Directory">
+                    <i class="bi bi-folder" aria-hidden="true"></i>
+                    <strong>@T("Dossier existant")</strong>
+                    <small>@T("sur un disque déjà monté")</small>
+                </button>
+            </div>
+
+            @if (_Source == PbsDatastoreSource.Disk)
+            {
+                <div class="pbn-grid">
+                    <div>
+                        <span class="form-label">@T("Disque")</span>
+                        <SingleSelect TValue="string" Icon="bi-device-hdd" AriaLabel="@T("Disque")" Options="DiskOptions" @bind-Value="_Disk"/>
+                    </div>
+                    <div>
+                        <span class="form-label">@T("Système de fichiers")</span>
+                        <SingleSelect TValue="string" Icon="bi-hdd-stack" AriaLabel="@T("Système de fichiers")" Options="FilesystemOptions" @bind-Value="_Filesystem"/>
+                    </div>
+                </div>
+                @if (Disk is { } disk)
+                {
+                    <dl class="pbn-disk">
+                        <dt>@T("Modèle du disque")</dt>
+                        <dd>@(disk.Model ?? "—")</dd>
+                        <dt>@T("Taille")</dt>
+                        <dd>@DisplayFormat.Bytes(disk.Size)</dd>
+                        <dt>@T("N° de série")</dt>
+                        <dd class="font-mono">@(disk.Serial ?? "—")</dd>
+                        <dt>@T("Ce qu'il porte")</dt>
+                        <dd>@(disk.Partitions.Count == 0 && disk.Datastore is null ? T("rien, d'après le PBS") : Words.N(disk.Partitions.Count, T("partition"), T("partitions")))</dd>
+                    </dl>
+                    <div class="pbn-danger" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                        <span>
+                            <strong>@T("{0} sera effacé et formaté.", disk.Name)</strong>
+                            @T("Le disque est vide d'après le PBS ; rien d'autre ne le monte. Aucun retour arrière.")
+                        </span>
+                    </div>
+                }
+            }
+            else
+            {
+                <label class="d-block mb-2">
+                    <span class="form-label">@T("Dossier")</span>
+                    <input type="text" class="form-control font-mono" maxlength="512" placeholder="/mnt/datastore/@_Name" @bind="_Path" @bind:event="oninput"/>
+                    <small class="pbn-hint">@T("Créé s'il n'existe pas ; jamais un dossier du système.")</small>
+                </label>
+            }
+
+            <label class="d-block mb-2">
+                <span class="form-label">@T("Nettoyage planifié")</span>
+                <input type="text" class="form-control" maxlength="128" @bind="_Gc" @bind:event="oninput"/>
+                <small class="pbn-hint">@T("Rend la place des sauvegardes purgées ; vide : jamais (daily conseillé).")</small>
+            </label>
+            @if (_Source == PbsDatastoreSource.Directory)
+            {
+                <label class="d-block mb-2">
+                    <span class="form-label">@T("Note")</span>
+                    <input type="text" class="form-control" maxlength="@PbsConfigRules.MaxCommentLength" @bind="_Comment" @bind:event="oninput"/>
+                </label>
+            }
+
+            @* No red error on opening; the refusal is said as soon as something is typed, "Create" stays grayed out with its reason. *@
+            <FormError Message="@(_Source != PbsDatastoreSource.Directory || _Path.Length > 0 ? Refusal : null)"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(new DatacenterRef(Server.Id, Server.Name, Server.Protection), T("datastore {0}", _Name), EndpointKind.Pbs, Passkey: PasskeyPlan.ForTool(ToolIds.PbsDatastore, kind: EndpointKind.Pbs)))"
+                                 HeavyTargetName="@(Formats ? _Disk : null)" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Refusal is not null)" Title="@Refusal" Tone="@(Formats ? ActionTone.Red : ActionTone.Neutral)" OnClick="RunAsync">
+            <i class="bi bi-database-add" aria-hidden="true"></i> @(Formats ? T("Formater et créer") : T("Créer"))
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private ErrorDetail? _Error;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private string _Name = "";
+    private PbsDatastoreSource _Source;
+    private string _Disk = "";
+    private string _Filesystem = "ext4";
+    private string _Path = "";
+    private string _Gc = "daily";
+    private string _Comment = "";
+
+    [Parameter, EditorRequired]
+    public DatacenterDto Server { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public PbsConfigDto Config { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private IReadOnlyList<PbsDiskDto> FreeDisks =>
+        [.. Config.Disks.Where(d => string.Equals(d.Used, PbsConfigRules.Unused, StringComparison.OrdinalIgnoreCase) && d.Partitions.Count == 0 && d.Datastore is null)];
+
+    private IReadOnlyList<SelectOption<string>> DiskOptions =>
+        [.. FreeDisks.Select(d => new SelectOption<string>(d.Name, d.Name) { Hint = $"{DisplayFormat.Bytes(d.Size)} · {d.Model}", Icon = "bi-device-hdd" })];
+
+    private static IReadOnlyList<SelectOption<string>> FilesystemOptions =>
+    [
+        new("ext4", "ext4") { Hint = T("conseillé"), Icon = "bi-hdd-stack" },
+        new("xfs", "xfs") { Icon = "bi-hdd-stack" }
+    ];
+
+    private PbsDiskDto? Disk => FreeDisks.FirstOrDefault(d => d.Name == _Disk);
+
+    private bool Formats => _Source == PbsDatastoreSource.Disk && Disk is not null;
+
+    private PbsDatastoreRequest Request => new()
+    {
+        Name = _Name.Trim(), Source = _Source, Disk = _Source == PbsDatastoreSource.Disk ? _Disk : null, Filesystem = _Filesystem,
+        Path = _Source == PbsDatastoreSource.Directory ? _Path.Trim() : null, GcSchedule = TextRules.NullIfBlank(_Gc),
+        Comment = _Source == PbsDatastoreSource.Directory && !string.IsNullOrWhiteSpace(_Comment) ? _Comment.Trim() : null, Confirm = _TargetCard?.Typed
+    };
+
+    /// <summary>Refusal of the input; the retyped disk name is carried by the target card (button grayed out while it is missing).</summary>
+    private string? Refusal => PbsConfigRules.DatastoreRefusal(Request with { Confirm = _Disk }, Config.Datastores, Config.Disks);
+
+    /// <summary>Opens the window; <paramref name="disk" />: the free disk chosen from its row.</summary>
+    public async Task ShowAsync(string? disk)
+    {
+        _Busy = false;
+        (_Open, _Busy, _Ready, _Error) = (true, false, false, null);
+        _Disk = disk ?? FreeDisks.FirstOrDefault()?.Name ?? "";
+        _Source = _Disk.Length > 0 ? PbsDatastoreSource.Disk : PbsDatastoreSource.Directory;
+        (_Filesystem, _Gc, _Comment) = ("ext4", "daily", "");
+        _Name = Enumerable.Range(1, 50).Select(i => i == 1 ? "datastore" : $"datastore{i}").FirstOrDefault(n => Config.Datastores.All(d => d.Name != n)) ?? "datastore";
+        _Path = "";
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (Refusal is not null)
+            return;
+        var request = Request;
+        _Busy = true;
+        var done = await _Runner.RunInFormAsync(() => _Api.CreatePbsDatastoreAsync(Server.Id, request), T("Nouveau datastore"),
+            T("Datastore {0} : création lancée.", request.Name), error => _Error = error);
+        _Busy = false;
+        if (done is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+}

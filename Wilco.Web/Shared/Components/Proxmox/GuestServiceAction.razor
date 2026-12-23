@@ -1,0 +1,83 @@
+@using Entities.Settings
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+
+@*
+    Action of a VM service: a website opens in a new tab; remote desktop gives an .rdp file; SSH, remote PowerShell
+    and Windows share copy their command ("ssh root@IP", "Enter-PSSession", "\\IP"); the rest copies the address. No more
+    ssh:// link (without a registered client, the browser does nothing).
+*@
+@if (Service.Kind == GuestServiceKind.Web && Service.Url is { } url)
+{
+    <a class="@Class" href="@url" target="_blank" rel="noopener" title="@(Title ?? T("Ouvrir {0}", url))" aria-label="@T("Ouvrir {0} de {1}", Service.Name, VmName)">@ChildContent</a>
+}
+else if (Address.Length > 0)
+{
+    <button type="button" class="@Class" title="@(Title ?? Hint)" aria-label="@(Hint)" @onclick="RunAsync" @onclick:stopPropagation="true">@ChildContent</button>
+}
+else
+{
+    <span class="@Class" title="@T("Adresse de la VM inconnue")">@ChildContent</span>
+}
+
+@code {
+    /// <summary>The service; for an address alone (VM page, inventory), <see cref="Ssh" />.</summary>
+    [Parameter, EditorRequired]
+    public GuestServiceDto Service { get; set; } = null!;
+
+    /// <summary>Address of the VM (empty: unknown).</summary>
+    [Parameter]
+    public string Address { get; set; } = "";
+
+    [Parameter]
+    public string VmName { get; set; } = "";
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>SSH on port 22: "Copy the SSH command" next to an address.</summary>
+    public static readonly GuestServiceDto Ssh = new() { Kind = GuestServiceKind.Ssh, Family = GuestServiceFamily.Remote, Port = 22, Name = "SSH" };
+
+    private string? _SshUser;
+
+    protected override async Task OnInitializedAsync() => _SshUser = await _Settings.GetTextAsync(FicheVmSettings.TermiusUser);
+
+    private string Hint => Service.Kind == GuestServiceKind.Rdp
+        ? T("Fichier .rdp de {0}", VmName)
+        : T("Copier {0}", GuestServiceRules.CopyText(Service, Address, _SshUser));
+
+    private async Task RunAsync()
+    {
+        if (Service.Kind == GuestServiceKind.Rdp)
+        {
+            var content = ClientAccessLinks.RdpFile(Address, Service.Port, null, "");
+            await _Js.TryVoidAsync("downloadFileFromBytes", ClientAccessLinks.RdpFileName(VmName), "application/x-rdp",
+                Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(content)));
+            return;
+        }
+
+        if (GuestServiceRules.CopyText(Service, Address, _SshUser) is not { } text)
+            return;
+        bool copied;
+        try
+        {
+            copied = await _Js.InvokeAsync<bool>("clipboardHelper.copy", text);
+        }
+        catch (JSException)
+        {
+            copied = false;
+        }
+
+        if (copied)
+            _Toasts.ShowSuccess(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Copy_Done, text));
+        else
+            _Toasts.ShowWarning(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Copy_AddressFailed, text));
+    }
+}

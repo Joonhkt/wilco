@@ -1,0 +1,141 @@
+/* Node summary: "Now" as tiles (FigureRow, like the VM page), characteristics and busiest VMs side by side, the load, cluster and
+   network side by side, the disks. */
+/* Characteristics narrower, busiest VMs wider: CPU and RAM side by side. */
+.np-row {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 1.25rem;
+}
+
+.np-row-map { grid-template-columns: minmax(0, 300px) minmax(0, 1fr); }
+
+.np-specs-list { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: 0.5rem 0.75rem; margin: 0; font-size: 0.8125rem; }
+.np-specs-list dt { color: var(--text-muted); font-weight: 400; }
+.np-specs-list dd { display: flex; flex-direction: column; margin: 0; min-width: 0; }
+.np-specs-list b { font-weight: 600; }
+.np-specs-list small { color: var(--text-muted); }
+
+/* "SSH key" line: state of the script, what it blocks, the action. */
+
+.np-top-lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem 1.75rem; }
+.np-top-list { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.np-top-title { color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+
+.np-top-row {
+    display: grid;
+    grid-template-columns: minmax(0, 140px) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.625rem;
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    text-decoration: none;
+}
+
+.np-top-row:hover { color: var(--primary-text); text-decoration: none; }
+.np-top-row b { font-weight: 600; text-align: right; }
+.np-top-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------------------------------------------------------------- Cluster: nodes on a plan, corosync links, state pills */
+
+.np-cluster { gap: 0.625rem; }
+.np-cluster .np-card-head { justify-content: space-between; }
+
+/* The frame keeps the proportions of the coordinate system (260 × 210): the nodes are placed in it in %. */
+.np-map {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 260 / 210;
+    container-type: inline-size;
+}
+
+.np-map svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+.np-map line { stroke: var(--np-link-line); stroke-width: 2; }
+
+.np-node {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--np-navy);
+    box-shadow: 0 0 0 1px var(--border-color);
+    color: var(--np-navy-text);
+    font-size: min(1.125rem, 6.9cqi);
+    text-decoration: none;
+    transform: translate(-50%, -50%);
+    transition: box-shadow var(--transition-fast);
+}
+
+a.np-node:hover,
+a.np-node:focus-visible {
+    color: var(--np-navy-text);
+    text-decoration: none;
+    box-shadow: 0 0 0 3px var(--primary);
+    outline: none;
+}
+
+/* The page's node: blue, larger, surrounded by a halo. */
+.np-node-current {
+    background: var(--primary-fill);
+    color: var(--on-primary);
+    font-size: min(1.375rem, 8.4cqi);
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--primary-fill) 30%, transparent);
+}
+
+.np-node-state {
+    position: absolute;
+    top: 4%;
+    right: 4%;
+    width: 22%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    border: 2px solid var(--bg-card);
+}
+
+.np-node-master {
+    position: absolute;
+    top: -12%;
+    right: -14%;
+    font-size: 0.875rem;
+    color: var(--np-amber);
+}
+
+/* Name outside the circle, on its node's side (place and direction: NodePlanRules); it follows the size of the plan. */
+.np-node-name {
+    position: absolute;
+    font-size: min(0.75rem, 4.6cqi);
+    line-height: 1.2;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+/* Name of the page's node: moved away from the halo (5 px) around it, it no longer touches it (whatever its side). */
+.np-node-current .np-node-name { padding: 0.25rem 0.45rem; font-weight: 600; color: var(--text-primary); }
+
+.np-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+/* ---------------------------------------------------------------- VMs and CTs: one tile per VM, darker when its CPU rises */
+
+/* ---------------------------------------------------------------- Storages: name, track, percentage */
+
+/* ---------------------------------------------------------------- Other views of the node: white pills */
+
+@media (max-width: 1100px) {
+    .np-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 900px) {
+    .np-row-map { grid-template-columns: minmax(0, 1fr); }
+    .np-cluster { max-width: 420px; }
+}
+
+@media (max-width: 575px) {
+    .np-top-lists { grid-template-columns: minmax(0, 1fr); }
+}

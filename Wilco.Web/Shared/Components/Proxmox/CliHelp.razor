@@ -1,0 +1,55 @@
+@*
+    "CLI equivalent": the Proxmox commands (pvesh, qm, pct, ha-manager…) that do what the page does, to replay on a node to
+    check or to learn. One line per command: the command to copy, then what it shows.
+    Without a button (HideButton, or ShowButton set to false), the page opens the window itself through OpenAsync ("⋯" menu).
+*@
+@if (ShowButton && !HideButton)
+{
+    <button type="button" class="btn btn-secondary btn-cmd" title="@T("Équivalent en ligne de commande")" @onclick="OpenAsync">
+        <i class="bi bi-terminal" aria-hidden="true"></i>@T("Équivalent CLI")
+    </button>
+}
+
+<DetailDialog @ref="_Window" Title="@T("Équivalent CLI")" TitleIcon="bi-terminal">
+    <p class="cli-intro">@(Intro ?? T("Ce que cette vue fait sous le capot, reproductible dans un shell root sur un nœud du cluster."))</p>
+    <ul class="cli-lines">
+        @foreach (var (command, explanation) in Commands)
+        {
+            <li class="cli-line">
+                <div class="cli-command">
+                    <code>@InLanguage(command)</code>
+                    <CopyButton Text="@InLanguage(command)" Compact Title="@T("Copier la commande")"/>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(explanation))
+                {
+                    <div class="cli-explanation">@explanation</div>
+                }
+            </li>
+        }
+    </ul>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Window;
+
+    /// <summary>Commands and what each one does (text already translated).</summary>
+    [Parameter]
+    public IReadOnlyList<(string Command, string Explanation)> Commands { get; set; } = [];
+
+    /// <summary>Header sentence; null: the command is typed in a root shell of a node.</summary>
+    [Parameter]
+    public string? Intro { get; set; }
+
+    /// <summary>No button: the page opens the window through <see cref="OpenAsync" />.</summary>
+    [Parameter]
+    public bool HideButton { get; set; }
+
+    /// <summary>Faux : comme <see cref="HideButton" />.</summary>
+    [Parameter]
+    public bool ShowButton { get; set; } = true;
+
+    public Task OpenAsync() => _Window?.ShowAsync() ?? Task.CompletedTask;
+
+    // The commands are written in French ("<nœud>"): the placeholder is read in the interface language.
+    private static string InLanguage(string command) => command.Replace("<nœud>", T("<nœud>"), StringComparison.Ordinal);
+}

@@ -1,0 +1,20 @@
+@*
+    Bar of a step line, the same on all the lines of a maintenance: it takes all the free width between the label
+    and the counter; blue when running, green when done, red when failed (same colours as a migration's bars). Computation: JobStepProgress.
+*@
+<span class="jsb jsb-@ToneCss" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@Percent" aria-label="@T("Avancement de l'étape")">
+    <span class="task-progress-track" aria-hidden="true"><span class="task-progress-fill" style="width:@CssLength.Percent(Fraction)"></span></span>
+</span>
+
+@code {
+    /// <summary>Progress from 0 to 1.</summary>
+    [Parameter, EditorRequired]
+    public double Fraction { get; set; }
+
+    [Parameter]
+    public JobStepTone Tone { get; set; }
+
+    private int Percent => (int)Math.Round(Math.Clamp(Fraction, 0, 1) * 100, MidpointRounding.AwayFromZero);
+
+    private string ToneCss => Tone switch { JobStepTone.Done => "done", JobStepTone.Failed => "failed", _ => "running" };
+}

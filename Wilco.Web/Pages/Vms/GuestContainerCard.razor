@@ -1,0 +1,154 @@
+@inject AccessState _Access
+
+@*
+    CT page, two cards under Resources: "Container options" (type read-only, swap, DNS, domain,
+    net0 IPv6, features, console; "Edit" opens the window) and "Mount points" (mpN: storage, path, size, options; "Add a
+    mount point" opens the window). The three windows (options, mount point, conversion) are hosted here: one window per action.
+*@
+@{
+    var options = Guest.Container!;
+    var mounts = Guest.Disks.Where(d => d.MountPath is not null || d.IsBind).ToList();
+    var canEdit = Guest.Allows(Capabilities.VmConfig);
+}
+<div class="ctc-pair tile-grid">
+    <section class="ctc-card" aria-label="@T("Options du conteneur")">
+        <div class="ctc-head">
+            <h2>@T("Options du conteneur")<span class="ctc-dot">.</span></h2>
+            @if (canEdit)
+            {
+                <DisabledReason Reason="@Why">
+                    <button type="button" class="btn btn-cmd btn-sm act-blue" disabled="@(Why is not null || _Access.IsViewingAs)" @onclick="OpenOptionsAsync">
+                        <i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")
+                    </button>
+                </DisabledReason>
+            }
+        </div>
+        <dl class="ctc-list">
+            <div><dt>@T("Type")</dt><dd>@(options.Unprivileged ? T("Non privilégié") : T("Privilégié")) <small>@T("lecture seule")</small></dd></div>
+            <div><dt>@T("Swap")</dt><dd>@(options.SwapMb == 0 ? T("Aucun") : T("{0} Mio", options.SwapMb))</dd></div>
+            <div><dt>@T("Serveur DNS")</dt><dd>@(options.Nameserver ?? T("celui de l'hôte"))</dd></div>
+            <div><dt>@T("Domaine de recherche")</dt><dd>@(options.Searchdomain ?? T("celui de l'hôte"))</dd></div>
+            @if (options.HasNet0)
+            {
+                <div><dt>@T("IPv6 de net0")</dt><dd>@Ip6Text(options)</dd></div>
+            }
+            <div><dt>@T("Fonctions")</dt><dd>@FeaturesText(options)</dd></div>
+            <div><dt>@T("Console")</dt><dd>@options.Console</dd></div>
+        </dl>
+    </section>
+
+    <section class="ctc-card" aria-label="@T("Points de montage")">
+        <div class="ctc-head">
+            <h2>@T("Points de montage")<span class="ctc-dot">.</span></h2>
+            @if (canEdit)
+            {
+                <DisabledReason Reason="@Why">
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@(Why is not null || _Access.IsViewingAs)" @onclick="OpenMountAsync">
+                        <i class="bi bi-hdd-network" aria-hidden="true"></i> @T("Ajouter un point de montage")
+                    </button>
+                </DisabledReason>
+            }
+        </div>
+        @if (mounts.Count == 0)
+        {
+            <EmptyState Icon="bi-inbox" Title="@T("Aucun point de montage.")" AdditionalClass="empty-state-compact"/>
+        }
+        else
+        {
+            <ul class="ctc-mounts">
+                @foreach (var mount in mounts)
+                {
+                    <li>
+                        <code>@mount.Key</code>
+                        <span class="ctc-path">@mount.MountPath</span>
+                        <span class="ctc-meta">@(mount.IsBind ? T("dossier de l'hôte") : $"{mount.Storage}{(mount.SizeBytes is { } bytes ? $" · {DisplayFormat.Bytes(bytes)}" : mount.Size is { } size ? $" · {size}" : "")}")</span>
+                        <span class="ctc-tags">
+                            @if (mount.IsBind)
+                            {
+                                <span class="ctc-tag ctc-tag-warn">@T("bind")</span>
+                            }
+                            else if (mount.MountBackup)
+                            {
+                                <span class="ctc-tag">@T("sauvegardé")</span>
+                            }
+                            else
+                            {
+                                <span class="ctc-tag ctc-tag-warn">@T("hors sauvegarde")</span>
+                            }
+                            @if (mount.ReadOnly)
+                            {
+                                <span class="ctc-tag">@T("lecture seule")</span>
+                            }
+                            @if (mount.Acl)
+                            {
+                                <span class="ctc-tag">@T("ACL")</span>
+                            }
+                            @if (mount.Quota)
+                            {
+                                <span class="ctc-tag">@T("quota")</span>
+                            }
+                        </span>
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+</div>
+<GuestContainerOptionsDialog @ref="_Options" Guest="Guest" Datacenter="Datacenter" Locked="Locked" OnChanged="OnChanged" OnConvert="OpenConvertAsync"/>
+<GuestMountPointDialog @ref="_Mount" Guest="Guest" Datacenter="Datacenter" Locked="Locked" OnChanged="OnChanged"/>
+<GuestConvertDialog @ref="_Convert" Guest="Guest" Datacenter="Datacenter" Locked="Locked" OnChanged="OnChanged"/>
+
+@code {
+    private GuestContainerOptionsDialog? _Options;
+    private GuestMountPointDialog? _Mount;
+    private GuestConvertDialog? _Convert;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    [Parameter]
+    public string? BusyReason { get; set; }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private async Task OpenOptionsAsync()
+    {
+        if (_Options is not null)
+            await _Options.ShowAsync();
+    }
+
+    private async Task OpenMountAsync()
+    {
+        if (_Mount is not null)
+            await _Mount.ShowAsync();
+    }
+
+    private async Task OpenConvertAsync()
+    {
+        if (_Convert is not null)
+            await _Convert.ShowAsync();
+    }
+
+    private string? Why => BusyReason ?? (Locked ? GuestLockRules.Tooltip : null);
+
+    private string Ip6Text(GuestContainerOptions options) => options.Ip6Mode switch
+    {
+        ContainerOptionsRules.IpDhcp => T("DHCP"),
+        ContainerOptionsRules.IpAuto => T("Automatique (SLAAC)"),
+        ContainerOptionsRules.IpStatic => options.Ip6Address ?? "",
+        _ => T("Aucune")
+    };
+
+    private string FeaturesText(GuestContainerOptions options)
+    {
+        var all = ContainerOptionsRules.FeatureLabels(options);
+        return all.Count == 0 ? T("Aucune") : string.Join(" · ", all);
+    }
+}

@@ -1,0 +1,202 @@
+@using Entities.Services
+
+@*
+    Diagram of the Ceph construction ("Diagram" view of the "Ceph sites" window, read only): the sites as large boxes, their zones,
+    the nodes inside and the disks as badges (class, size), then one line per pool with a mark per copy in the column of the site
+    that receives it. Everything comes from the CephSchemaLayout core (same data as the form, updated on every input); the warnings are
+    drawn at their place and repeated as a list. Scrolls horizontally on a narrow screen; the content is also given as a list for
+    screen readers (the drawing is hidden from them).
+*@
+@{
+    var schema = Schema;
+    var named = schema.Sites.Count(s => s.Name is not null);
+}
+<figure class="csch" aria-labelledby="csch-title">
+    <figcaption id="csch-title" class="visually-hidden">@T("Schéma des sites, nœuds, disques et copies des pools")</figcaption>
+    @if (schema.Sites.Count == 0)
+    {
+        <p class="text-muted mb-0">@T("Aucun nœud Ceph à dessiner.")</p>
+    }
+    else
+    {
+        <div class="csch-scroll">
+            <svg class="csch-svg" viewBox="0 0 @schema.Width @schema.Height" width="@schema.Width" height="@schema.Height" style="min-width:@(schema.Width)px" aria-hidden="true" focusable="false">
+                @foreach (var site in schema.Sites)
+                {
+                    var loose = site.Name is null && named > 0;
+                    <g>
+                        <rect class="csch-site @(site.FailureDomain ? "csch-domain" : "") @(loose || site.NoDisk || site.UnequalCapacity ? "csch-warn" : "") @(site.Name is null ? "csch-loose" : "")"
+                              x="@site.X" y="@site.Y" width="@site.W" height="@site.H" rx="14"/>
+                        <g><text class="csch-title" x="@(site.X + 14)" y="@(site.Y + 21)">@SiteTitle(site, named)</text></g>
+                        <g><text class="csch-sub" x="@(site.X + 14)" y="@(site.Y + 37)">@SiteSummary(site)</text></g>
+                        @if (SiteBadge(site, loose) is { } badge)
+                        {
+                            var w = (int)(badge.Length * 7.4) + 22;
+                            <rect class="csch-badge" x="@(site.X + site.W - w - 10)" y="@(site.Y + 8)" width="@w" height="20" rx="10"/>
+                            <g><text class="csch-badge-text" x="@(site.X + site.W - w / 2 - 10)" y="@(site.Y + 22)" text-anchor="middle">@badge</text></g>
+                        }
+                        @foreach (var zone in site.Zones)
+                        {
+                            @if (zone.Name is not null)
+                            {
+                                <rect class="csch-zone" x="@zone.X" y="@zone.Y" width="@zone.W" height="@zone.H" rx="10"/>
+                                <g><text class="csch-zone-name" x="@(zone.X + 10)" y="@(zone.Y + 16)">@T("Zone {0}", zone.Name)</text></g>
+                            }
+                            @foreach (var node in zone.Nodes)
+                            {
+                                <rect class="csch-node @(node.FailureDomain ? "csch-domain" : "") @(node.NoSite || node.NoDisk ? "csch-warn" : "")" x="@node.X" y="@node.Y" width="@node.W" height="@node.H" rx="8"/>
+                                <g><text class="csch-node-name" x="@(node.X + 8)" y="@(node.Y + 17)">@node.Name</text></g>
+                                @if (node.NoSite)
+                                {
+                                    <g><text class="csch-warn-text" x="@(node.X + node.W - 8)" y="@(node.Y + 17)" text-anchor="end">@T("sans site")</text></g>
+                                }
+                                @if (node.NoDisk)
+                                {
+                                    <g><text class="csch-warn-text" x="@(node.X + 8)" y="@(node.Y + 40)">@T("aucun disque")</text></g>
+                                }
+                                @foreach (var chip in node.Chips)
+                                {
+                                    <g>
+                                        <title>@ChipTitle(chip)</title>
+                                        <rect class="csch-chip @(chip.Healthy ? "" : "csch-chip-bad")" x="@chip.X" y="@chip.Y" width="@chip.W" height="@chip.H" rx="6"/>
+                                        <g><text class="csch-chip-class" x="@(chip.X + chip.W / 2)" y="@(chip.Y + 14)" text-anchor="middle">@(chip.DeviceClass ?? "—")</text></g>
+                                        <g><text class="csch-chip-size" x="@(chip.X + chip.W / 2)" y="@(chip.Y + 28)" text-anchor="middle">@(chip.Total is { } total ? DisplayFormat.Amount(total) : "—")</text></g>
+                                    </g>
+                                }
+                            }
+                        }
+                    </g>
+                }
+
+                @if (schema.Pools.Count > 0)
+                {
+                    <g><text class="csch-pools-head" x="4" y="@(schema.PoolsTop - 12)">@T("Copies des pools")</text></g>
+                    @foreach (var pool in schema.Pools)
+                    {
+                        <g><text class="csch-pool-label @(pool.Short ? "csch-warn-text" : "")" x="4" y="@(pool.Y + 14)">@PoolLabel(pool, named)</text></g>
+                        @foreach (var marker in pool.Markers)
+                        {
+                            <circle class="csch-copy @(marker.Missing ? "csch-copy-missing" : marker.Floating ? "csch-copy-floating" : "")" cx="@marker.X" cy="@marker.Y" r="@CephSchemaLayout.MarkerR">
+                                <title>@MarkerTitle(marker)</title>
+                            </circle>
+                            @if (marker.Missing)
+                            {
+                                <g><text class="csch-copy-mark" x="@marker.X" y="@(marker.Y + 4)" text-anchor="middle">!</text></g>
+                            }
+                        }
+                    }
+                }
+            </svg>
+        </div>
+
+        <div class="csch-legend">
+            <span><i class="csch-key csch-key-copy"></i>@T("copie")</span>
+            <span><i class="csch-key csch-key-floating"></i>@T("copie dont Ceph choisit l'endroit")</span>
+            <span><i class="csch-key csch-key-missing"></i>@T("copie sans place")</span>
+            @if (schema.Domain == CephFailureDomain.Site)
+            {
+                <span><i class="csch-key csch-key-domain"></i>@T("domaine de panne : le site")</span>
+            }
+            else
+            {
+                <span><i class="csch-key csch-key-domain"></i>@T("domaine de panne : le nœud")</span>
+            }
+        </div>
+
+        @if (schema.Warnings.Count > 0)
+        {
+            <ul class="csch-warnings">
+                @foreach (var warning in schema.Warnings)
+                {
+                    <li><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @WarningText(warning)</li>
+                }
+            </ul>
+        }
+
+        <div class="visually-hidden">
+            <h4>@T("Sites, nœuds et disques")</h4>
+            <ul>
+                @foreach (var site in schema.Sites)
+                {
+                    <li>
+                        @SiteTitle(site, named)@T(" : ")@SiteSummary(site)
+                        <ul>
+                            @foreach (var node in site.Zones.SelectMany(z => z.Nodes))
+                            {
+                                <li>@(node.Zone is null ? "" : T("Zone {0}", node.Zone) + " · ")@node.Name@T(" : ")@Words.N(node.Chips.Count, T("disque"), T("disques"))@(node.Chips.Count > 0 ? " (" + ObjectList.Values(node.Chips.Select(ChipTitle)) + ")" : "")</li>
+                            }
+                        </ul>
+                    </li>
+                }
+            </ul>
+            @if (schema.Pools.Count > 0)
+            {
+                <h4>@T("Copies des pools")</h4>
+                <ul>
+                    @foreach (var pool in schema.Pools)
+                    {
+                        <li>@PoolLabel(pool, named)@T(" : ")@PoolWhere(pool)</li>
+                    }
+                </ul>
+            }
+        </div>
+    }
+</figure>
+
+@code {
+    [Parameter, EditorRequired]
+    public CephSchema Schema { get; set; } = null!;
+
+    private static string SiteTitle(CephSchemaSite site, int named) =>
+        site.Name ?? (named > 0 ? T("Hors site") : T("Nœuds"));
+
+    private static string SiteSummary(CephSchemaSite site) =>
+        string.Join(" · ", [Words.N(site.Nodes, T("nœud"), T("nœuds")), Words.N(site.Disks, T("disque"), T("disques")), site.Capacity > 0 ? DisplayFormat.Amount(site.Capacity) : "—"]);
+
+    /// <summary>Small warning badge in the site header (the detail is in the list under the diagram).</summary>
+    private static string? SiteBadge(CephSchemaSite site, bool loose) =>
+        loose ? T("sans site") : site.NoDisk ? T("aucun disque") : site.UnequalCapacity ? T("capacité inégale") : null;
+
+    private static string ChipTitle(CephSchemaChip chip) =>
+        $"osd.{chip.Id} · {chip.DeviceClass ?? "—"} · {(chip.Total is { } total ? DisplayFormat.Bytes(total) : "—")}" + (chip.Healthy ? "" : " · " + T("hors service"));
+
+    private static string MarkerTitle(CephSchemaMarker marker) =>
+        marker.Missing ? T("Copie sans place : aucun nœud avec des disques à cet endroit")
+        : marker.Floating ? T("Copie dont Ceph choisit l'endroit") : T("Copie");
+
+    private string PoolLabel(CephSchemaPool pool, int named)
+    {
+        var how = pool.PerSite switch
+        {
+            null => T("{0} copies : une par nœud", pool.Size),
+            1 when pool.Size >= named => T("{0} copies : une par site", pool.Size),
+            1 => T("{0} copies sur {1} sites : Ceph choisit", pool.Size, named),
+            _ when pool.ByZone => T("{0} copies : 2 par site, dans 2 zones", pool.Size),
+            _ when pool.Size == 3 => T("3 copies : 2 + 1"),
+            _ => T("{0} copies : 2 par site", pool.Size)
+        };
+        return $"{pool.Name}{(pool.DeviceClass is { } deviceClass ? " (" + deviceClass + ")" : "")} · {how}";
+    }
+
+    private string PoolWhere(CephSchemaPool pool)
+    {
+        var parts = pool.Markers.GroupBy(m => m.Column).OrderBy(g => g.Key).Select(g =>
+        {
+            var site = Schema.Sites[g.Key];
+            var sure = g.Count(m => m is { Floating: false, Missing: false });
+            var floating = g.Count(m => m.Floating);
+            var missing = g.Count(m => m.Missing);
+            return $"{SiteTitle(site, Schema.Sites.Count(s => s.Name is not null))}{T(" : ")}{sure}" + (floating > 0 ? " + " + floating + " " + T("au choix de Ceph") : "") + (missing > 0 ? " · " + T("{0} sans place", missing) : "");
+        });
+        return string.Join(Words.Semicolon, parts);
+    }
+
+    private static string WarningText(CephSchemaWarning w) => w.Kind switch
+    {
+        CephSchemaWarningKind.NodeWithoutSite => T("{0} n'a pas de site : les copies ne passeraient pas par lui.", w.Subject),
+        CephSchemaWarningKind.SiteWithoutDisks => T("Le site {0} n'a aucun disque.", w.Subject),
+        CephSchemaWarningKind.UnequalCapacity => T("Le site {0} n'a que {1} % de la capacité du plus gros : il se remplira avant les autres.", w.Subject, w.Needed),
+        CephSchemaWarningKind.SiteTooFewDisks => T("Pool {0} : le site {1} n'a pas assez de nœuds avec des disques pour sa part des copies ({2} voulues, {3} trouvés).", w.Subject, w.Other ?? "", w.Needed, w.Found),
+        _ => T("Pool {0} : {1} copies voulues, seulement {2} possibles.", w.Subject, w.Needed, w.Found)
+    };
+}

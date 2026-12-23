@@ -1,0 +1,60 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <!-- Test names MethodName_WhenCondition_ShouldBehavior (CA1707) and literal arrays in assertions (CA1861): intended. -->
+    <NoWarn>$(NoWarn);CA1707;CA1861</NoWarn>
+    <!-- Test classes in parallel (TestRun.cs): non-concurrent, memory-saving garbage collector, to spare the machine's memory. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- NUnit workers (classes at the same time) for "dotnet test": WILCO_TEST_WORKERS variable, 8 by default. Beyond about
+         twenty, the file watch limit (inotify, 128 per user) is exceeded and tests fail. Settings passed after the double dash
+         of "dotnet test" (NUnit.NumberOfTestWorkers=N) replace this one. -->
+    <WilcoTestWorkers>$(WILCO_TEST_WORKERS)</WilcoTestWorkers>
+    <WilcoTestWorkers Condition="'$(WilcoTestWorkers)' == ''">8</WilcoTestWorkers>
+    <VSTestCLIRunSettings Condition="'$(VSTestCLIRunSettings)' == ''">NUnit.NumberOfTestWorkers=$(WilcoTestWorkers)</VSTestCLIRunSettings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Markdig" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="NSubstitute" />
+    <PackageReference Include="NUnit" />
+    <PackageReference Include="NUnit3TestAdapter">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="NUnit.Analyzers">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Real responses collected (Debian security tracker), reduced: tests of the pure core. -->
+    <EmbeddedResource Include="Entities\Data\*.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Wilco.Api\Wilco.Api.csproj" />
+    <ProjectReference Include="..\Wilco.Connecteur.Host\Wilco.Connecteur.Host.csproj" />
+    <ProjectReference Include="..\Wilco.Demo\Wilco.Demo.csproj" />
+    <ProjectReference Include="..\Wilco.FakePve\Wilco.FakePve.csproj" />
+    <!-- Alias: the site and the API each have a Program; without an alias the name would be ambiguous (ThemeCatalogTests). -->
+    <ProjectReference Include="..\Wilco.Web\Wilco.Web.csproj" Aliases="WilcoWeb" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="NUnit.Framework" />
+    <Using Include="NSubstitute" />
+    <Using Include="Wilco.Api.Tests.RepositoryFiles" Static="true" />
+  </ItemGroup>
+
+</Project>

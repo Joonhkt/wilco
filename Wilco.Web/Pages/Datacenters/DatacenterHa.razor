@@ -1,0 +1,333 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+
+@*
+    High availability of a datacenter page: the manager (master, online nodes, shutdown policy), the groups (PVE 8) and
+    rules (PVE 9) with their nodes and priorities, the resources (state, group, node, restart and relocate attempts). "Add
+    to HA…" opens the preset inventory; a resource opens its VM page. "New group…" ("New rule…" on PVE 9) and
+    the pencil of a group or rule open HaRuleDialog ("keep together" and "keep apart" rules included); "Disable" or
+    "Enable" turns a rule off without removing it; the bin deletes it, name to type.
+*@
+@{
+    var o = Overview;
+    var ha = o.Ha;
+    var resources = DatacenterSheetRules.HaResources(o.HaResources, GuestNames);
+    var online = o.Nodes.Count(n => n.Online);
+    var placements = _Rules?.Placements ?? o.HaPlacements;
+}
+<section class="np-card dha" aria-label="@T("Haute disponibilité")">
+    <div class="np-card-head">
+        <h2 class="np-card-title"><i class="bi bi-shield-check np-muted" aria-hidden="true"></i> @T("Haute disponibilité")</h2>
+        @if (_CanReadAudit)
+        {
+            <a class="btn btn-outline-secondary btn-cmd dha-journal" href="@AppLinks.Audit(o.Datacenter.Id, AuditActions.HaRule)" aria-label="@T("Journal HA")" title="@T("Groupes et règles HA créés, modifiés, supprimés")">
+                <i class="bi bi-clock-history" aria-hidden="true"></i> @T("Journal HA")
+            </a>
+        }
+        @if (HoldsHa)
+        {
+            <a class="np-more" href="@($"{AppLinks.Inventory(o.Datacenter.Id)}&preset=ha-add")">@T("Mettre sous HA") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        }
+        @if (CanManage && _Rules is { } rules)
+        {
+            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => OpenAsync(null)"><i class="bi @CommandIcons.Create" aria-hidden="true"></i> @(rules.UsesRules ? T("Nouvelle règle") : T("Nouveau groupe"))</button>
+        }
+    </div>
+    <div class="dha-manager">
+        @if (ha.Quorate == false)
+        {
+            <span class="np-chip np-chip-danger">@T("sans quorum")</span>
+        }
+        else if (ha.MasterNode is not null)
+        {
+            <span class="np-chip np-chip-ok"><i class="bi bi-circle-fill dha-dot" aria-hidden="true"></i> @T("gestionnaire actif")</span>
+        }
+        else
+        {
+            <span class="np-chip">@T("gestionnaire inactif")</span>
+        }
+        <span>@string.Join(" · ", ManagerFacts(ha.MasterNode, online, ha.ShutdownPolicy))</span>
+    </div>
+    <div class="dha-cols">
+        @if (placements.Count > 0)
+        {
+            <div class="dha-col">
+                <span class="dha-label">@(placements.All(p => p.Kind == "group") ? T("Groupes") : placements.Any(p => p.Kind == "group") ? T("Groupes et règles") : T("Règles"))</span>
+                @foreach (var placement in placements)
+                {
+                    <div class="dha-box @(placement.Disabled ? "dha-off" : "")">
+                        <span class="dha-box-head">
+                            <b>@placement.Name</b>
+                            @if (placement.Kind != "group")
+                            {
+                                <span class="np-chip">@KindLabel(placement)</span>
+                            }
+                            @if (placement.Restricted)
+                            {
+                                <span class="np-chip" title="@T("Les ressources ne tournent que sur ces nœuds")">@(placement.Kind == "group" ? T("restreint") : T("stricte"))</span>
+                            }
+                            @if (placement.NoFailback)
+                            {
+                                <span class="np-chip" title="@T("Une ressource déplacée ne revient pas d'elle-même sur le nœud préféré")">@T("sans retour")</span>
+                            }
+                            @if (placement.Disabled)
+                            {
+                                <span class="np-chip np-chip-warning">@T("désactivée")</span>
+                            }
+                            @if (CanManage && _Rules is not null)
+                            {
+                                <span class="dha-acts">
+                                    <button type="button" class="btn btn-icon dha-act" title="@T("Modifier")" aria-label="@(T("Modifier {0}", placement.Name))"
+                                            @onclick="() => OpenAsync(placement)">
+                                        <i class="bi bi-pencil" aria-hidden="true"></i>
+                                    </button>
+                                    @if (placement.Kind != HaRuleKinds.Group)
+                                    {
+                                        <button type="button" class="btn btn-icon dha-act" title="@(placement.Disabled ? T("Remettre") : T("Désactiver"))"
+                                                aria-label="@(placement.Disabled ? T("Remettre {0}", placement.Name) : T("Désactiver {0}", placement.Name))" @onclick="() => ToggleAsync(placement)">
+                                            <i class="bi @(placement.Disabled ? "bi-play" : "bi-slash-circle")" aria-hidden="true"></i>
+                                        </button>
+                                    }
+                                    <button type="button" class="btn btn-icon dha-act" title="@T("Supprimer")" aria-label="@(T("Supprimer {0}", placement.Name))"
+                                            @onclick="() => DeleteAsync(placement)">
+                                        <i class="bi bi-trash" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                            }
+                        </span>
+                        @if (placement.Nodes.Count > 0)
+                        {
+                            <span class="dha-chips" title="@T("Nœud · priorité (plus grand = préféré)")">
+                                @foreach (var node in placement.Nodes)
+                                {
+                                    <span class="np-chip dha-chip-light">@node.Node · @node.Priority</span>
+                                }
+                            </span>
+                        }
+                        @if (placement.Resources.Count > 0)
+                        {
+                            <span class="dha-chips">
+                                @foreach (var sid in placement.Resources)
+                                {
+                                    <span class="np-chip dha-chip-light">@SidLabel(sid)</span>
+                                }
+                            </span>
+                        }
+                        @if (placement.Comment is { Length: > 0 } comment)
+                        {
+                            <small class="dha-comment">@comment</small>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        <div class="dha-col">
+            <span class="dha-label">@T("Ressources")</span>
+            @if (resources.Count == 0)
+            {
+                <EmptyState Icon="bi-inbox" Title="@T("Aucune ressource HA.")" AdditionalClass="empty-state-compact"/>
+            }
+            @foreach (var view in resources)
+            {
+                var r = view.Resource;
+                <a class="dha-box dha-resource" href="@AppLinks.Guest(o.Datacenter.Id, r.VmId)" title="@($"{r.Sid}{(r.Comment is { Length: > 0 } c ? $" · {c}" : "")}")">
+                    <i class="bi bi-circle-fill dha-dot @Tone(view.Tone)" aria-hidden="true"></i>
+                    <span class="dha-text">
+                        <b>@(view.Name ?? r.Sid)</b>
+                        <small>@string.Join(" · ", new[] { StateLabel(r), r.Group is { Length: > 0 } g ? T("groupe {0}", g) : null, r.Node is { } n ? T("sur {0}", n) : null }.OfType<string>())</small>
+                    </span>
+                    <small class="dha-tries">@Words.N(view.MaxRestart, T("redémarrage"), T("redémarrages")) · @Words.N(view.MaxRelocate, T("déplacement"), T("déplacements"))</small>
+                </a>
+            }
+        </div>
+    </div>
+</section>
+<HaRuleDialog @ref="_Dialog" Datacenter="Datacenter" Nodes="@(o.Nodes.Select(n => n.Name).Order(StringComparer.Ordinal).ToList())" GuestNames="GuestNames" OnlineNodes="online"
+              OnSaved="SavedAsync"/>
+
+@code {
+    private HaRuleDialog? _Dialog;
+
+    /// <summary>Groups or rules read again to edit them (and know whether the cluster is on PVE 9); null as long as they are not read.</summary>
+    private HaRulesDto? _Rules;
+
+    private string? _LoadedId;
+
+    /// <summary>HA groups, rules and resources of the page at the time of reading: if they change (refresh), we read again.</summary>
+    private string? _LoadedSignature;
+
+    [Parameter, EditorRequired]
+    public DatacenterOverviewDto Overview { get; set; } = null!;
+
+    [Parameter]
+    public IReadOnlyDictionary<int, string> GuestNames { get; set; } = new Dictionary<int, string>();
+
+    /// <summary>Group or rule saved or deleted: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private DatacenterRef Datacenter => new(Overview.Datacenter.Id, Overview.Datacenter.Name, Overview.Datacenter.Protection);
+
+    /// <summary>Same right as "Add to HA" in the datacenter header.</summary>
+    private bool HoldsHa => _Access.HoldsInDatacenter(Capabilities.VmHa, Overview.Datacenter.Id);
+
+    private bool CanManage => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Overview.Datacenter.Id) && !_Access.IsViewingAs;
+
+    /// <summary>The "Log" button leads to /audit, reserved for <see cref="UserRoles.ReadAudit" />: without this right, no link.</summary>
+    private bool _CanReadAudit;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    private async Task ReadAuditRightAsync()
+    {
+        _CanReadAudit = await _Access.CanReadAuditAsync(_AuthenticationState);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (RendererInfo.IsInteractive)
+            await ReadAuditRightAsync();
+        var signature = Signature(Overview);
+        if (!RendererInfo.IsInteractive || (Overview.Datacenter.Id == _LoadedId && signature == _LoadedSignature))
+            return;
+        // Other datacenter: nothing from the old one to show; same datacenter changed elsewhere: the old reading stays displayed meanwhile.
+        if (Overview.Datacenter.Id != _LoadedId)
+            _Rules = null;
+        (_LoadedId, _LoadedSignature) = (Overview.Datacenter.Id, signature);
+        var read = await _Api.GetHaRulesAsync(_LoadedId);
+        if (read is { Success: true, Data: { } rules } && _LoadedId == Overview.Datacenter.Id && _LoadedSignature == signature)
+            _Rules = rules;
+    }
+
+    /// <summary>What the page knows about the HA groups, rules and resources, as a comparable string.</summary>
+    private static string Signature(DatacenterOverviewDto overview) =>
+        string.Join('|', overview.HaPlacements.Select(p =>
+                $"{p.Name}:{p.Kind}:{p.Restricted}:{p.NoFailback}:{p.Disabled}:{string.Join(',', p.Nodes.Select(n => $"{n.Node}={n.Priority}"))}:{string.Join(',', p.Resources)}")
+            .Concat(overview.HaResources.Select(r => r.Sid)));
+
+    private async Task OpenAsync(HaPlacementDto? placement)
+    {
+        if (_Dialog is not null && _Rules is not null)
+            await _Dialog.ShowAsync(_Rules, placement);
+    }
+
+    private async Task SavedAsync(HaRulesDto rules)
+    {
+        _Rules = rules;
+        await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>Delete a group or a rule: one confirmation, name to type, target and arming.</summary>
+    private async Task DeleteAsync(HaPlacementDto placement)
+    {
+        // The confirmation itself says "Type … to confirm": the instruction is not repeated here.
+        var deleted = await _Runner.RunClientAsync(
+            new ConfirmDialogRequest(T("Supprimer {0}", placement.Name),
+                placement.Kind == HaRuleKinds.Resource ? T("Les VM ne sont plus contraintes. Rien ne bouge tout de suite.") : T("Ses VM ne seront plus guidées vers ses nœuds."),
+                T("Supprimer"), Danger: true, HeavyTargetName: placement.Name, Target: new OperationTarget(Datacenter, "HA", Passkey: PasskeyPlan.ForAudits([AuditActions.HaRule], count: 1)), Icon: CommandIcons.Delete),
+            () => _Api.DeleteHaRuleAsync(Overview.Datacenter.Id, placement.Name, _Dialogs.Typed), T("Suppression de {0}", placement.Name), T("{0} supprimé", placement.Name));
+        if (deleted is null)
+            return;
+        _Rules = deleted;
+        await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>
+    ///     Disable or re-enable a rule (PVE 9): a window that states the effect, target and arming; the rule is rewritten as is, only
+    ///     "disable" changes (the failback to the preferred node of its VMs is not touched).
+    /// </summary>
+    private async Task ToggleAsync(HaPlacementDto placement)
+    {
+        var enable = placement.Disabled;
+        var request = new HaRuleRequest
+        {
+            Name = placement.Name, Nodes = placement.Nodes, Strict = placement.Restricted, Failback = !placement.NoFailback, Resources = placement.Resources,
+            Kind = placement.Kind, Affinity = placement.Affinity, Comment = placement.Comment, Enabled = enable
+        };
+        // Re-enabling a rule that contradicts another active rule: said right away, nothing is sent (Proxmox would refuse it too).
+        if (enable && _Rules is { } rules
+                   && HaResourceAffinityRules.Problem(request, rules.Placements, Overview.Nodes.Count(n => n.Online), SidLabel) is { } refused)
+        {
+            _Toasts.ShowError(refused, T("Règle HA {0}", placement.Name));
+            return;
+        }
+
+        var vms = ObjectList.Values(placement.Resources.Select(SidLabel));
+        var saved = await _Runner.RunClientAsync(
+            new ConfirmDialogRequest(enable ? T("Remettre {0}", placement.Name) : T("Désactiver {0}", placement.Name),
+                enable ? T("La règle agit de nouveau sur {0}.", vms)
+                    : placement.Kind == HaRuleKinds.Resource
+                        ? T("La règle est gardée avec ses VM mais n'agit plus : {0} peuvent de nouveau tourner librement. Rien ne bouge tout de suite.", vms)
+                        : T("La règle est gardée avec ses VM mais n'agit plus : {0} ne sont plus guidées vers ses nœuds. Rien ne bouge tout de suite.", vms),
+                enable ? T("Remettre la règle") : T("Désactiver la règle"),
+                Target: new OperationTarget(Datacenter, T("règle {0}", placement.Name), Passkey: PasskeyPlan.ForAudits([AuditActions.HaRule], count: 1)),
+                Icon: enable ? "bi-play" : "bi-slash-circle", Tone: enable ? ActionTone.Green : ActionTone.Yellow),
+            () => _Api.SaveHaRuleAsync(Overview.Datacenter.Id, placement.Name, request), T("Règle HA {0}", placement.Name),
+            enable ? T("Règle {0} remise", placement.Name) : T("Règle {0} désactivée", placement.Name));
+        if (saved is null)
+            return;
+        _Rules = saved;
+        await OnChanged.InvokeAsync();
+    }
+
+    private static IEnumerable<string> ManagerFacts(string? master, int online, string? policy)
+    {
+        if (master is not null)
+            yield return T("maître {0}", master);
+        yield return T("{0} en ligne", Words.N(online, T("nœud"), T("nœuds")));
+        if (policy is not null)
+            yield return T("arrêt : {0}", PolicyLabel(policy));
+    }
+
+    /// <summary>HA shutdown policy (cluster/options) in words.</summary>
+    private static string PolicyLabel(string policy) => policy switch
+    {
+        "migrate" => T("migrer les VM"),
+        "freeze" => T("geler les VM"),
+        "failover" => T("relancer ailleurs"),
+        "conditional" => T("selon le cas"),
+        _ => policy
+    };
+
+    private static string KindLabel(HaPlacementDto placement) => placement.Kind switch
+    {
+        "node-affinity" => T("nœuds"),
+        "resource-affinity" => placement.Affinity == "negative" ? T("séparer") : T("garder ensemble"),
+        _ => placement.Kind
+    };
+
+    private string SidLabel(string sid) =>
+        sid.Split(':') is [_, var id] && int.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var vmId) && GuestNames.TryGetValue(vmId, out var name)
+            ? name
+            : sid;
+
+    private static string StateLabel(HaResourceDto r) => r.CrmState switch
+    {
+        "error" => T("en erreur"),
+        "fence" => T("isolement"),
+        "recovery" => T("en reprise"),
+        "migrate" => T("en migration"),
+        "relocate" => T("en déplacement"),
+        "freeze" => T("gelée"),
+        _ => r.State switch
+        {
+            "started" => T("démarrée"),
+            "stopped" => T("arrêtée"),
+            "disabled" => T("désactivée"),
+            "ignored" => T("ignorée"),
+            _ => r.State
+        }
+    };
+
+    private static string Tone(OverviewTone tone) => tone switch
+    {
+        OverviewTone.Alert => "np-danger",
+        OverviewTone.Warning => "np-warning",
+        OverviewTone.Ok => "dha-ok",
+        _ => "np-muted"
+    };
+}

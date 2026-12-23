@@ -1,0 +1,367 @@
+/* ==========================================================================
+   Client registry: title and help on hover, key figures clickable as filters, list
+   "active first" (state as an icon, page as filled in / auto / missing badges). theme.css / skin.css tokens only.
+   ========================================================================== */
+
+.clients-registry,
+.cr-clients {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+/* The "Clients" view stays hidden under the "Partners" badge (the hidden attribute does not win over display: flex). */
+.cr-clients[hidden] { display: none; }
+
+/* ------------------------------------------------------------------ Titre */
+
+.cr-head {
+    justify-content: flex-start;
+    align-items: center;
+    gap: 0.6rem;
+    margin: 0;
+}
+
+.cr-head h1 {
+    font-weight: 600;
+    line-height: 1.15;
+}
+
+.cr-dot { color: var(--primary); }
+
+.cr-info {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    color: var(--text-muted);
+    font-size: 1rem;
+    font-weight: 400;
+    vertical-align: middle;
+    cursor: help;
+}
+
+.cr-info:hover,
+.cr-info:focus-visible { color: var(--primary); }
+
+.cr-info:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 1px;
+}
+
+.cr-head h1 { margin-right: auto; }
+
+/* ------------------------------------------------------------------ Key figures */
+
+/* Same grid and same tile size as on the clients home (.cb-tiles): three per row, six on a very large screen. */
+.cr-tiles {
+    /* A single row (row-fit.js). */
+    gap: 1rem;
+}
+
+.cr-tiles ::deep .px-stat-card {
+    gap: 1.1rem;
+    padding: 1.3rem 1.5rem;
+    border-radius: var(--radius-14);
+}
+
+.cr-tiles ::deep .px-stat-icon {
+    width: var(--tile-disc-size);
+    height: var(--tile-disc-size);
+    border-radius: var(--radius-14);
+    font-size: var(--tile-icon-size);
+}
+
+.cr-tiles ::deep .px-stat-content {
+    align-items: flex-start;
+    gap: 0.2rem;
+    text-align: left;
+}
+
+.cr-tiles ::deep .px-stat-value {
+    line-height: 1;
+}
+
+.cr-tiles ::deep .px-stat-label { font-size: 0.82rem; }
+
+/* Icon of each tile in the hue of what it counts. */
+.cr-tiles ::deep .cr-tile-active .px-stat-icon {
+    background: var(--success-bg);
+    color: var(--success);
+}
+
+.cr-tiles ::deep .cr-tile-failed .px-stat-icon {
+    background: var(--warning-bg);
+    color: var(--warning);
+}
+
+.cr-tiles ::deep .cr-tile-disabled .px-stat-icon {
+    background: var(--badge-neutral-bg);
+    color: var(--text-muted);
+}
+
+.cr-tiles ::deep .cr-tile-destroyed .px-stat-icon {
+    background: var(--danger-bg);
+    color: var(--danger);
+}
+
+/* Failed deployment to resume: orange edge stripe. */
+.cr-tiles ::deep .cr-tile-flag { background: var(--warning-bg); }
+
+/* ------------------------------------------------------------------ Tableau */
+
+.cr-table {
+    padding: 0.5rem 0.5rem 0;
+    border-radius: var(--radius-14);
+}
+
+.cr-name {
+    color: var(--text-primary);
+    font-weight: 600;
+    text-decoration: none;
+    /* Long company name without spaces: wraps in the column, never outside the table. */
+    overflow-wrap: anywhere;
+}
+
+.cr-name:hover { color: var(--primary-text); }
+
+.cr-code {
+    margin-left: 0.4rem;
+    color: var(--text-muted);
+    font-size: 0.78rem;
+    white-space: nowrap;
+}
+
+/* Datacenter · pool on one line, never cut. */
+.cr-pool { white-space: nowrap; }
+
+.cr-muted,
+.cr-note { color: var(--text-muted); }
+
+.cr-note { font-size: 0.82rem; }
+
+/* Disabled or destroyed page: greyed line (the class is set on the row by SortableTable, hence ::deep). */
+.clients-registry ::deep .cr-row-off,
+.clients-registry ::deep .cr-row-off .cr-name { color: var(--text-muted); }
+
+.clients-registry ::deep .cr-row-destroyed .cr-name { text-decoration: line-through !important; }
+
+.cr-state-dot {
+    display: block;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--success);
+}
+
+.cr-state-deploying { color: var(--info); }
+.cr-state-failed { color: var(--warning); }
+.cr-state-disabled { color: var(--text-muted); }
+.cr-state-destroyed { color: var(--danger); }
+
+.cr-pill {
+    margin-left: 0.4rem;
+    padding: 0.1rem 0.55rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.cr-pill-warning {
+    background: var(--warning-bg);
+    color: var(--warning-text);
+}
+
+.cr-pill-info {
+    background: var(--info-bg);
+    color: var(--info-text);
+}
+
+.cr-fiche {
+    display: inline-flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.cr-chip,
+.cr-swatch {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    border-radius: var(--radius-8);
+}
+
+.cr-chip {
+    width: 28px;
+    height: 28px;
+    font-size: 0.85rem;
+}
+
+/* Readable legend, a real badge with its icon (and not an empty 14 px square). */
+.cr-swatch {
+    width: 22px;
+    height: 22px;
+    font-size: 0.75rem;
+    border-radius: var(--radius-8);
+}
+
+.cr-chip-filled {
+    background: var(--primary-light);
+    color: var(--pill-active-text, var(--primary));
+}
+
+.cr-chip-auto {
+    border: 1px dashed var(--input-border);
+    color: var(--text-muted);
+}
+
+.cr-chip-missing {
+    background: var(--warning-bg);
+    color: var(--warning-text);
+}
+
+.cr-actions {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.cr-actions .btn + .btn { margin-left: 0.35rem; }
+
+.cr-toggle i { font-size: 1.1rem; }
+.cr-toggle-on i { color: var(--success); }
+
+/* ------------------------------------------------------------------ Footer: number of pages and legend */
+
+.cr-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    padding: 0.75rem 1rem;
+    border-top: 1px solid var(--border-light);
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+}
+
+.cr-legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.cr-foot-spacer { flex: 1; }
+
+/* "Import" open: pressed, like an active badge (never underlined). */
+.cr-pressed,
+.cr-pressed:hover {
+    border-color: var(--primary);
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+}
+
+@media (max-width: 639px) {
+    /* Title, buttons and tiles: always a single line (row-fit.js). */
+    .cr-tiles { gap: 0.5rem; }
+    .cr-tiles ::deep .px-stat-icon { width: var(--tile-disc-size); height: var(--tile-disc-size); border-radius: var(--radius-10); font-size: var(--tile-icon-size); }
+    /* List: name then code underneath, without the secondary columns (datacenter · pool, version). */
+    .cr-code { display: block; margin-left: 0; }
+    .cr-pill { display: inline-block; margin: 0.2rem 0 0; }
+    .cr-table ::deep th:nth-child(3),
+    .cr-table ::deep td:nth-child(3),
+    .cr-table ::deep th:nth-child(4),
+    .cr-table ::deep td:nth-child(4) { display: none; }
+    /* Tightened cells, actions at their width: the rest scrolls in the card, never the page. */
+    .cr-table { padding: 0; }
+    .cr-table ::deep .data-table th,
+    .cr-table ::deep .data-table td { padding-left: 0.5rem; padding-right: 0.5rem; }
+    .cr-table ::deep th:last-child { width: auto !important; }
+    .cr-fiche { gap: 0.25rem; }
+}
+
+/* ------------------------------------------------------------------ Import: source as badges, help of an empty preview */
+
+.ci-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+}
+
+.ci-head .section-title { margin: 0; padding-bottom: 0; border-bottom: 0; }
+
+/* Import source: active on a light orange background, weight 600, never underlined (like the lab badges). */
+.ci-pills {
+    display: inline-flex;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: var(--radius-pill);
+    background: var(--btn-secondary-bg);
+}
+
+/* Clients, Detected, Compose, Partners badges: on one row they went off screen, they wrap. After the base rule, same weight. */
+@media (max-width: 639px) {
+    .ci-pills { display: flex; flex-wrap: wrap; max-width: 100%; border-radius: var(--radius-16); }
+}
+
+.ci-pill {
+    height: var(--pill-h);
+    padding: 0 1rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    /* A link (Compose an environment) is centred like the neighbouring buttons. */
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    text-decoration: none;
+}
+
+.ci-pill:hover { color: var(--text-primary); }
+
+.ci-pill.active {
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.ci-help {
+    margin: 0 0 0.75rem;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+}
+
+.ci-help-warning { color: var(--warning-text); }
+
+.ci-code {
+    margin-left: 0.35rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+/* Links of the help (Settings, wizards): never underlined. */
+.ci-help a,
+.cr-empty-link { font-weight: 600; }
+
+.ci-help a:hover,
+.cr-empty-link:hover { text-decoration: none; }
+
+/* "All / To complete" filter above the table, grouped Semaphore button on the right. */
+.cr-filters { display: flex; align-items: center; gap: 0.5rem; margin: 0; }
+.cr-create-all { margin-left: auto; }
+
+/* "Client, code, version" search before the channel filter; version and channel badge on one line. */
+.cr-filters .search-wrapper { flex: 0 1 320px; min-width: 200px; }
+.cr-version { white-space: nowrap; }

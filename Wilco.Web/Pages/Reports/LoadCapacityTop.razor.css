@@ -1,0 +1,129 @@
+/* Reports › Load, capacity, top of the page. theme.css variables only; everything starts from .lct (::deep for the subcomponents). */
+.lct { display: flex; flex-direction: column; gap: 1.25rem; margin-bottom: 1.25rem; }
+.lct-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+.lct ::deep .lct-chip { padding: 0.15rem 0.75rem; border-radius: var(--radius-pill); font-size: 0.8125rem; font-weight: 600; }
+.lct ::deep .lct-chip.lct-ok { background: var(--success-bg); color: var(--success-text); }
+.lct ::deep .lct-chip.lct-warn { background: var(--warning-bg); color: var(--warning-text); }
+.lct ::deep .lct-chip.lct-bad { background: var(--danger-bg); color: var(--danger-text); }
+.lct ::deep .lct-chip.lct-muted { background: var(--badge-neutral-bg); color: var(--badge-neutral-text); }
+
+/* Indicator lights and tones. */
+.lct ::deep .lct-dot { display: inline-block; width: 0.6rem; height: 0.6rem; flex: 0 0 0.6rem; border-radius: 50%; background: var(--text-muted); }
+.lct ::deep .lct-dot.lct-ok { background: var(--success); }
+.lct ::deep .lct-dot.lct-warn { background: var(--warning); }
+.lct ::deep .lct-dot.lct-bad { background: var(--danger); }
+.lct ::deep .lct-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.lct ::deep .lct-t-warn { color: var(--warning-text); font-weight: 600; }
+.lct ::deep .lct-t-bad { color: var(--danger-text); font-weight: 600; }
+
+/* Tuiles. */
+.lct-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1rem; }
+.lct ::deep .lct-panel { container-type: inline-size; display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; padding: 1rem; border-radius: var(--radius-18); background: var(--bg-secondary); }
+.lct ::deep .lct-th { display: flex; align-items: center; gap: 0.5rem; min-height: 1.9rem; font-weight: 600; }
+.lct ::deep .lct-th > i { color: var(--text-muted); }
+.lct ::deep .lct-ia { display: inline-flex; flex: none; align-items: center; gap: 0.3rem; margin-left: auto; padding: 0.2rem 0.5rem; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-muted); font-size: 0.75rem; font-weight: 500; white-space: nowrap; }
+/* Tile too narrow for the text: the icon and a short label "AI" (accessible name and tooltip kept), never a cut-off label. */
+.lct ::deep .lct-ia-short { display: none; }
+@container (max-width: 14rem) { .lct ::deep .lct-ia-label { display: none; } .lct ::deep .lct-ia-short { display: inline; } }
+.lct ::deep .lct-ia:disabled { cursor: not-allowed; opacity: 0.6; }
+.lct ::deep .lct-ia:not(:disabled):hover { background: var(--bg-hover); color: var(--text-primary); }
+.lct ::deep .lct-answer { display: flex; flex-direction: column; gap: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--border-light); font-size: 0.8125rem; }
+.lct ::deep .lct-answer summary { cursor: pointer; color: var(--text-muted); font-weight: 600; }
+.lct ::deep .lct-answer ul { margin: 0.4rem 0; padding-left: 1.1rem; }
+.lct ::deep .lct-answer p { margin: 0.4rem 0; }
+.lct ::deep .lct-answer .btn { align-self: flex-start; }
+.lct ::deep .lct-gauge { position: relative; align-self: center; width: 100%; max-width: 12rem; text-align: center; }
+.lct ::deep .lct-arc { position: relative; }
+.lct ::deep .lct-gauge svg { display: block; width: 100%; height: auto; overflow: visible; }
+.lct ::deep .lct-track, .lct ::deep .lct-fill { fill: none; stroke-width: 11; stroke-linecap: round; }
+.lct ::deep .lct-track { stroke: var(--border-light); }
+.lct ::deep .lct-fill { stroke: var(--primary); }
+.lct ::deep .lct-fill.lct-warn { stroke: var(--warning); }
+.lct ::deep .lct-fill.lct-bad { stroke: var(--danger); }
+.lct ::deep .lct-fill.lct-muted { stroke: var(--text-muted); }
+.lct ::deep .lct-mark { stroke-width: 2; stroke-linecap: round; }
+.lct ::deep .lct-mark-threshold { stroke: var(--text-muted); }
+.lct ::deep .lct-mark-peak { stroke: var(--text-primary); }
+.lct ::deep .lct-gv { position: absolute; right: 0; bottom: 0; left: 0; font-size: 1.75rem; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.lct ::deep .lct-scale { display: block; margin-top: 0.25rem; color: var(--text-muted); font-size: 0.75rem; }
+.lct ::deep .lct-vd { display: flex; align-items: center; justify-content: center; gap: 0.5rem; font-weight: 600; text-align: center; }
+.lct ::deep .lct-proj, .lct ::deep .lct-avg, .lct ::deep .lct-n1sub { margin: 0; color: var(--text-muted); font-size: 0.75rem; text-align: center; }
+
+/* If a node goes down. */
+.lct ::deep .lct-n1s { display: flex; align-items: center; justify-content: center; gap: 0.6rem; margin-top: 0.4rem; }
+.lct ::deep .lct-n1-icon { font-size: 1.6rem; }
+.lct ::deep .lct-n1big { font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lct ::deep .lct-n1-ok { color: var(--success-text); }
+.lct ::deep .lct-n1-bad { color: var(--danger-text); }
+.lct ::deep .lct-n1r { display: grid; grid-template-columns: 2.4rem minmax(0, 1fr) 6.5rem; align-items: center; gap: 0.6rem; font-size: 0.8125rem; }
+.lct ::deep .lct-n1t { font-size: 0.75rem; font-weight: 600; text-align: right; }
+
+/* Barres. */
+.lct ::deep .lct-bt { display: block; flex: 1; min-width: 0; height: 0.5rem; border-radius: var(--radius-pill); background: var(--border-light); overflow: hidden; }
+.lct ::deep .lct-bf { display: block; height: 100%; border-radius: var(--radius-pill); background: var(--primary); }
+.lct ::deep .lct-bf.lct-warn { background: var(--warning); }
+.lct ::deep .lct-bf.lct-bad { background: var(--danger); }
+.lct ::deep .lct-bf.lct-muted { background: var(--text-muted); }
+
+/* Cards (limiting elements, health, hosts). */
+.lct ::deep .lct-card { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; padding: 1rem 1.25rem; border: 1px solid var(--border-light); border-radius: var(--radius-18); background: var(--bg-card); }
+.lct ::deep .lct-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.75rem; }
+.lct ::deep .lct-card-head h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+.lct ::deep .lct-card-head .csv-export-btn { margin-left: auto; }
+.lct ::deep summary.lct-card-head { cursor: pointer; }
+.lct ::deep .lct-scroll { overflow-x: auto; }
+.lct ::deep .lct-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.5rem; }
+.lct ::deep .lct-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.lct ::deep .lct-flabel { color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.lct ::deep .lct-pill { padding: 0.2rem 0.75rem; border: 1px solid var(--border-color); border-radius: var(--radius-pill); background: transparent; color: var(--text-secondary); font-size: 0.75rem; }
+.lct ::deep .lct-pill.on { border-color: var(--text-primary); background: var(--text-primary); color: var(--bg-card); font-weight: 600; }
+.lct ::deep .lct-table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; }
+.lct ::deep .lct-table th { padding: 0.35rem 0.6rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; text-align: left; white-space: nowrap; }
+.lct ::deep .lct-table td { padding: 0.5rem 0.6rem; vertical-align: top; }
+.lct ::deep .lct-table tbody tr:nth-child(even) { background: var(--bg-secondary); }
+.lct ::deep .lct-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lct ::deep .lct-sev { display: flex; align-items: baseline; gap: 0.5rem; font-weight: 600; }
+.lct ::deep .lct-sev .lct-dot { align-self: center; }
+.lct ::deep .lct-when { padding: 0.1rem 0.6rem; border-radius: var(--radius-pill); background: var(--bg-hover); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+
+/* Node health. */
+.lct ::deep .lct-hcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 0.75rem; }
+.lct ::deep .lct-hcard { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.9rem; border-radius: var(--radius-18); background: var(--bg-secondary); }
+.lct ::deep .lct-cpuline { margin: 0; font-size: 0.8125rem; }
+.lct ::deep .lct-lamps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.35rem 0.75rem; color: var(--text-muted); font-size: 0.75rem; }
+.lct ::deep .lct-lamp { position: relative; display: flex; align-items: center; gap: 0.4rem; }
+
+/* Hosts. */
+.lct ::deep .lct-hosts { display: flex; flex-direction: column; gap: 0.25rem; min-width: 46rem; }
+.lct ::deep .lct-hh, .lct ::deep .lct-hbtn { display: grid; grid-template-columns: 7rem repeat(3, minmax(0, 1fr)) 4rem 11rem 1.25rem; align-items: center; gap: 1rem; }
+.lct ::deep .lct-hh { padding: 0 0.9rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.lct ::deep .lct-hrow { border-radius: var(--radius-18); }
+.lct ::deep .lct-hrow.on { background: var(--bg-hover); }
+.lct ::deep .lct-hbtn { width: 100%; padding: 0.7rem 0.9rem; border: 0; border-radius: var(--radius-18); background: transparent; color: inherit; text-align: left; }
+.lct ::deep .lct-hbtn:hover { background: var(--bg-hover); }
+.lct ::deep .lct-hn { font-weight: 600; overflow-wrap: anywhere; }
+.lct ::deep .lct-bc { display: flex; align-items: center; gap: 0.6rem; }
+.lct ::deep .lct-pc { width: 2.6rem; font-size: 0.8125rem; font-variant-numeric: tabular-nums; text-align: right; }
+.lct ::deep .lct-iov { font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.lct ::deep .lct-vd2 { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8125rem; }
+.lct ::deep .lct-det { display: flex; flex-direction: column; gap: 1rem; padding: 0.25rem 0.9rem 1rem; }
+.lct ::deep .lct-dg { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 1.25rem; }
+.lct ::deep .lct-dl { margin-bottom: 0.3rem; font-weight: 600; }
+.lct ::deep .lct-spk { display: block; width: 100%; height: 3.5rem; }
+.lct ::deep .lct-sa { fill: var(--primary); opacity: 0.12; }
+.lct ::deep .lct-sl { fill: none; stroke: var(--primary); stroke-width: 1.8; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.lct ::deep .lct-thr { stroke: var(--warning); stroke-width: 1.2; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+.lct ::deep .lct-small { margin: 0.2rem 0 0; font-size: 0.75rem; }
+.lct ::deep .lct-hw { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.35rem; color: var(--text-muted); font-size: 0.8125rem; }
+.lct ::deep .lct-adv { display: flex; align-items: center; gap: 0.6rem; font-weight: 600; }
+.lct ::deep .lct-adv .lct-ia { border: 1px solid var(--border-color); }
+
+/* "Add VMs" simulator: local calculation, nothing is written. */
+.lct-whatif-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.lct-whatif-sum { font-size: 0.8125rem; font-weight: 600; }
+.lct-whatif-sum.lct-whatif-ok { color: var(--success-text); }
+.lct-whatif-sum.lct-whatif-bad { color: var(--danger-text); }
+.lct ::deep .lct-whatif { margin: 0; font-size: 0.75rem; font-weight: 600; text-align: center; }
+.lct ::deep .lct-whatif-ok { color: var(--success-text); }
+.lct ::deep .lct-whatif-warn { color: var(--warning-text); }
+.lct ::deep .lct-whatif-bad { color: var(--danger-text); }

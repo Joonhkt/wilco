@@ -1,0 +1,287 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Restart", "Stop", "Start", "Take out", "Put back in", "Recreate" or "Remove" an OSD (Ceph page), a single window per action: the
+    state of Ceph and, for "Recreate", the disk the API will use (read by the API at opening), "Ready" or "Not ready" with all the
+    reasons, the steps, then the target and the arming at the bottom (OperationTargetCard). "Recreate" and "Remove" erase the disk: red
+    header; "Remove" is a deletion, the OSD name has to be typed again. Rules: CephSetupRules, health: CephHealthLevel.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="cod cod-osd" HeaderClass="@(Erases ? "dialog-header-danger" : "")" TitleIcon="@(Erases ? "bi-exclamation-triangle" : null)" Title="@Title" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Osd is { } osd)
+        {
+            @if (_Info is not { } info)
+            {
+                @if (_Error is null)
+                {
+                    <LoadingSpinner/>
+                }
+            }
+            else
+            {
+                var reasons = Reasons(info);
+                <dl class="cod-facts">
+                    <dt>@T("Ceph")</dt>
+                    <dd>
+                        <span class="ceph-health @CephHealthLevel.Css(info.Level)" title="@CephHealthLevel.Text(info.Level)">
+                            <i class="bi @CephHealthLevel.Icon(info.Level)" aria-hidden="true"></i> @CephHealthLevel.Word(info.Level)
+                        </span>
+                    </dd>
+                    @if (_Mode == CephOsdAction.Recreate)
+                    {
+                        <dt>@T("Disque")</dt>
+                        <dd>
+                            @if (info.Disk is { } disk)
+                            {
+                                <code>@disk.DevPath</code>
+                                <span class="text-muted">@DiskText(disk)</span>
+                            }
+                            else
+                            {
+                                <span class="text-muted">@T("introuvable")</span>
+                            }
+                        </dd>
+                    }
+                    <dt>@T("État")</dt>
+                    <dd>
+                        @if (reasons.Count == 0)
+                        {
+                            <span class="badge badge-success">@T("Prêt")</span>
+                        }
+                        else
+                        {
+                            <span class="badge badge-danger" title="@CephSetupRules.Readiness(reasons)">@T("Pas prêt")</span>
+                        }
+                    </dd>
+                </dl>
+                @if (info.RunningJobId is { } running)
+                {
+                    <div class="alert alert-warning">
+                        <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                        <div>@T("Opération Ceph en cours{0}.", (info.RunningJobTitle is { } title ? $" : {title}" : "")) <a href="@JobRules.PagePath(running)">@T("Voir")</a></div>
+                    </div>
+                }
+                else if (reasons.Count > 0)
+                {
+                    <div class="alert alert-danger">
+                        <i class="bi bi-x-octagon" aria-hidden="true"></i>
+                        <ul class="cod-reasons">
+                            @foreach (var reason in reasons)
+                            {
+                                <li>@reason</li>
+                            }
+                        </ul>
+                    </div>
+                }
+
+                <CephConsistencyBlock DatacenterId="@Datacenter.Id" Gesture="CephGesture.Osd" @bind-Ignore="_Ignore" BlockedChanged="@(blocked => _Blocked = blocked)"
+                                      RefreshKey="@osd.Id.ToString()" OnLaunched="OnRepairLaunchedAsync"/>
+                <ol class="cod-steps">
+                    @foreach (var command in Commands)
+                    {
+                        <li>@StepText(command, info)</li>
+                    }
+                </ol>
+                @if (Erases && reasons.Count == 0)
+                {
+                    <div class="alert alert-danger">
+                        <i class="bi bi-exclamation-octagon" aria-hidden="true"></i>
+                        <div>@(_Mode == CephOsdAction.Remove ? T("Le disque est effacé ; ses données restent sur les autres OSD.") : T("Le disque est effacé ; Ceph recopie les données depuis les autres OSD."))</div>
+                    </div>
+                    <p class="text-muted small">@CephSetupRules.OsdWayText(info.OsdBySsh, info.Node)</p>
+                }
+                @if (_Mode == CephOsdAction.Stop && reasons.Count == 0)
+                {
+                    <div class="alert alert-warning">
+                        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                        <div>@T("{0} reste arrêté sur {1} : après quelques minutes, Ceph le sort du cluster et recopie ses données sur les autres OSD. Pour une courte intervention, préférez la maintenance du nœud.", osd.Name, info.Node)</div>
+                    </div>
+                }
+                @if (CanAct)
+                {
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, $"{osd.Name} · {info.Node}", Passkey: PasskeyPlan.ForTool(ToolIds.CephOsd)))"
+                                         HeavyTargetName="@(_Mode == CephOsdAction.Remove ? osd.Name : null)" ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Osd is { } current)
+        {
+            <button type="button" class="btn @ConfirmCss" disabled="@(_Busy || !_Ready || !CanAct || _Blocked || _Access.IsViewingAs)"
+                    @onclick="RunAsync">
+                <i class="bi @VerbIcon" aria-hidden="true"></i> @Verb @current.Name
+            </button>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CephOsdDto? _Osd;
+    private CephOsdActionInfoDto? _Info;
+    private ErrorDetail? _Error;
+    private CephOsdAction _Mode;
+    private bool _Ready;
+    private bool _Busy;
+
+    /// <summary>Ceph consistency: decision to start despite the discrepancies, action blocked by them.</summary>
+    private bool _Ignore;
+    private bool _Blocked;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Job launched: the page rereads Ceph (and again when it ends).</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private string Title => _Osd is { } osd ? $"{Verb} {osd.Name}" : "";
+
+    private string Verb => _Mode switch
+    {
+        CephOsdAction.Recreate => T("Recréer"),
+        CephOsdAction.Remove => T("Retirer"),
+        CephOsdAction.Stop => T("Arrêter"),
+        CephOsdAction.Start => T("Démarrer"),
+        CephOsdAction.Out => T("Sortir"),
+        CephOsdAction.In => T("Remettre@@osd"),
+        _ => T("Redémarrer@@osd")
+    };
+
+    private string VerbIcon => _Mode switch
+    {
+        CephOsdAction.Recreate => "bi-device-ssd",
+        CephOsdAction.Remove => "bi-dash-circle",
+        CephOsdAction.Stop => CommandIcons.Shutdown,
+        CephOsdAction.Start => CommandIcons.Start,
+        CephOsdAction.Out => "bi-box-arrow-right",
+        CephOsdAction.In => "bi-box-arrow-in-left",
+        _ => CommandIcons.Reboot
+    };
+
+    /// <summary>"Recreate" and "Remove" erase the disk: in red.</summary>
+    private bool Erases => _Mode is CephOsdAction.Recreate or CephOsdAction.Remove;
+
+    /// <summary>Validating button: red to erase or stop, green to start (ActionTones).</summary>
+    private string ConfirmCss => _Mode switch
+    {
+        CephOsdAction.Start or CephOsdAction.In => ActionTones.ConfirmButton(ActionTone.Green),
+        CephOsdAction.Out => ActionTones.ConfirmButton(ActionTone.Yellow),
+        CephOsdAction.Stop => ActionTones.ConfirmButton(ActionTone.Red),
+        _ when Erases => "btn-danger",
+        _ => "btn-primary"
+    };
+
+    private IReadOnlyList<CephOsdCommand> Commands => _Mode switch
+    {
+        CephOsdAction.Recreate => CephSetupRules.RecreateCommands,
+        CephOsdAction.Remove => CephSetupRules.RemoveCommands,
+        CephOsdAction.Stop => CephSetupRules.StopCommands,
+        CephOsdAction.Start => CephSetupRules.StartCommands,
+        CephOsdAction.Out => CephSetupRules.OutCommands,
+        CephOsdAction.In => CephSetupRules.InCommands,
+        _ => CephSetupRules.RestartCommands
+    };
+
+    /// <summary>Act: nothing in progress, and no reason to refuse the action (safe stop; healthy Ceph, space, safe disk).</summary>
+    private bool CanAct => _Info is { RunningJobId: null } info && Reasons(info).Count == 0;
+
+    /// <summary>Reasons to refuse the open action, all of them.</summary>
+    private IReadOnlyList<string> Reasons(CephOsdActionInfoDto info) => _Mode switch
+    {
+        CephOsdAction.Recreate => info.RecreateReasons,
+        CephOsdAction.Remove => info.RemoveReasons,
+        CephOsdAction.Stop => info.StopReasons,
+        CephOsdAction.Start => info.StartReasons,
+        CephOsdAction.Out => info.OutReasons,
+        CephOsdAction.In => info.InReasons,
+        _ => info.RestartReasons
+    };
+
+    public async Task ShowAsync(CephOsdDto osd, CephOsdAction mode)
+    {
+        _Busy = false;
+        (_Osd, _Mode, _Ready, _Busy, _Info, _Error, _Ignore, _Blocked) = (osd, mode, false, false, null, null, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_Osd is not { } osd)
+            return;
+        _Error = null;
+        var response = await _Api.GetCephOsdActionAsync(Datacenter.Id, osd.Id);
+        if (_Osd?.Id != osd.Id)
+            return;
+        (_Info, _Error) = (response.Data, response.Error);
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Osd is not { } osd)
+            return;
+        _Busy = true;
+        var typed = _TargetCard?.Typed ?? "";
+        var job = _Mode switch
+        {
+            CephOsdAction.Recreate => await _Runner.RunClientInFormAsync(() => _Api.RecreateCephOsdAsync(Datacenter.Id, osd.Id, new CephOsdRecreateRequest { IgnoreConsistency = _Ignore }), Title),
+            CephOsdAction.Remove => await _Runner.RunClientInFormAsync(() => _Api.RemoveCephOsdAsync(Datacenter.Id, osd.Id, new CephOsdRemoveRequest { Confirm = typed, IgnoreConsistency = _Ignore }), Title),
+            CephOsdAction.Stop => await _Runner.RunClientInFormAsync(() => _Api.StopCephOsdAsync(Datacenter.Id, osd.Id, _Ignore), Title),
+            CephOsdAction.Start => await _Runner.RunClientInFormAsync(() => _Api.StartCephOsdAsync(Datacenter.Id, osd.Id, _Ignore), Title),
+            CephOsdAction.Out => await _Runner.RunClientInFormAsync(() => _Api.OutCephOsdAsync(Datacenter.Id, osd.Id, _Ignore), Title),
+            CephOsdAction.In => await _Runner.RunClientInFormAsync(() => _Api.InCephOsdAsync(Datacenter.Id, osd.Id, _Ignore), Title),
+            _ => await _Runner.RunClientInFormAsync(() => _Api.RestartCephOsdAsync(Datacenter.Id, osd.Id, _Ignore), Title)
+        };
+        _Busy = false;
+        if (job is null)
+            return;
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    /// <summary>Consistency repair launched from the window: it closes, the page follows the job.</summary>
+    private async Task OnRepairLaunchedAsync(JobDto job)
+    {
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+
+    private void OnClosed() => (_Osd, _Info) = (null, null);
+
+    private static string DiskText(CephOsdDiskDto disk) =>
+        string.Join(" · ", new[] { disk.Model, disk.Serial is { } serial ? T("n° {0}", serial) : null, disk.Size is { } size ? DisplayFormat.Bytes(size) : null }
+            .Where(p => !string.IsNullOrEmpty(p)));
+
+    private string StepText(CephOsdCommand command, CephOsdActionInfoDto info) => command switch
+    {
+        CephOsdCommand.SetNoout => T("Pause du rééquilibrage"),
+        CephOsdCommand.ResetFailed => T("Blocage de systemd levé s'il y en a un (reset-failed)"),
+        CephOsdCommand.Restart => T("Redémarrage, puis retour attendu"),
+        CephOsdCommand.UnsetNoout => T("Reprise du rééquilibrage, même après un échec"),
+        CephOsdCommand.Out when _Mode == CephOsdAction.Out => T("Sortie du cluster : l'OSD reste en marche, Ceph recopie ses données sur les autres"),
+        CephOsdCommand.Out => T("Sortie du cluster"),
+        CephOsdCommand.In => T("Retour dans le cluster : Ceph lui rend des données"),
+        CephOsdCommand.WaitSafe => T("Attente que Ceph l'ait vidé"),
+        CephOsdCommand.Stop => T("Arrêt"),
+        CephOsdCommand.Destroy => T("Suppression, disque effacé"),
+        CephOsdCommand.Create => info.Disk is { } disk ? T("Création sur {0}, aussitôt après", disk.DevPath) : T("Création sur le même disque, aussitôt après"),
+        CephOsdCommand.BackIn => T("Retour dans le cluster si l'opération s'arrête avant la suppression"),
+        CephOsdCommand.Start when _Mode == CephOsdAction.Remove => T("Redémarrage s'il a été arrêté sans être supprimé"),
+        _ => T("Démarrage, puis retour attendu")
+    };
+}

@@ -1,0 +1,42 @@
+@*
+    Firewall log (node or VM): the last lines, newest first; time, action, from → to, protocol; an unreadable
+    line keeps its raw text.
+*@
+<ApiErrorAlert Error="Error"/>
+@if (Lines is null && Error is null)
+{
+    <LoadingSpinner/>
+}
+else if (Lines is { Count: 0 })
+{
+    <p class="text-muted small mb-0">@T("Aucune ligne dans le journal.")</p>
+}
+else if (Lines is not null)
+{
+    <ul class="flv">
+        @foreach (var line in Lines)
+        {
+            <li>
+                @if (line.Action is null)
+                {
+                    <span class="text-muted">@line.Raw</span>
+                }
+                else
+                {
+                    <span class="flv-time">@line.Time</span>
+                    <span class="np-chip @(line.Action == "ACCEPT" ? "np-chip-ok" : "np-chip-danger")">@line.Action</span>
+                    <code>@line.From → @line.To</code>
+                    <span class="text-muted">@line.Proto</span>
+                }
+            </li>
+        }
+    </ul>
+}
+
+@code {
+    [Parameter]
+    public IReadOnlyList<FirewallLogLineDto>? Lines { get; set; }
+
+    [Parameter]
+    public ErrorDetail? Error { get; set; }
+}

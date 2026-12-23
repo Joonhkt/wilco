@@ -1,0 +1,71 @@
+@*
+    Purchase decision: at the recent pace, when the Lab ceiling will be reached; for N more people, the RAM and nodes to plan for.
+    The number of people comes from the widget setting, otherwise from the application setting (recomputed here by the same core as the API).
+*@
+<WidgetLoad Response="Board.Data.Pilotage" Context="pilotage">
+    @{
+        var purchase = Purchase(pilotage);
+        var labo = pilotage.Labo;
+    }
+    <div class="dash-sentences">
+        <p>
+            <i class="bi bi-calendar-event" aria-hidden="true"></i>
+            @if (labo.CeilingGb is null)
+            {
+                <span>@T("Plafond du labo inconnu : réglez le datacenter du labo, ou « Plafond de RAM du labo » dans les Paramètres.")</span>
+            }
+            else if (purchase.WeeksToCeiling == 0)
+            {
+                <span>@Strong(T("**Plafond atteint** : {0} réservés pour un plafond de {1}.", Format.Gb(labo.ReservedGb), Format.Gb(labo.CeilingGb.Value)))</span>
+            }
+            else if (purchase.WeeksToCeiling is { } weeks)
+            {
+                <span>
+                    @Strong(T("Au rythme des {0} derniers jours (+{1} par semaine), **plafond atteint dans ~{2} {3}**", pilotage.Hypotheses.ProjectionDays, Format.Gb(purchase.GrowthGbPerWeek ?? 0), Format.Number(weeks), Words.Of((long)Math.Ceiling(weeks), T("semaine"), T("semaines"))))@(purchase.CeilingDate is { } date ? T(", vers le {0}", Format.Date(date)) : "").
+                </span>
+            }
+            else
+            {
+                <span>
+                    @T("Au rythme des {0} derniers jours, la RAM réservée ne croît pas", pilotage.Hypotheses.ProjectionDays)
+                    @(purchase.GrowthGbPerWeek is { } growth ? T("({0} par semaine)", Format.Gb(growth)) : T("(pas encore assez d'historique)"))@T(" : ")
+                    <strong>@T("pas d'atteinte du plafond en vue")</strong>.
+                </span>
+            }
+        </p>
+        <p>
+            <i class="bi bi-people" aria-hidden="true"></i>
+            @if (purchase.RamPerPersonGb <= 0)
+            {
+                <span>@T("Personne n'utilise le labo : pas de base pour estimer la RAM d'une personne de plus.")</span>
+            }
+            else
+            {
+                <span>
+                    @Strong(T("Pour **{0} de plus** : {1} de RAM ({2} par personne aujourd'hui)", Words.N(purchase.ExtraPeople, T("personne"), T("personnes")), Format.Gb(purchase.ExtraRamGb), Format.Gb(purchase.RamPerPersonGb)))@(purchase.FreeGb > 0 ? T(", dont {0} encore libres sous le plafond", Format.Gb(purchase.FreeGb)) : "")@T(" : ")
+                    <strong>@(purchase.NodesNeeded == 0 ? T("aucun nœud à acheter") : T("soit {0} de {1}", Words.N(purchase.NodesNeeded, T("nœud"), T("nœuds")), Format.Gb(purchase.NodeRamGb)))</strong>.
+                </span>
+            }
+        </p>
+    </div>
+    <p class="dash-foot">
+        @T("Rythme : droite des moindres carrés sur {0} d'historique. Nœud type et personnes de plus : Paramètres, groupe Pilotage (le nombre de personnes se règle aussi sur ce widget).", Words.N(purchase.HistoryDays, T("jour"), T("jours")))
+    </p>
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private PurchaseDto Purchase(PilotageDto pilotage) => For(pilotage, Widget);
+
+    /// <summary>API computation, or recomputation for the number of people set on this widget (screen).</summary>
+    internal static PurchaseDto For(PilotageDto pilotage, WidgetPlacement widget) =>
+        int.TryParse(WidgetContext.Setting(widget, DashboardCatalog.PeopleKey), NumberStyles.None, CultureInfo.InvariantCulture, out var people)
+        && people != pilotage.Hypotheses.ExtraPeople
+            ? PilotageCalculator.Purchase(pilotage.History, pilotage.Labo, pilotage.Hypotheses, people, DateOnly.FromDateTime(DateTime.Today))
+            : pilotage.Purchase;
+}

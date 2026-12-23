@@ -1,0 +1,44 @@
+@*
+    Ceph fill: one half pie per datacenter that hosts it (or the only one targeted), orange and red at the Health thresholds, with its
+    status, its OSDs and the free space.
+*@
+@inject PublicSettingsState _Settings
+<WidgetLoad Response="Board.Data.Ceph" Context="list">
+    @{
+        var dc = Board.DatacenterOf(Widget);
+        var shown = list.Where(c => c.Installed && c.Capacity is { Total: > 0 } && (dc is null || c.Datacenter.Id == dc)).ToList();
+    }
+    @if (shown.Count == 0)
+    {
+        <div class="chart-empty">@(dc is null ? T("Pas de Ceph.") : T("Pas de Ceph ici."))</div>
+    }
+    else
+    {
+        <div class="cg">
+            @foreach (var ceph in shown)
+            {
+                var capacity = ceph.Capacity!;
+                <a class="cg-item" href="@AppLinks.Ceph(ceph.Datacenter.Id)">
+                    <ArcGauge Fraction="DisplayFormat.Ratio(capacity.Used, capacity.Total)" Warning="_Warning" Critical="_Critical"
+                              Label="@(dc is null ? ceph.Datacenter.Name : "")"
+                              Sub="@T("{0} · {1} OSD · {2} libres", CephHealthLevel.Word(CephHealthLevel.Of(ceph)), ceph.Osds?.Total ?? 0, DisplayFormat.Bytes(capacity.Available))"
+                              Title="@(T("{0} utilisés sur {1} (brut)", DisplayFormat.Bytes(capacity.Used), DisplayFormat.Bytes(capacity.Total)) + (DatacenterSheetRules.CephNet(capacity) is { } net ? T(" · utilisé {0} sur {1} utiles", DisplayFormat.Bytes(net.Used), DisplayFormat.Bytes(net.Total)) : ""))"/>
+                </a>
+            }
+        </div>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    // Ceph capacity thresholds of Health (public settings), their defaults meanwhile.
+    private double _Warning = CephThresholds.DefaultWarning;
+    private double _Critical = CephThresholds.DefaultCritical;
+
+    protected override async Task OnInitializedAsync() => (_Warning, _Critical) = await CephThresholds.ReadAsync(_Settings);
+}

@@ -1,0 +1,311 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+
+@*
+    Import a configuration: the dropped file is checked by the API (nothing is written); each part shows what
+    it adds, replaces, removes or ignores, and is chosen as Merge or Replace; Import applies the checked parts at once.
+    A file with the full database can replace it entirely: confirmation code, arming, automatic backup first.
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Report is { Applied: true } ? T("Import terminé") : T("Importer une configuration"))" CssClass="op-detail-dialog cfg-dialog" CloseLabel="@T("Fermer")">
+    <ChildContent>
+        <p class="cfg-lead">@T("Fusionner ajoute et met à jour ; Remplacer retire aussi ce qui n'est pas dans le fichier.")</p>
+        <div class="cfg-file">
+            <span>
+                <b>@(_FileName ?? T("Choisissez un fichier .zip exporté par {app}"))</b>
+                @if (_Report is { } file)
+                {
+                    <small>@T("exporté le {0} par {1} · {2}", DisplayFormat.DateTimeMinutes(file.ExportedAt), file.ExportedBy,
+                               file.Secrets == ConfigurationSecrets.Encrypted ? T("secrets chiffrés") : T("secrets exclus"))</small>
+                    <small class="@(ConfigurationImportRules.Accepts(file.Version) ? "" : "cfg-bad")">@VersionText(file)</small>
+                }
+            </span>
+            @if (_Report is not { Applied: true })
+            {
+                <label class="btn btn-cmd act-neutral cfg-browse @(_Busy ? "disabled" : "")">
+                    <i class="bi bi-folder2-open" aria-hidden="true"></i> @T("Parcourir")
+                    <InputFile accept=".zip" OnChange="PickAsync" disabled="@_Busy" class="cfg-file-input"/>
+                </label>
+            }
+        </div>
+        @if (_NeedPassword)
+        {
+            <div class="cfg-password">
+                <label class="cfg-field"><span class="form-label">@T("Mot de passe d'export")</span>
+                    <input type="password" class="form-control" autocomplete="off" @bind="_Password" @bind:event="oninput"/></label>
+                <button type="button" class="btn btn-cmd @ActionTones.Css(ActionTone.Blue)" disabled="@(_Busy || _Password.Length == 0)" @onclick="VerifyAsync">
+                    <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier")
+                </button>
+            </div>
+        }
+        @if (_Error is { } error)
+        {
+            <p class="cfg-bad" role="alert"><i class="bi bi-x-octagon-fill" aria-hidden="true"></i> @error</p>
+        }
+        @if (_Busy)
+        {
+            <LoadingSpinner/>
+        }
+        @if (_Report is { } report)
+        {
+            <ul class="cfg-parts">
+                @foreach (var part in report.Parts)
+                {
+                    var on = _Modes.ContainsKey(part.Key);
+                    <li>
+                        <label>
+                            <input type="checkbox" checked="@on" disabled="@(_Busy || report.Applied || _Database)" @onchange="e => ToggleAsync(part.Key, e.Value is true)"/>
+                            <span class="cfg-part-text">
+                                <b>@ConfigurationPage.PartName(part.Key)</b>
+                                <small>@Counts(part.Diff)</small>
+                                @foreach (var warning in part.Warnings)
+                                {
+                                    <small class="cfg-warn"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @warning</small>
+                                }
+                            </span>
+                        </label>
+                        @if (part.PublicAddressWithheld)
+                        {
+                            <a class="btn btn-sm @ActionTones.Css(ActionTone.Blue)" href="@PublicAddressRules.SettingsLink"><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Régler l'adresse")</a>
+                        }
+                        @if (on && !report.Applied && !_Database)
+                        {
+                            <span class="cfg-modes" role="radiogroup">
+                                <button type="button" class="@(_Modes[part.Key] == ConfigurationImportMode.Merge ? "on" : "")" data-tone="none"
+                                        @onclick="() => ModeAsync(part.Key, ConfigurationImportMode.Merge)">@T("Fusionner")</button>
+                                <button type="button" class="@(_Modes[part.Key] == ConfigurationImportMode.Replace ? "on" : "")" data-tone="none"
+                                        @onclick="() => ModeAsync(part.Key, ConfigurationImportMode.Replace)">@T("Remplacer")</button>
+                            </span>
+                        }
+                    </li>
+                }
+                @if (report.DatabaseBytes > 0)
+                {
+                    <li>
+                        <label>
+                            <input type="checkbox" checked="@_Database" disabled="@(_Busy || report.Applied)" @onchange="e => ToggleDatabaseAsync(e.Value is true)"/>
+                            <span class="cfg-part-text">
+                                <b>@T("Base complète")</b>
+                                <small>@T("{0} · remplacement total", ConfigurationPage.Megabytes(report.DatabaseBytes))</small>
+                            </span>
+                        </label>
+                    </li>
+                }
+            </ul>
+            @if (_Database && !report.Applied)
+            {
+                <p class="cfg-warn"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("Toute la base est remplacée : comptes, sessions, journal d'audit et tâches. Tout le monde est déconnecté, vous aussi.")</p>
+                <p class="cfg-note">@T("Sauvegarde automatique avant, remise si l'import échoue. La base complète demande l'armement de chaque datacenter.")</p>
+                <div class="cfg-password">
+                    <input type="text" class="form-control" autocomplete="off" inputmode="numeric" placeholder="@T("Code de confirmation : tapez {0}", report.ConfirmationCode ?? "")"
+                           @bind="_Code" @bind:event="oninput"/>
+                </div>
+                @* Arming of each datacenter in the same window. *@
+                <div class="cfg-arming">
+                    @foreach (var target in _Targets)
+                    {
+                        <OperationTargetCard @key="target.Datacenter.Id" Target="@(new OperationTarget(target.Datacenter, T("base complète"), target.Kind, Passkey: PasskeyPlan.ForAudits([AuditActions.ConfigurationImport], count: 1)))"
+                                             ReadyChanged="ready => SetReady(target.Datacenter.Id, ready)"/>
+                    }
+                </div>
+            }
+            @if (!_Database && !report.Applied && ConfigurationImportRules.ImportNeedsArming(_Modes.Keys))
+            {
+                @* Permissions, datacenters or integrations: arming of each datacenter in the same window. *@
+                <p class="cfg-note">@T("Droits, datacenters et intégrations demandent l'armement de chaque datacenter.")</p>
+                <div class="cfg-arming">
+                    @foreach (var target in _Targets)
+                    {
+                        <OperationTargetCard @key="target.Datacenter.Id" Target="@(new OperationTarget(target.Datacenter, T("import de la configuration"), target.Kind, Passkey: PasskeyPlan.ForAudits([AuditActions.ConfigurationImport], count: 1)))"
+                                             ReadyChanged="ready => SetReady(target.Datacenter.Id, ready)"/>
+                    }
+                </div>
+            }
+            @if (report.Applied)
+            {
+                @if (report.Backup is { } backup)
+                {
+                    <p class="cfg-note">@T("La base a été remplacée et migrée. Sauvegarde d'avant l'import : {0}", backup)</p>
+                }
+                <p class="cfg-note">@T("Noté dans le journal d'audit.")</p>
+            }
+        }
+        else
+        {
+            <p class="cfg-note">@T("Le fichier est vérifié partie par partie. Rien n'est modifié avant votre accord.")</p>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Report is not { Applied: true })
+        {
+            <button type="button" class="btn btn-cmd @(_Database ? ActionTones.Css(ActionTone.Force) : ActionTones.Css(ActionTone.Blue))" disabled="@(!CanImport)" @onclick="ImportAsync">
+                <i class="bi @(_Database ? "bi-database-exclamation" : "bi-box-arrow-in-down")" aria-hidden="true"></i> @(_Database ? T("Remplacer toute la base") : T("Importer"))
+            </button>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private const long Megabyte = 1024L * 1024;
+    private DetailDialog? _Dialog;
+    private string? _FileName;
+    private string? _Content;
+    private string _Password = "";
+    private bool _NeedPassword;
+    private bool _Busy;
+    private string? _Error;
+    private ConfigurationImportReportDto? _Report;
+    private Dictionary<string, ConfigurationImportMode> _Modes = [];
+    private bool _Database;
+    private string _Code = "";
+
+    private IReadOnlyList<ConfigurationArmTarget> _Targets = [];
+    private readonly HashSet<string> _Armed = [];
+
+    private bool CanImport => !_Busy && _Report is { } report && ConfigurationImportRules.Accepts(report.Version)
+                              && (_Database ? _Code.Trim() == report.ConfirmationCode && AllArmed : _Modes.Count > 0 && (!ConfigurationImportRules.ImportNeedsArming(_Modes.Keys) || AllArmed));
+
+    private bool AllArmed => _Targets.All(t => _Armed.Contains(t.Datacenter.Id));
+
+    private async Task ToggleDatabaseAsync(bool on)
+    {
+        _Database = on;
+        if (on && _Targets.Count == 0)
+            _Targets = (await _Api.GetConfigurationSummaryAsync()).Data?.Targets ?? [];
+        // The verification token also covers "whole database": the report is read again with the chosen option.
+        await VerifyAsync();
+    }
+
+    private void SetReady(string id, bool ready)
+    {
+        if (ready ? _Armed.Add(id) : _Armed.Remove(id))
+            StateHasChanged();
+    }
+
+    public async Task ShowAsync()
+    {
+        (_FileName, _Content, _Password, _NeedPassword, _Error, _Report, _Modes, _Database, _Code) = (null, null, "", false, null, null, [], false, "");
+        // The datacenters are read again with the next file: a previous import may have added some.
+        _Targets = [];
+        _Armed.Clear();
+        await _Dialog!.ShowAsync();
+    }
+
+    private async Task PickAsync(InputFileChangeEventArgs e)
+    {
+        (_FileName, _Content, _Report, _Error, _NeedPassword, _Password, _Busy, _Database, _Code) = (e.File.Name, null, null, null, false, "", true, false, "");
+        StateHasChanged();
+        // The limit from the setting (Settings › Security) is read before the file: a file that is too big is never read in full.
+        var limit = await _Settings.GetIntegerAsync(ConfigurationTransferSettings.ImportMaxMegabytes) * Megabyte;
+        if (e.File.Size > limit)
+        {
+            (_Busy, _Error) = (false, T("Fichier trop gros."));
+            return;
+        }
+
+        try
+        {
+            await using var stream = e.File.OpenReadStream(limit);
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer);
+            _Content = Convert.ToBase64String(buffer.ToArray());
+        }
+        catch (IOException)
+        {
+            (_Busy, _Error) = (false, T("Fichier trop gros."));
+            return;
+        }
+
+        _Modes = ConfigurationParts.All.ToDictionary(p => p, _ => ConfigurationImportMode.Merge);
+        // Datacenters to arm (permissions, datacenters, integrations), read once with the file.
+        if (_Targets.Count == 0)
+            _Targets = (await _Api.GetConfigurationSummaryAsync()).Data?.Targets ?? [];
+        await VerifyAsync();
+    }
+
+    private async Task VerifyAsync()
+    {
+        if (_Content is null)
+            return;
+        (_Busy, _Error) = (true, null);
+        var response = await _Api.VerifyConfigurationAsync(Request());
+        _Busy = false;
+        if (response.Success && response.Data is { } report)
+        {
+            _Report = report;
+            _NeedPassword = false;
+            return;
+        }
+
+        _Report = null;
+        _NeedPassword |= response.Error?.Code is ApiErrorCodes.ConfigurationPasswordRequired or ApiErrorCodes.ConfigurationPasswordWrong;
+        _Error = response.Error?.Message ?? T("Vérification impossible.");
+    }
+
+    private async Task ToggleAsync(string key, bool on)
+    {
+        // The verification token covers the parts and their mode: any box checked or unchecked reads the report again (unchecked, the file
+        // is read as Merge: otherwise "3 removed" (Replace) would stay displayed).
+        if (on)
+            _Modes[key] = ConfigurationImportMode.Merge;
+        else
+            _Modes.Remove(key);
+        await VerifyAsync();
+    }
+
+    private async Task ModeAsync(string key, ConfigurationImportMode mode)
+    {
+        _Modes[key] = mode;
+        // Replace: the number of removed lines is read again.
+        await VerifyAsync();
+    }
+
+    private async Task ImportAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _Error) = (true, null);
+        var response = await _Api.ImportConfigurationAsync(Request());
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            // File or configuration changed since the verification: the report is read again, then the refusal stays displayed.
+            if (response.Error?.Code == ApiErrorCodes.ConfigurationStale)
+                await VerifyAsync();
+            // Inside the window: a toast would go under the modal window.
+            _Error = response.Error?.Message ?? T("Import impossible : rien n'a été modifié.");
+            return;
+        }
+
+        _Report = response.Data;
+        _Password = "";
+        _Toasts.ShowSuccess(T("Configuration importée."));
+    }
+
+    private ConfigurationImportRequest Request() => new()
+    {
+        ContentBase64 = _Content!, Password = _Password.Length > 0 ? _Password : null, Modes = new Dictionary<string, ConfigurationImportMode>(_Modes),
+        Database = _Database, ConfirmationCode = _Database ? _Code.Trim() : null, VerificationToken = _Report?.VerificationToken
+    };
+
+    private static string Counts(ConfigurationDiff diff)
+    {
+        var parts = new List<string>();
+        if (diff.Added > 0) parts.Add(diff.Added == 1 ? T("+{0} ajouté", diff.Added) : T("+{0} ajoutés", diff.Added));
+        if (diff.Replaced > 0) parts.Add(diff.Replaced == 1 ? T("{0} remplacé", diff.Replaced) : T("{0} remplacés", diff.Replaced));
+        if (diff.Unchanged > 0) parts.Add(diff.Unchanged == 1 ? T("{0} inchangé", diff.Unchanged) : T("{0} inchangés", diff.Unchanged));
+        if (diff.Removed > 0) parts.Add(diff.Removed == 1 ? T("{0} retiré", diff.Removed) : T("{0} retirés", diff.Removed));
+        if (diff.Ignored > 0) parts.Add(diff.Ignored == 1 ? T("{0} ignoré", diff.Ignored) : T("{0} ignorés", diff.Ignored));
+        return parts.Count == 0 ? T("vide") : string.Join(" · ", parts);
+    }
+
+    private static string VersionText(ConfigurationImportReportDto report) => report.Version switch
+    {
+        ConfigurationVersionStatus.Same => T("{app} {0}, même version", report.AppVersion),
+        ConfigurationVersionStatus.Older => T("{app} {0}, version plus ancienne : acceptée", report.AppVersion),
+        ConfigurationVersionStatus.Newer => T("{app} {0}, version plus récente : refusée", report.AppVersion),
+        _ => T("Version illisible : refusée")
+    };
+}

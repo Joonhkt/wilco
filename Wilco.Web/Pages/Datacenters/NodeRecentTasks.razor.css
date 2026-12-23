@@ -1,0 +1,22 @@
+.nrt-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; font-size: 0.8125rem; }
+
+/* One task per line: state, kind, target and author, time on the right. */
+.nrt-row {
+    display: grid;
+    grid-template-columns: 20px minmax(12rem, 2fr) minmax(0, 3fr) auto;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.45rem 0;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.nrt-row:first-child { border-top: 0; }
+/* Never cut text: two migrations only differ by their destination, which wraps instead of being truncated. */
+.nrt-title { overflow-wrap: anywhere; font-weight: 600; }
+.nrt-detail { overflow-wrap: anywhere; color: var(--text-muted); }
+.nrt-when { color: var(--text-muted); white-space: nowrap; }
+
+@media (max-width: 640px) {
+    .nrt-row { grid-template-columns: 20px minmax(0, 1fr) auto; }
+    .nrt-detail { display: none; }
+}

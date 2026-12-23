@@ -1,0 +1,106 @@
+@using Entities.Models
+@using Entities.Services
+@inject IProxmoxApiClient _Api
+@* What an update brings: the title first, then the folded groups, each package and its changelog in one click. A section
+   subtitle across the full width, folded by default (no small blue pill). *@
+<details class="pus">
+    <summary class="pus-head" title="@T("Ce qu'apporte la mise à jour")">
+        <span class="mw-section-title pus-title">@(Title ?? T("Mises à jour qui vont passer"))@(" · ")@Packages.Count</span>
+        <span class="pus-headline">@string.Join(" · ", PackageDigestRules.Headline(Packages, RebootNeeded))</span>
+    </summary>
+    <div class="pus-groups">
+        @foreach (var group in PackageDigestRules.Groups(Packages))
+        {
+            <details class="pus-group">
+                <summary><b>@group.Label</b> <span class="pus-count">@group.Packages.Count</span></summary>
+                <ul class="pus-list">
+                    @foreach (var package in group.Packages)
+                    {
+                        var open = _Open == package.Package;
+                        <li>
+                            <button type="button" class="pus-pkg" aria-expanded="@(open ? "true" : "false")" disabled="@(DatacenterId is null || Node is null)"
+                                    title="@T("Journal des changements")" @onclick="() => ToggleAsync(package)">
+                                <b>@package.Package</b>
+                                <span class="pus-ver">@(string.IsNullOrEmpty(package.OldVersion) ? package.Version : $"{package.OldVersion} → {package.Version}")</span>
+                                @if (package.Security)
+                                {
+                                    <span class="pus-sec"><i class="bi bi-shield-fill-check" aria-hidden="true"></i> @T("sécurité")</span>
+                                }
+                            </button>
+                            @if (open)
+                            {
+                                @if (_Loading)
+                                {
+                                    <p class="pus-log-note"><LoadingSpinner Inline="true" /> @T("Lecture du journal")</p>
+                                }
+                                else if (_Error is not null)
+                                {
+                                    <p class="pus-log-note">@_Error</p>
+                                }
+                                else if (_Log is { } log)
+                                {
+                                    @if (log.Cves.Count > 0)
+                                    {
+                                        <p class="pus-cves">@foreach (var cve in log.Cves) { <span class="pus-cve">@cve</span> }</p>
+                                    }
+                                    <pre class="pus-log">@(log.Excerpt.Length > 0 ? log.Excerpt : T("Pas de journal pour cette version."))</pre>
+                                }
+                            }
+                        </li>
+                    }
+                </ul>
+            </details>
+        }
+    </div>
+</details>
+
+@code {
+    /// <summary>Paquets en attente.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<PackageUpdateDto> Packages { get; set; } = [];
+
+    /// <summary>A reboot will be needed (new kernel or already requested).</summary>
+    [Parameter]
+    public bool RebootNeeded { get; set; }
+
+    /// <summary>At the top, in bold ("Update of pve1:"), nothing otherwise.</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>Datacenter and node: a package's changelog is read through them; without them, the list alone.</summary>
+    [Parameter]
+    public string? DatacenterId { get; set; }
+
+    [Parameter]
+    public string? Node { get; set; }
+
+    private string? _Open;
+    private bool _Loading;
+    private string? _Error;
+    private PackageChangelogDto? _Log;
+
+    private async Task ToggleAsync(PackageUpdateDto package)
+    {
+        if (_Open == package.Package)
+        {
+            _Open = null;
+            return;
+        }
+
+        (_Open, _Loading, _Error, _Log) = (package.Package, true, null, null);
+        var response = await _Api.GetPackageChangelogAsync(DatacenterId!, Node!, package.Package, package.Version);
+        // Another package (or none) has been opened since: its own reading keeps its spinner, this response is discarded.
+        if (_Open != package.Package)
+        {
+            if (_Open is null)
+                _Loading = false;
+            return;
+        }
+
+        _Loading = false;
+        if (response.Success)
+            _Log = response.Data;
+        else
+            _Error = response.Error?.Message ?? T("Journal illisible");
+    }
+}

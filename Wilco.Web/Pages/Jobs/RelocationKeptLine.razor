@@ -1,0 +1,112 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject IToastService _Toasts
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+
+@*
+    Page of a finished relocation: the VMs kept stopped (the original at the source, or the copy after a return) and
+    their two actions, taken from the former reminder bell: "Delete" (confirmation, datacenter restated and arming) or "Keep N
+    more days" (the reminder starts again from today). The bell reminder (Tasks family) leads here.
+*@
+@foreach (var group in _Groups)
+{
+    var first = group[0];
+    var days = Math.Max(1, (int)Math.Round((DateTimeOffset.UtcNow - (first.FinishedAt ?? first.StartedAt)).TotalDays));
+    var running = first.KeptOnSource ? first.DestinationName : first.SourceName;
+    var storage = group.Select(r => r.KeptStorage).FirstOrDefault(s => s is not null);
+    var since = Words.N(days, T("jour"), T("jours"));
+    var size = DisplayFormat.Bytes(group.Sum(r => r.KeptBytes));
+    var day = (first.FinishedAt ?? first.StartedAt).ToLocalTime().ToString("dd/MM", CultureInfo.CurrentCulture);
+    <div class="bjo-line rk-line">
+        <i class="bi bi-clock-history" aria-hidden="true"></i>
+        <span>
+            <b>@(group.Count == 1 ? T("{0} : VM d'origine arrêtée depuis {1}", first.Name, since) : T("{0} VM d'origine arrêtées depuis {1}", group.Count, since))</b>
+            <ObjectLines Text="@(group.Count == 1 ? T("{0} tourne à {1} depuis le {2}.", first.Name, running, day) : T("Tournent à {1} depuis le {2} : {0}", ObjectList.Below(group.Select(r => r.Name)), running, day))"/>
+            @(group.Count == 1
+                  ? storage is null ? T("L'originale prend {0}.", size) : T("L'originale prend {0} sur {1}.", size, storage)
+                  : storage is null ? T("Les originales prennent {0}.", size) : T("Les originales prennent {0} sur {1}.", size, storage))
+        </span>
+        <span class="rk-actions">
+            <button type="button" class="btn btn-danger btn-sm" disabled="@(_Sending || _Busy || _Access.IsViewingAs)" @onclick="() => DeleteAsync(group)">
+                <i class="bi bi-trash" aria-hidden="true"></i> @(group.Count == 1 ? T("Supprimer l'originale") : T("Supprimer les {0}", group.Count))
+            </button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_Busy || _Access.IsViewingAs)" @onclick="() => KeepAsync(group)">
+                <i class="bi bi-bookmark-check" aria-hidden="true"></i> @T("Garder {0} de plus", Words.N(_Days, T("jour"), T("jours")))
+            </button>
+        </span>
+    </div>
+}
+
+@code {
+    private List<List<RelocationDto>> _Groups = [];
+    private bool _Busy;
+    private int _Days = 7;
+    private string? _LoadedJob;
+
+    /// <summary>Relocation job (finished).</summary>
+    [Parameter, EditorRequired]
+    public string JobId { get; set; } = "";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedJob == JobId)
+            return;
+        _LoadedJob = JobId;
+        var rows = (await _Api.GetRelocationsOfJobAsync(JobId)).Data ?? [];
+        _Groups = [.. rows.Where(r => RelocationRules.IsKept(r.State)).GroupBy(r => (r.KeptOnSource, r.KeptDatacenterId)).Select(g => g.ToList())];
+        if (_Groups.Count > 0)
+            _Days = (int)Math.Max(1, await _Settings.GetIntegerAsync(Entities.Settings.OperationsSettings.RelocationReminderDays));
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task DeleteAsync(List<RelocationDto> group)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var first = group[0];
+            var protection = (await _Api.GetDatacentersAsync()).Data?.FirstOrDefault(d => d.Id == first.KeptDatacenterId)?.Protection ?? DatacenterProtection.Production;
+            var target = new OperationTarget(new DatacenterRef(first.KeptDatacenterId, first.KeptDatacenterName, protection),
+                group.Count == 1 ? first.Name : T("{0} VM", group.Count), Passkey: PasskeyPlan.ForTool(ToolIds.Relocation));
+            var title = group.Count == 1 ? T("Supprimer l'originale") : T("Supprimer les {0} originales", group.Count);
+            var running = first.KeptOnSource ? first.DestinationName : first.SourceName;
+            _Busy = true;
+            var job = await _Runner.RunClientAsync(new ConfirmDialogRequest(title,
+                    group.Count == 1
+                        ? T("{0} : supprimée à {1}, disques compris. La copie tourne à {2}.", first.Name, first.KeptDatacenterName, running)
+                        : T("Les copies tournent à {2}. Supprimées à {1}, disques compris : {0}", ObjectList.Below(group.Select(r => r.Name)), first.KeptDatacenterName, running),
+                    title, Danger: true, Target: target, Icon: "bi-trash"),
+                () => _Api.DeleteKeptRelocationsAsync(new RelocationIdsRequest { Ids = [.. group.Select(r => r.Id)] }), title);
+            _Busy = false;
+            if (job is not null)
+                _Groups.Remove(group);
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task KeepAsync(List<RelocationDto> group)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.KeepRelocationsAsync(new RelocationIdsRequest { Ids = [.. group.Select(r => r.Id)] });
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Toasts.ShowError(response.Error, T("Garder les originales"));
+            return;
+        }
+
+        _Toasts.ShowSuccess(group.Count == 1 ? T("Gardée {0} jours de plus.", _Days) : T("Gardées {0} jours de plus.", _Days));
+    }
+}

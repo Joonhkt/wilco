@@ -1,0 +1,980 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject IJSRuntime _Js
+@implements IDisposable
+@*
+    "Set up" (HealthSolutionKind.Fix: wilco does it, not the person). A single window: on opening, the
+    diagnosis read by the API (GET api/health/fix: cause and chosen action), the explanation of the point (why it matters, never an
+    instruction), then
+    the action: the target and arming (OperationTargetCard), a single button with the verb, toast and task banner (GuestActionRunner). After
+    the
+    action, the API runs the check again: the point disappears if it is fixed.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="vm-dialog" Title="@(IsRootTotp ? T(_Fix!.Gesture!) : DialogTitle)" OnClose="OnClosed"
+             CloseLabel="@(NoGesture ? T("Fermer") : T("Annuler"))" CloseButton="@(_TotpStep < 3)">
+    <ChildContent>
+        @if (!IsRootTotp && _Finding is { } finding)
+        {
+            <div class="hs-alert">
+                <span class="hs-alert-category">@finding.Category</span>
+                <strong>@finding.Title</strong>
+            </div>
+            @if (_Loading)
+            {
+                <p class="text-muted"><LoadingSpinner Inline="true"/> @T("Diagnostic en cours")</p>
+            }
+            else if (_Error is not null)
+            {
+                <div class="alert alert-danger"><i class="bi bi-x-octagon" aria-hidden="true"></i> @_Error</div>
+            }
+            else if (_Fix is { } fix)
+            {
+                @if (fix.Reclaim is { } reclaim)
+                {
+                    <HealthFixReclaim Reclaim="reclaim" Checked="_Checked" CheckedChanged="checkedNow => _Checked = checkedNow"/>
+                }
+                else if (!BlockedCorosync(fix) && !string.Equals(fix.Cause, _Finding?.Title, StringComparison.Ordinal))
+                {
+                    <p class="hs-cause"><ObjectLines Text="@fix.Cause"/></p>
+                }
+                @foreach (var comparison in fix.Comparisons)
+                {
+                    <div class="hs-fp @(comparison.IsPresented ? "hs-fp-presented" : "")">
+                        <div class="hs-fp-head">
+                            <strong>@comparison.Label</strong>
+                            <small>@FingerprintNote(comparison)</small>
+                        </div>
+                        <code class="hs-fp-value">
+                            @foreach (var line in IpmiCertificateRules.OctetLines(comparison.Value, comparison.Against))
+                            {
+                                <span>@foreach (var octet in line) { <span class="@(octet.Differs ? "hs-fp-diff" : null)">@octet.Text</span> }</span>
+                            }
+                        </code>
+                    </div>
+                }
+                @if (fix.Arrival is { } arrival)
+                {
+                    @* Local disks on a storage absent from the target: the destination storage is chosen here, nothing by default unless there is only one. *@
+                    <div class="hs-cs">
+                        <label class="form-label" for="hs-arrival">@T("Stockage d'arrivée sur {0}", arrival.Node)</label>
+                        <SingleSelect TValue="string" Icon="bi-hdd" Id="hs-arrival" Options="ArrivalOptions(arrival)" Value="@(_Arrival ?? "")"
+                                      ValueChanged="s => _Arrival = string.IsNullOrEmpty(s) ? null : s" Placeholder="@T("Choisir un stockage")" Disabled="_Busy"/>
+                        <small class="text-muted">@T("Disques locaux sur {0}, absent de {1}.", ObjectList.Values(arrival.Missing), arrival.Node)</small>
+                    </div>
+                }
+                @if (fix.PoolSites is { } spread)
+                {
+                    @* "Spread the pools across sites": the pools one line each, what changes, the cost, the pace. *@
+                    <div class="hs-cs">
+                        <ul class="hs-pools">
+                            @foreach (var pool in spread.Pools)
+                            {
+                                <li><strong>@pool.Pool</strong> <small class="text-muted">@T("règle {0} · {1}", pool.Rule, DisplayFormat.Bytes(pool.Bytes))</small></li>
+                            }
+                        </ul>
+                        <p>@SpreadChange(spread)</p>
+                        <p class="text-muted">@T("Ceph va déplacer environ {0}, pendant des heures ; les VM restent en marche.", DisplayFormat.Bytes(spread.Bytes))</p>
+                        @if (spread.Pools.Count > 1)
+                        {
+                            <label class="form-label" for="hs-spread">@T("Rythme")</label>
+                            <SingleSelect TValue="string" Icon="bi-list-ol" Id="hs-spread" Options="SpreadOptions" Value="@(_Spread ?? CephHealthFixRules.SpreadOneByOne)"
+                                          ValueChanged="s => _Spread = s" Disabled="_Busy"/>
+                        }
+                    </div>
+                }
+                @if (fix.Zones.Count > 1)
+                {
+                    @* Tied time zones: the person chooses the nodes' one, the API recomputes the nodes to align. *@
+                    <div class="hs-cs">
+                        <label class="form-label" for="hs-zone">@T("Fuseau horaire commun")</label>
+                        <SingleSelect TValue="string" Icon="bi-globe2" Id="hs-zone" Options="ZoneOptions(fix)" Value="@fix.Shown" ValueChanged="ChangeZoneAsync" Disabled="_Checking"/>
+                    </div>
+                }
+                @if (fix.ZfsArc is { } arc && fix.Blocker is null)
+                {
+                    @* "Reduce the ZFS ARC": today's size and maximum, the suggested maximum (whole GB, editable within its bounds). *@
+                    <div class="hs-cs">
+                        <p>@T("ARC : {0} · maximum permis : {1} · RAM : {2}", DisplayFormat.Bytes(arc.Size), DisplayFormat.Bytes(arc.CMax), DisplayFormat.Bytes(arc.MemTotal))</p>
+                        <label class="form-label" for="hs-arc">@T("Nouveau maximum (Go)")</label>
+                        <input id="hs-arc" class="form-control @(ArcError(arc) is null ? "" : "is-invalid")" type="number" min="@arc.MinGib" max="@arc.MaxGib" step="1"
+                               value="@(_ArcGib ?? "")" @oninput="e => _ArcGib = e.Value?.ToString()" disabled="@_Busy"/>
+                        @if (ArcError(arc) is { } arcError)
+                        {
+                            <div class="invalid-feedback">@arcError</div>
+                        }
+                        <small class="text-muted">@(arc.RootOnZfs ? T("Appliqué tout de suite, gardé au redémarrage (initramfs refait) ; l'ARC redescend peu à peu.") : T("Appliqué tout de suite, gardé au redémarrage ; l'ARC redescend peu à peu."))</small>
+                    </div>
+                }
+                @if (IsDisk(fix))
+                {
+                    <HealthFixDisk Zfs="fix.Zfs" Wear="fix.Wear" Choice="@_DiskChoice" ChoiceChanged="choice => _DiskChoice = choice"/>
+                }
+                @if (fix.Realm is { } realm)
+                {
+                    @* "Enforce 2FA on the realm": realm, its accounts without 2FA, the checkbox of those that never signed in. *@
+                    <div class="hs-cs">
+                        <label class="form-label" for="hs-realm">@T("Domaine")</label>
+                        <SingleSelect TValue="string" Icon="bi-person-badge" Id="hs-realm" Options="RealmOptions(realm)" Value="@realm.Realm" ValueChanged="ChangeRealmAsync" Disabled="_Checking"/>
+                        <ul class="hs-accounts">
+                            @foreach (var account in realm.Accounts)
+                            {
+                                <li>
+                                    <i class="bi bi-person" aria-hidden="true"></i> <strong>@account</strong>
+                                    <span class="hs-accounts-pill">@T("sans 2FA")</span>
+                                    @if (realm.Never.Contains(account))
+                                    {
+                                        <small class="text-muted">@T("jamais connecté")</small>
+                                    }
+                                </li>
+                            }
+                        </ul>
+                        @if (realm.Never.Count > 0)
+                        {
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="hs-never" checked="@_Never" @onchange="e => _Never = e.Value is true"/>
+                                <label class="form-check-label" for="hs-never">
+                                    <strong>@T("Désactiver aussi les comptes jamais connectés ({0})", realm.Never.Count)</strong>
+                                    <small class="d-block text-muted">@T("Aucune connexion dans le journal lu : preuve d'inactivité impossible, mais le compte reste réactivable.")</small>
+                                </label>
+                            </div>
+                        }
+                        <div class="alert alert-warning">
+                            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                            @T("Proxmox refusera la connexion de ces comptes tant qu'ils n'ont pas de second facteur. Les comptes déjà protégés et les jetons d'API ne changent pas.")
+                        </div>
+                    </div>
+                }
+                @if (fix.StorageNodes is { } nodes)
+                {
+                    @* "Add the node to the storage": the kept storage and the preview of its node list. *@
+                    <div class="hs-cs">
+                        <label class="form-label">@T("Stockage de fleecing")</label>
+                        <p><i class="bi bi-hdd" aria-hidden="true"></i> <strong>@nodes.Storage</strong> <small class="text-muted">@T("garde le choix de la tâche")</small></p>
+                        <small class="text-muted">@T("Le stockage choisi ne change pas : seul le nœud est ajouté à sa liste.")</small>
+                        <label class="form-label mt-2">@T("Ce qui change dans la configuration du stockage")</label>
+                        <div class="hs-cs-diff">
+                            <span>storage @nodes.Storage</span>
+                            <span class="hs-cs-del">- nodes: @string.Join(",", nodes.Before)</span>
+                            <span class="hs-cs-add">+ nodes: @string.Join(",", nodes.After)</span>
+                        </div>
+                    </div>
+                }
+                @if (fix.Corosync is { } link)
+                {
+                    <div class="hs-cs">
+                        <label class="form-label" for="hs-cs-network">@T("Réseau du lien {0}", link.Link)</label>
+                        <SingleSelect TValue="string" Icon="bi-diagram-3" Id="hs-cs-network" Options="NetworkOptions(link)" Value="@_Network" ValueChanged="ChangeNetworkAsync"
+                                      Disabled="_Checking"/>
+                        <small class="text-muted">@T("Réseaux présents sur tous les nœuds. Les adresses sont proposées d'après chaque nœud, à corriger si besoin.")</small>
+                        <table class="table table-sm hs-cs-nodes">
+                            <thead>
+                            <tr><th>@T("Nœud")</th><th>@T("Lien 0 (actuel)")</th><th>@T("Lien {0} (à ajouter)", link.Link)</th><th></th></tr>
+                            </thead>
+                            <tbody>
+                            @foreach (var row in link.Nodes)
+                            {
+                                var error = _AddressErrors.GetValueOrDefault(row.Node);
+                                <tr>
+                                    <td>@row.Node</td>
+                                    <td><code>@row.Link0</code></td>
+                                    <td>
+                                        <input class="form-control form-control-sm @(error is null ? "" : "is-invalid")" value="@_Addresses.GetValueOrDefault(row.Node)"
+                                               aria-label="@T("Adresse de {0} sur le lien {1}", row.Node, link.Link)" disabled="@_Checking"
+                                               @onchange="e => ChangeAddressAsync(row.Node, e.Value?.ToString())"/>
+                                    </td>
+                                    <td class="hs-cs-state">
+                                        @if ((error ?? (Stale ? null : row.Refusal)) is { } refusal)
+                                        {
+                                            <span class="text-danger">@refusal</span>
+                                        }
+                                        else if (Stale)
+                                        {
+                                            <span class="text-muted">@T("à tester")</span>
+                                        }
+                                        else if (row.Reached == true)
+                                        {
+                                            <span class="text-success"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("répond")</span>
+                                        }
+                                        else if (row.Reached == false)
+                                        {
+                                            <span class="text-danger"><i class="bi bi-x-circle" aria-hidden="true"></i> @T("ne répond pas")</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                            </tbody>
+                        </table>
+                        @if (_Checking)
+                        {
+                            <p class="text-muted"><LoadingSpinner Inline="true"/> @T("Test des adresses depuis les autres nœuds")</p>
+                        }
+                        else if (!Stale && link.Diff.Count > 0)
+                        {
+                            <div class="hs-cs-diff-title">@T("Ce qui change dans corosync.conf")</div>
+                            <div class="hs-cs-diff">
+                                @foreach (var line in link.Diff)
+                                {
+                                    <span class="@DiffClass(line.Kind)">@(line.Kind == "~" ? "" : $"{line.Kind} {line.Text}")</span>
+                                }
+                            </div>
+                        }
+                        <small class="text-muted">@T("Une adresse fausse peut faire perdre le quorum.")</small>
+                        <small class="text-muted">@T(HealthSolutionRules.CorosyncHardware)</small>
+                    </div>
+                }
+                @if (fix.QDevice is { } qdevice)
+                {
+                    @* Add a QDevice: the qnetd host chosen in the list, the votes, the three steps. *@
+                    <div class="hs-qd">
+                        <label class="form-label" for="hs-qd-host">@T("Hôte du QDevice")</label>
+                        @if (QHostOptions(qdevice).Count > 0)
+                        {
+                            <SingleSelect TValue="string" Id="hs-qd-host" Icon="bi-hdd-network" Options="QHostOptions(qdevice)" @bind-Value="_QHost"/>
+                        }
+                        <small class="text-muted">@T("Hôtes connus, hors du cluster, joints par la clé SSH.")</small>
+                        @foreach (var host in qdevice.Hosts.Where(h => h.Blocker is not null))
+                        {
+                            <small class="hs-qd-off"><i class="bi bi-lock" aria-hidden="true"></i> @T("{0} : {1}", host.Name, host.Blocker)</small>
+                        }
+                        <div class="hs-qd-votes">
+                            @foreach (var node in qdevice.Nodes)
+                            {
+                                <span class="hs-qd-node"><i class="bi bi-hdd-rack" aria-hidden="true"></i> @node</span>
+                            }
+                            <span class="hs-qd-node hs-qd-new"><i class="bi bi-plus-lg" aria-hidden="true"></i> QDevice</span>
+                            <small>@T("2 votes : un nœud tombe, quorum perdu. 3 votes après : le cluster tient.")</small>
+                        </div>
+                        <ol class="hs-qd-steps">
+                            <li>@T("Poser qnetd sur {0}", QHostName(qdevice))</li>
+                            <li>@T("Poser corosync-qdevice sur {0}", ObjectList.Values(qdevice.Nodes))</li>
+                            <li>@T("Brancher le QDevice au cluster")</li>
+                        </ol>
+                        <small class="text-muted">@T("Une étape échoue : retour arrière, qnetd retiré de l'hôte et nœuds remis comme avant.")</small>
+                    </div>
+                }
+                @if (fix.Repos.Count > 0)
+                {
+                    @* Repositories: two cards, the target state node by node, the preview of what changes. *@
+                    <div class="hs-rp">
+                        <button type="button" class="hs-rp-choice @(_KeepRepos ? "" : "hs-rp-on")" aria-pressed="@(!_KeepRepos)" @onclick="() => _KeepRepos = false">
+                            <span class="hs-rp-dot" aria-hidden="true"></span>
+                            <span><strong>@T("Passer au dépôt sans abonnement")</strong><small>@T("Aucun abonnement trouvé : c'est l'état sûr pour mettre à jour.")</small></span>
+                        </button>
+                        <button type="button" class="hs-rp-choice @(_KeepRepos ? "hs-rp-on" : "")" aria-pressed="@_KeepRepos" @onclick="() => _KeepRepos = true">
+                            <span class="hs-rp-dot" aria-hidden="true"></span>
+                            <span><strong>@T("Garder le dépôt entreprise")</strong><small>@T("Si un abonnement est en cours d'activation.")</small></span>
+                        </button>
+                        <table class="table table-sm hs-cs-nodes">
+                            <thead><tr><th>@T("Nœud")</th><th>@T("Dépôt actuel")</th><th>@T("État cible")</th><th>@T("Abonnement")</th></tr></thead>
+                            <tbody>
+                            @foreach (var row in fix.Repos)
+                            {
+                                <tr>
+                                    <td>@row.Node</td>
+                                    <td><code>@(row.Current.Length == 0 ? T("aucun") : row.Current)</code></td>
+                                    <td>@if (string.IsNullOrEmpty(row.Target)) { <span class="text-muted">@(row.Target is null ? T("illisible : inchangé") : T("inchangé"))</span> } else { <code>@row.Target</code> }</td>
+                                    <td>@(row.Subscription switch { true => T("actif"), false => T("aucun"), null => T("illisible") })</td>
+                                </tr>
+                            }
+                            </tbody>
+                        </table>
+                        @if (fix.Repos.Any(r => r.Changes.Count > 0))
+                        {
+                            <div class="hs-cs-diff-title">@T("Ce qui change, nœud par nœud")</div>
+                            <div class="hs-cs-diff">
+                                @foreach (var row in fix.Repos.Where(r => r.Changes.Count > 0))
+                                {
+                                    @foreach (var line in row.Changes)
+                                    {
+                                        <span class="@DiffClass(line[..1])">@T("{0} : {1}", row.Node, line)</span>
+                                    }
+                                }
+                            </div>
+                        }
+                        <small class="text-muted">@T("L'état cible vient de l'abonnement de chaque nœud, jamais de la majorité. Un nœud à la fois ; si apt update échoue, ses dépôts sont remis comme avant.")</small>
+                    </div>
+                }
+                @if (_Why.Count > 0 && !IsCorosync(fix) && fix.Reclaim is null)
+                {
+                    <ul class="hs-why">
+                        @foreach (var line in _Why)
+                        {
+                            <li>@T(line)</li>
+                        }
+                    </ul>
+                }
+                @if (fix.Blocker is { } blocker && !Stale)
+                {
+                    <p class="@(BlockedCorosync(fix) ? "hs-cause" : "text-muted")"><ObjectLines Text="@blocker"/></p>
+                }
+                @if (fix.Gesture is null && fix.Blocker is null && fix.Reclaim is null)
+                {
+                    <p class="text-muted">@T("{app} n'a pas encore de geste pour ce point.")</p>
+                }
+                else if (fix.Gesture is not null && !BlockedCorosync(fix) && CanRun && _Datacenter is { } datacenter)
+                {
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(datacenter, fix.TargetLabel ?? finding.Title, _Kind, Passkey: PasskeyPlan.ForCodes([OperationCodes.ForAudit(AuditActions.HealthAutoFix, null)!.Value, OperationCodes.ForTool(ToolIds.Rebalance), OperationCodes.ForTool(ToolIds.RepositoriesSafe), OperationCodes.ForTool(ToolIds.QDeviceAdd), OperationCodes.ForTool(ToolIds.StorageReclaim), OperationCodes.ForTool(ToolIds.CpuGovernor), OperationCodes.ForTool(ToolIds.DiskMove), OperationCodes.ForTool(ToolIds.NetworkAlign), OperationCodes.ForTool(ToolIds.SubscriptionNag)])))"
+                                         HeavyTargetName="@(HeavyName ?? NameToRetype(fix))" ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+            @if (_RunError is { } runError)
+            {
+                <div class="alert alert-danger"><i class="bi bi-x-octagon" aria-hidden="true"></i> @runError.Message</div>
+            }
+            @if (_Console is { Length: > 0 } console)
+            {
+                @* Console of the action (output of the SSH key script), collapsed: after a success as after a failure. *@
+                <details class="hs-console">
+                    <summary>@T("Console")</summary>
+                    <StepOutputPane Text="@console"/>
+                </details>
+            }
+            @if (_Ask is { } ask)
+            {
+                <div class="hs-ai"><AiExplainCard Request="ask" OnClose="() => _Ask = null" Target="@HealthPage.HealthTarget(finding)" Node="@AiSolutionRules.NodeOf(finding)" BeforeApply="CloseAsync"/></div>
+            }
+        }
+        @if (IsRootTotp && _Datacenter is { } totpDc)
+        {
+            @* "Set up root 2FA": scan, check (code verified before any write), recovery codes shown once. *@
+            <ol class="rt-steps">
+                @foreach (var (number, label) in new[] { (1, T("Scanner")), (2, T("Vérifier")), (3, T("Codes de secours")) })
+                {
+                    <li class="@(number < _TotpStep ? "rt-done" : number == _TotpStep ? "rt-now" : "")">
+                        <span class="rt-num">@if (number < _TotpStep) { <i class="bi bi-check-lg" aria-hidden="true"></i> } else { @number }</span> @label
+                    </li>
+                }
+            </ol>
+            @if (_TotpError is not null)
+            {
+                <div class="alert alert-danger"><i class="bi bi-x-octagon" aria-hidden="true"></i> @_TotpError</div>
+            }
+            @if (_Totp is null && _TotpStep < 3)
+            {
+                @if (_TotpError is null)
+                {
+                    <p class="text-muted rt-center"><LoadingSpinner Inline="true"/> @T("Préparation du code")</p>
+                }
+            }
+            else if (_TotpStep == 1 && _Totp is { } scan)
+            {
+                <div class="rt-scan">
+                    <div class="rt-qr">@((MarkupString)(QrCode.Encode(scan.Uri)?.ToSvg() ?? ""))</div>
+                    <strong>@T("Scannez ce code")</strong>
+                    <span class="text-muted">@T("avec votre application d'authentification (Google Authenticator, Microsoft Authenticator, Aegis).")</span>
+                    <span class="rt-or">@T("Ou saisissez la clé à la main")</span>
+                    <code class="rt-key">@string.Join(" ", scan.Secret.Chunk(4).Select(c => new string(c)))</code>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => CopyAsync(scan.Secret)"><i class="bi bi-copy" aria-hidden="true"></i> @T("Copier")</button>
+                    <small class="text-muted">@T("Dans l'application, le compte s'appelle « {0} ». Ce code n'est montré qu'une fois et n'est gardé nulle part.", $"{T("{app}")} {totpDc.Name} (root@pam)")</small>
+                    @if (HealthSolutionRules.OtherAccountsNote(_Fix, CanRun) is { } others)
+                    {
+                        <small class="text-muted">@others</small>
+                    }
+                </div>
+            }
+            else if (_TotpStep == 2 && _Totp is { } check)
+            {
+                <div class="rt-verify">
+                    <label id="rt-code-label">@T("Code à 6 chiffres affiché par l'application")</label>
+                    <CodeBoxes Id="rt-code" Value="@_Code" ValueChanged="@(v => _Code = v)" Valid="@CodeState" Disabled="@_Busy"/>
+                    @if (CodeState == true)
+                    {
+                        <p class="rt-ok"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("Code bon. {app} l'a vérifié, rien n'est encore écrit dans Proxmox.")</p>
+                        <small class="text-muted">@T("« Poser la 2FA » écrit le second facteur sur root@pam, par SSH sur {0}, puis Proxmox le confirme avec ce même code. Vous aurez ensuite les codes de secours.", check.Node)</small>
+                    }
+                    else if (CodeState == false)
+                    {
+                        <p class="rt-bad"><strong>@T("Ce code ne correspond pas.")</strong></p>
+                        <small class="text-muted">@T("Attendez le code suivant (il change toutes les 30 secondes), puis saisissez-le. Si l'erreur revient, scannez de nouveau le code à l'étape 1.")</small>
+                    }
+                </div>
+            }
+            else if (_TotpStep == 3 && _TotpDone is { } done)
+            {
+                <div class="rt-done-box">
+                    <p class="rt-ok"><i class="bi bi-shield-check" aria-hidden="true"></i> <strong>@T("La 2FA est posée sur root@pam.")</strong></p>
+                    <small class="text-muted">@T("Proxmox demandera le code de l'application à chaque connexion de root.")</small>
+                </div>
+                @if (done.RecoveryCodes.Count > 0)
+                {
+                    <div class="rt-warn">
+                        <strong><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Notez ces {0} codes de secours maintenant.", done.RecoveryCodes.Count)</strong>
+                        <span>@T("Ils ne seront plus jamais affichés. Chacun sert une seule fois si vous perdez l'application.")</span>
+                    </div>
+                    <ol class="rt-codes">
+                        @foreach (var recoveryCode in done.RecoveryCodes)
+                        {
+                            <li><code>@recoveryCode</code></li>
+                        }
+                    </ol>
+                }
+                else if (done.RecoveryError is { } why)
+                {
+                    <div class="rt-warn"><span>@why</span></div>
+                }
+            }
+            @if (_TotpStep < 3 && _Totp is { } aim)
+            {
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(totpDc, T("compte root@pam · posé sur {0}", aim.Node), _Kind, Passkey: PasskeyPlan.ForAudits([AuditActions.RootTwoFactor], count: 1)))"
+                                     ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (IsRootTotp)
+        {
+            @if (_TotpStep == 1)
+            {
+                @if (_Fix is { OtherAccounts: true })
+                {
+                    <button type="button" class="btn btn-cmd act-yellow" @onclick="ShowOtherAccountsAsync" disabled="@_Loading">
+                        <i class="bi bi-person-x" aria-hidden="true"></i> @T("Désactiver plutôt les comptes inactifs")
+                    </button>
+                }
+                <button type="button" class="btn btn-primary vm-dialog-primary" @onclick="() => _TotpStep = 2" disabled="@(_Totp is null)">
+                    @T("Continuer") <i class="bi bi-arrow-right" aria-hidden="true"></i>
+                </button>
+            }
+            else if (_TotpStep == 2)
+            {
+                <button type="button" class="btn btn-outline-secondary" @onclick="() => _TotpStep = 1" disabled="@_Busy"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(CodeState != true)" OnClick="RunRootTotpAsync">
+                    <i class="bi bi-shield-lock" aria-hidden="true"></i> @T("Poser la 2FA")
+                </ArmedSubmit>
+            }
+            else if (_TotpDone is { } shown)
+            {
+                @if (shown.RecoveryCodes.Count > 0)
+                {
+                    <button type="button" class="btn btn-outline-secondary" @onclick="() => CopyAsync(string.Join(Environment.NewLine, shown.RecoveryCodes))">
+                        <i class="bi bi-copy" aria-hidden="true"></i> @T("Copier les codes")
+                    </button>
+                }
+                <button type="button" class="btn btn-primary vm-dialog-primary" @onclick="CloseAsync">
+                    <i class="bi bi-check2" aria-hidden="true"></i> @(shown.RecoveryCodes.Count > 0 ? T("J'ai noté les codes") : T("Fermer"))
+                </button>
+            }
+        }
+        else
+        {
+        @if (AiAvailable && _Finding is not null && _Ask is null)
+        {
+            <button type="button" class="btn btn-outline-secondary" @onclick="Explain" title="@T("Ce que dit l'alerte et sa cause probable (IA)")"><i class="bi bi-stars" aria-hidden="true"></i> @T("Expliquer")</button>
+        }
+        @if (_Url is not null && (_Fix is { Existing: true } or { Gesture: null, Reclaim: null }))
+        {
+            <a class="btn btn-primary vm-dialog-primary" href="@_Url">@T("Ouvrir la page") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        }
+        else if (_Fix is { Reclaim: { Items.Count: 0, Backups: false } } && _TargetId is { } dcId)
+        {
+            <a class="btn btn-primary vm-dialog-primary" href="@($"/tools?dc={Uri.EscapeDataString(dcId)}&tool={ToolIds.DiskMove}")">@T("Ouvrir la page") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        }
+        else if (_Fix is { Reclaim: { Items.Count: > 0 } reclaim } && CanRun && _Datacenter is not null)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Checked.Count == 0)" Tone="ActionTone.Red" OnClick="RunAsync">
+                <i class="bi bi-trash" aria-hidden="true"></i> @ReclaimLabel(reclaim)
+            </ArmedSubmit>
+        }
+        else if (_Fix is { Gesture: not null } disk && IsDisk(disk) && CanRun && _Datacenter is not null)
+        {
+            @if (disk.Wear is not null && disk.Shown == DiskFixRules.Prepare)
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="false" Tone="ActionTone.Neutral" OnClick="() => RunDiskAsync(DiskFixRules.Smart)">
+                    <i class="bi bi-clipboard-pulse" aria-hidden="true"></i> @T("Lancer un test long")
+                </ArmedSubmit>
+            }
+            <DisabledReason Reason="@disk.Blocker">
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(disk.Blocker is not null || _DiskChoice is null)" Tone="DiskTone" OnClick="() => RunDiskAsync(_DiskChoice)">
+                    <i class="bi @DiskIcon" aria-hidden="true"></i> @DiskGesture
+                </ArmedSubmit>
+            </DisabledReason>
+        }
+        else if (_Fix is { Gesture: { } gesture } shown && CanRun && _Datacenter is not null)
+        {
+            <DisabledReason Reason="@shown.Blocker">
+                <ArmedSubmit Ready="_Ready" Busy="@(_Busy || _Checking)" Blocked="@(shown.Blocker is not null || Stale || _AddressErrors.Count > 0 || (shown.Repos.Count > 0 && _KeepRepos) || (shown.QDevice is not null && string.IsNullOrEmpty(_QHost)) || (shown.Arrival is not null && _Arrival is null) || (shown.ZfsArc is { } arcShown && ArcError(arcShown) is not null))" OnClick="RunAsync"
+                             Tone="@ToneOf(shown)">
+                    <i class="bi @(shown.Icon ?? "bi-wrench-adjustable")" aria-hidden="true"></i> @T(gesture)
+                </ArmedSubmit>
+            </DisabledReason>
+        }
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+
+    /// <summary>Reading of the current opening: a window closed or reopened on another point abandons the earlier reading.</summary>
+    private readonly CtsSlot _Reads = new();
+
+    /// <summary>Re-reading of the diagnosis on another choice (realm, time zone, network, addresses): the last requested wins.</summary>
+    private readonly CtsSlot _Rereads = new();
+
+    public void Dispose()
+    {
+        _Reads.Dispose();
+        _Rereads.Dispose();
+    }
+    private OperationTargetCard? _TargetCard;
+    private HealthFindingDto? _Finding;
+    private HealthFixDto? _Fix;
+
+    /// <summary>Repositories: "Keep the enterprise repository" chosen, the action is greyed out.</summary>
+    private bool _KeepRepos;
+
+    /// <summary>QDevice: chosen qnetd host (identifier of the PBS), carried into "Shown".</summary>
+    private string? _QHost;
+
+    /// <summary>Health migration: destination storage of the local disks chosen in the window (null: not chosen yet).</summary>
+    private string? _Arrival;
+
+    private static IReadOnlyList<SelectOption<string>> ArrivalOptions(HealthFixArrivalDto arrival) =>
+        [.. arrival.Storages.Select(s => new SelectOption<string>(s.Storage, $"{s.Storage} ({StorageSquare.FreeText(s)})"))];
+
+    private static IReadOnlyList<SelectOption<string>> QHostOptions(HealthFixQDeviceDto qdevice) =>
+        [.. qdevice.Hosts.Where(h => h.Blocker is null).Select(h => new SelectOption<string>(h.Id, $"{h.Name} · {h.Kind} · {h.Address}"))];
+
+    private string QHostName(HealthFixQDeviceDto qdevice) => qdevice.Hosts.FirstOrDefault(h => h.Id == _QHost)?.Name ?? T("l'hôte choisi");
+    private DatacenterRef? _Datacenter;
+    private EndpointKind _Kind;
+    private IReadOnlyList<string> _Why = [];
+    private string? _TargetId;
+    private string? _Url;
+    private string? _Error;
+    private bool _Loading;
+    private bool _Ready;
+    private bool _Busy;
+    private AiExplainRequest? _Ask;
+    private string _Network = "";
+    private Dictionary<string, string> _Addresses = new(StringComparer.Ordinal);
+    private Dictionary<string, string> _AddressErrors = new(StringComparer.Ordinal);
+    private bool _Checking;
+    private IReadOnlySet<string> _Checked = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>"Free space on backup-nas"; "Why" without an action with AI ("Explain" is its button), "Explain" without AI; "Fix"
+    /// otherwise.</summary>
+    private string DialogTitle => _Fix?.Reclaim is { } reclaim ? T("Libérer de la place sur {0}", reclaim.Storage)
+        : NoGesture && _Fix is not null ? (AiAvailable ? T("Pourquoi") : T("Expliquer")) : T("Régler");
+
+    /// <summary>"Delete 4 backups (177 GB)": the number checked and what it frees, updated live.</summary>
+    private string ReclaimLabel(HealthFixReclaimDto reclaim) =>
+        T("Supprimer {0} ({1})", Words.N(_Checked.Count, T("sauvegarde"), T("sauvegardes")), DisplayFormat.Bytes(reclaim.Items.Where(b => _Checked.Contains(b.VolId)).Sum(b => b.Size)));
+
+    /// <summary>What goes with the action: the checked volumes for "Free" (the API validates them again), otherwise what the diagnosis
+    /// showed.</summary>
+    private string? ShownOf(HealthFixDto fix, string? diskChoice) =>
+        IsDisk(fix) ? diskChoice ?? _DiskChoice
+        : fix.Reclaim is { } reclaim ? StorageReclaimRules.Format(reclaim.Items.Where(b => _Checked.Contains(b.VolId)).Select(b => b.VolId))
+        : fix.Realm is { Never.Count: > 0 } realm && _Never ? $"{fix.Shown}|never:{string.Join(',', realm.Never)}"
+        : fix.QDevice is not null ? _QHost
+        : fix.Arrival is not null ? HealthFixArrival.With(fix.Shown, _Arrival)
+        : fix.PoolSites is not null ? _Spread ?? fix.Shown
+        : fix.ZfsArc is not null ? _ArcGib
+        : fix.Shown;
+
+    /// <summary>Second action opened from the line ("realm", "add-node"); null: the diagnosis action.</summary>
+    private string? _Choice;
+
+    /// <summary>"Also disable the accounts that never signed in": unchecked by default.</summary>
+    private bool _Never;
+
+    /// <summary>Name to type again before the action (confirmation by name): the realm, the storage; null for the other actions.</summary>
+    private static string? NameToRetype(HealthFixDto fix) => fix.Realm?.Realm ?? fix.StorageNodes?.Storage;
+
+    /// <summary>"Enforce" in yellow, "Add" in blue; the other actions keep the button color.</summary>
+    private static ActionTone ToneOf(HealthFixDto fix) =>
+        fix.Realm is not null ? ActionTone.Yellow : fix.StorageNodes is not null || fix.ZfsArc is not null ? ActionTone.Blue : ActionTone.Neutral;
+
+    /// <summary>"Reduce the ZFS ARC": typed maximum (whole GB), carried into "Shown"; null before the diagnosis.</summary>
+    private string? _ArcGib;
+
+    /// <summary>Typed maximum out of bounds or not an integer: the reason (the same as the API's), and the action greyed out.</summary>
+    private string? ArcError(HealthFixZfsArcDto arc) => ProxmoxValidator.ZfsArcMaxGib(_ArcGib, arc.MinGib, arc.MaxGib);
+
+    private static IReadOnlyList<SelectOption<string>> RealmOptions(HealthFixRealmDto realm) =>
+        [.. realm.Realms.Select(r => new SelectOption<string>(r.Realm, string.Join(" · ", new[] { r.Realm, r.Comment ?? r.Type }.Where(p => !string.IsNullOrEmpty(p)))))];
+
+    /// <summary>Other realm chosen: diagnosed again by the API (accounts, blocker, never signed in); the box starts unchecked again.</summary>
+    private async Task ChangeRealmAsync(string realm)
+    {
+        if (_Fix is not { } fix || _TargetId is not { } targetId || realm == fix.Realm?.Realm)
+            return;
+        var ct = _Rereads.Renew();
+        (_Checking, _Never) = (true, false);
+        StateHasChanged();
+        var read = await _Api.GetHealthFixAsync(targetId, fix.Check, fix.Subject, $"realm:{realm}");
+        if (ct.IsCancellationRequested)
+            return;
+        _Checking = false;
+        if (read is { Success: true, Data: { } again })
+            _Fix = again;
+        else
+            _Error = read.Error?.Message ?? T("Lecture impossible");
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private RootTotpSecretDto? _Totp;
+    private RootTotpResultDto? _TotpDone;
+    private int _TotpStep = 1;
+    private string? _Code;
+    private string? _TotpError;
+
+    /// <summary>Choice of the disk actions: "online", "replace:…", "prepare", "smart".</summary>
+    private string? _DiskChoice;
+
+    /// <summary>Degraded ZFS pool or worn disk outside Ceph: the window shows the tree or the attributes, and the choice goes as "shown".</summary>
+    private static bool IsDisk(HealthFixDto fix) => fix.Zfs is not null || fix.Wear is not null;
+
+    /// <summary>Replace: the short name of the new disk, to type again (it will be wiped); otherwise nothing.</summary>
+    private string? HeavyName => _Fix?.Zfs is { } zfs && DiskFixRules.ReplacePath(_DiskChoice) is { } path
+        ? zfs.Spares.FirstOrDefault(s => s.Path == path)?.Name
+        : null;
+
+    /// <summary>Button verb according to the choice (colors: Bring back green, Replace red, Prepare yellow).</summary>
+    private string DiskGesture => DiskGestureOf(_DiskChoice);
+
+    private string DiskGestureOf(string? choice) => choice switch
+    {
+        DiskFixRules.Online => T("Remettre en ligne"),
+        DiskFixRules.Prepare => T("Préparer le remplacement"),
+        DiskFixRules.Smart => T("Lancer un test long"),
+        _ => T("Remplacer le disque")
+    };
+
+    private ActionTone DiskTone => _DiskChoice switch
+    {
+        DiskFixRules.Online => ActionTone.Green,
+        DiskFixRules.Prepare => ActionTone.Yellow,
+        DiskFixRules.Smart => ActionTone.Neutral,
+        _ => ActionTone.Red
+    };
+
+    private string DiskIcon => _DiskChoice switch
+    {
+        DiskFixRules.Online => "bi-plug",
+        DiskFixRules.Prepare => "bi-wrench-adjustable",
+        DiskFixRules.Smart => "bi-clipboard-pulse",
+        _ => "bi-arrow-left-right"
+    };
+
+    private async Task RunDiskAsync(string? choice)
+    {
+        if (choice is null)
+            return;
+        // The choice goes with this action without replacing _DiskChoice: refused, the window keeps its main button.
+        await RunCoreAsync(choice);
+    }
+
+    /// <summary>"Set up root 2FA": the window leads its three steps (the diagnosis chose it, the person can act).</summary>
+    private bool IsRootTotp => _Fix is { RootTotp: true, Gesture: not null, Blocker: null } && CanRun && _Datacenter is not null;
+
+    /// <summary>Entered code: null as long as it does not have 6 digits; true if it is that of the shown secret (checked here, checked again by the
+    /// API).</summary>
+    private bool? CodeState => _Totp is { } totp && _Code is { Length: 6 } code ? TotpRules.Accepts(totp.Secret, code, DateTimeOffset.UtcNow) : null;
+
+    private static bool IsCorosync(HealthFixDto fix) => fix.Check is "corosync-single-link" or "corosync-missing-link";
+
+    /// <summary>
+    ///     Corosync link impossible to add (no possible network, node off): a single sentence, the reason; neither the cause nor the explanation
+    ///     (they said the same thing), nor the target card (its badge repeated the title), and the button is greyed out.
+    /// </summary>
+    private bool BlockedCorosync(HealthFixDto fix) => IsCorosync(fix) && fix.Corosync is null && fix.Blocker is not null && !Stale;
+
+    /// <summary>Choice of the "Add the link" window different from the one the API diagnosed: to test again before arming.</summary>
+    private bool Stale => _Fix is { Corosync: not null } fix && fix.Shown != CorosyncChoice.Format(_Network, _Addresses);
+
+    /// <summary>"Explain" (AI) is offered when AI is enabled and has a key (same rule as on the point's line).</summary>
+    [Parameter]
+    public bool AiAvailable { get; set; }
+
+    /// <summary>
+    ///     Full diagnosis read on opening: the page keeps it for its line (a heavy reading like I/O delay is not done in the background:
+    ///     the line said "Set up" in front of a "Why" window without an action).
+    /// </summary>
+    [Parameter]
+    public EventCallback<(string Key, HealthFixDto Fix)> OnDiagnosed { get; set; }
+
+    /// <summary>The person can start a Health action (roles of POST api/health/fix; the API checks again).</summary>
+    [Parameter]
+    public bool CanAct { get; set; }
+
+    /// <summary>Same for a point of a PBS server: the "Operate PBS" right is enough.</summary>
+    [Parameter]
+    public bool CanActPbs { get; set; }
+
+    /// <summary>The action is only open here if it goes through the API (not an existing action opened by the point's button).</summary>
+    private bool CanRun => (_Kind == EndpointKind.Pbs ? CanActPbs : CanAct) && _Fix is { Existing: false } && !_Ran;
+
+    /// <summary>Console of the last action (script output, or technical details of its failure); null: no block.</summary>
+    private string? _Console;
+
+    /// <summary>Refusal of the last action, shown in the window.</summary>
+    private ErrorDetail? _RunError;
+
+    /// <summary>Action done, console shown: no more action button, "Close" only.</summary>
+    private bool _Ran;
+
+    /// <summary>Target of the point: a PBS server is read through <c>/pbs</c> (404 on <c>/datacenters</c>), a datacenter through
+    /// <c>/datacenters</c>.</summary>
+    private Task<ApiResponse<DatacenterDto>> ReadTargetAsync(string id) => _Kind == EndpointKind.Pbs ? _Api.GetPbsServerAsync(id) : _Api.GetDatacenterAsync(id);
+
+    /// <summary>Opens the window on a point: diagnosis read at once, then the action. <paramref name="url" />: page of the point (existing
+    /// action).</summary>
+    public async Task ShowAsync(HealthFindingDto finding, string targetId, string? url, EndpointKind kind = EndpointKind.Pve, string? choice = null)
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        _Rereads.Cancel();
+        (_Kind, _Choice, _Never, _Checking, _KeepRepos) = (kind, choice, false, false, false);
+        (_Finding, _TargetId, _Url, _Fix, _Datacenter, _Error, _Loading, _Busy, _Ready, _Ask) = (finding, targetId, url ?? finding.Link, null, null, null, true, false, false, null);
+        (_Totp, _TotpDone, _TotpStep, _Code, _TotpError) = (null, null, 1, null, null);
+        (_Console, _RunError, _Ran) = (null, null, false);
+        _Why = HealthSolutionRules.ExplanationOrDetail(finding.Check, null);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var read = await _Api.GetHealthFixAsync(targetId, finding.Check ?? "", finding.Subject, _Choice);
+        if (ct.IsCancellationRequested)
+            return;
+        if (read is { Success: true, Data: { } fix })
+        {
+            _Fix = fix;
+            KeepChoice(fix);
+            if (finding.Key is { } key)
+                await OnDiagnosed.InvokeAsync((key, fix));
+            var target = fix is { Gesture: not null, Existing: false } ? (await ReadTargetAsync(targetId)).Data : null;
+            if (ct.IsCancellationRequested)
+                return;
+            if (target is not null)
+                _Datacenter = new DatacenterRef(target.Id, target.Name, target.Protection);
+        }
+        else
+        {
+            _Error = read.Error?.Message ?? T("Lecture impossible");
+        }
+
+        _Loading = false;
+        StateHasChanged();
+        if (IsRootTotp)
+            await StartRootTotpAsync(targetId, ct);
+        if (!ct.IsCancellationRequested && _TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    /// <summary>
+    ///     root@pam without 2FA and other accounts to disable: diagnoses again with the "accounts" choice (the API then skips root 2FA and
+    ///     shows the list of inactive accounts), without setting up root 2FA.
+    /// </summary>
+    private async Task ShowOtherAccountsAsync()
+    {
+        if (_Fix is not { } fix || _TargetId is not { } targetId)
+            return;
+        var ct = _Rereads.Renew();
+        _Loading = true;
+        StateHasChanged();
+        var read = await _Api.GetHealthFixAsync(targetId, fix.Check, fix.Subject, "accounts");
+        if (ct.IsCancellationRequested)
+            return;
+        _Loading = false;
+        if (read is { Success: true, Data: { } again })
+            (_Fix, _Totp, _TotpStep) = (again, null, 1);
+        else
+            _Error = read.Error?.Message ?? T("Lecture impossible");
+    }
+
+    /// <summary>Step 1: the secret is drawn by the API on opening, shown once; nothing is written.</summary>
+    private async Task StartRootTotpAsync(string targetId, CancellationToken ct)
+    {
+        var read = await _Api.StartRootTotpAsync(targetId);
+        if (ct.IsCancellationRequested)
+            return;
+        if (read is { Success: true, Data: { } totp })
+            _Totp = totp;
+        else
+            _TotpError = read.Error?.Message ?? T("Lecture impossible");
+        StateHasChanged();
+    }
+
+    /// <summary>Step 2: TOTP set (arming, target), then the recovery codes at step 3; a refusal stays in the window.</summary>
+    private async Task RunRootTotpAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Totp is not { } totp || _TargetId is not { } targetId || _Code is not { } code || CodeState != true)
+            return;
+        (_Busy, _TotpError) = (true, null);
+        var done = await _Runner.RunValueInFormAsync(() => _Api.ApplyRootTotpAsync(targetId, new RootTotpRequest { Uri = totp.Uri, Code = code }),
+            T("Poser la 2FA de root"), T("2FA de root posée sur {0}.", _Datacenter?.Name ?? ""), error => _TotpError = error?.Message ?? T("Échec"));
+        _Busy = false;
+        if (done is not null)
+            (_TotpDone, _Totp, _Code, _TotpStep) = (done, null, null, 3);
+    }
+
+    private async Task CopyAsync(string text) => await _Js.InvokeAsync<bool>("clipboardHelper.copy", text);
+
+    private Task RunAsync() => RunCoreAsync(null);
+
+    /// <summary><paramref name="diskChoice" />: choice of a disk action started from a separate button (long test), without touching the window's
+    /// choice.</summary>
+    private async Task RunCoreAsync(string? diskChoice)
+    {
+        if (_Busy)
+            return;
+
+        if (_Fix is not { Gesture: { } gesture } fix || _TargetId is not { } targetId)
+            return;
+        _Busy = true;
+        var label = fix.Reclaim is { } reclaim ? ReclaimLabel(reclaim) : IsDisk(fix) ? DiskGestureOf(diskChoice ?? _DiskChoice) : T(gesture);
+        (_RunError, _Console) = (null, null);
+        // Failure: rendered in the window with the script console (technical details), not in a toast that the window covers.
+        var done = await _Runner.RunInFormAsync(() => _Api.ApplyHealthFixAsync(targetId, fix.Check, fix.Subject, ShownOf(fix, diskChoice)), label,
+            (ErrorDetail? error) => (_RunError, _Console) = (error, error?.TechnicalDetails));
+        _Busy = false;
+        // Done with a console: the window stays open (console collapsed, "Close" only); without a console, it closes as before.
+        if (done is { Output.Length: > 0 })
+            (_Console, _Ran) = (done.Output, true);
+        else if (done is not null)
+            await _Dialog.CloseAsync();
+    }
+
+    /// <summary>"SHA-256 · since 31/10 09:12" (pinned) or "SHA-256 · seen on …" (presented); without a date: "SHA-256".</summary>
+    private string FingerprintNote(HealthFixComparisonDto comparison) =>
+        comparison.At is { } at
+            ? (comparison.IsPresented ? T("SHA-256 · vue le {0}", Local(at)) : T("SHA-256 · depuis le {0}", Local(at)))
+            : "SHA-256";
+
+    private static string Local(DateTimeOffset at) => at.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.CurrentCulture);
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    /// <summary>Neither a page to open nor an action to start: a single button, "Close" (never "Cancel" and "Close" side by side).</summary>
+    private bool NoGesture => !(_Fix is { Existing: true } && _Url is not null)
+                              && !(_Fix is { Gesture: not null } && CanRun && _Datacenter is not null);
+
+    /// <summary>Network and addresses diagnosed by the API, taken as the window's choices (Corosync).</summary>
+    private void KeepChoice(HealthFixDto fix)
+    {
+        _DiskChoice = IsDisk(fix) ? fix.Shown : null;
+        _Checked = fix.Reclaim is null ? new HashSet<string>(StringComparer.Ordinal) : StorageReclaimRules.Parse(fix.Shown).ToHashSet(StringComparer.Ordinal);
+        _QHost = fix.QDevice is null ? null : fix.Shown;
+        _Arrival = fix.Arrival is { Storages: [var only] } ? only.Storage : null;
+        _Spread = fix.PoolSites is null ? null : fix.Shown;
+        _ArcGib = fix.ZfsArc is null ? null : fix.Shown;
+        if (fix.Corosync is not { } link)
+            return;
+        _Network = link.Network;
+        _Addresses = link.Nodes.ToDictionary(n => n.Node, n => n.Address, StringComparer.Ordinal);
+        _AddressErrors = new Dictionary<string, string>(StringComparer.Ordinal);
+    }
+
+    private static IReadOnlyList<SelectOption<string>> NetworkOptions(HealthFixCorosyncDto link) =>
+        [.. link.Networks.Select(n => new SelectOption<string>(n.Network, string.Join(" · ", new[] { n.Interface, n.Network, n.Comment }.Where(p => !string.IsNullOrEmpty(p)))))];
+
+    /// <summary>"Spread the pools across sites": one pool at a time (default) or all at once, sent back in "Shown".</summary>
+    private string? _Spread;
+
+    private IReadOnlyList<SelectOption<string>> SpreadOptions =>
+    [
+        new(CephHealthFixRules.SpreadOneByOne, T("Un pool à la fois : le suivant quand Ceph est propre")),
+        new(CephHealthFixRules.SpreadAll, T("Tous les pools d'un coup"))
+    ];
+
+    /// <summary>What changes, in plain words: the application rule to create (one copy per site, or 2 at most with two sites), or an existing
+    /// rule.</summary>
+    private string SpreadChange(HealthFixPoolSitesDto spread) =>
+        spread.Create.Count == 0 ? T("Rattacher les pools à une règle qui répartit déjà entre les sites.")
+        : spread.Create.All(r => r.StartsWith(CephSiteRules.RulePrefix + "1", StringComparison.Ordinal))
+            ? T("Créer la règle {0} : une copie par site, puis y rattacher les pools.", ObjectList.Values(spread.Create))
+            : T("Créer la règle {0} : 2 copies par site au plus, puis y rattacher les pools.", ObjectList.Values(spread.Create));
+
+    private static IReadOnlyList<SelectOption<string>> ZoneOptions(HealthFixDto fix) => [.. fix.Zones.Select(z => new SelectOption<string>(z, z))];
+
+    /// <summary>Chosen target time zone: the diagnosis is read again with this choice (nodes to align, action text).</summary>
+    private async Task ChangeZoneAsync(string zone)
+    {
+        if (_Fix is not { } fix || _TargetId is not { } targetId || zone == fix.Shown)
+            return;
+        var ct = _Rereads.Renew();
+        _Checking = true;
+        StateHasChanged();
+        var read = await _Api.GetHealthFixAsync(targetId, fix.Check, fix.Subject, zone);
+        if (ct.IsCancellationRequested)
+            return;
+        _Checking = false;
+        if (read is { Success: true, Data: { } again })
+            _Fix = again;
+        else
+            _Error = read.Error?.Message ?? T("Lecture impossible");
+    }
+
+    private async Task ChangeNetworkAsync(string network)
+    {
+        if (_Fix?.Corosync?.Networks.FirstOrDefault(n => n.Network == network) is not { } picked)
+            return;
+        _Network = picked.Network;
+        _Addresses = new Dictionary<string, string>(picked.Addresses, StringComparer.Ordinal);
+        await RecheckAsync();
+    }
+
+    private async Task ChangeAddressAsync(string node, string? value)
+    {
+        _Addresses[node] = (value ?? "").Trim();
+        await RecheckAsync();
+    }
+
+    /// <summary>Addresses validated here (ProxmoxValidator), then the choice diagnosed again by the API: test from the other nodes and
+    /// preview.</summary>
+    private async Task RecheckAsync()
+    {
+        if (_Fix is not { Corosync: { } link } fix || _TargetId is not { } targetId)
+            return;
+        var link0 = link.Nodes.Select(n => n.Link0).OfType<string>().ToList();
+        _AddressErrors = _Addresses
+            .Select(a => (a.Key, Error: ProxmoxValidator.CorosyncLinkAddress(a.Value, _Network, link0, _Addresses.Where(o => o.Key != a.Key).Select(o => o.Value))))
+            .Where(e => e.Error is not null).ToDictionary(e => e.Key, e => e.Error!, StringComparer.Ordinal);
+        // Invalid choice or back to the displayed diagnosis: the re-reading of an earlier choice, still on its way, no longer overwrites it.
+        _Rereads.Cancel();
+        _Checking = false;
+        if (_AddressErrors.Count > 0 || !Stale)
+            return;
+        var ct = _Rereads.Renew();
+        _Checking = true;
+        StateHasChanged();
+        var read = await _Api.GetHealthFixAsync(targetId, fix.Check, fix.Subject, CorosyncChoice.Format(_Network, _Addresses));
+        if (ct.IsCancellationRequested)
+            return;
+        _Checking = false;
+        if (read is { Success: true, Data: { } again })
+        {
+            _Fix = again;
+            KeepChoice(again);
+        }
+        else
+        {
+            _Error = read.Error?.Message ?? T("Lecture impossible");
+        }
+    }
+
+    private static string? DiffClass(string kind) => kind switch
+    {
+        "+" => "hs-cs-add",
+        "-" => "hs-cs-del",
+        "~" => "hs-cs-cut",
+        _ => null
+    };
+
+    private void OnClosed()
+    {
+        _Reads.Cancel();
+        _Rereads.Cancel();
+        (_Fix, _Datacenter, _Ask, _Network, _Addresses, _AddressErrors) = (null, null, null, "", new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+        _Checked = new HashSet<string>(StringComparer.Ordinal);
+        // Secret and recovery codes forgotten on close: never kept in the page.
+        (_Totp, _TotpDone, _TotpStep, _Code, _TotpError) = (null, null, 1, null, null);
+        (_Console, _RunError, _Ran) = (null, null, false);
+    }
+
+    private void Explain() => _Ask = _Finding is null ? null : AiExplainRules.ForFinding(_Finding);
+}

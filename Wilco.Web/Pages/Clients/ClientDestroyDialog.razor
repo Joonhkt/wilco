@@ -1,0 +1,106 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    Destruction of a client's environment ("Destroy a client": Infra admin and Client operator): what will be destroyed, the reason
+    (mandatory, recorded), the client code to type again and the arming of its datacenter, in the same window (OperationTargetCard).
+    Launches the catalogue operation "Destruction" (Destroy the environment) with the client's Semaphore environment; on success, the
+    page is marked destroyed and kept for history.
+*@
+<ArmedDialog @ref="_Dialog" HeaderClass="dialog-header-danger" TitleIcon="bi-exclamation-triangle" Title="@T("Détruire l'environnement de {0}", ClientName)">
+    <ChildContent>
+        @if (Operation is { } op)
+        {
+            <div class="alert alert-danger">
+                <i class="bi bi-trash3"></i>
+                <div>
+                    <strong>@T("Irréversible.")</strong> @T("Le template Semaphore « {0} » arrête et supprime les VM et le pool", op.TemplateName) <code>@Pool</code>@T(" de {0} sur {1}, ainsi que tout ce qu'il retire (connexions Guacamole, sondes Uptime Kuma…).", ClientName, Datacenter.Name)
+                    @if (!string.IsNullOrWhiteSpace(op.Description))
+                    {
+                        <br/><span class="small">@op.Description</span>
+                    }
+                </div>
+            </div>
+            <p class="small text-muted mb-2">@T("La fiche du client reste, marquée détruite ; son environnement Semaphore est laissé tel quel.")</p>
+            <label class="form-label" for="destroy-reason">@T("Motif (tracé dans l'audit)")</label>
+            <textarea id="destroy-reason" class="form-control" rows="3" @bind="_Reason" @bind:event="oninput" disabled="@_Access.IsViewingAs"
+                      placeholder="@T("Fin de contrat, migration vers un autre hébergement, environnement de test")"></textarea>
+            <FormError Message="@_FormError"/>
+            <OperationTargetCard @ref="_TargetCard" Target="DestroyTarget"
+                                 HeavyTargetName="@Code" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-cmd btn-danger" @onclick="DestroyAsync" disabled="@(_Busy || Operation is null || _Access.IsViewingAs || !_Ready || _Reason.Trim().Length == 0)"
+                title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : null)">
+            <i class="bi bi-trash3" aria-hidden="true"></i> @T("Détruire")
+        </button>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private string _Reason = "";
+    private string? _FormError;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string ClientName { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Pool { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>"Destruction" operation of the catalogue.</summary>
+    [Parameter]
+    public ClientOperationDto? Operation { get; set; }
+
+    [Parameter]
+    public EventCallback<ClientRunDto> OnLaunched { get; set; }
+
+    private OperationTarget DestroyTarget => new(Datacenter, T("{0} ({1}) · pool {2}", ClientName, Code, Pool), Client: Code);
+
+    public async Task ShowAsync()
+    {
+        _Reason = "";
+        _FormError = null;
+        _Busy = false;
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task DestroyAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (Operation is null || _Access.IsViewingAs)
+            return;
+        // Same rules as the API (which revalidates, and requires the retyping and the arming).
+        _FormError = ClientOperationValidator.Reason(_Reason);
+        if (_FormError is not null)
+            return;
+
+        _Busy = true;
+        var reason = _Reason.Trim();
+        var run = await _Runner.RunClientInFormAsync(() => _Api.DestroyClientAsync(Code, new ClientDestroyRequest { ConfirmCode = Code, Reason = reason }),
+            T("Destruction {0}", DisplayFormat.Of(ClientName)));
+        _Busy = false;
+        if (run is null)
+            return;
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(run);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+}

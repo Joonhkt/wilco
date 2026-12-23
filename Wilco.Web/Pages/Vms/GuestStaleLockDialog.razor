@@ -1,0 +1,171 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    Lock left without a task: a crashed backup or migration left its lock behind. The window says what set
+    it (original task, Proxmox error lines), shows the last operations on the VM, then "Check" (reads the lock again at the
+    source and opens the original log) or "Unlock the VM" (qm or pct unlock through the SSH key, arming and audit); "Cancel" closes.
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("{0} : verrou resté", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Lock is { } info)
+        {
+            <p class="stale-lead">@T("Il semblerait qu'aucune opération ne soit en cours sur la VM, pourtant un verrou « {0} » est en place.", info.Lock)</p>
+            <div class="stale-cause">
+                @if (info.Origin is { } origin)
+                {
+                    <span>
+                        @T("Ce qui l'a initialement bloquée :")
+                        <button type="button" class="btn btn-link stale-cause-link" @onclick="() => ShowLog.InvokeAsync(origin)">@TaskLabel(origin)</button>,
+                        @When(origin), @origin.Node, @StateLabel(origin)
+                    </span>
+                    @if (info.Errors.Count > 0)
+                    {
+                        <pre class="stale-errors">@string.Join("\n", info.Errors)</pre>
+                    }
+                }
+                else
+                {
+                    <span>@T("La tâche qui l'a posé n'est plus dans les tâches récentes du cluster.")</span>
+                }
+            </div>
+            <div class="stale-ops">
+                <span class="stale-ops-title">@T("Dernières opérations sur la VM")</span>
+                @foreach (var task in Tasks.Take(3))
+                {
+                    <button type="button" class="stale-op" @onclick="() => ShowLog.InvokeAsync(task)">
+                        <span>@TaskLabel(task) · @When(task)@(task.RequestedBy is { } by ? $" · {by}" : "")</span>
+                        <span class="stale-op-state stale-op-@task.State.ToString().ToLowerInvariant()">@StateLabel(task)</span>
+                    </button>
+                }
+                @if (Tasks.All(t => t.IsFinished))
+                {
+                    <span class="stale-op stale-op-none">@T("Aucune en cours.")</span>
+                }
+            </div>
+            <ApiErrorAlert Error="_Error"/>
+            <ApiErrorAlert Error="_ActionError"/>
+            <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.GuestUnlock))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-secondary btn-cmd act-blue" disabled="@_Busy" @onclick="VerifyAsync">
+            <i class="bi bi-search" aria-hidden="true"></i> @T("Vérifier")
+        </button>
+        <button type="button" class="btn btn-primary btn-cmd vm-dialog-primary" disabled="@(_Busy || !_Ready || _Access.IsViewingAs || !Guest.Allows(Capabilities.VmConfig))"
+                title="@(Guest.Allows(Capabilities.VmConfig) ? T("Retire le verrou ({0} unlock par la clé SSH du nœud)", Guest.Summary.Type == GuestType.Lxc ? "pct" : "qm") : T("Fonction « Configurer » requise"))" @onclick="UnlockAsync">
+            <i class="bi bi-unlock" aria-hidden="true"></i> @T("Débloquer la VM")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+    private GuestLockDto? _Lock;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Lock read at the source (leftover lock); the window reads it again on "Check".</summary>
+    [Parameter]
+    public GuestLockDto? Lock { get; set; }
+
+    /// <summary>Last tasks of the VM, the most recent first.</summary>
+    [Parameter]
+    public IReadOnlyList<TaskDto> Tasks { get; set; } = [];
+
+    /// <summary>Log of a task (the original one, or one of the last ones).</summary>
+    [Parameter]
+    public EventCallback<TaskDto> ShowLog { get; set; }
+
+    /// <summary>Lock read again or removed: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Lock received from the page the last time: only a new one replaces the one "Check" has just read again.</summary>
+    private GuestLockDto? _LastLock;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(Lock, _LastLock))
+            return;
+        (_LastLock, _Lock) = (Lock, Lock);
+    }
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_Error, _ActionError) = (null, null);
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    /// <summary>Reads the lock again at the source; still there, opens the log of the original task; free, closes and reads the page again.</summary>
+    private async Task VerifyAsync()
+    {
+        _Busy = true;
+        var read = await _Api.GetGuestLockAsync(Datacenter.Id, Guest.Summary.VmId);
+        _Busy = false;
+        _Error = read.Error;
+        if (!read.Success)
+            return;
+        if (read.Data is not { Stale: true } still)
+        {
+            if (_Dialog is not null)
+                await _Dialog.CloseAsync();
+            await OnChanged.InvokeAsync();
+            return;
+        }
+
+        _Lock = still;
+        if (still.Origin is { } origin)
+            await ShowLog.InvokeAsync(origin);
+    }
+
+    private async Task UnlockAsync()
+    {
+        if (_Busy)
+            return;
+
+        var g = Guest.Summary;
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.UnlockGuestAsync(Datacenter.Id, g.VmId), T("Débloquer — {0}", g.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private static string TaskLabel(TaskDto task) => TaskDisplay.TypeLabel(task.Type) ?? task.Type;
+
+    private static string When(TaskDto task)
+    {
+        var start = task.StartedAt.ToLocalTime();
+        var day = start.Date == DateTime.Today ? "" : start.Date == DateTime.Today.AddDays(-1) ? T("hier ") : $"{start:dd/MM} ";
+        return task.EndedAt is { } end ? $"{day}{start:HH:mm} → {end.ToLocalTime():HH:mm}" : $"{day}{start:HH:mm}";
+    }
+
+    private static string StateLabel(TaskDto task) => task.State switch
+    {
+        TaskState.Ok => "OK",
+        TaskState.Warning => T("avec avertissement"),
+        TaskState.Running => T("en cours"),
+        _ => task.ExitStatus is { Length: > 0 } status ? T("en échec ({0})", status) : T("en échec")
+    };
+}

@@ -1,0 +1,21 @@
+@implements IDisposable
+@inject UiState _Ui
+
+@* Group heading of the sidebar; plain line when the bar is collapsed or without a title. *@
+<li class="nav-section @(_Ui.SidebarCollapsed ? "collapsed" : "") @(Text.Length == 0 ? "nav-line" : "")" aria-hidden="true">
+    @if (!_Ui.SidebarCollapsed)
+    {
+        <span>@Text</span>
+    }
+</li>
+
+@code {
+    [Parameter]
+    public string Text { get; set; } = "";
+
+    protected override void OnInitialized() => _Ui.Changed += OnChanged;
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => _Ui.Changed -= OnChanged;
+}

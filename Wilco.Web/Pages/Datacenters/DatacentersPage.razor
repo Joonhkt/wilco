@@ -1,0 +1,329 @@
+@page "/datacenters"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject PublicSettingsState _Settings
+@inject IToastService _Toasts
+@inject DatacentersHomeState _Home
+@inject ViewAsState _ViewAs
+
+<PageTitle>@T("Datacenters - {app}")</PageTitle>
+
+@*
+    Datacenters page: at the top, the title and its actions on the left, the summary of all datacenters on the navy panel on the right
+    (nodes
+    online, running VMs, critical Health points); then the brick legend and one card per datacenter (DatacenterCard).
+*@
+<div class="dcs-page">
+    <section class="dcs-hero" aria-labelledby="dcs-title">
+        <div class="dcs-hero-main">
+            <span class="dcs-shape dcs-shape-top" aria-hidden="true"></span>
+            <span class="dcs-shape dcs-shape-bottom" aria-hidden="true"></span>
+            <h1 id="dcs-title" class="dcs-title">@T("Datacenters")<span class="dcs-title-dot" aria-hidden="true">.</span></h1>
+            <div class="dcs-hero-actions">
+                <SyncStamp ReadAt="FactsReadAt" Loading="_Refreshing" OnRefresh="() => LoadAsync(true)"
+                           Title="@T("Versions, redémarrages requis et mises à jour des nœuds : relus en fond (Paramètres › Relecture des rapports)")"/>
+                @if (ArmedDatacenters.Count > 0 && _ViewAs.Target is null)
+                {
+                    @* Disarm all: each armed datacenter is disarmed, without confirmation (like ArmingControl); nothing more is armed. *@
+                    <button type="button" class="btn btn-outline-light btn-sm" @onclick="DisarmAllAsync" disabled="@_Disarming"
+                            title="@(ArmedDatacenters.Count == 1 ? T("Désarmer le datacenter armé") : T("Désarmer les {0} datacenters armés", ArmedDatacenters.Count))"><i class="bi bi-lock" aria-hidden="true"></i> @T("Désarmer tout")</button>
+                }
+                @if (_Data is { Count: > 0 })
+                {
+                    <CsvExportButton FileName="datacenters" Build="BuildCsv"/>
+                }
+                <PageMoreMenu Commands="_Commands"/>
+            </div>
+        </div>
+        <div class="dcs-hero-panel">
+            <span class="dcs-panel-shape dcs-panel-shape-top" aria-hidden="true"></span>
+            <span class="dcs-panel-shape dcs-panel-shape-bottom" aria-hidden="true"></span>
+            <div class="dcs-kpis" data-row-fit="kpi">
+                @* No node read (restricted scope): "—" in a neutral tone, not "0 / 0" in orange. *@
+                <a class="dcs-kpi dcs-kpi-nodes @(_Summary is { NodesTotal: 0 } ? "dcs-kpi-muted" : null)" href="/datacenters#dcs-nodes" title="@NodesTitle">
+                    <i class="bi bi-hdd-rack-fill dcs-kpi-icon" aria-hidden="true"></i>
+                    <span class="dcs-kpi-value">@(_Summary is { NodesTotal: > 0 } nodes ? $"{nodes.NodesOnline} / {nodes.NodesTotal}" : "—")</span>
+                    <span class="dcs-kpi-label">@T("Nœuds en ligne")</span>
+                </a>
+                <a class="dcs-kpi dcs-kpi-guests" href="@($"/inventory?status={InventoryFigures.Running}")" title="@T("VM et CT en marche sur le total, tous datacenters, hors templates")">
+                    <i class="bi bi-pc-display dcs-kpi-icon" aria-hidden="true"></i>
+                    <span class="dcs-kpi-value">@(_Summary is { } guests ? $"{guests.GuestsRunning} / {guests.GuestsTotal}" : "—")</span>
+                    <span class="dcs-kpi-label">@T("VM en marche")</span>
+                </a>
+                <a class="dcs-kpi dcs-kpi-critical @(_Critical is { Count: 0 } ? "dcs-kpi-calm" : null)" href="/health" title="@CriticalTitle">
+                    <i class="bi @(_Critical is { Count: 0 } ? "bi-check-circle-fill" : "bi-x-octagon-fill") dcs-kpi-icon" aria-hidden="true"></i>
+                    <span class="dcs-kpi-value">@(_Critical is { } critical ? DisplayFormat.Count(critical.Count) : "—")</span>
+                    <span class="dcs-kpi-label">@T("Points critiques")</span>
+                </a>
+            </div>
+        </div>
+    </section>
+
+    <ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync(true)"/>
+
+    @if (_Data is null)
+    {
+        @* Instant loading: the legend right away, the datacenter grid with its own spinner (the figures at the top have their "—"). *@
+        @if (_Error is null)
+        {
+            @Legend()
+            <div class="dcs-grid" aria-busy="true"><SectionLoad Ready="false"/></div>
+        }
+    }
+    else if (_Data.Count == 0)
+    {
+        <EmptyState Icon="bi-buildings" Title="@T("Aucun datacenter configuré.")" Reason="@T("Cette page liste les datacenters reliés à {app}.")">
+            <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                <a href="/infrastructure" class="btn btn-outline-primary"><i class="bi bi-building-add" aria-hidden="true"></i> @T("Ajouter un datacenter")</a>
+            </AuthorizeView>
+        </EmptyState>
+    }
+    else
+    {
+        @Legend()
+
+        <div class="dcs-grid tile-grid">
+            @for (var i = 0; i < _Data.Count; i++)
+            {
+                var dc = _Data[i];
+                <DatacenterCard @key="dc.Datacenter.Id" Data="dc" Tone="DatacenterCardRules.RoofTone(i)" Health="_Health" CephThresholds="_CephThresholds"
+                                RefreshKey="_RefreshKey"/>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private RenderFragment Legend() => __builder =>
+    {
+        <div class="dcs-legend" id="dcs-nodes" role="note" aria-label="@T("Légende des nœuds")">
+            @foreach (var state in _LegendStates)
+            {
+                <span class="dcs-legend-item dcs-legend-@state.ToString().ToLowerInvariant()">
+                    <i class="bi @DatacenterCard.StateIcon(state)" aria-hidden="true"></i><span>@DatacenterCard.StateLabel(state).ToLowerInvariant()</span>
+                </span>
+            }
+        </div>
+    };
+
+    private static IReadOnlyList<(string, string)> _Commands =>
+    [
+        ("pvesh get /cluster/status", T("Nom du cluster, quorum, nœuds et leurs adresses.")),
+        ("pvesh get /cluster/resources --type node", T("Charge CPU, RAM, disque système et uptime de chaque nœud.")),
+        ("pveversion -v", T("Version de Proxmox VE et de chaque paquet, sur le nœud où la commande est lancée.")),
+        ("apt list --upgradable", T("Paquets en attente sur le nœud (liste rafraîchie chaque nuit par pve-daily-update).")),
+        ("ha-manager status", T("Maître HA (CRM) et agent local (LRM) de chaque nœud.")),
+        ("ceph -s", T("Statut de Ceph, sur un nœud qui a pveceph."))
+    ];
+
+    /// <summary>CSV export: one line per datacenter, the figures of its card.</summary>
+    private string BuildCsv() => CsvExport.Build(_Data ?? [],
+    [
+        new CsvColumn<DatacenterNodesDto>(T("N°"), d => d.Datacenter.Number > 0 ? d.Datacenter.Number : null),
+        new(T("Datacenter"), d => d.Datacenter.Name),
+        new(T("Cluster"), d => d.Health.ClusterName),
+        new(T("Joignable"), d => d.Health.Reachable),
+        new(T("Quorum"), d => d.Health.Quorate),
+        new(T("Version"), d => d.Version),
+        new(T("Nœuds en ligne"), d => d.Health.Reachable ? d.Totals.NodesOnline : null),
+        new(T("Nœuds"), d => d.Health.Reachable ? d.Totals.NodesTotal : null),
+        new(T("VM en marche"), d => d.Health.Reachable ? d.Totals.GuestsRunning : null),
+        new(T("VM"), d => d.Health.Reachable ? d.Totals.GuestsTotal : null),
+        new(T("CPU (%)"), d => d.Health.Reachable && d.Totals.CpuCores > 0 ? d.Totals.CpuUsage * 100 : null),
+        new(T("RAM (%)"), d => d.Totals.MemTotal > 0 ? (double)d.Totals.MemUsed / d.Totals.MemTotal * 100 : null),
+        new(T("Stockage (%)"), d => d.Totals.StorageTotal > 0 ? (double)d.Totals.StorageUsed / d.Totals.StorageTotal * 100 : null),
+        new(T("HA"), d => d.Ha.Enabled)
+    ]);
+
+    private static readonly NodeBrickState[] _LegendStates = [NodeBrickState.Online, NodeBrickState.Attention, NodeBrickState.Offline];
+
+    private IReadOnlyList<DatacenterNodesDto>? _Data;
+    private DatacentersSummary? _Summary;
+    private HealthReportDto? _Health;
+    private IReadOnlyList<HealthFindingDto>? _Critical;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private bool _Refreshing;
+    private int _RefreshKey;
+    private Timer? _RefreshTimer;
+    private readonly CtsSlot _Debounce = new();
+
+    /// <summary>Ceph base: Health color thresholds (75 / 85 % by default) and bar marker (80 % by default), public settings.</summary>
+    private CephCapacityThresholds _CephThresholds = CephCapacityThresholds.Default;
+
+    /// <summary>Oldest reading of the node versions (they are kept per datacenter).</summary>
+    private DateTimeOffset? FactsReadAt => _Data?.Min(d => d.FactsReadAt);
+
+    private string NodesTitle
+    {
+        get
+        {
+            var parts = new List<string> { T("Nœuds en ligne sur le total, tous datacenters") };
+            if (_Summary is { OfflineNodes.Count: > 0 } offline)
+                parts.Add(T("hors ligne : {0}", ObjectList.Values(offline.OfflineNodes)));
+            if (_Summary is { Unreachable.Count: > 0 } unreachable)
+                parts.Add(T("non comptés, injoignables : {0}", ObjectList.Values(unreachable.Unreachable)));
+            return string.Join(" · ", parts);
+        }
+    }
+
+    private string CriticalTitle => _Critical switch
+    {
+        null => T("Points critiques de la page Santé (dernier rapport)"),
+        { Count: 0 } => T("Aucun point critique sur la page Santé"),
+        var critical => T("Points critiques de la page Santé : {0}{1}", ObjectList.Values(critical.Take(5).Select(f => f.Title)), (critical.Count > 5 ? "…" : ""))
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.InventoryChanged += OnInventoryChanged;
+        _Hub.DatacentersChanged += OnDatacentersChanged;
+        _Hub.Reconnected += OnReconnected;
+        _Hub.ArmingChanged += OnArmingChanged;
+        _Hub.HealthUpdated += OnHealthUpdated;
+        // Page already seen in this circuit: the last reading is displayed at once (never "Loading"), the re-reading follows.
+        if (_Home.For(_ViewAs.Target) is { } known)
+        {
+            (_Data, _Health) = known;
+            _Summary = DatacenterCardRules.Summarize(_Data);
+            UpdateCritical();
+        }
+
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync(false);
+        _ = InvokeAsync(LoadHealthAsync);
+        // Public settings: the shared state (already read), plus one API reading at each opening.
+        var publicSettings = await _Settings.GetValuesAsync();
+        _CephThresholds = CephCapacityThresholds.From(publicSettings);
+        // Page left during the readings: no timer (it ran forever).
+        if (NodeRules.RefreshInterval(publicSettings) is { } interval && !_Disposed)
+            // A re-reading still in progress (datacenter slow to respond): we do not stack another one.
+            _RefreshTimer = new Timer(_ => _ = _Disposed ? Task.CompletedTask : InvokeAsync(() => _Loading ? Task.CompletedTask : LoadAsync(false)), null, interval, interval);
+    }
+
+    private async Task LoadAsync(bool refresh)
+    {
+        _Loading = true;
+        _Refreshing = refresh;
+        StateHasChanged();
+        var response = await _Api.GetDatacenterNodesAsync(refresh);
+        (_Loading, _Refreshing) = (false, false);
+        if (response.Success && response.Data is not null)
+        {
+            _Data = response.Data;
+            _Summary = DatacenterCardRules.Summarize(_Data);
+            _Error = null;
+            _RefreshKey++;
+            UpdateCritical();
+            _Home.Keep(_ViewAs.Target, _Data, _Health);
+        }
+        else
+            _Error = response.Error;
+
+        if (refresh)
+            _ = InvokeAsync(LoadHealthAsync);
+        StateHasChanged();
+    }
+
+    /// <summary>New Health result, alert ignored or re-enabled: the alerts are read again at once (the state number changed).</summary>
+    private void OnHealthUpdated(HealthStatusDto status)
+    {
+        // First Health reading failed (no known state): the pushed result reads it again, so that the pills come back.
+        if (_Health?.Status is not { } known || known.Revision != status.Revision)
+            _ = InvokeAsync(LoadHealthAsync);
+    }
+
+    /// <summary>Alerts of the Health page per datacenter: the last report (never a "Check again"), read separately so as not to delay the
+    /// page.</summary>
+    private async Task LoadHealthAsync()
+    {
+        var response = await _Api.GetHealthAsync();
+        if (response.Success)
+        {
+            _Health = response.Data;
+            UpdateCritical();
+            if (_Data is not null)
+                _Home.Keep(_ViewAs.Target, _Data, _Health);
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    ///     Critical Health points (navy panel), the same as the Health page and the home page (PBS servers included); null as long as the
+    ///     report is not read.
+    /// </summary>
+    private void UpdateCritical() =>
+        _Critical = _Health is { } health && _Data is not null ? health.Findings.Where(f => f.Severity == HealthSeverity.Critical).ToList() : null;
+
+    // Several tasks finishing together: a single re-reading.
+    private void OnInventoryChanged(string datacenterId)
+    {
+        var token = _Debounce.Renew();
+        _ = _Settings.DebounceAsync(token).ContinueWith(t =>
+        {
+            if (!t.IsCanceled)
+                _ = InvokeAsync(() => LoadAsync(false));
+        }, TaskScheduler.Default);
+    }
+
+    private void OnArmingChanged(string datacenterId) => _ = InvokeAsync(() => LoadAsync(false));
+
+    private bool _Disarming;
+
+    /// <summary>Proxmox datacenters armed by hand (excluding test, armed by default), at today's time.</summary>
+    private IReadOnlyList<DatacenterNodesDto> ArmedDatacenters =>
+        _Data?.Where(d => d.Datacenter.Arming is { IsArmed: true, ArmedByDefault: false } a && (a.ArmedUntil is null || a.ArmedUntil > DateTimeOffset.UtcNow)).ToList() ?? [];
+
+    /// <summary>Disarms each armed datacenter (existing audit of DisarmAsync), a toast sums up.</summary>
+    private async Task DisarmAllAsync()
+    {
+        if (_Disarming)
+            return;
+        _Disarming = true;
+        try
+        {
+            var done = 0;
+            foreach (var dc in ArmedDatacenters)
+            {
+                var response = await _Api.DisarmAsync(dc.Datacenter.Id);
+                if (response.Success)
+                    done++;
+                else
+                    _Toasts.ShowError(response.Error, T("Désarmement de {0} impossible", dc.Datacenter.Name));
+            }
+
+            if (done > 0)
+                _Toasts.ShowInfo(Words.N(done, T("datacenter désarmé"), T("datacenters désarmés")));
+        }
+        finally
+        {
+            // An exception along the way never leaves the button stuck on "in progress".
+            _Disarming = false;
+        }
+
+        await LoadAsync(false);
+    }
+
+    private void OnDatacentersChanged() => _ = InvokeAsync(() => LoadAsync(false));
+
+    /// <summary>Real time back after an outage: the page is read again (what was pushed in the meantime is lost).</summary>
+    private void OnReconnected() => _ = InvokeAsync(() => _Loading ? Task.CompletedTask : LoadAsync(false));
+
+    private bool _Disposed;
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Hub.InventoryChanged -= OnInventoryChanged;
+        _Hub.DatacentersChanged -= OnDatacentersChanged;
+        _Hub.Reconnected -= OnReconnected;
+        _Hub.ArmingChanged -= OnArmingChanged;
+        _Hub.HealthUpdated -= OnHealthUpdated;
+        _RefreshTimer?.Dispose();
+        _Debounce.Dispose();
+    }
+}

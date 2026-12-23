@@ -1,0 +1,101 @@
+/* Header bell: theme.css variables only, no accent border and no underline. */
+.ops-count.bell-count {
+    /* Counter as discreet text, not a red badge: the figure alone, in the theme's alert colour, on the bar background so as not to cross the button outline. */
+    top: -0.3rem;
+    right: -0.45rem;
+    min-width: 0;
+    padding: 0 0.15rem;
+    border-radius: 0;
+    background: var(--bg-card);
+    color: var(--danger-text);
+    font-size: 0.75rem;
+    line-height: 1rem;
+}
+.ops-panel.bell-panel { width: 440px; max-height: min(80vh, 660px); padding: 0.375rem 0.375rem 0; }
+
+.bell-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.5rem 0.6rem 0.625rem; }
+.bell-head h3 { margin: 0; color: var(--text-primary); font-size: 1rem; font-weight: 600; }
+.bell-dot-title { color: var(--primary); }
+.bell-head .btn { display: inline-flex; align-items: center; gap: 0.35rem; margin-left: auto; }
+
+/* A single row: with five pills or more, only the selected pill keeps its label (icon and count for the others,
+   the name in a tooltip); at worst the row scrolls, never a 2nd line. `flex: none`: in the column panel, the row (overflow-x) shrank to 10 px with 70 lines. */
+.bell-pills { flex: none; flex-wrap: nowrap; padding: 0 0.5rem 0.5rem; overflow-x: auto; scrollbar-width: none; }
+.bell-pills .ca-pill { flex: none; white-space: nowrap; }
+.bell-pills-compact .ca-pill[aria-pressed="false"] { padding-right: 0.6rem; padding-left: 0.6rem; }
+.bell-pills-compact .ca-pill[aria-pressed="false"] .bell-pill-label { display: none; }
+.bell-pills-compact .ca-pill[aria-pressed="false"] .bi { margin-right: 0.25rem; }
+.bell-pills .ca-pill .bi { margin-right: 0.3rem; font-size: 0.8em; }
+
+.bell-section { margin: 0.5rem 0.625rem 0.25rem; font-size: 0.75rem; }
+
+.bell-item { gap: 0.6rem; padding: 0.15rem 0.5rem; }
+.bell-item .ops-title { display: -webkit-box; white-space: normal; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bell-sub-full { white-space: normal; overflow: visible; text-overflow: clip; }
+/* Above the link that covers the line (ops-open::after): the buttons can be clicked. */
+.bell-actions { position: relative; z-index: 1; align-self: flex-start; display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; margin-bottom: 0.25rem; }
+.bell-read .ops-title { color: var(--text-secondary); font-weight: 500; }
+.bell-read .bell-ico { opacity: 0.75; }
+
+.bell-ico { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 1.9rem; height: 1.9rem; border-radius: 50%; font-size: 0.85rem; }
+.bell-ico.t-danger { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.bell-ico.t-warning { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning-text, var(--warning)); }
+.bell-ico.t-primary { background: color-mix(in srgb, var(--primary) 14%, transparent); color: var(--primary); }
+.bell-ico.t-muted { background: var(--bg-secondary); color: var(--text-muted); }
+
+.bell-dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--primary); }
+.bell-go { flex: none; color: var(--text-muted); font-size: 0.75rem; }
+
+/* "Mark read" on hover (or keyboard) of a new line; above the link that covers the line. */
+.bell-mark {
+    position: relative;
+    z-index: 1;
+    display: none;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    padding: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 50%;
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+
+.bell-unread:hover .bell-mark, .bell-unread:focus-within .bell-mark { display: inline-flex; }
+.bell-mark:disabled { cursor: not-allowed; opacity: 0.6; }
+.bell-mark:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+
+.bell-panel .ops-all { display: flex; align-items: center; gap: 0.4rem; }
+.bell-right { margin-left: auto; color: var(--text-muted); font-size: 0.75rem; font-weight: 400; }
+
+.bell-empty { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; padding: 1.75rem 1.25rem 1.5rem; text-align: center; }
+.bell-empty > .bi { color: var(--success); font-size: 1.75rem; }
+.bell-empty strong { color: var(--text-primary); font-size: 0.9375rem; }
+.bell-empty span { color: var(--text-muted); font-size: 0.8125rem; }
+
+.bell-error {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.6rem;
+    margin: 0.25rem 0.5rem 0.75rem;
+    padding: 0.85rem 1rem;
+    border-radius: var(--radius-12);
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+}
+
+.bell-error strong { display: flex; align-items: center; gap: 0.4rem; color: var(--danger); }
+.bell-error .btn { display: inline-flex; align-items: center; gap: 0.35rem; }
+
+.bell-note { display: flex; align-items: flex-start; gap: 0.4rem; margin: 0 0.5rem 0.5rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-10); background: var(--bg-secondary); color: var(--text-muted); font-size: 0.75rem; }
+
+/* Phone: the panel from edge to edge under the bar (header menu rule), filters on two lines. */
+@media (max-width: 575px) {
+    .ops-panel.bell-panel { width: auto; max-height: calc(var(--vh100) - 5rem); }
+}

@@ -1,0 +1,31 @@
+/* Apply: what will be done in short lines, what prevents acting, then the target and arming. */
+
+.sda-plan {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin: 0 0 0.75rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+    list-style: none;
+    font-size: 0.875rem;
+}
+
+.sda-change {
+    display: inline-block;
+    min-width: 5.5rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.sda-change-new { color: var(--success-text); }
+.sda-change-changed { color: var(--warning-text); }
+.sda-change-deleted { color: var(--danger-text); }
+
+.sda-note {
+    margin: 0 0 0.75rem;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}

@@ -1,0 +1,47 @@
+@*
+    Section of a datacenter in a report: chevron, name followed by a dot, discreet subtitle, state badge on
+    the right; expanded by default. "Collapse all" recreates the sections (parent's generation key) with the new state.
+*@
+<details class="rs-section @CssClass" open="@Open" id="@Anchor">
+    <summary class="rs-head">
+        <i class="bi bi-chevron-right rs-chev" aria-hidden="true"></i>
+        <span class="rs-title">@Title<span class="rs-dot" aria-hidden="true">.</span></span>
+        @if (!string.IsNullOrEmpty(Sub))
+        {
+            <span class="rs-sub">@Sub</span>
+        }
+        <span class="rs-spacer"></span>
+        @if (!string.IsNullOrEmpty(Pill))
+        {
+            <span class="rs-pill rs-tone-@PillTone">@Pill</span>
+        }
+    </summary>
+    <div class="rs-body">@ChildContent</div>
+</details>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    [Parameter]
+    public string? Sub { get; set; }
+
+    [Parameter]
+    public string? Pill { get; set; }
+
+    /// <summary>ok, warn, bad, muted.</summary>
+    [Parameter]
+    public string PillTone { get; set; } = "muted";
+
+    [Parameter]
+    public bool Open { get; set; } = true;
+
+    [Parameter]
+    public string? Anchor { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

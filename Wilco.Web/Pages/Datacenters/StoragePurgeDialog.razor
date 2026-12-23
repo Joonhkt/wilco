@@ -1,0 +1,148 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Prune by the rule" (menu of a line of the Storage tab), a single window: the rule in plain words, before and to
+    delete, the VMs that lose the most, then the storage name to type again. The preview is Proxmox's dry run, kept by the API with
+    the backups shown (PreviewId): the prune only deletes those. Protected backups and the last one of each VM stay. Rules:
+    StoragePurgeRules.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="sad" Title="@T("Purger {0} selon sa règle", _Storage)" OnClose="() => _Preview = null">
+    <ChildContent>
+        @if (_Preview is { } preview)
+        {
+            <p class="spd-rule">@T("Règle de {0} : {1}. Rien n'est supprimé tant que vous n'avez pas confirmé.", preview.Storage, preview.RuleText)</p>
+            <div class="spd-figures">
+                <div>
+                    <span>@T("Avant")</span>
+                    <strong>@Words.N(preview.BackupCount, T("sauvegarde"), T("sauvegardes"))</strong>
+                    <small>@DisplayFormat.Bytes(preview.BackupBytes)</small>
+                </div>
+                <div class="spd-remove">
+                    <span>@T("À supprimer")</span>
+                    <strong>@Words.N(preview.RemoveCount, T("sauvegarde"), T("sauvegardes"))</strong>
+                    <small>@T("{0} libérés", DisplayFormat.Bytes(preview.RemoveBytes))</small>
+                </div>
+            </div>
+            @if (preview.Vms.Count > 0)
+            {
+                <ul class="srd-list">
+                    @foreach (var vm in preview.Vms.Take(_Shown))
+                    {
+                        <li>
+                            <span>@(vm.Name ?? "VM") (#@vm.VmId)</span>
+                            <span>
+                                @T("{0} à supprimer", vm.RemoveCount) · @DisplayFormat.Bytes(vm.RemoveBytes)
+                                @if (vm.ProtectedCount > 0)
+                                {
+                                    <text> · @Words.N(vm.ProtectedCount, T("protégée gardée"), T("protégées gardées"))</text>
+                                }
+                            </span>
+                        </li>
+                    }
+                    @if (preview.Vms.Count > _Shown)
+                    {
+                        var rest = preview.Vms.Skip(_Shown).ToList();
+                        <li>
+                            <span>@T("et {0}", Words.N(rest.Count, T("autre VM"), T("autres VM")))</span>
+                            <span>@T("{0} à supprimer", rest.Sum(v => v.RemoveCount)) · @DisplayFormat.Bytes(rest.Sum(v => v.RemoveBytes))</span>
+                        </li>
+                    }
+                </ul>
+            }
+            @if (preview.Refusal is { } refusal)
+            {
+                <p class="srd-error">@refusal</p>
+            }
+            else
+            {
+                <div class="srd-refused">
+                    <strong>@T("Irréversible.")</strong>
+                    <p>@T("Les {0} sont effacées de {1}. Les protégées et la dernière de chaque VM sont toujours gardées.", Words.N(preview.RemoveCount, T("sauvegarde"), T("sauvegardes")), preview.Storage)</p>
+                </div>
+                <label class="form-label" for="spd-confirm">@T("Pour confirmer, taper le nom du stockage")</label>
+                <input id="spd-confirm" class="form-control font-mono" @bind="_Confirm" @bind:event="oninput" placeholder="@preview.Storage" autocomplete="off"/>
+            }
+            @if (_Error is { } error)
+            {
+                <p class="srd-error">@error</p>
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("stockage {0} · rétention", preview.Storage), Passkey: PasskeyPlan.ForTool(ToolIds.StoragePurge)))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+        else if (_Error is { } loadError)
+        {
+            <p class="srd-error">@loadError</p>
+        }
+        else
+        {
+            <p class="srd-hint">@T("Lecture de l'aperçu de Proxmox")</p>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Preview is { } current)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(StoragePurgeRules.Refusal(current, _Confirm) is not null)" Tone="ActionTone.Red" OnClick="RunAsync">
+                <i class="bi bi-scissors" aria-hidden="true"></i> @T("Supprimer {0}", Words.N(current.RemoveCount, T("sauvegarde"), T("sauvegardes")))
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    // VMs shown one by one (3), the rest on one line.
+    private const int _Shown = 3;
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private StoragePurgePreviewDto? _Preview;
+    private string _Storage = "";
+    private string _Confirm = "";
+    private string? _Error;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Job started: the page is read again.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    public async Task ShowAsync(string storage)
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_Storage, _Preview, _Confirm, _Error, _Busy, _Ready) = (storage, null, "", null, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var response = await _Api.GetStoragePurgeAsync(Datacenter.Id, storage);
+        if (ct.IsCancellationRequested)
+            return;
+        _Preview = response.Data;
+        _Error = response.Data is null ? response.Error?.Message ?? T("Stockage illisible.") : null;
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Busy, _Error) = (true, null);
+        var job = await _Runner.RunClientInFormAsync(() => _Api.PurgeStorageAsync(Datacenter.Id, _Storage, new StoragePurgeRequest { Confirm = _Confirm.Trim(), PreviewId = _Preview?.PreviewId }),
+            T("Purger {0} selon sa règle", _Storage), null, error => _Error = error?.Message ?? T("Purge refusée."));
+        _Busy = false;
+        if (job is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnLaunched.InvokeAsync(job);
+    }
+}

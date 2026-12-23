@@ -1,0 +1,159 @@
+@using Entities.Settings
+@inject PublicSettingsState _Settings
+
+@*
+    Small curve of a series (and of a second one, in the alert colour): SVG drawn server-side, no script.
+    The numbers of the path are written in invariant culture (LoadChart, CssLength): a decimal comma breaks the SVG.
+    Dashed line at the maximum of the period, with its value; hover by zones ("Charts: hover zones" setting),
+    a single tooltip, that of the hovered or touched zone.
+*@
+<div class="sparkline">
+    <div class="sparkline-header">
+        <span>
+            @Title
+            @if (HasSecond)
+            {
+                <span class="sparkline-legend">
+                    <span class="sparkline-swatch"></span>@PrimaryLabel
+                    <span class="sparkline-swatch secondary"></span>@SecondaryLabel
+                </span>
+            }
+        </span>
+        @if (!string.IsNullOrEmpty(Current))
+        {
+            <span class="sparkline-value">@Current</span>
+        }
+    </div>
+    @if (Values.Count < 2)
+    {
+        <div class="sparkline-empty">@T("Pas de données")</div>
+    }
+    else
+    {
+        var scale = Scale;
+        <div class="sparkline-plot">
+            <svg viewBox="0 0 @Width @Height" preserveAspectRatio="none" aria-hidden="true">
+                <path class="sparkline-area" d="@LoadChart.Area(First, scale, Width, Height)"/>
+                <path class="sparkline-line" d="@LoadChart.Line(First, scale, Width, Height)"/>
+                @if (HasSecond)
+                {
+                    <path class="sparkline-line secondary" d="@LoadChart.Line(Second, scale, Width, Height)"/>
+                }
+                @if (Highest is { } top)
+                {
+                    <line class="sparkline-max" x1="0" x2="@Width" y1="@CssLength.Number(PeakY(top.Value, scale))" y2="@CssLength.Number(PeakY(top.Value, scale))"/>
+                }
+            </svg>
+            @if (Highest is { } peak)
+            {
+                var y = PeakY(peak.Value, scale);
+                <span class="sparkline-max-label @(y < LabelRoom ? "below" : null) @(peak.Index > Values.Count * 2 / 3 ? "left" : null)"
+                      style="top:@CssLength.Percent(y / Height)">@T("max {0}", Show(peak.Value))</span>
+            }
+            <div class="sparkline-hits" @onpointerleave="() => _Hovered = null">
+                @{ var zones = LoadChart.HitIndexes(Values.Count, _Zones); }
+                @for (var k = 0; k < zones.Length; k++)
+                {
+                    var zone = k;
+                    <div class="sparkline-hit @(_Hovered == zone ? "on" : null)" style="@LoadChart.HitStyle(zones, zone, Values.Count)"
+                         @onpointerenter="() => _Hovered = zone" @onclick="() => _Hovered = zone">
+                        @if (_Hovered == zone)
+                        {
+                            <span class="sparkline-cursor"></span>
+                            <span class="sparkline-tip @(zones[zone] > Values.Count / 2 ? "left" : null)">@Bubble(zones[zone])</span>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    // Frame of the path; the image is stretched to the card (preserveAspectRatio none, strokes in non-scaling-stroke).
+    private const double Width = 200;
+    private const double Height = 60;
+
+    // Below this height, the maximum label goes under the line (it would go out of the frame).
+    private const double LabelRoom = 12;
+
+    private int _Zones = int.Parse(InterfaceSettings.ChartHitZones.Default, CultureInfo.InvariantCulture);
+    private int? _Hovered;
+
+    [Parameter]
+    public string Title { get; set; } = "";
+
+    /// <summary>Main series, from oldest to newest.</summary>
+    [Parameter]
+    public IReadOnlyList<double> Values { get; set; } = [];
+
+    /// <summary>Second series (write, outgoing, cap…), same number of points; null: none.</summary>
+    [Parameter]
+    public IReadOnlyList<double>? SecondaryValues { get; set; }
+
+    [Parameter]
+    public string? PrimaryLabel { get; set; }
+
+    [Parameter]
+    public string? SecondaryLabel { get; set; }
+
+    /// <summary>Current value, to the right of the title; null: nothing.</summary>
+    [Parameter]
+    public string? Current { get; set; }
+
+    /// <summary>Top of the scale (1 for a fraction, the total RAM…); null: the highest value of the series.</summary>
+    [Parameter]
+    public double? Max { get; set; }
+
+    /// <summary>Formatting of a value (maximum, default tooltip); null: short number.</summary>
+    [Parameter]
+    public Func<double, string>? MaxFormat { get; set; }
+
+    /// <summary>Tooltip text of a point (rank in <see cref="Values" />); null: the value.</summary>
+    [Parameter]
+    public Func<int, string>? Tooltip { get; set; }
+
+    protected override async Task OnInitializedAsync() =>
+        _Zones = (int)await _Settings.GetIntegerAsync(InterfaceSettings.ChartHitZones);
+
+    private bool HasSecond => SecondaryValues is { Count: > 0 };
+
+    private IReadOnlyList<double?> First => [.. Values.Select(v => (double?)v)];
+
+    private IReadOnlyList<double?> Second => [.. (SecondaryValues ?? []).Select(v => (double?)v)];
+
+    private double Scale
+    {
+        get
+        {
+            if (Max is { } top && top > 0)
+                return top;
+            var highest = Values.Concat(SecondaryValues ?? []).DefaultIfEmpty(0).Max();
+            return highest > 0 ? highest : 1;
+        }
+    }
+
+    // Maximum of the period, all series combined (rank in the main series, or in the second one if it wins).
+    private (int Index, double Value)? Highest
+    {
+        get
+        {
+            var first = LoadChart.Peak(First);
+            var second = HasSecond ? LoadChart.Peak(Second) : null;
+            var peak = second is { } s && (first is null || s.Value > first.Value.Value) ? second : first;
+            return peak is { Value: > 0 } ? peak : null;
+        }
+    }
+
+    private static double PeakY(double value, double scale) => LoadChart.Y(value, scale, Height);
+
+    private string Show(double value) => MaxFormat is { } format ? format(value) : value.ToString("0.##", CultureInfo.CurrentCulture);
+
+    private string Bubble(int index)
+    {
+        if (Tooltip is { } tooltip)
+            return tooltip(index);
+        var text = Show(Values[index]);
+        return HasSecond && index < SecondaryValues!.Count ? $"{text} / {Show(SecondaryValues[index])}" : text;
+    }
+}

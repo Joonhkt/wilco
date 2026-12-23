@@ -1,0 +1,85 @@
+@*
+    Gray group "Lab, not backed up on purpose": VMs tagged "labo" are excluded from the rates and from the red list
+    of backups; they stay here, with their last copy, the owner of their environment and its end. A manual
+    backup remains possible. Shared by Reports › Backups and the Backups tab of a datacenter.
+*@
+@if (Guests.Count > 0)
+{
+    <div class="blg @(_Open ? "open" : "")">
+        <button type="button" class="blg-head" aria-expanded="@(_Open ? "true" : "false")" @onclick="() => _Open = !_Open">
+            <i class="bi @(_Open ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
+            <i class="bi bi-flask blg-flask" aria-hidden="true"></i>
+            <b>@T("Labo, pas sauvegardé exprès")</b>
+            <span class="blg-pill">@Words.N(Guests.Count, "VM", T("VM@@pluriel"))</span>
+            <span class="blg-spacer"></span>
+            <span class="blg-hint">@T("jamais comptées, jamais en alarme")</span>
+        </button>
+        @if (_Open)
+        {
+            <div class="blg-rows">
+                @foreach (var vm in Guests)
+                {
+                    <div class="blg-row">
+                        <span>
+                            <a href="@AppLinks.Guest(vm.DatacenterId, vm.VmId)">@vm.Name</a>
+                            @if (ShowDatacenter)
+                            {
+                                <span class="blg-sub">@vm.DatacenterName</span>
+                            }
+                        </span>
+                        <span class="blg-who">
+                            @if (!string.IsNullOrEmpty(vm.Owner))
+                            {
+                                <span><i class="bi bi-person" aria-hidden="true"></i>@vm.Owner</span>
+                            }
+                            <span class="blg-when">@WhenText(vm)</span>
+                        </span>
+                        <span class="blg-end">
+                            @if (CanBackup)
+                            {
+                                <button type="button" class="btn btn-secondary btn-sm btn-cmd blg-btn" title="@T("Sauvegarder maintenant")" @onclick="() => OnBackup.InvokeAsync(vm)">
+                                    <i class="bi bi-archive" aria-hidden="true"></i> @T("Sauvegarder")
+                                </button>
+                            }
+                        </span>
+                    </div>
+                }
+            </div>
+            <p class="blg-foot">
+                <i class="bi bi-info-circle" aria-hidden="true"></i>
+                <span>@T("VM du Labo (étiquette « labo ») : leur environnement part avec elles. Une sauvegarde faite à la main reste possible ; le total des VM protégées ne les compte pas.")</span>
+            </p>
+        }
+    </div>
+}
+
+@code {
+    private bool _Open = true;
+
+    [Parameter]
+    public IReadOnlyList<BackupLaboGuestDto> Guests { get; set; } = [];
+
+    /// <summary>"Back up" on each row: the "Backups" function of the VM.</summary>
+    [Parameter]
+    public bool CanBackup { get; set; }
+
+    /// <summary>Datacenter name below the VM name (the report gathers several; the tab of a datacenter, only one).</summary>
+    [Parameter]
+    public bool ShowDatacenter { get; set; } = true;
+
+    [Parameter]
+    public EventCallback<BackupLaboGuestDto> OnBackup { get; set; }
+
+    /// <summary>"never · expires in 3 d", "45 d ago · expired".</summary>
+    private static string WhenText(BackupLaboGuestDto vm)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var last = BackupsReport.AgeText(vm.LastBackup, now);
+        return BackupsReportRules.LaboDaysLeft(vm.ExpiresAt, now) switch
+        {
+            null => last,
+            <= 0 => T("{0} · expiré", last),
+            var days => T("{0} · expire dans {1} j", last, days)
+        };
+    }
+}

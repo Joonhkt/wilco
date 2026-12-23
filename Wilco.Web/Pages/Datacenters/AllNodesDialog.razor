@@ -1,0 +1,145 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    Renew the certificates of all the nodes of the datacenter (Cluster menu), or of a single one (Node parameter, ⋯ menu of its page), a
+    single window per action: what will be done on each
+    node or why it is skipped (read by the API on opening), then the target and arming at the bottom. Starts a job, one node after another:
+    ACME or self-signed (SSH key), current expiry. The SSH script and the banner have their own window (SshScriptDialog).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="and" Title="@Title" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Open)
+        {
+            @if (_Preview is not { } preview)
+            {
+                @if (_Error is null)
+                {
+                    <LoadingSpinner/>
+                }
+            }
+            else
+            {
+                <p class="and-intro">@(Node is null ? T("Ceux qui expirent bientôt, un nœud après l'autre : ACME par Proxmox, auto-signé par la clé SSH.") : T("S'il expire bientôt : ACME par Proxmox, auto-signé par la clé SSH."))</p>
+                <ul class="and-nodes">
+                    @foreach (var node in Shown(preview))
+                    {
+                        <li class="and-node @(node.Skip is null ? "" : "and-skip")">
+                            <span class="and-icon"><i class="bi @(node.Skip is null ? "bi-circle" : "bi-dash-circle")" aria-hidden="true"></i></span>
+                            <span class="and-text">
+                                <strong>@node.Node</strong>
+                                <small>@(node.Plan ?? node.Skip)</small>
+                            </span>
+                            @if (node.ExpiresAt is { } expires)
+                            {
+                                <span class="and-date" title="@T("Expiration du certificat présenté par l'interface")">@DisplayFormat.Date(expires)</span>
+                            }
+                            @if (node.Skip is null)
+                            {
+                                <span class="and-todo">@T("à faire")</span>
+                            }
+                        </li>
+                    }
+                </ul>
+                @if (preview.Blocked is { } blocked)
+                {
+                    <div class="alert @(preview.ActiveJobId is null ? "alert-info" : "alert-warning")">
+                        <i class="bi @(preview.ActiveJobId is null ? "bi-info-circle" : "bi-hourglass-split")" aria-hidden="true"></i>
+                        <div>@blocked</div>
+                    </div>
+                }
+                else
+                {
+                    @if (Pinned)
+                    {
+                        <p class="and-intro"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Empreinte épinglée par {app} : le nouveau certificat coupera la connexion. Mettez l'empreinte à jour sur le datacenter.")</p>
+                    }
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, Scope(preview), Passkey: PasskeyPlan.ForTool(ToolIds.ClusterCertificates)))" ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Preview is not { Blocked: null })" OnClick="RunAsync">
+            <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Renouveler")
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private ClusterNodeOpsPreviewDto? _Preview;
+    private ErrorDetail? _Error;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+
+    // Reading in progress: a response from a previous opening (other action, window closed) does not overwrite the displayed preview.
+    private int _Load;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>A single node (node page); null: all those of the datacenter.</summary>
+    [Parameter]
+    public string? Node { get; set; }
+
+    /// <summary>The node serves the pinned fingerprint of the datacenter: an ACME renewal changes it (warning).</summary>
+    [Parameter]
+    public bool Pinned { get; set; }
+
+    private string Title => Node is null ? T("Renouveler les certificats") : T("Renouveler le certificat de {0}", Node);
+
+    private IEnumerable<ClusterNodeOpDto> Shown(ClusterNodeOpsPreviewDto preview) => preview.Nodes.Where(n => Node is null || n.Node == Node);
+
+    /// <summary>Processed nodes, recalled under the target datacenter.</summary>
+    private string Scope(ClusterNodeOpsPreviewDto preview)
+    {
+        var shown = Shown(preview).ToList();
+        return Words.N(shown.Count(n => n.Skip is null), T("nœud"), T("nœuds")) + (shown.Any(n => n.Skip is not null)
+            ? Words.Format(shown.Count(n => n.Skip is not null), T(", {0} sauté"), T(", {0} sautés"))
+            : "");
+    }
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_Open, _Ready, _Busy, _Preview, _Error) = (true, false, false, null, null);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var load = ++_Load;
+        var response = await _Api.GetAllNodesCertificatesAsync(Datacenter.Id, Node);
+        if (load != _Load || !_Open)
+            return;
+        (_Preview, _Error) = (response.Data, response.Error);
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(
+            () => _Api.RenewAllNodesCertificatesAsync(Datacenter.Id, Node),
+            Title, null, error => _Error = error);
+        _Busy = false;
+        if (job is not null)
+            await CloseAsync();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed() => (_Open, _Preview, _Load) = (false, null, _Load + 1);
+}

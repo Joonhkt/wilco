@@ -1,0 +1,586 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+
+@*
+    Summary of a client page, "operator view": "The client" card (units, machines, processors, memory and storage
+    allocated; contacts to call or write to), small state squares (VPN if there is one, certificate, backup), VM cards (role,
+    state, current CPU and RAM with the 24 h maximum dotted, ring of the fullest disk; the card opens the VM page,
+    ; for Support, "Restart" or "Start" and "Console" underneath), then the last operations made by a person. Each piece of
+    information appears only once.
+*@
+@{
+    var d = Detail;
+    var c = Checks;
+    var contacts = ClientContacts.Parse(c?.Maintenance.Contact ?? d.Client.Contact);
+}
+<div class="cs-pair">
+    <section class="cs-card cs-client" aria-label="@T("Le client")">
+        <h2>@T("Le client")<span class="cs-dot">.</span></h2>
+        <dl class="cs-facts">
+            <div><dt>@T("Unités")</dt><dd>@(c?.Units ?? "—")</dd></div>
+            <div><dt>@T("Machines")</dt><dd>@Words.N(d.Totals.Vms, "VM", T("VM@@pluriel"))</dd></div>
+            <div><dt>@T("Processeurs")</dt><dd>@(d.Totals.Vcpu > 0 ? T("{0} vCPU", d.Totals.Vcpu) : "—")</dd></div>
+            <div><dt>@T("Mémoire")</dt><dd>@(d.Totals.MemoryBytes > 0 ? DisplayFormat.Bytes(d.Totals.MemoryBytes) : "—")</dd></div>
+            <div><dt>@T("Stockage")</dt><dd>@(d.Totals.StorageBytes > 0 ? DisplayFormat.Bytes(d.Totals.StorageBytes) : "—")</dd></div>
+            @if (c?.Maintenance is { Window: not null } maintenance)
+            {
+                <div class="cs-fact-wide" title="@(maintenance.InWindow switch { true => T("Dans la fenêtre maintenant"), false => T("Hors fenêtre maintenant"), _ => T("Fenêtre illisible (format attendu : « mar,jeu 20:00-23:00 »)") })">
+                    <dt>@T("Maintenance")</dt>
+                    <dd class="@(maintenance.InWindow == true ? "cs-in-window" : "")">@(maintenance.WindowText ?? maintenance.Window)</dd>
+                </div>
+            }
+        </dl>
+        @if (!string.IsNullOrWhiteSpace(d.Client.Notes))
+        {
+            <div class="cs-notes">
+                <span class="cs-label">@T("Notes")</span>
+                <p class="cs-notes-text @(_NotesOpen ? "" : "cs-notes-clamped")">@d.Client.Notes.Trim()</p>
+                @if (d.Client.Notes.Trim().Length > 160 || d.Client.Notes.Trim().Count(ch => ch == '\n') >= 3)
+                {
+                    <button type="button" class="btn btn-link cs-notes-more" @onclick="() => _NotesOpen = !_NotesOpen">@(_NotesOpen ? T("Réduire") : T("Tout lire"))</button>
+                }
+            </div>
+        }
+        @if (contacts.Count > 0)
+        {
+            <div class="cs-contacts">
+                <span class="cs-label">@T("Contacts")</span>
+                @foreach (var (contact, index) in contacts.Select((x, i) => (x, i)))
+                {
+                    <div class="cs-contact">
+                        <span class="cs-avatar @(index == 0 ? "cs-avatar-main" : "")" aria-hidden="true">@contact.Initials</span>
+                        <span class="cs-contact-text">
+                            <strong>@contact.Name</strong>
+                            <span>@string.Join(" · ", new[] { contact.Role, contact.Phone }.Where(t => !string.IsNullOrEmpty(t)))</span>
+                        </span>
+                        @if (contact.Phone is { } phone)
+                        {
+                            <a class="btn btn-icon cs-contact-btn" href="@ClientContacts.TelLink(phone)" title="@(T("Appeler {0} ({1})", contact.Name, phone))" aria-label="@(T("Appeler {0}", contact.Name))">
+                                <i class="bi bi-telephone" aria-hidden="true"></i>
+                            </a>
+                        }
+                        @if (contact.Email is { } email)
+                        {
+                            <a class="btn btn-icon cs-contact-btn" href="@($"mailto:{email}")" title="@(T("Écrire à {0} ({1})", contact.Name, email))" aria-label="@(T("Écrire à {0}", contact.Name))">
+                                <i class="bi bi-envelope" aria-hidden="true"></i>
+                            </a>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        <ClientPortalAccount Code="@d.Client.Code" ClientName="@d.Client.Name"/>
+    </section>
+
+    <section class="cs-states" aria-label="@T("État du client")">
+        @if (c is null || c.Pending)
+        {
+            <div class="cs-square"><LoadingSpinner Inline/> <span class="cs-muted">@T("Contrôles en cours de lecture")</span></div>
+        }
+        else
+        {
+            @if (ClientOperatorRules.HasVpn(c))
+            {
+                var vpnLevel = c.Vpn.Level;
+                <div class="cs-square" title="@ClientCheckTexts.VpnText(c.Vpn)">
+                    <span class="cs-square-icon cs-tone-@ClientCheckTexts.LevelCss(vpnLevel)" aria-hidden="true"><i class="bi bi-shield-lock"></i></span>
+                    <a class="cs-square-text" href="@AppLinks.Client(d.Client.Code, "controles")">
+                        <strong>@T("VPN")</strong>
+                        <span class="cs-text-@ClientCheckTexts.LevelCss(vpnLevel)">@VpnLine(c.Vpn)</span>
+                    </a>
+                    @if (d.CanRelaunchVpn)
+                    {
+                        <button type="button" class="btn btn-icon cs-square-btn" disabled="@Locked" @onclick="OnRelaunchVpn"
+                                title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : Locked ? T("Client verrouillé par l'opération en cours") : T("Relancer le VPN (template Semaphore sur le pare-feu)"))" aria-label="@T("Relancer le VPN")">
+                            <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
+                        </button>
+                    }
+                </div>
+            }
+            <a class="cs-square" href="@AppLinks.Client(d.Client.Code, "controles")" title="@ClientCheckTexts.CertificateText(c.Certificate)">
+                <span class="cs-square-icon cs-tone-@ClientCheckTexts.LevelCss(c.Certificate.Level)" aria-hidden="true"><i class="bi bi-lock"></i></span>
+                <span class="cs-square-text">
+                    <strong>@T("Certificat")</strong>
+                    <span class="cs-text-@ClientCheckTexts.LevelCss(c.Certificate.Level)">@CertificateLine(c.Certificate)</span>
+                </span>
+            </a>
+            <a class="cs-square" href="@AppLinks.Client(d.Client.Code, "controles")" title="@BackupTitle(c.Backups)">
+                <span class="cs-square-icon cs-tone-@ClientCheckTexts.LevelCss(c.Backups.Level)" aria-hidden="true"><i class="bi bi-archive"></i></span>
+                <span class="cs-square-text">
+                    <strong>@T("Sauvegarde de l'application")</strong>
+                    <span class="cs-text-@ClientCheckTexts.LevelCss(c.Backups.Level)">@BackupLine(c.Backups)</span>
+                </span>
+            </a>
+            @if (c.Version is { Installed: { } installed } version)
+            {
+                @* Version and channel: the latest of the channel underneath; "Change channel" offers the latest version
+                   of each channel of a higher major (never a step back), update launched in its usual window. *@
+                var others = AppChannels.Upward(version);
+                <div class="cs-square" title="@ChannelTitle(version.Channel)">
+                    <span class="cs-square-icon cs-tone-@ClientCheckTexts.LevelCss(version.Level)" aria-hidden="true"><i class="bi bi-box-seam"></i></span>
+                    <span class="cs-square-text">
+                        <strong>@T("Version") <ChannelPill Channel="@version.Channel"/></strong>
+                        <span class="cs-text-@ClientCheckTexts.LevelCss(version.Level)">@VersionLine(installed, version)</span>
+                    </span>
+                    @if (CanChangeChannel && others.Count > 0)
+                    {
+                        <DropdownMenu MenuLabel="@T("Passer à un canal plus récent")">
+                            <Trigger Context="menu">
+                                <button type="button" class="btn btn-cmd cs-square-btn cs-square-btn-label" disabled="@Locked" @onclick="menu.Toggle"
+                                        title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : Locked ? T("Client verrouillé par l'opération en cours") : T("Changer de canal : la dernière version d'un canal plus récent"))"
+                                        aria-haspopup="menu" aria-expanded="@menu.Expanded">
+                                    <i class="bi bi-signpost-split" aria-hidden="true"></i> @T("Changer de canal")
+                                </button>
+                            </Trigger>
+                            <ChildContent>
+                                <span class="na-menu-head">@T("Passer à un canal plus récent")</span>
+                                @foreach (var other in others)
+                                {
+                                    <button class="vm-more-item" role="menuitem" @onclick="() => OnChangeChannel.InvokeAsync(other.Version)">
+                                        <i class="bi bi-arrow-up-circle" aria-hidden="true"></i> <ChannelPill Channel="@other.Channel" CssClass="cs-channel-pill"/> @other.Version
+                                    </button>
+                                }
+                            </ChildContent>
+                        </DropdownMenu>
+                    }
+                </div>
+            }
+        }
+        @if (d.Failles is { } failles)
+        {
+            @* Vulnerabilities: critical, known attacks and end of support of the client's VMs only; one click unfolds the VMs concerned. *@
+            var faillesLevel = ClientFaillesRules.Level(failles);
+            var faillesCss = ClientCheckTexts.LevelCss(faillesLevel);
+            <div class="cs-square">
+                <span class="cs-square-icon cs-tone-@faillesCss" aria-hidden="true"><i class="bi bi-bug"></i></span>
+                <button type="button" class="cs-square-text cs-failles-toggle" aria-expanded="@_FaillesOpen" disabled="@(failles.Vms.Count == 0)"
+                        title="@(failles.Vms.Count == 0 ? T("Aucune VM concernée") : T("Voir les VM concernées"))" @onclick="() => _FaillesOpen = !_FaillesOpen">
+                    <strong>@T("Failles")</strong>
+                    <span class="cs-text-@faillesCss">@FaillesLine(failles)</span>
+                </button>
+                @if (failles.CanOpenReport)
+                {
+                    <a class="btn btn-icon cs-square-btn" href="@($"/reports/vulnerabilities?client={Uri.EscapeDataString(Detail.Client.Code)}")" title="@T("Ouvrir le rapport Failles")" aria-label="@T("Ouvrir le rapport Failles")">
+                        <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i>
+                    </a>
+                }
+            </div>
+            @if (_FaillesOpen && failles.Vms.Count > 0)
+            {
+                <ul class="cs-failles-list">
+                    @foreach (var vm in failles.Vms)
+                    {
+                        <li>
+                            <strong>@vm.Name</strong>
+                            <span class="cs-muted">@(vm.Os ?? "—")</span>
+                            @if (vm.Exploited)
+                            {
+                                <span class="cs-text-critical">@T("Attaque connue")</span>
+                            }
+                            @if (vm.Risk == SoftwareRisk.Critical)
+                            {
+                                <span class="cs-text-warning">@T("Critique")</span>
+                            }
+                            @if (vm.OsSupport is { } support)
+                            {
+                                <span class="cs-text-warning">@(support.Date is { } end ? T("Fin de support depuis le {0}", end.ToString("d", CultureInfo.CurrentCulture)) : T("Fin de support"))</span>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+        }
+    </section>
+</div>
+
+@if (d.Vms.Count == 0)
+{
+    <p class="cs-card cs-muted">@(d.Error is null ? T("Aucune VM dans le pool « {0} ».", d.Client.Pool) : T("VM inconnues : le datacenter n'a pas répondu."))</p>
+}
+else
+{
+    @* Machines grouped by environment (Production first); none placed: today's grid; a single block:
+       header as soon as a machine is placed ("Change the environment" pencil), pencil also on each machine. An alert carries the button
+       "Place" (a window) for the machines without an environment. *@
+    var groups = ClientPartnerRules.Groups(d.Vms, v => v.Environment);
+    var headers = ClientPartnerRules.ShowHeaders(groups);
+    var toRange = ClientPartnerRules.ToRange(d.Vms, v => v.Environment).Count;
+    @if (toRange > 0 && CanRange)
+    {
+        <div class="cs-card cs-range-alert" role="status">
+            <i class="bi bi-collection" aria-hidden="true"></i>
+            <span><strong>@Words.N(toRange, T("machine"), T("machines"))</strong> @(toRange > 1 ? T("n'ont pas d'environnement.") : T("n'a pas d'environnement."))</span>
+            <button type="button" class="btn btn-sm btn-primary" @onclick="OpenRangeAsync"><i class="bi bi-collection" aria-hidden="true"></i> @T("Ranger")</button>
+        </div>
+    }
+    @foreach (var group in groups)
+    {
+    @if (headers)
+    {
+        var down = group.Items.Count(v => !v.IsRunning);
+        <h3 class="cs-env-head">
+            <span class="cs-env-name">@(group.Environment is { } env ? EnvironmentLabel(env) : T("Sans environnement"))</span>
+            <span class="cs-env-meta">@Words.N(group.Items.Count, T("machine"), T("machines")) · @(group.Environment is null ? T("à ranger") : down == 0 ? T("tout va bien") : T("{0} à voir", down))</span>
+            @if (CanRange)
+            {
+                <button type="button" class="btn btn-icon btn-sm cs-env-edit" title="@T("Changer l'environnement")" aria-label="@T("Changer l'environnement")" @onclick="OpenRangeAsync">
+                    <i class="bi bi-pencil" aria-hidden="true"></i>
+                </button>
+            }
+        </h3>
+    }
+    <section class="cs-vms" aria-label="@(group.Environment is { } named ? EnvironmentLabel(named) : T("Machines du client"))">
+        @foreach (var vm in group.Items)
+        {
+            var ram = vm.MemTotal > 0 ? (double)vm.MemUsed / vm.MemTotal : 0;
+            // Stopped VM: no disk ring (the last read of the QEMU agent is no longer up to date), "—" as for a VM without an agent.
+            var disk = c is null || !vm.IsRunning ? null : ClientOperatorRules.MainDisk(c.Disks.Disks, vm.VmId);
+            var body = VmBody(vm, ram, disk);
+            var power = d.Client.IsDestroyed ? null : ClientOperatorRules.CardPower(vm);
+            var console = d.Client.IsDestroyed ? ClientConsoleState.Hidden : ClientOperatorRules.ConsoleState(vm);
+            var rangeable = CanRange && !d.Client.IsDestroyed;
+            @if (power is null && console == ClientConsoleState.Hidden && !rangeable)
+            {
+                @if (_CanOpenVm)
+                {
+                    <a class="cs-vm" href="@AppLinks.Guest(d.Datacenter.Id, vm.VmId)" title="@(T("Ouvrir la fiche de {0}", vm.Name))">@body</a>
+                }
+                else
+                {
+                    <div class="cs-vm">@body</div>
+                }
+            }
+            else
+            {
+                @* Support: the actions (restart or start, console) under the card, grouped with it; the link to the page only covers the top. *@
+                <div class="cs-vm cs-vm-actioned">
+                    @if (_CanOpenVm)
+                    {
+                        <a class="cs-vm-open" href="@AppLinks.Guest(d.Datacenter.Id, vm.VmId)" title="@(T("Ouvrir la fiche de {0}", vm.Name))">@body</a>
+                    }
+                    else
+                    {
+                        @body
+                    }
+                    @VmActions(vm, power, console, rangeable)
+                </div>
+            }
+        }
+    </section>
+    }
+    <ServerRangeDialog @ref="_Range" ClientCode="@d.Client.Code" ClientName="@d.Client.Name" OnSaved="OnRanged"/>
+    <div class="cs-legend" aria-hidden="true">
+        <span><span class="cs-legend-now"></span>@T("actuel")</span>
+        <span><span class="cs-legend-peak"></span><span class="cs-legend-mark"></span>@T("max sur 24 h")</span>
+    </div>
+}
+
+<section class="cs-card cs-recent" aria-label="@T("Dernières opérations")">
+    <h2>@T("Dernières opérations")<span class="cs-dot">.</span></h2>
+    @if (_History is null)
+    {
+        @if (_HistoryError is null)
+        {
+            <LoadingSpinner Inline/>
+        }
+        else
+        {
+            <p class="cs-muted" title="@_HistoryError.Message"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Illisibles pour le moment.")</p>
+        }
+    }
+    else if (_History.Count == 0)
+    {
+        <p class="cs-muted">@T("Aucune opération.")</p>
+    }
+    else
+    {
+        <ul class="cs-recent-list">
+            @foreach (var entry in _History)
+            {
+                var (icon, tone, state) = StateOf(entry.Success);
+                <li class="cs-recent-row" title="@(entry.Hint ?? entry.Detail ?? entry.Title)">
+                    @if (tone == "running")
+                    {
+                        <RunningIcon Label="@state" AdditionalClass="cs-recent-state cs-recent-running" />
+                    }
+                    else
+                    {
+                        <i class="bi @icon cs-recent-state cs-recent-@tone" aria-label="@state"></i>
+                    }
+                    <strong class="cs-recent-name">@entry.Title</strong>
+                    <span class="cs-recent-detail">@string.Join(" · ", new[] { entry.Detail, entry.User }.Where(t => !string.IsNullOrEmpty(t)))</span>
+                    <span class="cs-recent-date">@DisplayFormat.DateMinutes(entry.At)</span>
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+@code {
+    private IReadOnlyList<ClientHistoryEntryDto>? _History;
+    private ErrorDetail? _HistoryError;
+    private ClientDetailDto? _LoadedFor;
+    private double _Warning = 70;
+    private double _Critical = 90;
+    private bool _CanOpenVm;
+    private bool _NotesOpen;
+    private bool _FaillesOpen;
+
+    [Parameter, EditorRequired]
+    public ClientDetailDto Detail { get; set; } = null!;
+
+    [Parameter]
+    public ClientChecksDto? Checks { get; set; }
+
+    /// <summary>Client locked (operation in progress, view as): the small VPN button is greyed out.</summary>
+    [Parameter]
+    public bool Locked { get; set; }
+
+    [Parameter]
+    public EventCallback OnRelaunchVpn { get; set; }
+
+    /// <summary>"Restart" or "Start" on the card of a VM (Support): the page opens the confirmation, the arming and follows the task.</summary>
+    [Parameter]
+    public EventCallback<(ClientVmDto Vm, PowerAction Action)> OnPower { get; set; }
+
+    /// <summary>"Console" on the card of a VM (Support): the page opens its separate window.</summary>
+    [Parameter]
+    public EventCallback<ClientVmDto> OnConsole { get; set; }
+
+    /// <summary>"Change channel" permitted (update in the catalogue, right to launch it).</summary>
+    [Parameter]
+    public bool CanChangeChannel { get; set; }
+
+    /// <summary>Version chosen in "Change channel": the page opens the update to it.</summary>
+    [Parameter]
+    public EventCallback<string> OnChangeChannel { get; set; }
+
+
+    /// <summary>Channel and its major on hover ("Beta channel: major 2 (Settings › Clients)").</summary>
+    private static string? ChannelTitle(AppChannel? channel) =>
+        channel is null ? null : T("Canal {0} : majeure {1} (Paramètres › Clients)", AppChannels.Label(channel), channel.Major);
+
+    /// <summary>"1.2.0 → 1.3.0" (latest of the channel available), "1.2.0, up to date", otherwise the version alone.</summary>
+    private static string VersionLine(string installed, ClientVersionDto version) => version switch
+    {
+        { UpdateAvailable: true, Latest: { } latest } => $"{installed} → {latest}",
+        { Level: ClientCheckLevel.Ok } => T("{0}, à jour", installed),
+        _ => installed
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // The latest operations are read on arrival on the page and on every reread (new page read).
+        if (ReferenceEquals(_LoadedFor, Detail))
+            return;
+        var first = _LoadedFor is null;
+        _LoadedFor = Detail;
+        if (first)
+        {
+            _Warning = await _Settings.GetIntegerAsync(FicheVmSettings.UsageWarningPercent);
+            _Critical = Math.Max(_Warning, await _Settings.GetIntegerAsync(FicheVmSettings.UsageCriticalPercent));
+            await _Access.EnsureLoadedAsync();
+            _CanOpenVm = _Access.Has(Capabilities.Infrastructure);
+        }
+
+        var lines = (int)Math.Max(1, await _Settings.GetIntegerAsync(ClientsSettings.SummaryLines));
+        var shown = Detail;
+        var response = await _Api.GetClientHistoryAsync(shown.Client.Code);
+        // A more recent page (another client, reread) took the place during the read: this answer does not replace it.
+        if (!ReferenceEquals(_LoadedFor, shown))
+            return;
+        (_History, _HistoryError) = response.Data is { } history
+            ? (history.Entries.Where(e => e.Source != ClientHistorySource.Proxmox && !e.Automatic).Take(lines).ToList(), null)
+            : (_History, response.Error);
+    }
+
+    /// <summary>Support actions under the card of a VM: "Restart" ("Start" if it is stopped) and "Console" (greyed out as long as it is stopped).</summary>
+    private RenderFragment VmActions(ClientVmDto vm, PowerAction? power, ClientConsoleState console, bool rangeable) => __builder =>
+    {
+        var viewing = _Access.IsViewingAs;
+        <span class="cs-vm-actions">
+            @if (power is { } action)
+            {
+                var restart = action == PowerAction.Reboot;
+                <button type="button" class="cs-access-btn @(restart ? "" : "cs-vm-go")" disabled="@(Locked || viewing)"
+                        title="@(restart ? T("Redémarrer {0} (arrêt propre par le système, puis démarrage)", vm.Name) : T("Démarrer {0}", vm.Name))"
+                        @onclick="() => OnPower.InvokeAsync((vm, action))">
+                    <i class="bi @CommandIcons.Power(action)" aria-hidden="true"></i> @(restart ? T("Redémarrer") : T("Démarrer"))
+                </button>
+            }
+            @if (console != ClientConsoleState.Hidden)
+            {
+                <button type="button" class="cs-access-btn" disabled="@(console != ClientConsoleState.Ready || viewing)"
+                        title="@(console == ClientConsoleState.Ready ? T("Ouvrir la console de {0} (fenêtre à part, tracée au journal)", vm.Name) : T("VM arrêtée : rien à voir. Démarrez-la d'abord."))"
+                        @onclick="() => OnConsole.InvokeAsync(vm)">
+                    <i class="bi @CommandIcons.Console" aria-hidden="true"></i> @T("Console")
+                </button>
+            }
+            @if (rangeable)
+            {
+                <button type="button" class="btn btn-icon btn-sm cs-vm-range" title="@T("Changer l'environnement et le rôle de {0}", vm.Name)"
+                        aria-label="@T("Changer l'environnement et le rôle de {0}", vm.Name)" @onclick="() => OpenRangeAsync(vm.VmId)">
+                    <i class="bi bi-pencil" aria-hidden="true"></i>
+                </button>
+            }
+        </span>
+    };
+
+    private RenderFragment VmBody(ClientVmDto vm, double ram, ClientDiskDto? disk) => __builder =>
+    {
+        <span class="cs-vm-head">
+            <span class="cs-vm-icon" aria-hidden="true"><i class="bi @ClientDetail.VmIcon(vm)"></i></span>
+            <span class="cs-vm-name">
+                <strong>@vm.Name</strong>
+                <span>@(vm.ServerRole is { } role ? ServerRoleLabel(role) : RoleLabel(vm.Role))@if (vm.Environment is { } vmEnv)
+                {<span class="cs-env-pill cs-env-@vmEnv.ToString().ToLowerInvariant()">@EnvironmentLabel(vmEnv)</span>}</span>
+            </span>
+            <span class="cs-vm-state cs-vm-state-@StateCss(vm)" title="@StateTitle(vm)"><i class="bi bi-circle-fill" aria-hidden="true"></i> @GuestFacts.StatusLabel(vm.Status)</span>
+        </span>
+        <span class="cs-vm-body">
+            <span class="cs-vm-bars">
+                @Bar("CPU", vm.IsRunning ? vm.CpuUsage : null, vm.CpuPeak24h, $"{vm.CpuCores} vCPU")
+                @Bar("RAM", vm.IsRunning ? ram : null, vm.MemPeak24h, DisplayFormat.Bytes(vm.MemTotal))
+            </span>
+            @if (disk is not null)
+            {
+                var share = GuestSheetRules.WholePercent(disk.Fraction);
+                <span class="cs-ring cs-ring-@ClientCheckTexts.LevelCss(disk.Level)" style="--cs-ring:@CssLength.Percent(disk.Fraction)"
+                      title="@(T("Disque {0} : {1} ({2} sur {3}, agent QEMU)", disk.Mount, share, DisplayFormat.Bytes(disk.UsedBytes), DisplayFormat.Bytes(disk.TotalBytes)))">
+                    <span class="cs-ring-hole"><strong>@share</strong></span>
+                </span>
+            }
+            else
+            {
+                <span class="cs-ring cs-ring-unknown" title="@(vm.IsRunning ? T("Agent QEMU muet : disque inconnu") : T("VM arrêtée"))">
+                    <span class="cs-ring-hole"><strong class="@(vm.IsRunning ? "cs-ring-mute" : "")">@(vm.IsRunning ? T("muet") : "—")</strong></span>
+                </span>
+            }
+        </span>
+    };
+
+    /// <summary>CPU or RAM bar (PeakBar): the current value solid, the 24 h maximum dotted in the same bar and marked with a line (threshold colours).</summary>
+    private RenderFragment Bar(string label, double? now, double? peak, string size) => __builder =>
+    {
+        var level = now is { } n ? Tone(n) : "muted";
+        var shown = UsagePeak.Shown(peak, now);
+        <span class="cs-bar-line" title="@(T("{0} ({1}) · actuel {2}", label, size, now is { } x ? GuestSheetRules.WholePercent(x) : "—") + (shown is { } y ? " · " + T("max 24 h {0}", GuestSheetRules.WholePercent(y)) : ""))">
+            <span class="cs-bar-label">@label</span>
+            <PeakBar CssClass="cs-peakbar" Fraction="@(now ?? 0)" Peak="peak" Level="@($"usage-{level}")" PeakLevelOf="@(p => $"usage-{Tone(p)}")"
+                     Title="@($"{label} ({size})")"/>
+            <strong class="cs-bar-value cs-value-@level">@(now is { } v ? GuestSheetRules.WholePercent(v) : "—")</strong>
+        </span>
+    };
+
+    private string Tone(double fraction) => GuestSheetRules.Usage(fraction, _Warning, _Critical) switch
+    {
+        HealthSeverity.Critical => "critical",
+        HealthSeverity.Warning => "warning",
+        _ => "ok"
+    };
+
+    private static string FaillesLine(ClientFaillesDto failles)
+    {
+        if (failles.Read == 0)
+            return T("pas encore lu");
+        var parts = new List<string>();
+        if (failles.Exploited > 0)
+            parts.Add(Words.N(failles.Exploited, T("attaquée"), T("attaquées")));
+        if (failles.Critical > 0)
+            parts.Add(Words.N(failles.Critical, T("critique"), T("critiques")));
+        if (failles.EndOfSupport > 0)
+            parts.Add(T("{0} en fin de support", failles.EndOfSupport));
+        return parts.Count == 0 ? T("rien à signaler") : string.Join(" · ", parts);
+    }
+
+    private static string VpnLine(ClientVpnDto vpn)
+    {
+        var remote = vpn.PingTarget ?? vpn.Peer;
+        var state = vpn.State switch
+        {
+            ClientVpnState.Up => T("établi"),
+            _ when ClientOperatorRules.VpnPingPartlyLost(vpn) => T("ping perdu"),
+            ClientVpnState.PingFailed or ClientVpnState.TunnelDown => T("coupé"),
+            ClientVpnState.Failed => T("vérification en échec"),
+            _ => T("jamais vérifié")
+        };
+        return remote is null || vpn.State is ClientVpnState.Unknown or ClientVpnState.Failed ? state : $"{state} · {remote}";
+    }
+
+    private static string CertificateLine(ClientCertificateDto certificate) => certificate.DaysLeft switch
+    {
+        null => T("inconnu"),
+        < 0 => T("expiré"),
+        { } days when certificate.Level is ClientCheckLevel.Warning or ClientCheckLevel.Critical => T("expire dans {0} j", days),
+        { } days => T("valide {0} j", days)
+    };
+
+    /// <summary>Age of the oldest of the latest backups of the expected VMs ("6 h ago"); "none" if one is missing.</summary>
+    private static string BackupLine(ClientBackupsDto backups)
+    {
+        var expected = backups.Vms.Where(v => v.Expected).ToList();
+        if (backups.Level == ClientCheckLevel.Unknown || expected.Count == 0)
+            return backups.Message is null && expected.Count == 0 && backups.Vms.Count > 0 ? T("non attendue") : T("inconnue");
+        if (expected.Any(v => v.LastBackup is null))
+            return T("aucune");
+        return T("il y a {0}", GuestSheetRules.AgeLabel(DateTimeOffset.UtcNow - expected.Min(v => v.LastBackup!.Value)));
+    }
+
+    private static string BackupTitle(ClientBackupsDto backups) =>
+        string.Join("\n", backups.Vms.Select(v => $"{v.VmName} : {(v.LastBackup is { } at ? DisplayFormat.DateTime(at) : v.Expected ? T("aucune") : T("non attendue"))}"))
+        + "\n" + T("Seuil : {0}", Words.N(backups.MaxAgeDays, T("jour"), T("jours")));
+
+    /// <summary>"Place the machines" window (environment and role), for whoever keeps the register.</summary>
+    [Parameter]
+    public bool CanRange { get; set; }
+
+    [Parameter]
+    public EventCallback OnRanged { get; set; }
+
+    private ServerRangeDialog? _Range;
+
+    private Task OpenRangeAsync() => _Range?.ShowAsync(Detail.Vms) ?? Task.CompletedTask;
+
+    private Task OpenRangeAsync(int vmId) => _Range?.ShowAsync(Detail.Vms, vmId) ?? Task.CompletedTask;
+
+    internal static string EnvironmentLabel(ServerEnvironment environment) => environment switch
+    {
+        ServerEnvironment.Production => T("Production"),
+        ServerEnvironment.Test => T("Test"),
+        _ => T("Staging")
+    };
+
+    internal static string ServerRoleLabel(ServerRole role) => role switch
+    {
+        ServerRole.Application => T("Application"),
+        ServerRole.Database => T("Base de données"),
+        _ => T("Pare-feu")
+    };
+
+    private static string RoleLabel(string? role) => role switch
+    {
+        ClientRules.ApplicationRole => T("application"),
+        ClientOperatorRules.DatabaseRole or ClientOperatorRules.PostgresRole => T("base"),
+        ClientRules.WebRole => T("web"),
+        _ => "VM"
+    };
+
+    private static string StateCss(ClientVmDto vm) => vm.Status switch
+    {
+        "running" => "running",
+        "stopped" => "stopped",
+        _ => "other"
+    };
+
+    private static string StateTitle(ClientVmDto vm) =>
+        vm.IsRunning ? T("En marche depuis {0} · {1}", DisplayFormat.Uptime(vm.UptimeSeconds), vm.Node) : $"{GuestFacts.StatusLabel(vm.Status)} · {vm.Node}";
+
+    private static (string Icon, string Tone, string Label) StateOf(bool? success) => success switch
+    {
+        true => ("bi-check-circle-fill", "ok", T("Réussi")),
+        false => ("bi-x-circle-fill", "error", T("En échec")),
+        _ => ("bi-arrow-repeat", "running", T("En cours"))
+    };
+}

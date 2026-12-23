@@ -1,0 +1,5 @@
+.ebh { display: inline-flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; }
+.ebh-details { font-size: 0.75rem; }
+.ebh-details > summary { display: inline-flex; align-items: center; gap: 4px; padding: 3px 0; color: var(--pill-active-text, var(--primary)); font-weight: 600; cursor: pointer; }
+.ebh-code { max-width: 100%; max-height: 260px; margin: 4px 0 0; padding: 8px 10px; overflow: auto; border-radius: var(--radius-8); background: var(--bg-secondary); }
+.ebh-code code { color: var(--text-primary); font-family: var(--font-mono); font-size: 0.75rem; white-space: pre; }

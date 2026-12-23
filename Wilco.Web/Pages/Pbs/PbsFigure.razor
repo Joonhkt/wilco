@@ -1,0 +1,57 @@
+@*
+    Key figure of the navy panel of the PBS pages: icon, large number (with its unit smaller) and short label, colored according to the state
+    (ok teal, warning yellow, critical coral, information light blue, neutral). The detail (exact figures, names) is on hover.
+*@
+@* With Href (clickable key figures): a link to what the figure counts. *@
+@if (Href is not null)
+{
+    <a data-tone="none" class="pbs-figure pbs-figure-link pbs-figure-@Tone.ToString().ToLowerInvariant()" href="@Href" title="@Title">
+        <i class="bi @Icon" aria-hidden="true"></i>
+        <span class="pbs-figure-value">@Value<small>@Unit</small></span>
+        <span class="pbs-figure-label">@Label</span>
+    </a>
+}
+else
+{
+    <div class="pbs-figure pbs-figure-@Tone.ToString().ToLowerInvariant()" title="@Title">
+        <i class="bi @Icon" aria-hidden="true"></i>
+        <span class="pbs-figure-value">@Value<small>@Unit</small></span>
+        <span class="pbs-figure-label">@Label</span>
+    </div>
+}
+
+@code {
+    /// <summary>Color of a panel figure.</summary>
+    public enum FigureTone
+    {
+        Ok,
+        Warn,
+        Crit,
+        Info,
+        Muted
+    }
+
+    [Parameter]
+    public string Icon { get; set; } = "bi-database-fill";
+
+    [Parameter]
+    public string Value { get; set; } = "—";
+
+    /// <summary>Smaller unit after the number ("%", "d"); a space in front if it must be separated from it.</summary>
+    [Parameter]
+    public string? Unit { get; set; }
+
+    [Parameter]
+    public string Label { get; set; } = "";
+
+    [Parameter]
+    public FigureTone Tone { get; set; } = FigureTone.Info;
+
+    /// <summary>Link of the figure: the list or the page of what it counts.</summary>
+    [Parameter]
+    public string? Href { get; set; }
+
+    /// <summary>Detail on hover.</summary>
+    [Parameter]
+    public string? Title { get; set; }
+}

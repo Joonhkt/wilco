@@ -1,0 +1,22 @@
+.sk-card { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0; margin-bottom: 1.25rem; padding: 1.125rem 1.25rem; border-radius: var(--radius-18); background: var(--bg-card); }
+.sk-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.625rem; }
+.sk-title { margin: 0; font-size: 1rem; font-weight: 600; }
+.sk-dot { color: var(--primary); }
+.sk-sub { color: var(--text-muted); font-size: 0.75rem; }
+.si-sec { margin-top: 0.5rem; padding: 0.4rem 0.625rem; border-radius: var(--radius-9); background: var(--bg-secondary); font-size: 0.8rem; font-weight: 600; }
+.si-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; padding: 0.5rem 0.625rem; }
+.si-rt { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 0.15rem; }
+.si-rt strong { display: inline-flex; align-items: center; gap: 0.4rem; font-weight: 600; }
+.si-rt span, .si-muted { color: var(--text-muted); font-size: 0.75rem; }
+.si-st { display: inline-flex; align-items: center; gap: 0.4rem; min-width: 150px; font-size: 0.8rem; font-weight: 600; color: var(--text-muted); }
+.si-st i { font-size: 0.5rem; }
+.si-st.ok { color: var(--success-text); }
+.si-st.warn { color: var(--warning-text); }
+.si-st.bad { color: var(--danger-text); }
+.si-act { display: inline-flex; align-items: center; justify-content: flex-end; gap: 0.25rem; min-width: 150px; }
+/* Add buttons on the right, aligned with "Set up" and "Edit". */
+.si-add { justify-content: flex-end; padding-top: 0; }
+/* Link to Integrations › Identities (providers moved). */
+.si-link { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem; padding: 0.5rem 0.625rem; border-radius: var(--radius-9); background: var(--bg-secondary); color: var(--text-primary); font-size: 0.8125rem; font-weight: 600; text-decoration: none; }
+.si-link .bi-chevron-right { margin-left: auto; color: var(--text-muted); }
+.si-link:hover { background: var(--bg-hover); }

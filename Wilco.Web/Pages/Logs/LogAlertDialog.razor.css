@@ -1,0 +1,16 @@
+/* "Alert on this pattern" window: theme tokens only. */
+.la-field { display: flex; flex-direction: column; gap: 0.35rem; margin-bottom: 0.9rem; }
+.la-label { font-size: 0.8125rem; font-weight: 600; }
+.la-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 0.82rem; }
+.la-hint { margin: 0; font-size: 0.75rem; color: var(--text-muted); }
+.la-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; }
+.la-seg { display: inline-flex; align-self: flex-start; background: var(--bg-secondary); border-radius: var(--radius-pill); padding: 3px; }
+.la-seg button { border: 0; background: transparent; padding: 0.2rem 0.9rem; border-radius: var(--radius-pill); font-size: 0.78rem; font-weight: 600; color: var(--text-muted); }
+.la-seg button.on { background: var(--bg-card); color: var(--primary-text); box-shadow: var(--shadow-sm); }
+.la-threshold { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.85rem; }
+.la-num { width: 4.5rem; text-align: center; font-weight: 600; }
+.la-chips { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.la-chip { border: 0; display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.25rem 0.8rem; border-radius: var(--radius-pill); font-size: 0.78rem; font-weight: 600;
+           background: var(--badge-neutral-bg); color: var(--text-muted); }
+.la-chip.on { background: var(--info-bg); color: var(--info-text); }
+.la-preview { display: flex; gap: 0.6rem; align-items: flex-start; padding: 0.7rem 0.9rem; border-radius: var(--radius-10); background: var(--info-bg); color: var(--info-text); font-size: 0.82rem; }

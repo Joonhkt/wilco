@@ -1,0 +1,30 @@
+/* Administration › Certificates: figures, grouped list, detail under the line. */
+.crt-tiles { margin-bottom: 1.25rem; }
+.crt-tiles ::deep .crt-tile-warn .px-stat-icon { color: var(--warning); }
+.crt-tiles ::deep .crt-tile-crit .px-stat-icon { color: var(--danger); }
+.crt-group small { margin-left: .5rem; font-weight: 400; opacity: .7; }
+.crt-confirm { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+/* Widths set by the header: unfolding a line does not shift the columns. */
+.crt-table { table-layout: fixed; width: 100%; }
+.crt-table th:nth-child(1) { width: 38%; }
+.crt-table th:nth-child(2) { width: 22%; }
+.crt-table th:nth-child(3) { width: 14%; }
+.crt-table td { overflow-wrap: anywhere; }
+.crt-table td small { display: block; opacity: .7; }
+.crt-num { text-align: right; white-space: nowrap; }
+.crt-group td { font-weight: 600; padding-top: 1rem; }
+.crt-row { cursor: pointer; }
+.crt-selected td { background: var(--border-subtle); }
+.crt-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem 1.5rem; padding: .5rem 0; }
+.crt-facts span { display: block; font-size: .8rem; opacity: .7; }
+.crt-facts small { display: block; opacity: .7; }
+.crt-wide { grid-column: 1 / -1; }
+.crt-wide code { word-break: break-all; }
+.crt-actions { grid-column: 1 / -1; display: flex; gap: .5rem; flex-wrap: wrap; }
+.crt-note { grid-column: 1 / -1; margin: 0; opacity: .8; }
+.crt-recheck { margin-left: .5rem; }
+
+/* Title and subtitle in one block on the left, the button stays on the right. */
+.crt-title { margin-right: auto; display: flex; flex-direction: column; align-items: flex-start; gap: .125rem; min-width: 0; text-align: left; }
+.crt-title h1 { margin: 0; }
+.crt-title .page-subtitle { color: var(--text-muted); font-size: .875rem; }

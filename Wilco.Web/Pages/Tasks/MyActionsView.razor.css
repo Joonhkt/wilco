@@ -1,0 +1,47 @@
+/* "My actions": one row per operation, state as a badge, short number, title, account and time. Theme tokens only. */
+
+.myact .filters-bar { margin-bottom: 0.75rem; }
+
+.myact-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+
+/* Fixed columns: state, number, title, account and time; a missing number keeps its box, the titles stay aligned. */
+.myact-row {
+    display: grid;
+    grid-template-columns: 6.5rem 5.5rem minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.55rem 0.5rem;
+    border-top: 1px solid var(--border-color);
+    border-radius: var(--radius-6);
+    color: var(--text-primary);
+    font-size: 0.875rem;
+    text-decoration: none;
+}
+
+.myact-list li:first-child .myact-row { border-top: none; }
+.myact-row:hover, .myact-row:focus-visible { background: var(--table-row-hover); color: var(--text-primary); text-decoration: none; }
+
+.myact-state {
+    flex: none;
+    min-width: 6.5rem;
+    padding: 0.1rem 0.6rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-align: center;
+}
+
+.myact-running { background: var(--btn-soft-primary-bg); color: var(--primary-text); }
+.myact-waiting, .myact-warning { background: var(--warning-bg); color: var(--warning-text); }
+.myact-ok { background: var(--success-bg); color: var(--success-text); }
+.myact-failed { background: var(--danger-bg); color: var(--danger-text); }
+
+.myact-no { min-width: 0; }
+.myact-title { min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.myact-meta { color: var(--text-muted); font-size: 0.75rem; text-align: right; white-space: nowrap; }
+.myact-empty { margin: 0.5rem 0 0; color: var(--text-muted); font-size: 0.875rem; }
+
+@media (max-width: 639px) {
+    .myact-row { grid-template-columns: auto auto minmax(0, 1fr); }
+    .myact-title { grid-column: 1 / -1; order: 3; white-space: normal; }
+}

@@ -1,0 +1,341 @@
+@page "/pbs"
+@attribute [Authorize(Roles = UserRoles.ReadPbs)]
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject PublicSettingsState _PublicSettings
+@using Entities.Settings
+
+<PageTitle>@T("Sauvegardes - {app}")</PageTitle>
+
+@* Navy panel: title and key figures, then one card per server with a usage ring per datastore. *@
+<PbsPage>
+    <PbsHero Title="@T("Sauvegardes")" AriaLabel="@T("Sauvegardes en chiffres")" Figures="@(_Servers is { Count: > 0 } ? Figures : null)">
+        @if (_Servers is { Count: > 0 } servers)
+        {
+            var unreachable = servers.Where(s => !s.Reachable).ToList();
+            <div class="pbs-chips">
+                <span class="pbs-chip"><i class="bi bi-archive-fill" aria-hidden="true"></i>@Count(servers.Count, T("serveur"), T("serveurs"))</span>
+                <span class="pbs-chip"><i class="bi bi-database-fill" aria-hidden="true"></i>@Count(servers.Sum(s => s.Datastores.Count), "datastore", "datastores")</span>
+                @if (unreachable.Count > 0)
+                {
+                    <span class="pbs-chip pbs-chip-crit" title="@ObjectList.Lines(unreachable.Select(s => s.Server.Name))">
+                        <i class="bi bi-plug" aria-hidden="true"></i>@Count(unreachable.Count, T("injoignable"), T("injoignables"))
+                    </span>
+                }
+            </div>
+        }
+        @* Actions in the title bar, no longer in the breadcrumb line. *@
+        <div class="pbs-hero-actions" data-row-fit="actions">
+            @* What fills these servers: the scheduled backups of the datacenters (Scheduler), one click away. *@
+            <AuthorizeView Roles="@UserRoles.ReadInventory">
+                <a class="btn btn-outline-secondary btn-sm" href="@AppLinks.BackupPlanner()" title="@T("Sauvegardes programmées")"><i class="bi bi-calendar-check" aria-hidden="true"></i> @T("Programmées")</a>
+            </AuthorizeView>
+            <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                <a class="btn btn-outline-secondary btn-sm" href="/infrastructure?tab=pbs" title="@T("Gérer les serveurs")"><i class="bi bi-gear" aria-hidden="true"></i> @T("Serveurs")</a>
+            </AuthorizeView>
+            @if (_Servers is { Count: > 0 })
+            {
+                <span class="rf-keep-group" data-rf-keep><CsvExportButton FileName="sauvegardes-serveurs-pbs" Build="BuildCsv"/></span>
+            }
+            <span class="rf-keep-group" data-rf-keep><SyncStamp ReadAt="ReadAt" Loading="_Refreshing" OnRefresh="() => LoadAsync(true)" Title="@T("Serveurs PBS : relus en fond (Paramètres › Relecture des pages PBS)")" EveryMinutes="_RefreshMinutes"/></span>
+        </div>
+    </PbsHero>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (_Servers is null && _Error is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (_Servers is { Count: 0 })
+    {
+        <div class="empty-state">
+            <i class="bi bi-archive"></i>
+            <p>@T("Aucun serveur PBS configuré.")</p>
+            <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                <a class="btn btn-primary btn-sm" href="/infrastructure?tab=pbs">@T("Ajouter un serveur PBS") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+            </AuthorizeView>
+        </div>
+    }
+    else if (_Servers is not null)
+    {
+        var now = DateTimeOffset.UtcNow;
+        <section class="pbs-servers tile-grid" id="pbs-servers" aria-label="@T("Serveurs")">
+            @foreach (var o in _Servers)
+            {
+                <article class="pbs-server">
+                    <div class="pbs-server-head">
+                        @if (o.Server.Number > 0)
+                        {
+                            <span class="dc-no" title="@T("N° du serveur : il entre dans le n° de ses opérations")">@T("N° {0}", o.Server.Number)</span>
+                        }
+                        <a class="pbs-server-name" href="@AppLinks.Pbs(o.Server.Id)">@o.Server.Name</a>
+                        <a class="px-weblink" href="@WebLinks.Root(o.Server)" target="_blank" rel="noopener" title="@T("Interface web PBS")" aria-label="@T("Interface web PBS")">
+                            <i class="bi bi-box-arrow-up-right"></i>
+                        </a>
+                        <span class="pbs-server-badge"><ProtectionBadge Protection="o.Server.Protection"/></span>
+                    </div>
+                    @if (!o.Reachable)
+                    {
+                        <ApiErrorAlert Error="o.Error" CssClass="mb-0"/>
+                    }
+                    else
+                    {
+                        var missing = PbsSummary.MissingPrivileges(o.Access);
+                        var tokenState = PbsSummary.TokenState(o.Access);
+                        @if (o.Datastores.Count == 0)
+                        {
+                            <div class="pbs-store pbs-store-empty">
+                                @if (missing.Count > 0)
+                                {
+                                    <PbsRing AriaLabel="@T("Occupation non lisible")"/>
+                                    <strong title="@PbsPrivileges.Summary(o.Access!.TokenId, o.Access.Checks)">@T("Jeton sans {0}", ObjectList.Values(missing))</strong>
+                                    <a href="@AppLinks.Pbs(o.Server.Id)">@T("Diagnostic")</a>
+                                }
+                                else
+                                {
+                                    <i class="bi bi-database" aria-hidden="true"></i>
+                                    <strong>@T("Aucun datastore")</strong>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="pbs-stores tile-grid-s">
+                                @foreach (var store in o.Datastores)
+                                {
+                                    double? fraction = store.UsageReadable ? DisplayFormat.Ratio(store.Used, store.Total) : null;
+                                    var soon = PbsSummary.SaturatesSoon(store.EstimatedFull, now, _SaturationDays);
+                                    <a class="pbs-store @(PbsSummary.NeedsAttention(store, now, _SaturationDays) ? "pbs-store-alert" : "")"
+                                       href="@($"{AppLinks.Pbs(o.Server.Id)}?tab=content&store={Uri.EscapeDataString(store.Name)}")" title="@StoreTitle(store)">
+                                        <PbsRing Fraction="fraction" Peak="store.UsedPeak" AriaLabel="@($"{store.Name} {(fraction is { } f ? PbsRing.Percent(f) : T("non lisible"))}")"/>
+                                        <strong class="pbs-store-name">
+                                            @store.Name
+                                            @if (PbsSummary.GcFailed(store))
+                                            {
+                                                <i class="bi bi-recycle pbs-icon-crit" role="img" aria-label="@T("GC en échec")"></i>
+                                            }
+                                            else if (PbsSummary.GcWarned(store))
+                                            {
+                                                <i class="bi bi-recycle pbs-icon-warn" role="img" aria-label="@T("GC avec avertissements")"></i>
+                                            }
+                                            @if (store.Maintenance is not null)
+                                            {
+                                                <i class="bi bi-cone-striped pbs-icon-warn" role="img" aria-label="@T("Maintenance")"></i>
+                                            }
+                                        </strong>
+                                        <span class="pbs-store-date @(soon ? "pbs-text-crit" : "")">
+                                            @(store.EstimatedFull is { } full ? T("plein le {0}", DisplayFormat.Date(full)) : "—")
+                                        </span>
+                                    </a>
+                                }
+                            </div>
+                            @if (tokenState == PbsTokenState.Missing)
+                            {
+                                <div class="pbs-server-alert pbs-text-crit" title="@PbsPrivileges.Summary(o.Access!.TokenId, o.Access.Checks)">
+                                    <i class="bi bi-shield-x" aria-hidden="true"></i> @T("Jeton sans {0} ·", ObjectList.Values(missing)) <a href="@AppLinks.Pbs(o.Server.Id)">@T("Diagnostic")</a>
+                                </div>
+                            }
+                            else if (tokenState == PbsTokenState.Unverified)
+                            {
+                                <div class="pbs-server-alert pbs-text-warn" title="@o.Access!.PermissionsError">
+                                    <i class="bi bi-shield-exclamation" aria-hidden="true"></i> @T("Droits non vérifiables ·") <a href="@AppLinks.Pbs(o.Server.Id)">@T("Diagnostic")</a>
+                                </div>
+                            }
+                        }
+                        <div class="pbs-server-foot">
+                            <span title="@(T("Proxmox Backup Server {0} · uptime {1}", o.Version, DisplayFormat.Uptime(o.UptimeSeconds)))">
+                                @(o.StatusReadable ? T("{0}, en marche depuis {1}", o.Version, UptimeShort(o.UptimeSeconds)) : o.Version)
+                            </span>
+                            @if (o.StatusReadable)
+                            {
+                                <span title="@(T("Charge CPU{0}", UsagePeak.Suffix(_PeakHours, o.CpuPeak, o.CpuUsage)))">@T("CPU {0}", DisplayFormat.CompactPercent(o.CpuUsage))</span>
+                                <span title="@($"{DisplayFormat.Bytes(o.MemUsed)} / {DisplayFormat.Bytes(o.MemTotal)}{UsagePeak.Suffix(_PeakHours, o.MemPeak, DisplayFormat.Ratio(o.MemUsed, o.MemTotal))} ({PbsSummary.MemoryNote})")">@T("RAM {0}", DisplayFormat.CompactPercent(DisplayFormat.Ratio(o.MemUsed, o.MemTotal)))</span>
+                            }
+                            else
+                            {
+                                <span title="@T("Le jeton n'a pas Sys.Audit sur /system/status")"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("état non lisible")</span>
+                            }
+                            @if (!o.JobsReadable)
+                            {
+                                <span title="@T("Sans Datastore.Audit, PBS rend une liste de jobs vide")"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("jobs non lisibles")</span>
+                            }
+                            else if (o.Jobs.Where(j => j.Failed).ToList() is { Count: > 0 } failed)
+                            {
+                                <span class="pbs-text-crit" title="@ObjectList.Lines(failed.Select(j => T("{0} : {1}", $"{JobType(j.Type)} {j.Id}", j.LastRunState)))">
+                                    @Count(failed.Count, T("job en échec"), T("jobs en échec"))
+                                </span>
+                            }
+                        </div>
+                    }
+                </article>
+            }
+        </section>
+    }
+</PbsPage>
+
+@code {
+    private IReadOnlyList<PbsOverviewDto>? _Servers;
+
+    /// <summary>CSV export: one row per datastore of the displayed servers (an unreachable server or one without a datastore has its own row).</summary>
+    private string BuildCsv()
+    {
+        var rows = new List<(PbsOverviewDto Server, PbsDatastoreDto? Store)>();
+        foreach (var server in _Servers ?? [])
+        {
+            if (server.Datastores.Count == 0)
+                rows.Add((server, null));
+            else
+                rows.AddRange(server.Datastores.Select(d => (server, (PbsDatastoreDto?)d)));
+        }
+
+        return CsvExport.Build(rows,
+        [
+            new CsvColumn<(PbsOverviewDto Server, PbsDatastoreDto? Store)>(T("Serveur"), r => r.Server.Server.Name),
+            new(T("Version"), r => r.Server.Version),
+            new(T("Joignable"), r => r.Server.Reachable),
+            new(T("Datastore"), r => r.Store?.Name),
+            new(T("Utilisé (octets)"), r => r.Store is { UsageReadable: true } ? r.Store.Used : null),
+            new(T("Total (octets)"), r => r.Store is { UsageReadable: true } ? r.Store.Total : null),
+            new(T("Saturation estimée"), r => r.Store?.EstimatedFull),
+            new(T("Dernier GC"), r => r.Store?.LastGc)
+        ]);
+    }
+
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private bool _Refreshing;
+    private long _SaturationDays = SettingRules.DefaultInteger(PbsSettings.SaturationDays);
+
+    /// <summary>Figures of the navy panel: cumulative usage, closest saturation, failed jobs and GC.</summary>
+    private RenderFragment Figures => __builder =>
+    {
+        var servers = _Servers ?? [];
+        var capacity = PbsSummary.Capacity(servers.Where(s => s.Reachable).SelectMany(s => s.Datastores));
+        var now = DateTimeOffset.UtcNow;
+        var saturation = PbsSummary.NextSaturation(servers, now);
+        var failures = PbsSummary.Failures(servers);
+        var hiddenJobs = servers.Where(s => s is { Reachable: true, JobsReadable: false }).Select(s => s.Server.Name).ToList();
+        if (capacity is not null)
+        {
+            <PbsFigure Icon="bi-database-fill" Value="@((capacity.Fraction * 100).ToString("0.0", CultureInfo.CurrentCulture))" Unit="@DisplayFormat.PercentSign" Tone="@LevelTone(capacity.Fraction)"
+                       Label="@(T("{0} sur {1}", DisplayFormat.Bytes(capacity.Used), DisplayFormat.Bytes(capacity.Total)))"
+                       Title="@T("Occupation cumulée des datastores lisibles")" Href="/pbs#pbs-servers"/>
+        }
+        else
+        {
+            <PbsFigure Icon="bi-database-fill" Label="@T("occupation non lisible")" Tone="PbsFigure.FigureTone.Muted" Title="@T("Aucune occupation lisible (droits des jetons)")" Href="/pbs#pbs-servers"/>
+        }
+        if (saturation is not null)
+        {
+            @* "135 days of space on lab" (and not "135 d before lab full"). *@
+            <PbsFigure Icon="bi-hourglass-split" Value="@PbsSummary.DaysUntil(saturation.Date, now).ToString(CultureInfo.CurrentCulture)"
+                       Unit="@(PbsSummary.DaysUntil(saturation.Date, now) == 1 ? T(" jour") : T(" jours"))"
+                       Label="@T("de place sur {0}", saturation.Store)"
+                       Tone="@(PbsSummary.SaturatesSoon(saturation.Date, now, _SaturationDays) ? PbsFigure.FigureTone.Crit : PbsFigure.FigureTone.Info)"
+                       Title="@(T("{0} ({1}) plein vers le {2}", saturation.Store, saturation.Server, DisplayFormat.Date(saturation.Date)))"
+                       Href="@(servers.FirstOrDefault(s => s.Server.Name == saturation.Server) is { } full ? AppLinks.Pbs(full.Server.Id, saturation.Store) : "/pbs#pbs-servers")"/>
+        }
+        else
+        {
+            <PbsFigure Icon="bi-hourglass-split" Label="@T("saturation non estimée")" Tone="PbsFigure.FigureTone.Muted" Title="@T("PBS n'estime aucune date de saturation")" Href="/pbs#pbs-servers"/>
+        }
+        <PbsFigure Icon="bi-calendar-x-fill" Value="@DisplayFormat.Count(failures.Count)" Label="@T("échecs (jobs, nettoyage)")"
+                   Tone="@(failures.Count > 0 ? PbsFigure.FigureTone.Warn : PbsFigure.FigureTone.Ok)" Title="@FailuresTitle(failures, hiddenJobs)"
+                   Href="/pbs#pbs-servers"/>
+    };
+
+    /// <summary>Period of the maxima ("max 24 h" of CPU and RAM, on hover).</summary>
+    private int _PeakHours = 24;
+
+    /// <summary>Rate of the background new readings of the PBS pages (Settings), said next to "Sync".</summary>
+    private long? _RefreshMinutes;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.DatacentersChanged += OnChanged;
+        // Prerender (F5, typed address): the page and its spinner right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        if ((await _PublicSettings.GetValuesAsync()) is { } values)
+        {
+            _SaturationDays = SettingRules.IntegerOf(PbsSettings.SaturationDays, values);
+            _RefreshMinutes = SettingRules.IntegerOf(PbsSettings.RefreshMinutes, values);
+            _PeakHours = (int)SettingRules.IntegerOf(InterfaceSettings.PeakHours, values);
+        }
+        await LoadAsync();
+    }
+
+    /// <summary>Oldest reading of the displayed servers (null: none).</summary>
+    private DateTimeOffset? ReadAt => _Servers?.Select(s => s.ReadAt).Min();
+
+    private Task LoadAsync() => LoadAsync(false);
+
+    /// <summary>Last background reading, without waiting for PBS; <paramref name="refresh" /> (Refresh) reads each server again.</summary>
+    private async Task LoadAsync(bool refresh)
+    {
+        (_Loading, _Refreshing) = (true, refresh);
+        StateHasChanged();
+        var response = await _Api.GetPbsOverviewsAsync(refresh);
+        (_Loading, _Refreshing) = (false, false);
+        (_Servers, _Error) = response.Success ? (response.Data, null) : (_Servers, response.Error);
+        StateHasChanged();
+    }
+
+    private static string Count(int count, string singular, string plural) => $"{DisplayFormat.Count(count)} {(count > 1 ? plural : singular)}";
+
+
+    private static string UptimeShort(long seconds) => PbsSummary.UptimeDays(seconds) is { } days ? T("{0} j", days) : DisplayFormat.Uptime(seconds);
+
+    private static PbsFigure.FigureTone LevelTone(double fraction) => DisplayFormat.UsageLevel(fraction) switch
+    {
+        "usage-critical" => PbsFigure.FigureTone.Crit,
+        "usage-warning" => PbsFigure.FigureTone.Warn,
+        _ => PbsFigure.FigureTone.Ok
+    };
+
+    private static string JobType(string type) => type switch
+    {
+        "gc" => "GC",
+        "verify" => T("vérification"),
+        "prune" => T("purge"),
+        "sync" => T("synchronisation"),
+        _ => type
+    };
+
+    private static string FailuresTitle(IReadOnlyList<PbsFailure> failures, IReadOnlyList<string> hiddenJobs)
+    {
+        var text = failures.Count == 0
+            ? T("Aucun job ni GC en échec")
+            : T("{0} en échec", ObjectList.Values(failures.Select(f => f.Kind == PbsFailureKind.Job ? $"{JobType(f.JobType ?? "")} {f.Name} ({f.Server})" : T("GC {0} ({1})", f.Name, f.Server))));
+        return hiddenJobs.Count == 0 ? text : T("{0} ; jobs non lisibles sur {1} (droits du jeton)", text, ObjectList.Values(hiddenJobs));
+    }
+
+    private string StoreTitle(PbsDatastoreDto store)
+    {
+        var parts = new List<string>
+        {
+            // "free" = the free space of PBS (avail, filesystem reserve deducted), like the backup window; never total minus used.
+            store.UsageReadable
+                ? T("{0} : {1}", store.Name, $"{DisplayFormat.Bytes(store.Used)} / {DisplayFormat.Bytes(store.Total)} · {T("{0} libres", DisplayFormat.Bytes(store.Available))}")
+                : T("{0} : occupation non lisible (droits du jeton)", store.Name)
+        };
+        if (store.EstimatedFull is { } full)
+            parts.Add(T("plein vers le {0}", DisplayFormat.Date(full)));
+        if (PbsSummary.GcFailed(store))
+            parts.Add(T("GC en échec : {0}", store.LastGcStatus));
+        else if (PbsSummary.GcWarned(store))
+            parts.Add(T("GC avec avertissements : {0}", store.LastGcStatus));
+        if (store.Maintenance is { } maintenance)
+            parts.Add($"maintenance : {maintenance}");
+        if (store.Error is { } error)
+            parts.Add(error);
+        parts.Add(T("contenu du datastore"));
+        return string.Join(" · ", parts);
+    }
+
+    private void OnChanged() => _ = InvokeAsync(LoadAsync);
+
+    public void Dispose() => _Hub.DatacentersChanged -= OnChanged;
+}

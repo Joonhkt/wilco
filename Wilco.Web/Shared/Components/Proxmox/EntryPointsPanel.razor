@@ -1,0 +1,69 @@
+@inject PublicSettingsState _Settings
+@using Entities.Settings
+
+@*
+    Entry nodes of a datacenter or a PBS that has backup URLs: the URL serving the requests, those that failed on the last
+    attempt (application requests, Health page checks). Nothing is shown without a backup URL. Without the
+    "Datacenters and PBS" function, the API does not give the backup URLs, only the state of the entry nodes (to those who read the whole datacenter).
+*@
+@if (Endpoint.FallbackUrls.Count > 0 || Endpoint.EntryPoints.Count > 1)
+{
+    var points = Points;
+    var active = points.FirstOrDefault(p => p.Active);
+    @if (active is not null && active.Url != Endpoint.ApiUrl && active.DownSince is null)
+    {
+        <div class="alert alert-warning entry-points-alert">
+            <i class="bi bi-signpost-split"></i>
+            <span>
+                @T("L'URL principale ne répond pas : l'application passe par") <code>@active.Url</code>@T(". Elle y revient d'elle-même dès que la principale répond (nouvel essai toutes les {0}).", HealthText.Duration(_PrimaryRetrySeconds))
+            </span>
+        </div>
+    }
+    <div class="entry-points">
+        <span class="entry-points-title"><i class="bi bi-diagram-2"></i> @T("Nœuds d'entrée")</span>
+        @for (var i = 0; i < points.Count; i++)
+        {
+            var point = points[i];
+            <span class="entry-point entry-point-@State(point)" title="@Title(point)">
+                <i class="bi @Icon(point)"></i>
+                <code>@point.Url</code>
+                <span class="entry-point-role">@(i == 0 ? T("principale") : T("secours {0}", i))</span>
+                @if (point.DownSince is { } since)
+                {
+                    <span class="badge badge-danger">@T("en panne depuis {0}", DisplayFormat.DateTime(since))</span>
+                }
+                else if (point.Active)
+                {
+                    <span class="badge badge-success">@T("active")</span>
+                }
+            </span>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public DatacenterDto Endpoint { get; set; } = null!;
+
+    /// <summary>Return to the main URL (setting "proxmox.secours.retour-principale").</summary>
+    private long _PrimaryRetrySeconds = SettingRules.DefaultInteger(ProxmoxSettings.PrimaryRetrySeconds);
+
+    protected override async Task OnInitializedAsync() => _PrimaryRetrySeconds = await _Settings.GetIntegerAsync(ProxmoxSettings.PrimaryRetrySeconds);
+
+    /// <summary>States seen by the API; with no request since it started, the configured URLs (the main one active).</summary>
+    private IReadOnlyList<EntryPointStatusDto> Points => Endpoint.EntryPoints.Count > 0
+        ? Endpoint.EntryPoints
+        : [new EntryPointStatusDto { Url = Endpoint.ApiUrl, Active = true }, .. Endpoint.FallbackUrls.Select(u => new EntryPointStatusDto { Url = u })];
+
+    private static string State(EntryPointStatusDto point) => point.DownSince is not null ? "down" : point.Active ? "active" : "standby";
+
+    private static string Icon(EntryPointStatusDto point) =>
+        point.DownSince is not null ? "bi-x-circle-fill" : point.Active ? "bi-check-circle-fill" : point.LastSuccess is not null ? "bi-check-circle" : "bi-circle";
+
+    private static string Title(EntryPointStatusDto point) => point switch
+    {
+        { DownSince: not null } => T("Injoignable au dernier essai ({0}) : {1}", (point.LastFailure is { } at ? DisplayFormat.DateTime(at) : "?"), point.LastError),
+        { LastSuccess: { } ok } => T("Dernière réponse : {0}", DisplayFormat.DateTime(ok)),
+        _ => T("Pas encore essayée depuis le démarrage de l'API")
+    };
+}

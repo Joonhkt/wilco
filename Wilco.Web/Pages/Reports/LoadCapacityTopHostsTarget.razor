@@ -1,0 +1,92 @@
+@* Capacity › detail of a host: target CPU (ordered hardware, Wilco data); an admin enters it in place (model, cores, threads). *@
+<div class="lcth-target">
+    <div class="lct-dl">@T("CPU cible")</div>
+    @if (_Editing)
+    {
+        <form class="lcth-form" @onsubmit="SaveAsync" @onsubmit:preventDefault>
+            <label>@T("Modèle")<input class="form-control form-control-sm" maxlength="64" placeholder="EPYC 7543P" @bind="_Model"/></label>
+            <label>@T("Cœurs (tous sockets)")<input class="form-control form-control-sm" type="number" min="1" max="2048" @bind="_Cores"/></label>
+            <label>@T("Threads (tous sockets)")<input class="form-control form-control-sm" type="number" min="1" max="4096" @bind="_Threads"/></label>
+            <div class="lcth-buttons">
+                <button type="submit" class="btn btn-primary btn-sm" disabled="@_Busy"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                @if (Target is not null)
+                {
+                    <button type="button" class="btn btn-outline-danger btn-sm" disabled="@_Busy" @onclick="RemoveAsync"><i class="bi bi-trash" aria-hidden="true"></i> @T("Retirer")</button>
+                }
+                <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@_Busy" @onclick="() => _Editing = false"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+            </div>
+        </form>
+        @if (_Error is not null)
+        {
+            <p class="lr-error">@_Error</p>
+        }
+    }
+    else
+    {
+        <p class="lcth-line">
+            @if (Target is { } target)
+            {
+                <span title="@T("Saisi dans {app}, pas lu sur Proxmox")">@T("{0} : {1} cœurs, {2} threads", target.Model, target.Cores, target.Threads)</span>
+            }
+            else
+            {
+                <span class="lr-dim">@T("Non saisi")</span>
+            }
+            @if (Edit is not null)
+            {
+                <AuthorizeView Roles="@UserRoles.ManageCapacityPlan">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="Start"><i class="bi bi-cpu" aria-hidden="true"></i> @(Target is null ? T("Saisir") : T("Modifier"))</button>
+                </AuthorizeView>
+            }
+        </p>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    [Parameter]
+    public LoadCpuTargetDto? Target { get; set; }
+
+    [CascadingParameter]
+    public LoadCapacityEdit? Edit { get; set; }
+
+    private bool _Editing;
+    private bool _Busy;
+    private string? _Error;
+    private string _Model = "";
+    private int _Cores;
+    private int _Threads;
+
+    private void Start()
+    {
+        (_Model, _Cores, _Threads, _Error, _Editing) = (Target?.Model ?? "", Target?.Cores ?? 0, Target?.Threads ?? 0, null, true);
+    }
+
+    private Task SaveAsync() => RunAsync(async () =>
+    {
+        var request = new LoadCpuTargetRequest { Model = _Model.Trim(), Cores = _Cores, Threads = _Threads };
+        return LoadCpuTargetValidator.Check(request) ?? (await Edit!.Api.SaveLoadCpuTargetAsync(Edit!.DatacenterId, Node, request)).Error?.Message;
+    });
+
+    private Task RemoveAsync() => RunAsync(async () => (await Edit!.Api.RemoveLoadCpuTargetAsync(Edit!.DatacenterId, Node)).Error?.Message);
+
+    private async Task RunAsync(Func<Task<string?>> send)
+    {
+        (_Busy, _Error) = (true, null);
+        try
+        {
+            _Error = await send();
+            if (_Error is null)
+            {
+                _Editing = false;
+                await Edit!.ReloadAsync();
+            }
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+}

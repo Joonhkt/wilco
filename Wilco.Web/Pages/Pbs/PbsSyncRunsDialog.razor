@@ -1,0 +1,84 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Runs of a sync job (Jobs tab): the latest ones, most recent on top; start, duration, volume copied (read from the PBS
+    log), outcome with its reason on hover. The task itself is in Tasks, like any PBS task.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Passages de {0}", _JobId)" TitleIcon="bi-clock-history" OnClose="() => _Open = false">
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (!_Open)
+    {
+    }
+    else if (_Runs is null && _Error is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (_Runs is { Count: 0 })
+    {
+        <p class="text-muted">@T("Aucun passage parmi les tâches récentes du PBS.")</p>
+    }
+    else if (_Runs is { } runs)
+    {
+        <table class="table table-sm">
+            <thead>
+            <tr>
+                <th>@T("Début")</th>
+                <th>@T("Durée")</th>
+                <th>@T("Copié")</th>
+                <th>@T("Issue")</th>
+            </tr>
+            </thead>
+            <tbody>
+            @foreach (var run in runs)
+            {
+                <tr>
+                    <td>@DisplayFormat.DateTime(run.StartedAt)</td>
+                    <td>@(run.Duration is { } d ? AuditDisplay.Duration((long)d.TotalMilliseconds) : "—")</td>
+                    <td>@(run.TransferredBytes is { } bytes ? DisplayFormat.Bytes(bytes) : "—")</td>
+                    <td>
+                        @if (run.Running)
+                        {
+                            <span class="badge badge-info">@T("en cours")</span>
+                        }
+                        else if (run.Failed)
+                        {
+                            <span class="badge badge-danger" title="@run.State">@T("échec")</span>
+                            <small class="text-muted">@run.State</small>
+                        }
+                        else
+                        {
+                            <span class="badge badge-success" title="@run.State">@T("réussi")</span>
+                        }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    }
+</DetailDialog>
+
+@code {
+    private DetailDialog _Dialog = null!;
+    private bool _Open;
+    private string _JobId = "";
+    private IReadOnlyList<PbsSyncRunDto>? _Runs;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public DatacenterDto Server { get; set; } = null!;
+
+    public async Task ShowAsync(string jobId)
+    {
+        (_Open, _JobId, _Runs, _Error) = (true, jobId, null, null);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var response = await _Api.GetPbsSyncRunsAsync(Server.Id, _JobId);
+        (_Runs, _Error) = (response.Data, response.Error);
+    }
+}

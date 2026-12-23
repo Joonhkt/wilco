@@ -1,0 +1,270 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Sync to / from another PBS" (Jobs tab): a single window. The other PBS is taken from the {app}
+    list; {app} itself creates, on the source, a read account and its token (DatastoreReader role on the datastore read), then on the target
+    the remote and the job. No secret to type or shown. Both PBS armed with a single code (target card with "Also").
+*@
+<ArmedDialog @ref="_Dialog" CssClass="pbsy" Title="@T("Synchroniser avec un autre PBS")" TitleIcon="bi-arrow-left-right" OnClose="() => _Open = false">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Open)
+        {
+            var error = Refusal;
+            <div class="pbsy-ways" role="radiogroup" aria-label="@T("Sens")">
+                @foreach (var (direction, label, hint, icon) in Ways)
+                {
+                    <button type="button" role="radio" aria-checked="@(_Direction == direction ? "true" : "false")" class="pbsy-way @(_Direction == direction ? "active" : "")"
+                            @onclick="() => PickDirection(direction)">
+                        <i class="bi @icon" aria-hidden="true"></i>
+                        <strong>@label</strong>
+                        <small>@hint</small>
+                    </button>
+                }
+            </div>
+
+            @if (Others.Count == 0)
+            {
+                <p class="text-muted">@T("Aucun autre PBS déclaré dans {app} : en ajouter un depuis la page PBS.")</p>
+            }
+            else
+            {
+                <div class="pbsy-grid">
+                    <div>
+                        <span class="form-label">@(_Direction == PbsSyncDirection.To ? T("Vers") : T("Depuis"))</span>
+                        <SingleSelect TValue="string" Icon="bi-hdd-rack" AriaLabel="@T("Autre PBS")" Options="OtherOptions" @bind-Value="_OtherId" @bind-Value:after="LoadOtherAsync"/>
+                    </div>
+                    <label>
+                        <span class="form-label">@T("Nom du job")</span>
+                        <input type="text" class="form-control" maxlength="@PbsConfigRules.MaxJobIdLength" @bind="_JobId" @bind:event="oninput"/>
+                    </label>
+                    <div>
+                        <span class="form-label">@T("Datastore copié ({0})", SourceName)</span>
+                        <SingleSelect TValue="string" Icon="bi-database" AriaLabel="@T("Datastore source")" Options="Options(SourceStores)" @bind-Value="_SourceStore"/>
+                    </div>
+                    <div>
+                        <span class="form-label">@T("Datastore qui reçoit ({0})", TargetName)</span>
+                        <SingleSelect TValue="string" Icon="bi-database" AriaLabel="@T("Datastore cible")" Options="Options(TargetStores)" @bind-Value="_TargetStore"/>
+                    </div>
+                    <label>
+                        <span class="form-label">@T("Planification")</span>
+                        <input type="text" class="form-control" maxlength="128" @bind="_Schedule" @bind:event="oninput"/>
+                        <small class="pbsy-hint">@T("daily, 02:00, sat 05:00, *:0/30")</small>
+                    </label>
+                </div>
+                @if (_OtherError is { } otherError)
+                {
+                    <p class="pbs-text-warn"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("{0} illisible : {1}", OtherName, otherError)</p>
+                }
+
+                <label class="form-check form-switch pbsy-switch">
+                    <input type="checkbox" class="form-check-input" @bind="_RemoveVanished"/>
+                    <span><strong>@T("Retirer ce qui a disparu à la source")</strong><small>@T("Supprime sur {0} les sauvegardes absentes de {1} : irréversible.", TargetName, SourceName)</small></span>
+                </label>
+                @if (_RemoveVanished && TargetStore is { } local)
+                {
+                    <div class="pbsy-danger" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                        <span>
+                            @T("Si {0} se vide ou si son accès est coupé, {1} peut perdre jusqu'à", SourceName, $"{TargetName}/{local.Name}")
+                            <strong>@Words.N(local.SnapshotCount ?? 0, T("sauvegarde"), T("sauvegardes"))</strong>
+                            @if (local.UsageReadable)
+                            {
+                                <span>(@DisplayFormat.Bytes(local.Used))</span>
+                            }
+                            @T(". Garder cette case décochée sauf besoin.")
+                        </span>
+                    </div>
+                }
+
+                <button type="button" class="pbsy-fold" aria-expanded="@(_Advanced ? "true" : "false")" @onclick="() => _Advanced = !_Advanced">
+                    <i class="bi @(_Advanced ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Réglages avancés")
+                </button>
+                @if (_Advanced)
+                {
+                    <div class="pbsy-grid pbsy-advanced">
+                        <label>
+                            <span class="form-label">@T("Namespace copié")</span>
+                            <input type="text" class="form-control" maxlength="256" placeholder="@T("racine")" @bind="_SourceNs" @bind:event="oninput"/>
+                        </label>
+                        <label>
+                            <span class="form-label">@T("Namespace qui reçoit")</span>
+                            <input type="text" class="form-control" maxlength="256" placeholder="@T("racine")" @bind="_TargetNs" @bind:event="oninput"/>
+                        </label>
+                    </div>
+                }
+                <p class="pbsy-hint">
+                    <i class="bi bi-key" aria-hidden="true"></i>
+                    @T("{app} crée sur {0} un compte de lecture seule et son jeton, puis sur {1} le remote et le job. Aucun secret à saisir.", SourceName, TargetName)
+                </p>
+
+                @* Validated on click: nothing in red before the first attempt. *@
+                <FormError Message="@(_Tried ? error : null)"/>
+                <OperationTargetCard @ref="_TargetCard" Target="@HereTarget" Also="@OtherTarget" HeavyTargetName="@(_RemoveVanished ? _JobId.Trim() : null)"
+                                     ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Refusal is not null)" Title="@Refusal" OnBlocked="() => _Tried = true"
+                     Tone="@(_RemoveVanished ? ActionTone.Red : ActionTone.Neutral)" OnClick="RunAsync">
+            <i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Mettre en place")
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private ErrorDetail? _Error;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _Tried;
+    private bool _Advanced;
+    private PbsSyncDirection _Direction;
+    private IReadOnlyList<DatacenterDto> _Servers = [];
+    private string _OtherId = "";
+    private PbsOverviewDto? _Other;
+    private string? _OtherError;
+    private string _SourceStore = "";
+    private string _TargetStore = "";
+    private string _SourceNs = "";
+    private string _TargetNs = "";
+    private string _JobId = "";
+    private string _Schedule = "";
+    private bool _RemoveVanished;
+
+    [Parameter, EditorRequired]
+    public PbsOverviewDto Overview { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public PbsConfigDto Config { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private DatacenterDto Server => Overview.Server;
+
+    private static (PbsSyncDirection, string, string, string)[] Ways =>
+    [
+        (PbsSyncDirection.To, T("Vers un autre PBS"), T("Ses sauvegardes copiées ailleurs"), "bi-box-arrow-right"),
+        (PbsSyncDirection.From, T("Depuis un autre PBS"), T("Les sauvegardes d'un autre copiées ici"), "bi-box-arrow-in-left")
+    ];
+
+    private IReadOnlyList<DatacenterDto> Others => [.. _Servers.Where(s => s.Id != Server.Id)];
+
+    private IReadOnlyList<SelectOption<string>> OtherOptions => [.. Others.Select(s => new SelectOption<string>(s.Id, s.Name) { Icon = "bi-hdd-rack" })];
+
+    private string OtherName => Others.FirstOrDefault(s => s.Id == _OtherId)?.Name ?? "?";
+    private string SourceName => _Direction == PbsSyncDirection.To ? Server.Name : OtherName;
+    private string TargetName => _Direction == PbsSyncDirection.To ? OtherName : Server.Name;
+
+    private IReadOnlyList<PbsDatastoreDto> OtherStores => _Other?.Datastores ?? [];
+    private IReadOnlyList<PbsDatastoreDto> SourceStores => _Direction == PbsSyncDirection.To ? Overview.Datastores : OtherStores;
+    private IReadOnlyList<PbsDatastoreDto> TargetStores => _Direction == PbsSyncDirection.To ? OtherStores : Overview.Datastores;
+    private PbsDatastoreDto? TargetStore => TargetStores.FirstOrDefault(d => d.Name == _TargetStore);
+
+    private static IReadOnlyList<SelectOption<string>> Options(IReadOnlyList<PbsDatastoreDto> stores) =>
+        [.. stores.Select(d => new SelectOption<string>(d.Name, d.Name) { Icon = "bi-database" })];
+
+    private OperationTarget HereTarget => new(new DatacenterRef(Server.Id, Server.Name, Server.Protection), T("synchro {0}", _JobId.Trim()), EndpointKind.Pbs,
+        Passkey: PasskeyPlan.ForAudits([AuditActions.PbsSyncPair], count: 1, kind: EndpointKind.Pbs));
+
+    private OperationTarget? OtherTarget => Others.FirstOrDefault(s => s.Id == _OtherId) is { } other
+        ? new OperationTarget(new DatacenterRef(other.Id, other.Name, other.Protection), T("synchro {0}", _JobId.Trim()), EndpointKind.Pbs)
+        : null;
+
+    private PbsSyncPairRequest Request => new()
+    {
+        OtherServerId = _OtherId, Direction = _Direction, SourceStore = _SourceStore, SourceNs = _SourceNs.Trim().Trim('/'), TargetStore = _TargetStore,
+        TargetNs = _TargetNs.Trim().Trim('/'), JobId = _JobId.Trim(), Schedule = _Schedule.Trim(), RemoveVanished = _RemoveVanished, Confirm = _TargetCard?.Typed
+    };
+
+    /// <summary>The refusal of the input, with the API rules (the retyped name is carried by the target card, not repeated here).</summary>
+    private string? Refusal
+    {
+        get
+        {
+            if (Others.FirstOrDefault(s => s.Id == _OtherId) is not { } other)
+                return T("Choisissez l'autre PBS.");
+            var here = new PbsSyncEndpoint(Server.Id, Server.Name, Host(Server.ApiUrl), Port(Server.ApiUrl), null);
+            var there = new PbsSyncEndpoint(other.Id, other.Name, Host(other.ApiUrl), Port(other.ApiUrl), null);
+            var (source, target) = PbsSyncPairRules.Ends(here, there, _Direction);
+            // Remotes and jobs of the target: known here only when the target is this PBS; otherwise the API reads them again.
+            var local = _Direction == PbsSyncDirection.From;
+            return PbsSyncPairRules.Refusal(source, target, Request with { Confirm = _JobId.Trim() }, [.. SourceStores.Select(d => d.Name)],
+                [.. TargetStores.Select(d => d.Name)], local ? Config.Remotes : [], local ? Config.Jobs : []);
+        }
+    }
+
+    // The host and port the API keeps (443 without an explicit port in https, IPv6 host without brackets): the screen and the API talk about the same server.
+    private static string Host(string url) => PbsContentRules.ApiEndpoint(url)?.Host ?? url;
+    private static int Port(string url) => PbsContentRules.ApiEndpoint(url)?.Port ?? PbsContentRules.DefaultPort;
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_Open, _Busy, _Ready, _Error, _Tried, _Advanced, _RemoveVanished) = (true, false, false, null, false, false, false);
+        (_SourceNs, _TargetNs, _Schedule, _Direction, _Other, _OtherError) = ("", "", "02:00", PbsSyncDirection.To, null, null);
+        var servers = await _Api.GetPbsServersAsync();
+        (_Servers, _Error) = (servers.Data ?? [], servers.Error);
+        _OtherId = Others.FirstOrDefault()?.Id ?? "";
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await LoadOtherAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void PickDirection(PbsSyncDirection direction)
+    {
+        _Direction = direction;
+        _RemoveVanished = false;
+        Defaults();
+    }
+
+    /// <summary>Datastores of the other PBS (its view, with the number of backups for the dangerous box).</summary>
+    private async Task LoadOtherAsync()
+    {
+        (_Other, _OtherError) = (null, null);
+        if (_OtherId is { Length: > 0 } other)
+        {
+            var response = await _Api.GetPbsOverviewAsync(other);
+            // Another PBS chosen during the reading: its datastores are never applied under the next one.
+            if (other != _OtherId)
+                return;
+            (_Other, _OtherError) = (response.Data, response.Error?.Message);
+        }
+
+        Defaults();
+    }
+
+    private void Defaults()
+    {
+        _SourceStore = SourceStores.FirstOrDefault()?.Name ?? "";
+        _TargetStore = TargetStores.FirstOrDefault()?.Name ?? "";
+        var prefix = "sync-" + PbsSyncPairRules.Slug(SourceName, PbsConfigRules.MaxJobIdLength - 8);
+        var taken = _Direction == PbsSyncDirection.From ? Config.Jobs.Select(j => j.Id).ToHashSet() : [];
+        _JobId = Enumerable.Range(1, 50).Select(i => i == 1 ? prefix : $"{prefix}-{i}").FirstOrDefault(id => !taken.Contains(id)) ?? prefix;
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (Refusal is not null)
+            return;
+        var request = Request;
+        _Busy = true;
+        var done = await _Runner.RunInFormAsync(() => _Api.CreatePbsSyncPairAsync(Server.Id, request), T("Synchroniser avec un autre PBS"),
+            T("Synchro {0} en place : {1} → {2}.", request.JobId, SourceName, TargetName), error => _Error = error);
+        _Busy = false;
+        if (done is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+}

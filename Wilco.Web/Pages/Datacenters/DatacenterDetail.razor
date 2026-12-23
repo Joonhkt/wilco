@@ -1,0 +1,590 @@
+﻿@page "/datacenters/{Id}"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@using Wilco.Pages.Integrations
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+@inject UiState _Ui
+@inject IJSRuntime _Js
+@inject NavigationManager _Navigation
+@inject RouteResolver _Routes
+@using Entities.Settings
+@using Wilco.Pages.Ceph
+@using Wilco.Pages.Sdn
+
+@*
+    Datacenter page: the header as a card (identity, worst state, arming, big buttons, Administration),
+    the tabs (DetailTabs, like the node and VM pages), then the summary or the chosen tab: Nodes, Ceph (if installed),
+    SDN (Network from it), Storage ("Add a storage"), HA, Firewall, Options (cluster options), Backups, Tasks. A single access per subject:
+    Ceph and SDN are neither header buttons nor separate pages. Someone who only sees a pool or VMs of the
+    datacenter only gets the summary of their VMs and the tasks.
+*@
+<PageTitle>@T("{0} - {app}", (_Overview?.Datacenter.Name ?? T("Datacenter")))</PageTitle>
+
+@if (_Overview is null)
+{
+    @if (_Error is { Code: ApiErrorCodes.NotFound })
+    {
+        @* Unknown datacenter or outside one's rights: the same "not found" as any address. *@
+        <NotFoundScreen/>
+    }
+    else
+    {
+        @* Page opened right away: the header known from the address, the page loads underneath with its spinner. *@
+        <SheetShellHeader Name="@RouteNames.Datacenter(Id)" Icon="bi-buildings" Label="@T("En-tête du datacenter")" BackHref="@AppLinks.Datacenters"
+                          BackLabel="@T("Retour aux datacenters")"/>
+        <SectionLoad Error="_Error" OnRetry="() => LoadAsync(true)"/>
+    }
+}
+else
+{
+    var o = _Overview;
+    var points = Points(o);
+    @* Identical header on all tabs (the buttons do not move from one tab to another). *@
+    <div class="dcd">
+
+        <DatacenterHeader Overview="o" Nodes="_Nodes" Guests="_AllGuests" Docker="_Docker" Points="points" FailedBackups="Night?.Failed"
+                          MissingBackups="@(_Backups is { Error: null } read ? DatacenterSheetRules.WithoutBackup(_AllGuests, read, DateTimeOffset.UtcNow, _BackupMaxAgeDays) : null)"
+                          Commands="_Commands" Loading="_Loading" OnRefresh="() => LoadAsync(true)" OnChanged="() => LoadAsync(true)" OnShowPoints="ShowPoints"
+                          LateScripts="@ScriptHosts.Count(h => NodeSshScriptRules.Late(h.ScriptState))" OnSshScript="ShowSshScriptAsync"/>
+        <SshScriptDialog @ref="_SshScript" OnLaunched="() => LoadAsync(true)"/>
+
+        @if (!string.IsNullOrWhiteSpace(o.Datacenter.Description))
+        {
+            <p class="dcd-description">@o.Datacenter.Description</p>
+        }
+        <ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync(true)" CssClass="mb-3"/>
+
+        @if (!o.Health.Reachable)
+        {
+            <ApiErrorAlert Error="o.Health.Error" OnRetry="() => LoadAsync(true)" CssClass="mb-3"/>
+        }
+        else
+        {
+            @if (o.Partial)
+            {
+                <p class="dcd-partial">
+                    <i class="bi bi-funnel" aria-hidden="true"></i>
+                    <span>
+                        @(o.Nodes.Count == 0
+                            ? T("Vous ne voyez que les VM de votre périmètre (un pool, des VM ou des groupes d'objets) : totaux limités à elles, sans nœuds, stockages ni HA.")
+                            : T("Vous ne voyez que les VM et les nœuds de votre périmètre (groupes d'objets) : totaux limités à eux, sans HA."))
+                    </span>
+                </p>
+            }
+            else
+            {
+                <ApiErrorAlert Error="_NodesError" CssClass="mb-3"/>
+            }
+
+            var tab = o.Partial && _Tab != TabTasks ? TabOverview : _Tab;
+            <div id="dcd-tabs" class="dcd-tabs-anchor">
+                <DetailTabs AriaLabel="@T("Onglets du datacenter")" Current="@tab" Items="TabList(o)"/>
+            </div>
+
+            @switch (tab)
+            {
+                case TabNodes:
+                    <DatacenterHosts Overview="o" NodeFacts="_Nodes?.Nodes" Guests="_AllGuests" Docker="_Docker" Health="_Health" Ceph="@(_Ceph is { Available: true } ceph ? ceph : null)"
+                                     Scripts="ScriptHosts"
+                                     ReloadKey="_DeepKey" OnChanged="() => LoadAsync(true)"/>
+                    <section class="dcd-tabs-card" aria-label="@T("Nœuds")">
+                        @if (_Nodes?.FactsReadAt is { } readAt)
+                        {
+                            <p class="dcd-note" title="@T("Versions, redémarrages requis et mises à jour : gardés quelques minutes (Paramètres), relus par « Relire »")">
+                                @T("Versions lues à {0}", DisplayFormat.TimeSeconds(readAt))
+                            </p>
+                        }
+                        @* Before the versions are read (or if it fails): the inventory nodes, without version or update. *@
+                        <NodesTable Datacenter="o.Datacenter" RefreshKey="_RefreshKey" Statuses="_Statuses" Scripts="ScriptHosts"
+                                    Nodes="@(_Nodes?.Nodes ?? o.Nodes.Select(n => new NodeOverviewDto { Summary = n }).ToList())"/>
+                    </section>
+                    @* Corosync links: quorum, addresses per link; pencil and bin for those who maintain the nodes. *@
+                    <CorosyncLinksCard @key="@o.Datacenter.Id" Datacenter="@(new DatacenterRef(o.Datacenter.Id, o.Datacenter.Name, o.Datacenter.Protection))" CanChange="CanMaintain"/>
+                    @* Maintenance SSH key of this datacenter (same rights as in Integrations): collapsed, the state in a pill. *@
+                    <AuthorizeView Roles="@UserRoles.ManageIntegrations">
+                        <NodeSshCard @key="@o.Datacenter.Id" EndpointId="@o.Datacenter.Id" EndpointName="@o.Datacenter.Name" Kind="EndpointKind.Pve"
+                                     OnScript="@(CanMaintain ? EventCallback.Factory.Create(this, () => ShowSshScriptAsync(SshScriptOpening.Cluster)) : default)"/>
+                    </AuthorizeView>
+                    break;
+
+                case TabCeph:
+                    <CephPage Id="@o.Datacenter.Id" Embedded="true" Action="@Action"/>
+                    break;
+
+                case TabSdn:
+                    <SdnPage Id="@o.Datacenter.Id" Embedded="true" Action="@Action"/>
+                    break;
+
+                case TabStorages:
+                    <section class="dcd-tabs-card" aria-label="@T("Stockages")">
+                        <DatacenterStoragesTab Overview="o" CanAdd="CanAddStorage" OnChanged="() => LoadAsync(true)"/>
+                    </section>
+                    break;
+
+                case TabMappings:
+                    <DatacenterMappingsTab Overview="o"/>
+                    break;
+
+                case TabPools:
+                    <DatacenterPoolsTab Overview="o" Guests="_AllGuests" OnChanged="() => LoadAsync(true)"/>
+                    break;
+
+                case TabHa:
+                    <DatacenterHa Overview="o" GuestNames="_GuestNames" OnChanged="() => LoadAsync(true)"/>
+                    break;
+
+                case TabReplication:
+                    <DatacenterReplicationTab Overview="o" GuestNames="_GuestNames"/>
+                    break;
+
+                case TabFirewall:
+                    <DatacenterFirewall DatacenterId="@o.Datacenter.Id"/>
+                    break;
+
+                case TabOptions:
+                    <DatacenterOptions Datacenter="@(new DatacenterRef(o.Datacenter.Id, o.Datacenter.Name, o.Datacenter.Protection))" NodeCount="@o.Nodes.Count"/>
+                    break;
+
+                case TabBackups:
+                    <section class="dcd-tabs-card" aria-label="@T("Sauvegardes")">
+                        <DatacenterBackupsTab Guests="_AllGuests" Backups="_Backups" WindowHours="_BackupHours" FocusJob="@Job" Action="@Action"
+                                              Datacenter="@(new DatacenterRef(o.Datacenter.Id, o.Datacenter.Name, o.Datacenter.Protection))"
+                                              Nodes="@(o.Nodes.Select(n => n.Name).Order(StringComparer.Ordinal).ToList())"/>
+                    </section>
+                    break;
+
+                case TabTasks:
+                    <section class="dcd-tabs-card" aria-label="@T("Tâches")">
+                        @if (_Tasks is null)
+                        {
+                            <LoadingSpinner/>
+                        }
+                        else if (_FailedOnly)
+                        {
+                            <a class="dcd-filter" href="@AppLinks.Datacenter(Id, TabTasks)" title="@T("Voir toutes les tâches")">
+                                @T("Échecs seulement") <i class="bi bi-x-lg" aria-hidden="true"></i>
+                            </a>
+                            <div class="dcd-tasks">
+                                <TaskTable Tasks="DatacenterOverviewRules.FailedTasks(_Tasks).Take(_TaskCount).ToList()" ShowDatacenter="false"/>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="dcd-tasks">
+                                <TaskTable Tasks="_Tasks.Take(_TaskCount).ToList()" ShowDatacenter="false"/>
+                            </div>
+                        }
+                        <a class="dcd-more" href="/tasks">@T("Toutes les tâches de l'application") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+                    </section>
+                    break;
+
+                default:
+                    <CascadingValue Value="_Slide" IsFixed="true">
+                        <DatacenterOverview Overview="o" Nodes="_Nodes" Promised="Promised" Tasks="_Tasks" Guests="_AllGuests" GuestNames="_GuestNames" Vlans="_Vlans"
+                                            FeedCount="_FeedCount" DeepKey="_DeepKey"/>
+                    </CascadingValue>
+                    <StatsSlide Host="_Slide"/>
+                    break;
+            }
+        }
+    </div>
+}
+
+@code {
+    /// <summary>Stats panel of the cluster's CPU and RAM tiles.</summary>
+    private readonly StatsSlideHost _Slide = new();
+
+    private const string TabOverview = "overview";
+    private const string TabStorages = DatacenterOverview.StoragesTab;
+    private const string TabHa = DatacenterOverview.HaTab;
+    private const string TabBackups = DatacenterOverview.BackupsTab;
+    private const string TabTasks = DatacenterOverview.TasksTab;
+    private const string TabNodes = DatacenterOverview.NodesTab;
+    private const string TabFirewall = "firewall";
+    private const string TabPools = "pools";
+    private const string TabMappings = "mappings";
+    private const string TabReplication = "replication";
+    private const string TabOptions = DatacenterOverview.OptionsTab;
+    private const string TabCeph = AppLinks.CephTab;
+    private const string TabSdn = AppLinks.SdnTab;
+
+    /// <summary>"Add a storage": node maintenance on this datacenter, as the API checks it.</summary>
+    private bool CanAddStorage => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Id) && !_Access.IsViewingAs;
+
+    private static IReadOnlyList<(string, string)> _Commands =>
+    [
+        ("pvesh get /cluster/status", T("Nom du cluster, quorum, nœuds et leurs adresses.")),
+        ("pvecm status", T("Quorum vu par corosync (votes attendus / présents).")),
+        ("pvesh get /cluster/resources --type node", T("Charge CPU, RAM, disque système et uptime de chaque nœud.")),
+        ("pvesh get /cluster/resources --type vm", T("VM et conteneurs : état, nœud, CPU, RAM (inventaire).")),
+        ("pveversion -v", T("Version de Proxmox VE et de chaque paquet, sur le nœud où la commande est lancée.")),
+        ("pvesh get /nodes/<nœud>/rrddata --timeframe day", T("Historique d'un nœud : CPU, RAM, attente E/S (IO delay) des maxima.")),
+        ("pvesh get /cluster/resources --type storage", T("Stockages vus par chaque nœud (un stockage partagé apparaît une fois par nœud).")),
+        ("ha-manager status", T("État des ressources HA et du gestionnaire (CRM / LRM).")),
+        ("ceph -s", T("Statut de Ceph, sur un nœud qui a pveceph.")),
+        ("pvesh get /cluster/tasks", T("Tâches récentes de tous les nœuds."))
+    ];
+
+    private DatacenterOverviewDto? _Overview;
+
+    /// <summary>VLANs of this datacenter (Network report), null as long as they are not read.</summary>
+    private IReadOnlyList<NetworkVlanDto>? _Vlans;
+    private DatacenterNodesDto? _Nodes;
+    private ErrorDetail? _NodesError;
+    private IReadOnlyList<NodeMaintenanceStatusDto>? _Statuses;
+    private IReadOnlyList<TaskDto>? _Tasks;
+    private IReadOnlyList<GuestSummary> _Guests = [];
+
+    // VMs of the datacenter, templates included: the last ones read, kept if a re-reading does not read it.
+    private IReadOnlyList<GuestSummary> _AllGuests = [];
+    private IReadOnlyDictionary<int, string> _GuestNames = new Dictionary<int, string>();
+
+    // Docker containers of each host VM (last reading, like the Inventory): "See the N objects in the Inventory".
+    private IReadOnlyDictionary<(string DatacenterId, int VmId), int> _Docker = new Dictionary<(string, int), int>();
+    private HealthReportDto? _Health;
+
+    /// <summary>Script of the hosts' SSH key (page: pills, Script column, Cluster menu), null as long as it is not read.</summary>
+    private NodeSshScriptHostsDto? _Scripts;
+
+    private SshScriptDialog? _SshScript;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private string? _ScrollTarget;
+    private int _RefreshKey;
+
+    /// <summary>Changes on opening and on "Read again": what is slow is read again in the background (not on automatic refreshes).</summary>
+    private int _DeepKey;
+
+    /// <summary>Ceph view (roles and sites of the hosts, Nodes tab), read with the page and on "Read again".</summary>
+    private CephOverviewDto? _Ceph;
+
+    /// <summary>Last backup and last failure of each VM, read with the page and on "Read again".</summary>
+    private DatacenterBackupsDto? _Backups;
+
+    /// <summary>Night window of the backups (same setting as the inventory's "Rerun the failures" link), in hours.</summary>
+    private int _BackupHours = (int)SettingRules.DefaultInteger(FicheDatacenterSettings.BackupNightHours);
+
+    /// <summary>Maximum age of a backup (Health check "VM without a backup", like the inventory link), in days.</summary>
+    private int _BackupMaxAgeDays = (int)SettingRules.DefaultInteger(HealthSettings.BackupMaxAgeDays);
+
+    private string? _LoadedId;
+    private string _Tab = TabOverview;
+    private Timer? _RefreshTimer;
+    private bool _Disposed;
+    private readonly Dictionary<string, string?> _FollowedPhases = new(StringComparer.Ordinal);
+
+    [Parameter]
+    public string Id { get; set; } = "";
+
+    /// <summary>Address by name ("/datacenters/dc-a"): the datacenter is found before any loading; the id always works.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        Id = await _Routes.DatacenterIdAsync(Id);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    /// <summary>Tab opened on arrival ("?tab=nodes", "storages", "ha", "firewall", "backups", "tasks"); the summary otherwise.</summary>
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
+    /// <summary>"?job=…": the Backups tab brings this scheduled backup into view (link from a VM page).</summary>
+    [SupplyParameterFromQuery(Name = "job")]
+    public string? Job { get; set; }
+
+    /// <summary>"?action=events": the Ceph tab opens "Clear past events" ("Clean up the events" link of the Health page).</summary>
+    [SupplyParameterFromQuery(Name = "action")]
+    public string? Action { get; set; }
+
+    /// <summary>"?state=error": the Tasks tab only shows the failures.</summary>
+    [SupplyParameterFromQuery(Name = "state")]
+    public string? State { get; set; }
+
+    private bool _FailedOnly;
+
+    /// <summary>Tasks of the Tasks tab (setting "interface.datacenter.taches").</summary>
+    private int _TaskCount = (int)SettingRules.DefaultInteger(NoeudsSettings.DatacenterTaskCount);
+
+    /// <summary>Last tasks of the summary (setting "interface.datacenter.fil-taches").</summary>
+    private int _FeedCount = (int)SettingRules.DefaultInteger(FicheDatacenterSettings.TaskFeedCount);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.InventoryChanged += OnInventoryChanged;
+        _Hub.JobUpdated += OnJobUpdated;
+        _Hub.Reconnected += OnReconnected;
+        _Hub.HealthUpdated += OnHealthUpdated;
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        _TaskCount = (int)Math.Max(1, await _Settings.GetIntegerAsync(NoeudsSettings.DatacenterTaskCount));
+        _FeedCount = (int)Math.Max(1, await _Settings.GetIntegerAsync(FicheDatacenterSettings.TaskFeedCount));
+        _BackupHours = (int)Math.Max(1, await _Settings.GetIntegerAsync(FicheDatacenterSettings.BackupNightHours));
+        _BackupMaxAgeDays = (int)Math.Max(1, await _Settings.GetIntegerAsync(HealthSettings.BackupMaxAgeDays));
+        var publicSettings = await _Settings.GetValuesAsync();
+        // Page left while the settings were being read: no timer (it ran forever).
+        if (RendererInfo.IsInteractive && NodeRules.RefreshInterval(publicSettings) is { } interval && !_Disposed)
+            // A re-reading still in progress (datacenter slow to respond): we do not stack another one.
+            _RefreshTimer = new Timer(_ => _ = _Disposed ? Task.CompletedTask : InvokeAsync(() => _Loading ? Task.CompletedTask : LoadAsync(false)), null, interval, interval);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Pre-rendering (F5, typed address): the spinner only, the page is read once the page is interactive (not twice).
+        if (!RendererInfo.IsInteractive)
+            return;
+        // The tab follows the address (?tab=…): a click on a tab, going back, a shared link.
+        var tab = AppLinks.DatacenterTab(Tab);
+        _Tab = tab is TabStorages or TabPools or TabMappings or TabHa or TabReplication or TabBackups or TabTasks or TabNodes or TabFirewall or TabOptions or TabCeph or TabSdn ? tab : TabOverview;
+        _FailedOnly = _Tab == TabTasks && State == AppLinks.FailedState;
+        if (Id == _LoadedId)
+            return;
+        // Going from one page to another: nothing of the old datacenter stays displayed.
+        _LoadedId = Id;
+        (_Overview, _Nodes, _NodesError, _Statuses, _Tasks, _Health, _Error, _Scripts) = (null, null, null, null, null, null, null, null);
+        (_Guests, _AllGuests, _GuestNames, _Ceph, _Backups, _DeepKey) = ([], [], new Dictionary<int, string>(), null, null, 0);
+        _Docker = new Dictionary<(string, int), int>();
+        _Vlans = null;
+        // Link to a tab (?tab=…): the page opens on the tabs.
+        _ScrollTarget = Tab is not null ? "dcd-tabs" : null;
+        await LoadAsync(false);
+    }
+
+    /// <summary>
+    ///     Datacenter view, nodes with their versions and updates (<paramref name="refresh" />: read again at once), node
+    ///     maintenance, VMs, recent tasks, backups, alerts of the last Health report (read from the database, never re-checked here).
+    /// </summary>
+    private async Task LoadAsync(bool refresh)
+    {
+        _Loading = true;
+        StateHasChanged();
+        // The nodes (versions, updates, maintenance) are only read with the whole datacenter: a partial view (pool, VM) does not
+        // ask for them, otherwise each refresh would leave a refusal in the audit.
+        await _Access.EnsureLoadedAsync();
+        var id = Id;
+        var wholeDatacenter = _Access.ReadsWholeDatacenter(id);
+        if (!wholeDatacenter)
+            (_Nodes, _NodesError) = (null, null);
+        // Opening and "Read again": Ceph and the backups are read again, the summary reads the node status again in the background.
+        var deep = refresh || _DeepKey == 0;
+        if (deep)
+            _DeepKey++;
+        // Each reading is displayed as soon as it arrives (header and VMs first; versions, Ceph, backups and tasks next).
+        await Task.WhenAll(
+            ShowAsync(id, _Api.GetDatacenterOverviewAsync(id), overview =>
+            {
+                (_Overview, _Error) = overview.Success ? (overview.Data, null) : (_Overview, overview.Error);
+                if (overview is { Success: true, Data: { } read })
+                    _Ui.SetDatacenterName(read.Datacenter.Id, read.Datacenter.Name);
+            }),
+            // On failure, the nodes already read are kept (always those of this datacenter: everything is cleared when going from one page to another).
+            wholeDatacenter
+                ? ShowAsync(id, _Api.GetDatacenterNodesAsync(id, refresh),
+                    // Ceph not read again this time: its tile keeps the last known value instead of disappearing.
+                    nodes => (_Nodes, _NodesError) = nodes.Success
+                        ? (nodes.Data is { Ceph: null } fresh && _Nodes?.Ceph is { } knownCeph ? fresh with { Ceph = knownCeph } : nodes.Data, null)
+                        : (_Nodes, nodes.Error))
+                : Task.CompletedTask,
+            wholeDatacenter && deep
+                ? ShowAsync(id, _Api.GetCephOverviewAsync(id, refresh), ceph => _Ceph = ceph.Data is { Installed: true } read ? read : _Ceph)
+                : Task.CompletedTask,
+            wholeDatacenter && deep
+                // First reading failed: the Backups tab says why instead of spinning forever.
+                ? ShowAsync(id, _Api.GetDatacenterBackupsAsync(id), backups => _Backups = backups.Data ?? _Backups
+                    ?? new DatacenterBackupsDto { Error = backups.Error?.Message ?? Messages.Error_Network_Connection })
+                : Task.CompletedTask,
+            wholeDatacenter ? ShowAsync(id, _Api.GetMaintenanceStatusAsync(id), statuses => _Statuses = statuses.Data ?? _Statuses) : Task.CompletedTask,
+            wholeDatacenter ? ShowAsync(id, _Api.GetHealthAsync(), health => _Health = health.Data ?? _Health) : Task.CompletedTask,
+            // SSH scripts: those of this datacenter only (the page shows no others), plus those of all at each re-reading.
+            wholeDatacenter ? ShowAsync(id, _Api.GetSshScriptHostsAsync(id), scripts => _Scripts = scripts.Data ?? _Scripts) : Task.CompletedTask,
+            ShowAsync(id, _Api.GetTasksAsync(id), tasks => _Tasks = tasks.Data ?? _Tasks ?? []),
+            // VLAN tile: the Network report (reading kept on the API side), read once on opening and on "Read again"; without a reading, the tile stays on
+            // "—".
+            wholeDatacenter && deep ? ShowAsync(id, _Api.GetNetworkReportAsync(), report => _Vlans = report?.Data?.Vlans.Where(v => v.DatacenterId == id).ToList() ?? _Vlans) : Task.CompletedTask,
+            deep ? ShowAsync(id, DockerInventoryCounts.LoadAsync(_Api, _Settings, id), docker => _Docker = docker) : Task.CompletedTask,
+            ShowAsync(id, _Api.GetDashboardAsync(id), dashboard =>
+            {
+                if (dashboard is not { Success: true, Data: { } data })
+                    return;
+                // Re-reading that did not read this datacenter: the last known VMs stay (never "See the 0 VMs" during a refresh).
+                var mine = DatacenterOverviewRules.KeepGuests(data, id, _AllGuests);
+                _AllGuests = mine;
+                _Guests = mine.Where(g => !g.IsTemplate).ToList();
+                _GuestNames = mine.GroupBy(g => g.VmId).ToDictionary(g => g.Key, g => g.First().Name);
+            }));
+        _Loading = false;
+        if (id != Id)
+            return;
+
+        _RefreshKey++;
+        StateHasChanged();
+    }
+
+    /// <summary>One reading of the page, shown as soon as it arrives, if the page is still that of this datacenter.</summary>
+    private async Task ShowAsync<T>(string id, Task<T> read, Action<T> show)
+    {
+        var result = await read;
+        if (id != Id)
+            return;
+        show(result);
+        StateHasChanged();
+    }
+
+    // ------------------------------------------------------------------ Points to look at
+
+    /// <summary>Nightly backups ("Nightly backups" window of a datacenter page), null as long as they are not read.</summary>
+    private BackupNight? Night => _Backups is { Error: null } read
+        ? DatacenterSheetRules.Backups(_AllGuests, read.Guests, DateTimeOffset.UtcNow, TimeSpan.FromHours(_BackupHours))
+        : null;
+
+    /// <summary>Health alerts and warnings for this datacenter (datacenter block of the last report).</summary>
+    private IReadOnlyList<HealthFindingDto> Findings =>
+        _Health?.Sections.FirstOrDefault(s => s.Kind == HealthSectionKind.Datacenter && s.Id == Id)?.Findings ?? [];
+
+    /// <summary>Promised RAM rate (allocated to running VMs / node RAM) of the nodes Health flags.</summary>
+    /// <summary>Promised RAM of the flagged nodes: Health's figure (DatacenterSheetRules.Promised), the same as its page.</summary>
+    private IReadOnlyDictionary<string, double> Promised => DatacenterSheetRules.Promised(Findings);
+
+    /// <summary>Hosts of this datacenter reached by the SSH key (version of their script).</summary>
+    private IReadOnlyList<NodeSshScriptHostDto> ScriptHosts =>
+        _Scripts?.Hosts.Where(h => h.Kind == EndpointKind.Pve && h.EndpointId == Id).ToList() ?? [];
+
+    private bool CanMaintain => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Id) && !_Access.IsViewingAs;
+
+    /// <summary>"SSH key script" window: Cluster menu (the whole cluster) or point to look at (its outdated hosts).</summary>
+    private Task ShowSshScriptAsync(SshScriptOpening opening) =>
+        _SshScript?.ShowAsync(opening, Id, _Overview?.Datacenter.Name) ?? Task.CompletedTask;
+
+    /// <summary>Points to look at for the whole datacenter; null as long as Health is not read (or for a partial view).</summary>
+    private IReadOnlyList<SheetPoint>? Points(DatacenterOverviewDto o)
+    {
+        // Not checked by Health yet: no "all good" that it did not give.
+        if (o.Partial || _Health is null || !HealthOverview.Checked(_Health.Sections, o.Datacenter.Id))
+            return null;
+        return DatacenterSheetRules.Points(o.Datacenter.Id, Findings, Promised);
+    }
+
+    /// <summary>Worst state pill: the points to look at are in the datacenter's Health.</summary>
+    private void ShowPoints() => _Navigation.NavigateTo(AppLinks.Health(Id));
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_ScrollTarget is not { } target || _Overview is null)
+            return;
+        _ScrollTarget = null;
+        await ScrollAsync(target);
+    }
+
+    private async Task ScrollAsync(string elementId)
+    {
+        try
+        {
+            await _Js.TryVoidAsync("scrollHelper.scrollToElement", elementId);
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit closed: nothing to scroll.
+        }
+    }
+
+    // ------------------------------------------------------------------ Onglets
+
+    /// <summary>
+    ///     The tabs: Summary, Nodes, Storage and Ceph, HA, Network (the datacenter's Network report
+    ///     for now), Backups, Tasks. A partial view only has the summary and the tasks.
+    /// </summary>
+    private IReadOnlyList<SheetTab> TabList(DatacenterOverviewDto o)
+    {
+        var id = o.Datacenter.Id;
+        var tabs = new List<SheetTab> { new(TabOverview, T("Résumé"), "bi-grid", Href: AppLinks.Datacenter(id)) };
+        if (!o.Partial)
+        {
+            tabs.Add(new SheetTab(TabNodes, T("Nœuds"), "bi-hdd-rack", Href: AppLinks.Datacenter(id, TabNodes)));
+            if (_Nodes?.Ceph is { Installed: true } || _Tab == TabCeph)
+                tabs.Add(new SheetTab(TabCeph, T("Ceph"), "bi-database", Href: AppLinks.Ceph(id)));
+            tabs.Add(new SheetTab(TabSdn, "SDN", "bi-diagram-3", Href: AppLinks.Sdn(id)));
+            tabs.Add(new SheetTab(TabStorages, T("Stockage"), "bi-hdd-stack", Href: AppLinks.Datacenter(id, TabStorages)));
+            tabs.Add(new SheetTab(TabPools, T("Pools"), "bi-collection", Href: AppLinks.Datacenter(id, TabPools)));
+            tabs.Add(new SheetTab(TabMappings, T("Mappings"), "bi-gpu-card", Href: AppLinks.Datacenter(id, TabMappings)));
+            tabs.Add(new SheetTab(TabHa, "HA", "bi-shield-check", Href: AppLinks.Datacenter(id, TabHa)));
+            tabs.Add(new SheetTab(TabReplication, T("Réplication"), "bi-arrow-repeat", Href: AppLinks.Datacenter(id, TabReplication)));
+            tabs.Add(new SheetTab(TabFirewall, T("Pare-feu"), "bi-bricks", Href: AppLinks.Datacenter(id, TabFirewall)));
+            tabs.Add(new SheetTab(TabOptions, T("Options"), "bi-sliders", Href: AppLinks.Datacenter(id, TabOptions)));
+            var failed = Night?.Failed ?? 0;
+            tabs.Add(new SheetTab(TabBackups, T("Sauvegardes"), "bi-archive", failed > 0 ? failed.ToString(CultureInfo.CurrentCulture) : null, "critical",
+                failed > 0 ? Words.N(failed, T("sauvegarde en échec cette nuit"), T("sauvegardes en échec cette nuit")) : null, AppLinks.Datacenter(id, TabBackups)));
+        }
+
+        var running = _Tasks?.Count(t => t.State == TaskState.Running) ?? 0;
+        tabs.Add(new SheetTab(TabTasks, T("Tâches"), "bi-list-check", running > 0 ? running.ToString(CultureInfo.CurrentCulture) : null, null,
+            running > 0 ? T("{0} en cours", running) : null, AppLinks.Datacenter(id, TabTasks)));
+        return tabs;
+    }
+
+
+    /// <summary>Real time back after an outage: the page is read again (what was pushed in the meantime is lost).</summary>
+    /// <summary>New Health result, alert ignored or re-enabled: the page's alerts are read again at once (the state number changed).</summary>
+    private void OnHealthUpdated(HealthStatusDto status) => _ = InvokeAsync(async () =>
+    {
+        if (_Health?.Status is not { } known || known.Revision == status.Revision)
+            return;
+        if ((await _Api.GetHealthAsync()).Data is { } health)
+            _Health = health;
+        StateHasChanged();
+    });
+
+    private void OnReconnected() => _ = InvokeAsync(() => _Loading ? Task.CompletedTask : LoadAsync(false));
+
+    private readonly CtsSlot _Debounce = new();
+
+    // Several tasks finishing together (bulk action, maintenance): a single re-reading, like the datacenter list and a node page.
+    private void OnInventoryChanged(string datacenterId)
+    {
+        if (datacenterId != Id)
+            return;
+        var token = _Debounce.Renew();
+        _ = _Settings.DebounceAsync(token).ContinueWith(t =>
+        {
+            if (!t.IsCanceled)
+                _ = InvokeAsync(() => LoadAsync(false));
+        }, TaskScheduler.Default);
+    }
+
+    // Maintenance, evacuation or return on this datacenter: node state read again when the subtask changes (not at each step) and at the end.
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.DatacenterId != Id || job.Tool is not (ToolIds.Maintenance or ToolIds.Evacuate or ToolIds.ReturnGuests))
+            return;
+        var phase = JobPhases.Current(job)?.Label;
+        // The dictionary is only touched on the render thread (several jobs at once corrupted it), and forgets a finished job.
+        _ = InvokeAsync(async () =>
+        {
+            if (!job.IsFinished && _FollowedPhases.TryGetValue(job.Id, out var followed) && followed == phase)
+                return;
+            if (job.IsFinished)
+                _FollowedPhases.Remove(job.Id);
+            else
+                _FollowedPhases[job.Id] = phase;
+            var id = Id;
+            var statuses = await _Api.GetMaintenanceStatusAsync(id);
+            if (id != Id || statuses.Data is null)
+                return;
+            _Statuses = statuses.Data;
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Hub.InventoryChanged -= OnInventoryChanged;
+        _Hub.JobUpdated -= OnJobUpdated;
+        _Hub.Reconnected -= OnReconnected;
+        _Hub.HealthUpdated -= OnHealthUpdated;
+        _RefreshTimer?.Dispose();
+        _Debounce.Dispose();
+    }
+}

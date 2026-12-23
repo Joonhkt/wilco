@@ -1,0 +1,42 @@
+@* Pill + status in French ("running", "online"…; Label for another label: "active"), with the current Proxmox lock. *@
+<span class="status-cell" title="@(Hint ?? (Lock is null ? Text : $"{Text} ({GuestFacts.LockLabel(Lock)})"))">
+    <span class="status-dot status-@Css"></span>
+    <span class="status-text">@Text</span>
+    @if (Lock is not null)
+    {
+        <i class="bi bi-lock text-muted" title="@GuestFacts.LockLabel(Lock)"></i>
+    }
+</span>
+
+@code {
+    [Parameter]
+    public string Status { get; set; } = "unknown";
+
+    [Parameter]
+    public string? Lock { get; set; }
+
+    /// <summary>Label shown in place of the translated state (storage: "active" / "inactive").</summary>
+    [Parameter]
+    public string? Label { get; set; }
+
+    /// <summary>Tooltip instead of the text (inactive storage: targeted server and share).</summary>
+    [Parameter]
+    public string? Hint { get; set; }
+
+    private string Text => Label ?? GuestFacts.NodeStatusLabel(Status);
+
+    private string Css => Lock switch
+    {
+        "migrate" => "maintenance",
+        "backup" => "snapshotting",
+        "snapshot" or "snapshot-delete" or "rollback" => "snapshotting",
+        _ => Status switch
+        {
+            "running" or "online" => "running",
+            "paused" or "suspended" => "maintenance",
+            "stopped" => "stopped",
+            "offline" => "error",
+            _ => "stopped"
+        }
+    };
+}

@@ -1,0 +1,217 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+
+@*
+    Loading of the Load report as two rings: the outer ring is the whole report, the inner
+    ring the current step (it starts from zero at each step), the report percentage in the center. The steps are the real ones, read
+    every second from the API (progress) under the identifier of the reading. A failed step: inner ring red until the end, badge
+    saying why, the report continues. No button.
+    Same component for the Logs: the source of the steps (Fetch), their names (StepName), the
+    texts and a "Retry" button on a failed step (OnRetry) are set by parameters; without them, it is the Load report.
+*@
+@{
+    var inner = InnerFraction();
+    // Never lower than in the previous frame: at the first API reading, the estimate gives way to the real steps without going back to zero.
+    var outer = _OuterShown = Math.Max(_OuterShown, Known ? LoadReportStepRules.Overall(_Progress!.Step, _Progress.Total, inner) : EstimatedPercent());
+    var failed = _Progress is { Failed: true };
+    var name = Known ? NameOf(_Progress!.Key, _Progress.Datacenter) : IdleName ?? T("Lecture du rapport");
+}
+<div class="ld" role="progressbar" aria-valuenow="@outer" aria-valuemin="0" aria-valuemax="100" aria-label="@(Title ?? T("Chargement du rapport"))">
+    <div class="ld-rings">
+        <svg viewBox="0 0 240 240" width="240" height="240" aria-hidden="true">
+            <circle class="ld-track" cx="120" cy="120" r="104" stroke-width="14"/>
+            <circle class="ld-outer" cx="120" cy="120" r="104" stroke-dasharray="@Dash(outer / 100d, OuterLength)"/>
+            <circle class="ld-track" cx="120" cy="120" r="82" stroke-width="9"/>
+            <circle class="ld-inner @(failed ? "ld-ko" : "")" cx="120" cy="120" r="82" stroke-dasharray="@Dash(inner, InnerLength)"/>
+        </svg>
+        <div class="ld-center"><b>@DisplayFormat.WholePercentOf100(outer)</b><span>@(Caption ?? T("du rapport"))</span></div>
+    </div>
+    <div>
+        <div class="ld-step">@name</div>
+        <div class="ld-sub">@SubText()</div>
+    </div>
+    @if (failed)
+    {
+        <div class="ld-fail">
+            <span class="ld-pill">@(FailLabel ?? T("Lecture impossible"))</span>
+            <span class="ld-sub">@(FailNote?.Invoke(_Progress!) ?? FailText())</span>
+            @if (OnRetry.HasDelegate)
+            {
+                <button type="button" class="btn btn-sm btn-outline-secondary ld-retry" @onclick="OnRetry"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")</button>
+            }
+        </div>
+    }
+    <div class="ld-legend">
+        <span><i class="ld-key-outer"></i>@(WholeLegend ?? T("Rapport entier"))</span>
+        <span><i class="ld-key-inner @(failed ? "ld-ko" : "")"></i>@T("Étape en cours")</span>
+    </div>
+</div>
+
+@code {
+    private const double OuterLength = 2 * Math.PI * 104;
+    private const double InnerLength = 2 * Math.PI * 82;
+    private const int PollEvery = 3;
+
+    private LoadReportProgressDto? _Progress;
+    private DateTimeOffset _Start = DateTimeOffset.UtcNow;
+    private DateTimeOffset _StepSince = DateTimeOffset.UtcNow;
+    private int _Step;
+    private int _OuterShown;
+    private string _ReadId = "";
+    private bool _WasActive;
+    private bool _Polling;
+    private int _Ticks;
+    private Timer? _Timer;
+
+    /// <summary>True while the report is being read; the rings are only mounted in that case.</summary>
+    [Parameter]
+    public bool Active { get; set; }
+
+    /// <summary>Identifier of the reading, the same as the one sent with the report request.</summary>
+    [Parameter, EditorRequired]
+    public string ReadId { get; set; } = "";
+
+    /// <summary>Expected duration of the whole report, in seconds (fallback while the API has no step yet).</summary>
+    [Parameter]
+    public double ExpectedSeconds { get; set; } = 15;
+
+    /// <summary>Where to read the steps of the reading; without it: those of the Load report.</summary>
+    [Parameter]
+    public Func<string, Task<ApiResponse<LoadReportProgressDto>>>? Fetch { get; set; }
+
+    /// <summary>Name of a step (key, datacenter); without it: the steps of the Load report.</summary>
+    [Parameter]
+    public Func<string, string?, string>? StepName { get; set; }
+
+    /// <summary>Text below the name of a failed step; without it: that of the Load report.</summary>
+    [Parameter]
+    public Func<LoadReportProgressDto, string>? FailNote { get; set; }
+
+    /// <summary>Name read by screen readers, step name before the first reading, "of the report" caption, "Whole report" caption, failure badge.</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public string? IdleName { get; set; }
+
+    [Parameter]
+    public string? Caption { get; set; }
+
+    [Parameter]
+    public string? WholeLegend { get; set; }
+
+    [Parameter]
+    public string? FailLabel { get; set; }
+
+    /// <summary>Filled in: a failed step shows a "Retry" button (the Load report has none).</summary>
+    [Parameter]
+    public EventCallback OnRetry { get; set; }
+
+    private bool Known => _Progress is { Known: true, Total: > 0, Step: > 0 };
+
+    protected override void OnParametersSet()
+    {
+        if (Active && (!_WasActive || ReadId != _ReadId))
+        {
+            Stop();
+            _ReadId = ReadId;
+            _Progress = null;
+            _Step = 0;
+            _OuterShown = 0;
+            _Ticks = 0;
+            _Start = _StepSince = DateTimeOffset.UtcNow;
+            _Timer = new Timer(_ => InvokeAsync(TickAsync), null, 250, 250);
+        }
+        else if (!Active && _WasActive)
+        {
+            Stop();
+        }
+        _WasActive = Active;
+    }
+
+    private async Task TickAsync()
+    {
+        if (_Ticks++ % PollEvery == 0 && !_Polling && _ReadId.Length > 0)
+        {
+            _Polling = true;
+            var asked = _ReadId;
+            try
+            {
+                if ((await (Fetch?.Invoke(asked) ?? _Api.GetLoadReportProgressAsync(asked))) is { Success: true, Data: { } progress } && asked == _ReadId && Active)
+                {
+                    if (progress.Step != _Step)
+                    {
+                        _Step = progress.Step;
+                        _StepSince = DateTimeOffset.UtcNow;
+                    }
+                    _Progress = progress;
+                }
+            }
+            catch (HttpRequestException)
+            {
+                // Without steps, the rings keep the estimate based on the expected duration.
+            }
+            finally
+            {
+                _Polling = false;
+            }
+        }
+        StateHasChanged();
+    }
+
+    /// <summary>Inner ring (0 to 1): known progress of the step, otherwise a smooth curve on the share of the step's expected duration.</summary>
+    private double InnerFraction()
+    {
+        if (!Known)
+            return LoadReportEtaRules.Fraction((DateTimeOffset.UtcNow - _Start).TotalSeconds, ExpectedSeconds);
+        if (_Progress!.StepPercent is { } percent)
+            return percent / 100d;
+        return LoadReportEtaRules.Fraction((DateTimeOffset.UtcNow - _StepSince).TotalSeconds, ExpectedSeconds / Math.Max(1, _Progress.Total));
+    }
+
+    /// <summary>Without steps read, the whole report advances on the expected duration (like the old bar).</summary>
+    private int EstimatedPercent() => (int)Math.Round(InnerFraction() * 100);
+
+    private string SubText()
+    {
+        var left = Known ? _Progress!.EtaSeconds : LoadReportEtaRules.RemainingSeconds((DateTimeOffset.UtcNow - _Start).TotalSeconds, ExpectedSeconds);
+        var eta = left is { } seconds ? T("encore {0} s", seconds) : T("Un peu plus long que prévu");
+        return Known ? T("Étape {0} sur {1}", _Progress!.Step, _Progress.Total) + " · " + eta : eta;
+    }
+
+    /// <summary>What is missing and for whom: the datacenter named as soon as there are several, "unreadable" when it is missing entirely.</summary>
+    private string FailText()
+    {
+        var failed = _Progress!;
+        if (failed.FailedWhole)
+            return string.IsNullOrEmpty(failed.FailedDatacenter) ? T("Datacenter illisible : le rapport continue sans lui.") : T("{0} illisible : le rapport continue sans lui.", failed.FailedDatacenter);
+        return T("{0} : le rapport continue sans cette partie.", NameOf(failed.FailedKey ?? "", failed.FailedDatacenter));
+    }
+
+    private string NameOf(string key, string? datacenter) => StepName?.Invoke(key, datacenter) ?? StepLabel(key, datacenter);
+
+    private static string StepLabel(string key, string? datacenter)
+    {
+        var label = key switch
+        {
+            LoadReportStepRules.Rrd => T("Lecture de l'historique des nœuds"),
+            LoadReportStepRules.Hardware => T("Matériel et KSM des nœuds"),
+            LoadReportStepRules.Ceph => T("Ceph"),
+            LoadReportStepRules.Storages => T("Stockages"),
+            LoadReportStepRules.Report => T("Calcul du rapport"),
+            _ => T("Lecture du rapport")
+        };
+        return string.IsNullOrEmpty(datacenter) ? label : datacenter + " : " + label;
+    }
+
+    private static string Dash(double fraction, double length) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{Math.Clamp(fraction, 0, 1) * length:0.0} {length:0.0}");
+
+    private void Stop()
+    {
+        _Timer?.Dispose();
+        _Timer = null;
+    }
+
+    public void Dispose() => Stop();
+}

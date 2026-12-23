@@ -1,0 +1,10 @@
+@inject NavigationManager _NavigationManager
+
+@code {
+    protected override void OnInitialized()
+    {
+        // Login page (local accounts, directory, providers), return to the requested page; in Dev mode, one is always logged in.
+        var returnUrl = "/" + _NavigationManager.ToBaseRelativePath(_NavigationManager.Uri);
+        _NavigationManager.NavigateTo($"login?returnUrl={Uri.EscapeDataString(returnUrl)}", true);
+    }
+}

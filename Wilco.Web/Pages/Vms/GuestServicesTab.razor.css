@@ -1,0 +1,15 @@
+.gst-list { display: flex; flex-direction: column; }
+.gst-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 12px 4px; border-top: 1px solid var(--border-light); }
+.gst-row:first-child { border-top: none; }
+.gst-icon { display: flex; flex: none; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: var(--radius-10); }
+.gst-text { display: flex; flex: 1 1 260px; flex-direction: column; min-width: 0; }
+.gst-text strong { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.gst-text span { color: var(--text-muted); font-size: 0.75rem; }
+.gst-flags { display: flex; flex-wrap: wrap; }
+.gst-internal { color: var(--text-muted); font-size: 0.75rem; }
+::deep .gst-action { min-width: 76px; }
+.gst-gone { opacity: 0.7; }
+.gst-links { display: flex; flex-direction: column; gap: 10px; margin-top: 0.75rem; padding-top: 0.875rem; border-top: 1px solid var(--border-light); }
+.gst-links-title { margin: 0; font-size: 0.9375rem; font-weight: 600; }
+.gst-dot { color: var(--primary); }
+.gst-links-scroll { display: flex; flex-direction: column; gap: 10px; overflow-x: auto; }

@@ -1,0 +1,153 @@
+@*
+    Plan of a migration, common to the window of a VM and to that of the inventory (several VMs): current node on
+    the left (or source nodes), curves to each target, targets with the ring of their RAM after migration, their verdict and "recommended".
+    Clicking a possible target chooses it (TargetChanged); targets and verdicts come from the API's plan.
+*@
+@if (Candidates.Count == 0)
+{
+    <p class="text-muted">@T("Aucun autre nœud dans ce datacenter.")</p>
+}
+else
+{
+    <section class="mig-plan" aria-label="@T("Plan de migration")">
+        <div class="mig-source">
+            <span class="mig-source-kicker">@SourceKicker</span>
+            <strong class="mig-source-name">@SourceName</strong>
+            <span class="mig-source-guest"><span class="mig-source-dot" aria-hidden="true">●</span> @SourceGuest</span>
+            @if (SourceRam is { } ram)
+            {
+                <span class="mig-source-ram">@T("RAM {0}", DisplayFormat.Percent(ram))</span>
+            }
+        </div>
+
+        <svg class="mig-curves" viewBox="@($"0 0 100 {Candidates.Count * 100}")" preserveAspectRatio="none" aria-hidden="true">
+            @for (var i = 0; i < Candidates.Count; i++)
+            {
+                var y = i * 100 + 50;
+                var mid = Candidates.Count * 50;
+                var chosen = Candidates[i].Node == Target;
+                <path class="@(chosen ? "mig-curve mig-curve-chosen" : "mig-curve")"
+                      d="@(string.Create(CultureInfo.InvariantCulture, $"M0 {mid} C50 {mid} 50 {y} 100 {y}"))"/>
+            }
+        </svg>
+
+        <div class="mig-targets" role="radiogroup" aria-label="@T("Nœud cible")" style="@($"grid-template-rows: repeat({Candidates.Count}, minmax(0, 1fr))")">
+            @foreach (var c in Candidates)
+            {
+                var selectable = MigrationReserveRules.Selectable(c);
+                var (tone, verdict) = Bulk && c.Moving == 0 ? ("unknown", T("rien à migrer : les VM y sont déjà")) : Verdict(c);
+                var before = c.MemTotal > 0 ? (double)c.MemUsed / c.MemTotal : 0;
+                <label class="mig-target @(c.Node == Target ? "chosen" : "") @(selectable ? "" : "refused")">
+                    <input type="radio" name="@_GroupName" checked="@(c.Node == Target)" disabled="@(!selectable)" @onchange="() => SelectAsync(c)"
+                           aria-label="@T("Choisir {0}", c.Node)"/>
+                    @if (c.MemUnknown)
+                    {
+                        <span class="mig-ring mig-ring-unknown" title="@T("Proxmox ne renvoie pas les statistiques de ce nœud (droit Sys.Audit du jeton)")">?</span>
+                    }
+                    else
+                    {
+                        <RamRing Before="before" After="c.MemUsageAfter" Tone="@tone" AriaLabel="@(T("RAM après migration : {0}", DisplayFormat.Percent(c.MemUsageAfter)))"/>
+                    }
+                    <span class="mig-target-text">
+                        <span class="mig-target-title">
+                            <strong>@c.Node</strong>
+                            @if (c.Recommended)
+                            {
+                                <span class="mig-recommended">@T("conseillé")</span>
+                            }
+                            @if (Bulk && c.Moving > 0)
+                            {
+                                <span class="mig-moving">@Words.N(c.Moving, T("VM y part"), T("VM y partent"))</span>
+                            }
+                        </span>
+                        <span class="mig-target-detail">
+                            @if (c.MemUnknown)
+                            {
+                                <text>@T("RAM inconnue")</text>
+                            }
+                            else
+                            {
+                                <text>@T("RAM {0} → {1} · {2} / {3}", DisplayFormat.Percent(before), DisplayFormat.Percent(c.MemUsageAfter), DisplayFormat.Bytes(c.MemUsed), DisplayFormat.Bytes(c.MemTotal))</text>
+                            }
+                        </span>
+                        @if (c.DefaultTargetStorage is not null)
+                        {
+                            <span class="mig-target-detail" title="@T("Stockage de la source absent de ce nœud : choisissez le stockage d'arrivée des disques locaux")">
+                                @T("Disques locaux : stockage à choisir")
+                            </span>
+                        }
+                        @if (c.CpuDiffers)
+                        {
+                            <span class="mig-target-detail" title="@T("Une VM en CPU host migrée à chaud vers un autre processeur peut planter ou geler à l'arrivée")">@T("CPU différent : migrer à froid")</span>
+                        }
+                        @if (c.Reasons.Count > 0)
+                        {
+                            <span class="mig-target-reasons">@string.Join(Words.Semicolon, c.Reasons)</span>
+                        }
+                    </span>
+                    <span class="mig-verdict mig-tone-@tone @(c.Node == Target ? "solid" : "")" title="@verdict">
+                        <i class="bi @(tone == "ok" ? "bi-check-lg" : tone == "refused" ? "bi-x-lg" : tone == "unknown" ? "bi-question-lg" : "bi-memory")" aria-hidden="true"></i>
+                        <span class="visually-hidden">@verdict</span>
+                    </span>
+                </label>
+            }
+        </div>
+    </section>
+    <div class="mig-legend" aria-label="@T("Légende des anneaux et des verdicts")">
+        <span><span class="mig-dot mig-legend-used">●</span> @T("RAM actuelle")</span>
+        <span><span class="mig-dot mig-legend-added">●</span> @(Container ? T("ajoutée par le conteneur") : T("ajoutée par la VM"))</span>
+        <span><span class="mig-dot mig-tone-warn">●</span> @T("RAM insuffisante")</span>
+        <span><span class="mig-dot mig-tone-refused">●</span> @T("refusé par Proxmox")</span>
+    </div>
+}
+
+@code {
+    private readonly string _GroupName = "mig-target-" + Guid.NewGuid().ToString("N")[..8];
+
+    /// <summary>Targets of the plan, in display order (recommended first).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<MigrationCandidate> Candidates { get; set; } = [];
+
+    /// <summary>A container: the legend says "added by the container", not "by the VM".</summary>
+    [Parameter]
+    public bool Container { get; set; }
+
+    /// <summary>"Current node" (one VM) or "Current nodes" (several).</summary>
+    [Parameter]
+    public string SourceKicker { get; set; } = T("Nœud actuel");
+
+    [Parameter, EditorRequired]
+    public string SourceName { get; set; } = "";
+
+    /// <summary>Pill under the node: the VM name, or "3 VMs".</summary>
+    [Parameter, EditorRequired]
+    public string SourceGuest { get; set; } = "";
+
+    /// <summary>RAM of the current node when readable (a single VM).</summary>
+    [Parameter]
+    public double? SourceRam { get; set; }
+
+    /// <summary>Bulk migration: each target says how many VMs go there.</summary>
+    [Parameter]
+    public bool Bulk { get; set; }
+
+    [Parameter]
+    public string? Target { get; set; }
+
+    [Parameter]
+    public EventCallback<string> TargetChanged { get; set; }
+
+    private async Task SelectAsync(MigrationCandidate candidate)
+    {
+        if (MigrationReserveRules.Selectable(candidate))
+            await TargetChanged.InvokeAsync(candidate.Node);
+    }
+
+    internal static (string Tone, string Label) Verdict(MigrationCandidate c) => c switch
+    {
+        { Allowed: true, Fits: true } => ("ok", "possible"),
+        { Allowed: false } => ("refused", T("refusé par Proxmox")),
+        { MemUnknown: true } => ("unknown", T("RAM inconnue")),
+        _ => ("warn", T("RAM insuffisante"))
+    };
+}

@@ -1,0 +1,96 @@
+@*
+    Clickable VM name (maintenance page): a small tooltip anchored to the name gives the basic info, without leaving the page. A single reading
+    of the page (GetGuestAsync) on the first click. Closing: Escape, click outside, 2nd click on the name.
+*@
+@inject IProxmoxApiClient _Api
+
+<span class="gp" data-own-enter @onkeydown="OnKeyDown">
+    <button type="button" class="gp-name" aria-expanded="@(_Open ? "true" : "false")" aria-haspopup="dialog" @onclick="ToggleAsync">@ChildContent</button>
+    @if (_Open)
+    {
+        <span class="gp-backdrop" @onclick="Close"></span>
+        <span class="gp-pop" role="dialog" aria-label="@T("Infos de la VM {0}", Name)">
+            @if (_Loading)
+            {
+                <span class="text-muted small"><LoadingSpinner Inline="true" /> @T("Chargement")</span>
+            }
+            else if (_Detail is not { } d)
+            {
+                <span class="text-muted small">@T("Infos indisponibles")</span>
+            }
+            else
+            {
+                var s = d.Summary;
+                var disks = d.Disks.Where(x => !x.IsCdrom && !x.IsCloudInit).ToList();
+                <strong>@s.Name</strong>
+                <dl class="gp-list">
+                    <dt>VMID</dt><dd>@s.VmId (@(s.Type == GuestType.Lxc ? "CT" : "VM"))</dd>
+                    <dt>@T("État")</dt><dd>@GuestFacts.StatusLabel(s.Status)</dd>
+                    <dt>@T("Nœud")</dt><dd>@s.Node</dd>
+                    <dt>vCPU</dt><dd>@(s.CpuCores > 0 ? s.CpuCores : d.Cores * d.Sockets)</dd>
+                    <dt>RAM</dt><dd>@(s.IsRunning ? T("{0} alloués, {1} utilisés", DisplayFormat.Bytes(s.MemTotal), DisplayFormat.Bytes(s.MemUsed)) : T("{0} alloués", DisplayFormat.Bytes(s.MemTotal > 0 ? s.MemTotal : d.MemoryMb * 1048576)))</dd>
+                    <dt>@T("Disques")</dt><dd>@(disks.Count == 0 ? "-" : T("{0} ({1})", DisplayFormat.Bytes(disks.Sum(x => x.SizeBytes ?? 0)), ObjectList.Values(disks.Select(x => x.Storage).Where(x => !string.IsNullOrEmpty(x)).Distinct())))</dd>
+                    @if (d.IpAddresses.Count > 0)
+                    {
+                        <dt>IP</dt><dd>@ObjectList.Values(d.IpAddresses.Take(3))</dd>
+                    }
+                    @if (s.Tags.Count > 0)
+                    {
+                        <dt>@T("Étiquettes")</dt><dd>@ObjectList.Values(s.Tags)</dd>
+                    }
+                    <dt>HA</dt><dd>@(d.HaManaged ? (d.HaState is null ? T("oui") : GuestFacts.HaWord(d.HaState)) : T("non"))</dd>
+                </dl>
+                <a class="gp-open small" href="@AppLinks.Guest(DatacenterId, VmId)" target="_blank" rel="noopener">@T("Ouvrir la fiche")</a>
+            }
+        </span>
+    }
+</span>
+
+@code {
+    private bool _Open;
+    private bool _Loading;
+    private GuestDetailDto? _Detail;
+
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public int VmId { get; set; }
+
+    [Parameter]
+    public string Name { get; set; } = "";
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private async Task ToggleAsync()
+    {
+        if (_Open)
+        {
+            Close();
+            return;
+        }
+
+        _Open = true;
+        if (_Detail is not null)
+        {
+            return;
+        }
+
+        _Loading = true;
+        var response = await _Api.GetGuestAsync(DatacenterId, VmId);
+        _Detail = response.Data;
+        _Loading = false;
+    }
+
+    /// <summary>The "HA" label is already in the line: "HA active" becomes "active".</summary>
+    private void Close() => _Open = false;
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            Close();
+        }
+    }
+}

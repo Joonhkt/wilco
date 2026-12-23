@@ -1,0 +1,783 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+
+@{
+    var g = Guest.Summary;
+    var (diskCount, diskBytes) = GuestFacts.DataDisks(Guest.Disks);
+}
+
+@* Key figures: CPU and RAM (green, orange, red according to the thresholds from Settings), live:
+   curve of the last 5 minutes, click: the detail; Network and Disks (size, I/O) follow them. The uptime is in the state pill of the page. *@
+<div class="vm-sum">
+<LiveScope Targets="_LiveTargets" Context="live">
+    @{
+        var samples = live.Samples(Datacenter.Id);
+        var end = live.End(Datacenter.Id);
+        var frozen = live.DownSince(Datacenter.Id) is not null;
+        var cpuLine = LivePlot.Guest(samples, g.VmId, m => m.Cpu);
+        var memLine = LivePlot.Guest(samples, g.VmId, LivePlot.MemoryRatio);
+        var inLine = LivePlot.Guest(samples, g.VmId, m => m.NetIn);
+        var outLine = LivePlot.Guest(samples, g.VmId, m => m.NetOut);
+        var readLine = LivePlot.Guest(samples, g.VmId, m => m.DiskRead);
+        var writeLine = LivePlot.Guest(samples, g.VmId, m => m.DiskWrite);
+        var cpuShown = GuestCpuRules.Running(GuestCpuRules.Shown(g.Type == GuestType.Lxc, Guest.Sockets, Guest.Cores, g.CpuCores, Guest.Vcpus), g.Type == GuestType.Lxc, g.IsRunning, g.CpuCores);
+        var shows = g.IsRunning && cpuLine.Any(p => p.Value is not null);
+        // Current = last reading; average (solid arc) = readings received over the window of the setting (5 min by default), actual duration if less;
+        // stopped VM: the last known value (readings of the week) with its date, greyed out, rather than "—".
+        var lastKnown = !g.IsRunning && _LastAt is not null;
+        var averageWindow = TimeSpan.FromMinutes(_AverageMinutes);
+        var cpuCurrent = lastKnown ? _LastCpu : g.IsRunning ? (shows && !frozen ? LivePlot.Last(cpuLine) : null) ?? g.CpuUsage : (double?)null;
+        var memCurrent = lastKnown ? _LastMem : g.IsRunning ? (shows && !frozen ? LivePlot.Last(memLine) : null) ?? DisplayFormat.Ratio(g.MemUsed, g.MemTotal) : (double?)null;
+        var cpuAverage = shows && !frozen ? UsageTileMath.Average(cpuLine, end, averageWindow) : null;
+        var memAverage = shows && !frozen ? UsageTileMath.Average(memLine, end, averageWindow) : null;
+        var lastCaption = lastKnown ? T("dernière valeur, {0}", DisplayFormat.ShortDateTime(_LastAt!.Value)) : null;
+        var cpuCaption = lastCaption ?? (cpuShown.AfterRestart is { } after ? T("{0} vCPU au redémarrage", after) : null);
+        // Maximum of the period ("max 24 h"): read in the background (inventory), otherwise in the VM history; never below the value shown.
+        var cpuShownPeak = UsagePeak.ShownRead(g.CpuPeak ?? _CpuPeak, g.IsRunning ? cpuCurrent : null);
+        var memShownPeak = UsagePeak.ShownRead(g.MemPeak ?? _MemPeak, g.IsRunning ? memCurrent : null);
+        // Peak time: only when the max shown really is the peak read (not the current value exceeding it).
+        var cpuPeakAt = g.CpuPeak is { } rawCpu && rawCpu >= cpuShownPeak ? g.CpuPeakAt : _CpuPeak is { } rrdCpu && rrdCpu >= cpuShownPeak ? _CpuPeakAt : null;
+        var memPeakAt = g.MemPeak is { } rawMem && rawMem >= memShownPeak ? g.MemPeakAt : _MemPeak is { } rrdMem && rrdMem >= memShownPeak ? _MemPeakAt : null;
+        // A single reading for the big figure and the legend (total = inbound + outbound as displayed) and a single writing of the unit ("B/s").
+        var (netTotal, netInNow, netOutNow) = g.IsRunning && !frozen ? LivePlot.NetworkFigures(LivePlot.Last(inLine), LivePlot.Last(outLine), _NetIn, _NetOut) : (null, null, null);
+        var (netValue, netUnit) = LiveFormat.Split(g.IsRunning && !frozen ? LiveFormat.Or(netTotal, LiveFormat.Rate) : "—");
+        var diskRate = g.IsRunning && !frozen ? LivePlot.Sum(LivePlot.Last(readLine), LivePlot.Last(writeLine)) : null;
+        var (diskValue, diskUnit) = LiveFormat.Split(LiveFormat.Or(diskRate, LiveFormat.Rate));
+    }
+    <FigureRow Label="@T("Utilisation")">
+        @* CPU and RAM: one tile per measure, chosen in My account; click: the stat in the panel, or its page in side-by-side view. *@
+        <StatsEntry Request="@SlideRequest("cpu")" Title="@T("Toutes les statistiques du CPU")">
+        <UsageTile Label="CPU" Current="cpuCurrent" Average="cpuAverage" Peak="cpuShownPeak" PeakAt="cpuPeakAt" PeakHours="_PeakHours" Style="_TileStyle" ShowDetails="_TileDetails"
+                   Samples="@(shows ? UsageTileMath.RecentPoints(cpuLine, UsageTileMath.DiscRecentCount) : null)" Warning="_Warning" Critical="_Critical" Frozen="@(frozen || !g.IsRunning)"
+                   Vcpus="cpuShown.Vcpus" Caption="@cpuCaption" ShowArcFloor="false" NowDotOnHover="true" RecentCount="UsageTileMath.DiscRecentCount"/>
+        </StatsEntry>
+        <StatsEntry Request="@SlideRequest("ram")" Title="@T("Toutes les statistiques de la RAM")">
+        <UsageTile Label="RAM" Current="memCurrent" Average="memAverage" Peak="memShownPeak" PeakAt="memPeakAt" PeakHours="_PeakHours" Style="_TileStyle" ShowDetails="_TileDetails"
+                   Samples="@(shows ? UsageTileMath.RecentPoints(memLine, UsageTileMath.DiscRecentCount) : null)" Warning="_Warning" Critical="_Critical" Frozen="@(frozen || !g.IsRunning)"
+                   TotalBytes="g.MemTotal" Caption="@lastCaption" ShowArcFloor="false" NowDotOnHover="true" RecentCount="UsageTileMath.DiscRecentCount"/>
+        </StatsEntry>
+        @* Network and Disks tiles: without a ring, throughput to the right of the title, curve of the last 5 minutes. *@
+        <StatsEntry Request="@SlideRequest("net")" Title="@T("Toutes les statistiques du réseau")">
+        <GuestFlowTile Icon="bi-diagram-3" Title="@T("Réseau")" Subtitle="@T("{0} · 5 min", Words.N(Guest.Networks.Count, T("carte"), T("cartes")))" Value="@netValue" Unit="@netUnit"
+                       FirstLabel="@T("entrant")" FirstValue="@(g.IsRunning && !frozen ? LiveFormat.Or(netInNow, LiveFormat.Rate) : "—")"
+                       SecondLabel="@T("sortant")" SecondValue="@(g.IsRunning && !frozen ? LiveFormat.Or(netOutNow, LiveFormat.Rate) : "—")">
+            <Chart>
+                @if (shows)
+                {
+                    <LiveSpark Tag="false" Height="38" Points="inLine" Second="outLine" End="end" Format="LiveFormat.Rate" Label="@T("entrant")" SecondLabel="@T("sortant")" Frozen="frozen"/>
+                }
+            </Chart>
+        </GuestFlowTile>
+        </StatsEntry>
+        <StatsEntry Request="@SlideRequest("disk")" Title="@T("Toutes les statistiques du disque")">
+        <GuestFlowTile Icon="bi-device-hdd" Title="@T("Disques")" Subtitle="@T("{0} · 5 min", Words.N(diskCount, T("disque"), T("disques")))" Value="@diskValue" Unit="@diskUnit"
+                       Hint="@($"{T("Taille configurée des disques de données (ni EFI, ni TPM, ni cloud-init, ni CD)")} : {DisplayFormat.Bytes(diskBytes)}")"
+                       FirstLabel="@T("lecture@@débit")" FirstValue="@(g.IsRunning && !frozen ? LiveFormat.Or(LivePlot.Last(readLine), LiveFormat.Rate) : "—")"
+                       SecondLabel="@T("écriture")" SecondValue="@(g.IsRunning && !frozen ? LiveFormat.Or(LivePlot.Last(writeLine), LiveFormat.Rate) : "—")">
+            <Chart>
+                @if (shows)
+                {
+                    <LiveSpark Tag="false" Height="38" Points="readLine" Second="writeLine" End="end" Format="LiveFormat.Rate" Label="@T("lecture@@débit")" SecondLabel="@T("écriture")"
+                               Frozen="frozen"/>
+                }
+            </Chart>
+        </GuestFlowTile>
+        </StatsEntry>
+    </FigureRow>
+</LiveScope>
+
+@* Row 1: on the left IP and Cloud-init one under the other, on the right the real space seen by the agent (half the width); row 2: QEMU agent, Boot, HA. *@
+<div class="vm-top">
+<section class="vm-access vm-access-col" aria-label="@T("Accès et protection")">
+    @{
+        // IP card: the public address set on the VM first, then the agent's one (main private one); the others behind "+N ▾".
+        var ipList = IpList.Count == 0 && !AddressesReading ? Guest.ConfiguredAddresses : IpList;
+        var ipCard = GuestIpRules.Card(ipList);
+        var shownIps = ipCard.Shown.Count > 0 ? ipCard.Shown : ipList.Take(1).ToList();
+        var otherIps = ipList.Where(a => !shownIps.Contains(a)).ToList();
+        // Agent still being read: those of the configuration meanwhile.
+        var reading = AddressesReading;
+        // Nothing live (VM stopped, mute agent): the fixed address of the configuration, said to be "configured".
+        var configured = IpList.Count == 0 && !reading && Guest.ConfiguredAddresses.Count > 0;
+        var fromAgent = g.Type == GuestType.Qemu && !reading && !configured;
+    }
+    <div class="vm-access-card vm-ip-card" title="@(shownIps.Count == 0 && !reading ? $"{T("IP inconnue")} : {GuestIpRules.NoAddressReason(g.Type, g.IsRunning)}" : null)">
+        <span class="vm-ip-cap">@T("Adresses IP")</span>
+        <span class="vm-access-icon" aria-hidden="true"><i class="bi bi-ethernet"></i></span>
+        @if (shownIps.Count > 1)
+        {
+            <span class="vm-access-text vm-ip-rows">
+                @foreach (var address in shownIps)
+                {
+                    var isPublic = address == ipCard.Public;
+                    <span class="vm-ip-row">
+                        <strong class="vm-access-main" title="@IpTitle(address)">@address.Address</strong>
+                        <span class="vm-ip-kind @(isPublic ? "vm-ip-public" : "")">@(configured ? T("configurée") : isPublic ? T("publique") : fromAgent ? "agent" : T("privée"))</span>
+                        <button type="button" class="btn btn-icon vm-access-copy" @onclick="() => CopyAsync(address.Address)" title="@T("Copier {0}", address.Address)"
+                                aria-label="@T("Copier l'adresse {0}", address.Address)">
+                            <i class="bi bi-clipboard" aria-hidden="true"></i>
+                        </button>
+                        @Termius(address.Address)
+                    </span>
+                }
+            </span>
+        }
+        else if (shownIps.Count == 1)
+        {
+            var main = shownIps[0];
+            <span class="vm-access-text vm-access-addr">
+                <strong class="vm-access-main" title="@IpTitle(main)">@main.Address</strong>
+                <span class="vm-access-sub">@(configured ? T("IP configurée") : main == ipCard.Public ? T("adresse publique") : T("IP"))@(fromAgent ? " (agent)" : "")</span>
+            </span>
+            <button type="button" class="btn btn-icon vm-access-copy" @onclick="() => CopyAsync(main.Address)" title="@T("Copier {0}", main.Address)"
+                    aria-label="@T("Copier l'adresse {0}", main.Address)">
+                <i class="bi bi-clipboard" aria-hidden="true"></i>
+            </button>
+            @Termius(main.Address)
+        }
+        @if (shownIps.Count > 0)
+        {
+            @if (otherIps.Count > 0)
+            {
+                <button type="button" class="vm-ip-more" @onclick="() => _IpOpen = !_IpOpen" aria-expanded="@(_IpOpen ? "true" : "false")"
+                        title="@T("Voir les autres adresses")">+@otherIps.Count ▾</button>
+                @if (_IpOpen)
+                {
+                    <div class="vm-more-backdrop" @onclick="() => _IpOpen = false"></div>
+                    <div class="vm-ip-popover" role="dialog" aria-label="@T("Autres adresses IP")">
+                        @foreach (var other in otherIps)
+                        {
+                            var ip = other.Address;
+                            <div class="vm-ip-line">
+                                <span class="vm-ip-address" title="@IpTitle(other)">@ip</span>
+                                @if (other.Interface is { } nic)
+                                {
+                                    <span class="vm-ip-iface">@nic</span>
+                                }
+                                <button type="button" class="btn btn-icon vm-access-copy" @onclick="() => CopyAsync(ip)" title="@T("Copier {0}", ip)" aria-label="@T("Copier l'adresse {0}", ip)">
+                                    <i class="bi bi-clipboard" aria-hidden="true"></i>
+                                </button>
+                            </div>
+                        }
+                        <button type="button" class="btn btn-link btn-sm vm-ip-all" @onclick="CopyAllAsync">@T("Tout copier")</button>
+                    </div>
+                }
+            }
+        }
+        else if (reading)
+        {
+            <span class="vm-access-text">
+                <strong class="vm-access-main vm-access-muted">@T("lecture en cours")</strong>
+                <span class="vm-access-sub">@T("adresse IP")</span>
+            </span>
+        }
+        else
+        {
+            <span class="vm-access-text">
+                <strong class="vm-access-main vm-access-muted">@T("IP inconnue")</strong>
+                <span class="vm-access-sub">@GuestIpRules.NoAddressReason(g.Type, g.IsRunning)</span>
+            </span>
+        }
+    </div>
+
+
+    @* Cloud-init: up to date, or changes saved and not yet in the image ("Regenerate"); a click opens the window.
+       Hidden without a cloud-init drive (VM installed by hand). *@
+    @if (g.Type == GuestType.Qemu && Guest.Disks.Any(d => d.IsCloudInit))
+    {
+        var pending = _CloudInit is { State: CloudInitState.Pending };
+        var canEdit = Guest.Allows(Capabilities.VmConfig) && !_Access.IsViewingAs;
+        <div class="vm-access-card" title="@(_CloudInit is null ? "Cloud-init" : pending ? string.Join(" · ", _CloudInit.Pending) : T("L'image correspond aux réglages"))">
+            <span class="vm-access-icon @(pending ? "warn" : "on")" aria-hidden="true"><i class="bi bi-cloud"></i></span>
+            <span class="vm-access-text">
+                <strong class="vm-access-main">@T("Cloud-init")</strong>
+                <span class="vm-access-flag @(pending ? "warn" : "on")">
+                    @(_CloudInit is null ? "…" : pending ? Words.Of(_CloudInit.Pending.Count, T("{0} changement à appliquer", _CloudInit.Pending.Count), T("{0} changements à appliquer", _CloudInit.Pending.Count)) : T("à jour"))
+                </span>
+            </span>
+            @if (canEdit && pending)
+            {
+                <button type="button" class="btn btn-icon vm-access-copy" title="@T("Régénérer l'image (les changements y entrent)")" aria-label="@T("Régénérer l'image cloud-init")"
+                        disabled="@(Why is not null)" @onclick="RegenerateCloudInitAsync">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
+                </button>
+            }
+            <button type="button" class="btn btn-icon vm-access-copy" title="@(canEdit ? T("Modifier le cloud-init") : T("Voir le cloud-init"))" aria-label="@T("Cloud-init")"
+                    disabled="@(Why is not null)" @onclick="() => _CloudInitDialog?.ShowAsync() ?? Task.CompletedTask">
+                <i class="bi @(canEdit ? "bi-pencil" : "bi-eye")" aria-hidden="true"></i>
+            </button>
+        </div>
+    }
+</section>
+<div class="vm-top-fs">
+<GuestFileSystems DatacenterId="@Datacenter.Id" VmId="@g.VmId" Readable="@(g.IsRunning && g.Type == GuestType.Qemu && Guest.Agent == true)"
+                  Warning="_Warning" Critical="_Critical" Refreshed="ReadToken"/>
+</div>
+</div>
+
+<section class="vm-access" aria-label="@T("Accès et protection")">
+
+    @if (g.Type == GuestType.Qemu)
+    {
+        @* Running VM: ticking or unticking the agent waits for the next start (Proxmox does not hot-plug it); the configuration read
+           already carries the upcoming value, the tile says so in orange while the change is pending ("N pending config changes ›"). *@
+        var agentPending = PendingConfigRules.PendingAgent(Guest.PendingConfig?.Changes) is not null;
+        // Enabled but mute (no address read): "enabled, not answering", like the IP card ("QEMU agent missing or right missing").
+        var agentSilent = GuestIpRules.AgentSilent(g.Type, g.IsRunning, Guest.Agent, AddressesReading, IpList.Count);
+        <div class="vm-access-card" title="@(agentPending ? T("Appliqué au prochain redémarrage de la VM") : agentSilent ? T("Option activée, mais l'agent ne répond pas : à installer ou démarrer dans la VM") : Guest.Agent == true ? T("Agent QEMU activé : IP et arrêt propre") : T("Agent QEMU désactivé : ni IP, ni arrêt par l'agent"))">
+            <span class="vm-access-icon @(Guest.Agent == true ? "on" : "off")" aria-hidden="true"><i class="bi bi-plug"></i></span>
+            <span class="vm-access-text">
+                <strong class="vm-access-main">@T("Agent QEMU")</strong>
+                @if (agentPending)
+                {
+                    <span class="vm-access-flag warn">@(Guest.Agent == true ? T("activé, redémarrage en attente") : T("désactivé, redémarrage en attente"))</span>
+                }
+                else if (agentSilent)
+                {
+                    <span class="vm-access-flag warn">@T("activé, ne répond pas")</span>
+                }
+                else
+                {
+                    <span class="vm-access-flag @(Guest.Agent == true ? "on" : "off")">@(Guest.Agent == true ? T("activé") : T("désactivé"))</span>
+                }
+            </span>
+            @if (Guest.Allows(Capabilities.VmConfig) && !g.IsTemplate)
+            {
+                <button type="button" class="vm-switch @(Guest.Agent == true ? "on" : "")" role="switch" aria-checked="@(Guest.Agent == true ? "true" : "false")"
+                        aria-label="@T("Agent QEMU")" @onclick="ToggleAgentAsync" disabled="@(_Access.IsViewingAs || Why is not null)"
+                        title="@(Why ?? T("{0} l'agent : pris en compte au prochain démarrage de la VM", (Guest.Agent == true ? T("Désactiver") : T("Activer"))))"></button>
+                @* Password of a VM account through the agent: greyed out without an agent that answers or with the VM stopped. *@
+                var passwordWhy = Why ?? (!g.IsRunning ? T("VM arrêtée") : Guest.Agent != true || agentSilent ? T("L'agent QEMU doit répondre") : null);
+                <button type="button" class="btn btn-icon vm-access-copy" aria-label="@T("Mot de passe")" disabled="@(_Access.IsViewingAs || passwordWhy is not null)"
+                        title="@(passwordWhy ?? T("Mot de passe d'un compte de la VM"))" @onclick="() => _PasswordDialog?.ShowAsync() ?? Task.CompletedTask">
+                    <i class="bi bi-key" aria-hidden="true"></i>
+                </button>
+            }
+        </div>
+    }
+
+    @* Boot order: one more line, and a pencil that opens its small window; without the right, the detail on hover. *@
+    <div class="vm-access-card vm-access-tight" title="@((Guest.Onboot ? T("Démarre avec son nœud") : T("Ne démarre pas avec son nœud")) + (g.IsTemplate ? "" : " · " + T("Ordre de démarrage : {0}", StartupRules.Detail(Guest.Startup))))">
+        <span class="vm-access-icon @(Guest.Onboot ? "on" : "off")" aria-hidden="true"><i class="bi bi-power"></i></span>
+        <span class="vm-access-text">
+            <strong class="vm-access-main">
+                @T("Démarrage")
+                @* Neither for a template (it does not start, nor switch over), nor under HA (Proxmox ignores onboot there). *@
+                @if (GuestSheetRules.OnbootMismatch(Guest))
+                {
+                    <i class="bi bi-exclamation-triangle-fill vm-access-warn"
+                       title="@(g.IsRunning ? T("En marche mais ne redémarrera pas avec le nœud") : T("Arrêtée mais démarrera avec le nœud"))"></i>
+                }
+            </strong>
+            <span class="vm-access-line">
+                @* One sentence: "with the node, no order set" rather than "yes" and "no order" side by side; a template keeps yes / no. *@
+                <span class="vm-access-flag @(Guest.Onboot ? "on" : "off")">@(g.IsTemplate ? (Guest.Onboot ? T("oui") : T("non")) : StartupRules.Summary(Guest.Onboot, Guest.Startup))</span>
+            </span>
+        </span>
+        @if (Guest.Allows(Capabilities.VmConfig) && !g.IsTemplate)
+        {
+            <DisabledReason Reason="@ConfigWhy">
+            <button type="button" class="btn btn-icon vm-access-copy" title="@(ConfigWhy ?? T("Ordre de démarrage : ordre, pause, délai d'arrêt"))" aria-label="@T("Ordre de démarrage")"
+                    disabled="@(ConfigWhy is not null)" @onclick="() => _StartupDialog?.ShowAsync() ?? Task.CompletedTask">
+                <i class="bi bi-pencil" aria-hidden="true"></i>
+            </button>
+            </DisabledReason>
+            <button type="button" class="vm-switch @(Guest.Onboot ? "on" : "")" role="switch" aria-checked="@(Guest.Onboot ? "true" : "false")"
+                    aria-label="@T("Démarrage auto")" @onclick="ToggleOnbootAsync" disabled="@(_Sending || _Access.IsViewingAs || ConfigWhy is not null)"
+                    title="@(ConfigWhy ?? (Guest.Onboot ? T("Ne plus démarrer avec le nœud") : T("Démarrer avec le nœud")))"></button>
+        }
+    </div>
+
+    @{
+        // HA change written, not yet confirmed by Proxmox: "in progress", never the old state presented as the right one.
+        var haWhy = HaPending ? T("Proxmox n'a pas encore confirmé le changement de HA") : Why;
+        RenderFragment ha = HaPending ? @<text>
+            <span class="vm-access-icon off" aria-hidden="true"><LoadingSpinner Inline="true" /></span>
+            <span class="vm-access-text">
+                <strong class="vm-access-main vm-access-muted">@T("HA en cours")</strong>
+                <span class="vm-access-sub">@T("attente de Proxmox")</span>
+            </span>
+        </text> : @<text>
+            <span class="vm-access-icon @(Guest.HaManaged ? "on" : "off")" aria-hidden="true"><i class="bi @(Guest.HaManaged ? "bi-shield-check" : "bi-shield")"></i></span>
+            <span class="vm-access-text">
+                <strong class="vm-access-main" title="@(Guest.HaManaged && Guest.HaState is { } raw ? T("État Proxmox : {0}", raw) : null)">@(Guest.HaManaged ? GuestFacts.HaLabel(Guest.HaState) : T("Hors HA"))</strong>
+                <span class="vm-access-sub">@(Guest.HaManaged ? Guest.HaGroup is null ? T("sans groupe") : T("groupe {0}", Guest.HaGroup) : T("pas de relance"))</span>
+            </span>
+        </text>;
+    }
+    @if (Guest.Allows(Capabilities.VmHa) && !g.IsTemplate)
+    {
+        <button type="button" class="vm-access-card vm-access-button" @onclick="OnOpenHa" disabled="@(haWhy is not null)"
+                title="@(haWhy ?? T("Haute disponibilité : état demandé, groupe, commentaire"))">
+            @ha
+            <span class="vm-access-pencil" aria-hidden="true"><i class="bi bi-pencil"></i></span>
+        </button>
+    }
+    else
+    {
+        <div class="vm-access-card" title="@(Guest.HaManaged ? $"{GuestFacts.HaLabel(Guest.HaState)}{(Guest.HaGroup is null ? "" : T(" · groupe {0}", Guest.HaGroup))}" : T("Pas sous haute disponibilité"))">@ha</div>
+    }
+    @* Replication: the Health window ("Replicate to another node"), the VM already chosen; the jobs show in the datacenter page. *@
+    @if (CanReplicate && !g.IsTemplate)
+    {
+        <button type="button" class="vm-access-card vm-access-button" @onclick="OpenReplicateAsync" disabled="@(Why is not null)"
+                title="@(Why ?? T("Une copie sur un autre nœud permet de repartir vite après une panne"))">
+            <span class="vm-access-icon off" aria-hidden="true"><i class="bi bi-arrow-repeat"></i></span>
+            <span class="vm-access-text">
+                <strong class="vm-access-main">@T("Réplication")</strong>
+                <span class="vm-access-sub">@T("Répliquer vers un autre nœud")</span>
+            </span>
+            <span class="vm-access-pencil" aria-hidden="true"><i class="bi bi-plus-lg"></i></span>
+        </button>
+    }
+</section>
+<Wilco.Pages.Health.HealthReplicateDialog @ref="_Replicate" OnDone="OnChanged"/>
+<CloudInitDialog @ref="_CloudInitDialog" Guest="Guest" Datacenter="Datacenter" OnChanged="ReloadCloudInitAsync"/>
+<GuestStartupDialog @ref="_StartupDialog" Guest="Guest" Datacenter="Datacenter" OnChanged="OnChanged"/>
+<GuestPasswordDialog @ref="_PasswordDialog" Guest="Guest" Datacenter="Datacenter"/>
+
+<div class="vm-pair">
+    <GuestConfigCard Guest="Guest" Datacenter="Datacenter" Locked="Locked" BusyReason="@BusyReason" OnChanged="OnChanged" OnAddDisk="OnAddDisk" OnAddNetwork="OnAddNetwork" OnEditNetwork="OnEditNetwork" OnMoveDisks="OnMoveDisks" OnRemoveDisk="OnRemoveDisk" OnEditDisk="OnEditDisk" OnDetachDisk="OnDetachDisk" OnAttachDisk="OnAttachDisk" OnBootOrder="OnBootOrder"
+                     OnShowPending="OnShowPending" Services="Services" OnShowServices="OnShowServices"/>
+
+    <section class="vm-activity" id="vm-activity" aria-label="@T("Activité")">
+        <div class="vm-activity-head">
+            <h2>@T("Activité")<span class="vm-dot">.</span></h2>
+            <div class="vm-period" role="group" aria-label="@T("Période")">
+                @foreach (var (key, label, title) in _Timeframes)
+                {
+                    var active = _Timeframe == key;
+                    <button type="button" class="vm-period-btn @(active ? "active" : "")" aria-pressed="@(active ? "true" : "false")" title="@title"
+                            @onclick="() => SelectTimeframeAsync(key)">@label</button>
+                }
+            </div>
+        </div>
+        <ApiErrorAlert Error="_RrdError" OnRetry="LoadRrdAsync"/>
+        <div class="sparkline-grid vm-activity-grid">
+            @* Instant value removed (the top tiles give the live one); dashed line of the period maximum. *@
+            <StatsEntry Request="@SlideRequest("cpu", _Timeframe)" Title="@T("Toutes les statistiques du CPU")">
+            <Sparkline Title="CPU" Values="_Cpu" Max="1" MaxFormat="DisplayFormat.Percent"
+                       Tooltip="@(i => $"{When(i)}\nCPU {DisplayFormat.Percent(_Cpu[i])}")"/>
+            </StatsEntry>
+            <StatsEntry Request="@SlideRequest("ram", _Timeframe)" Title="@T("Toutes les statistiques de la RAM")">
+            <Sparkline Title="RAM" Values="_Mem" Max="@(g.MemTotal > 0 ? g.MemTotal : null)" MaxFormat="@(v => DisplayFormat.Bytes((long)v))"
+                       Tooltip="@(i => $"{When(i)}\nRAM {DisplayFormat.Bytes((long)_Mem[i])}{(g.MemTotal > 0 ? $" ({DisplayFormat.Percent(_Mem[i] / g.MemTotal)})" : "")}")"/>
+            </StatsEntry>
+            <StatsEntry Request="@SlideRequest("disk", _Timeframe)" Title="@T("Toutes les statistiques du disque")">
+            <Sparkline Title="@T("E/S disque")" Values="_DiskRead" SecondaryValues="_DiskWrite" PrimaryLabel="@T("lecture@@débit")" SecondaryLabel="@T("écriture")"
+                       MaxFormat="Rate" Tooltip="@(i => T("{0}\nlecture {1}\nécriture {2}", When(i), Rate(_DiskRead[i]), Rate(_DiskWrite[i])))"/>
+            </StatsEntry>
+            <StatsEntry Request="@SlideRequest("net", _Timeframe)" Title="@T("Toutes les statistiques du réseau")">
+            <Sparkline Title="@T("Réseau")" Values="_NetIn" SecondaryValues="_NetOut" PrimaryLabel="@T("entrant")" SecondaryLabel="@T("sortant")"
+                       MaxFormat="Rate" Tooltip="@(i => T("{0}\nentrant {1}\nsortant {2}", When(i), Rate(_NetIn[i]), Rate(_NetOut[i])))"/>
+            </StatsEntry>
+        </div>
+    </section>
+</div>
+
+@if (Guest.Summary.Type == GuestType.Lxc && Guest.Container is not null && !Guest.Summary.IsTemplate)
+{
+    <GuestContainerCard Guest="Guest" Datacenter="Datacenter" Locked="Locked" BusyReason="@BusyReason" OnChanged="OnChanged"/>
+}
+
+<GuestRecentTasks Guest="Guest" OnShowAll="OnShowTasks" TasksRead="TasksRead"/>
+</div>
+
+@code {
+    /// <summary>Tile clicked: its stat in the panel of the page, or the stats page in the side-by-side view.</summary>
+    private StatsSlideRequest SlideRequest(string metric, string timeframe = StatsRules.DefaultTimeframe) =>
+        new(StatsSlideKind.Guest, Datacenter.Id, Guest.Summary.Name, metric, timeframe) { VmId = Guest.Summary.VmId, Guest = Guest.Summary };
+
+    private static (string Key, string Label, string Title)[] _Timeframes =>
+    [
+        ("hour", "1 h", T("Dernière heure")), ("day", "24 h", T("24 heures")), ("week", T("{0} j", 7), T("7 jours")), ("month", T("{0} j", 30), T("30 jours")), ("year", T("1 an"), T("1 an"))
+    ];
+
+    private string _Timeframe = "hour";
+    private IReadOnlyList<DateTimeOffset> _Times = [];
+    private IReadOnlyList<double> _Cpu = [];
+    private IReadOnlyList<double> _Mem = [];
+    private IReadOnlyList<double> _NetIn = [];
+    private IReadOnlyList<double> _NetOut = [];
+    private IReadOnlyList<double> _DiskRead = [];
+    private IReadOnlyList<double> _DiskWrite = [];
+    private ErrorDetail? _RrdError;
+    private double? _CpuPeak;
+    // Live subscription: this VM, as long as it runs.
+    private IReadOnlyList<LiveTarget> _LiveTargets = [];
+    private double? _MemPeak;
+    private double? _LastCpu;
+    private double? _LastMem;
+    private DateTimeOffset? _LastAt;
+    private DateTimeOffset? _CpuPeakAt;
+    private DateTimeOffset? _MemPeakAt;
+    private int _PeakHours = 24;
+    private UsageTileStyle _TileStyle = UsageTileStyles.Default;
+    private bool _TileDetails;
+
+    /// <summary>Duration of the live average ("Live average" setting).</summary>
+    private int _AverageMinutes = 5;
+
+    /// <summary>Duration displayed by the live curve of the tiles ("Live curve" setting).</summary>
+    private double _Warning = 70;
+    private double _Critical = 90;
+    private bool _IpOpen;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>The agent changes on a running VM: the page opens the "Restart now / Later / Cancel" window (true: enable).</summary>
+    [Parameter]
+    public EventCallback<bool> OnAgentRestart { get; set; }
+
+    /// <summary>VM locked by a task in progress (blue banner of the page): all commands are greyed out.</summary>
+    [Parameter]
+    public bool Locked { get; set; }
+
+    /// <summary>Reason for a busy page (lock, shutdown, start or reboot in progress): the Resources card greys out its commands with it.</summary>
+    [Parameter]
+    public string? BusyReason { get; set; }
+
+    /// <summary>Reason for greying out an action: shutdown, start or reboot in progress, or VM lock.</summary>
+    private string? Why => BusyReason ?? (Locked ? GuestLockRules.Tooltip : null);
+
+    /// <summary>Autostart and boot order: VM configuration (VM.Config.Options); greyed out with the reason without this right.</summary>
+    private string? ConfigWhy => Why ?? (Guest.Allows(Capabilities.VmConfig) ? null : T("Droit « Configuration des VM » requis"));
+
+    /// <summary>"All tasks" of the recent tasks: the Tasks tab of the page.</summary>
+    [Parameter]
+    public EventCallback OnShowTasks { get; set; }
+
+    /// <summary>Services of the VM (last test), at the bottom of the Resources card.</summary>
+    [Parameter]
+    public GuestServicesDto? Services { get; set; }
+
+    /// <summary>"See all" of the services: the Services tab of the page.</summary>
+    [Parameter]
+    public EventCallback OnShowServices { get; set; }
+
+    /// <summary>"Move the disks" (Disks block of the Resources card): the window of the page; without a delegate, no button.</summary>
+    [Parameter]
+    public EventCallback OnMoveDisks { get; set; }
+
+    /// <summary>"Add a disk" of the Resources card: the window of the page; without a delegate, no button.</summary>
+    [Parameter]
+    public EventCallback OnAddDisk { get; set; }
+
+    [Parameter]
+    public EventCallback OnAddNetwork { get; set; }
+
+    /// <summary>"Edit the card": passed to the Resources card.</summary>
+    [Parameter]
+    public EventCallback<GuestNetwork> OnEditNetwork { get; set; }
+
+    /// <summary>Delete a data disk, passed to the configuration card; empty without the right.</summary>
+    [Parameter]
+    public EventCallback<string> OnRemoveDisk { get; set; }
+
+    [Parameter]
+    public EventCallback<GuestDisk> OnEditDisk { get; set; }
+
+    [Parameter]
+    public EventCallback<GuestDisk> OnDetachDisk { get; set; }
+
+    [Parameter]
+    public EventCallback<GuestDisk> OnAttachDisk { get; set; }
+
+    [Parameter]
+    public EventCallback OnBootOrder { get; set; }
+
+    /// <summary>"N pending config changes ›" of the Resources frame: the Reboot window of the page.</summary>
+    [Parameter]
+    public EventCallback OnShowPending { get; set; }
+
+    private Wilco.Pages.Health.HealthReplicateDialog? _Replicate;
+
+    /// <summary>Same right as creation from Health (node maintenance on this datacenter).</summary>
+    private bool CanReplicate => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Datacenter.Id) && !_Access.IsViewingAs;
+
+    private Task OpenReplicateAsync() => _Replicate?.ShowAsync(Datacenter.Id, [Guest.Summary.VmId]) ?? Task.CompletedTask;
+
+    /// <summary>HA card: the High availability window of the page.</summary>
+    [Parameter]
+    public EventCallback OnOpenHa { get; set; }
+
+    /// <summary>HA change written, Proxmox has not confirmed it yet: the card says "in progress" and the window does not open.</summary>
+    [Parameter]
+    public bool HaPending { get; set; }
+
+    /// <summary>Addresses read by the agent, separately from the page; null while they are being read (those of the configuration meanwhile).</summary>
+    [Parameter]
+    public IReadOnlyList<GuestIpAddress>? Addresses { get; set; }
+
+    /// <summary>Token set by "Refresh" and the actions of the page: reads the real disk space again (not an inventory round).</summary>
+    [Parameter]
+    public object? ReadToken { get; set; }
+
+    /// <summary>Tasks of the VM read with the page, for the recent tasks; null: the list reads them itself.</summary>
+    [Parameter]
+    public Task<ApiResponse<IReadOnlyList<TaskDto>>>? TasksRead { get; set; }
+
+    private bool AddressesReading => Addresses is null && GuestIpRules.ReadsLive(Guest.Summary.Type, Guest.Summary.IsRunning, Guest.Agent);
+
+    /// <summary>"Copy the SSH command" next to the address, VM running (no more ssh:// link, without a registered client it does nothing).</summary>
+    private RenderFragment Termius(string address) => __builder =>
+    {
+        if (!Guest.Summary.IsRunning)
+            return;
+        <GuestServiceAction Service="GuestServiceAction.Ssh" Address="@address" VmName="@Guest.Summary.Name" Class="btn btn-icon vm-access-copy">
+            <i class="bi bi-terminal" aria-hidden="true"></i>
+        </GuestServiceAction>
+    };
+
+    private CloudInitDialog? _CloudInitDialog;
+    private GuestStartupDialog? _StartupDialog;
+    private GuestPasswordDialog? _PasswordDialog;
+    private CloudInitDto? _CloudInit;
+    private (string? Datacenter, int VmId) _LoadedFor = (null, -1);
+    private (string? Datacenter, int VmId, bool IsRunning) _LastKnownFor = (null, -1, false);
+
+    /// <summary>Cloud-init tile: read for each VM that has a cloud-init drive.</summary>
+    protected override async Task OnParametersSetAsync()
+    {
+        var target = LiveTarget.ForGuest(Datacenter.Id, Guest.Summary.VmId);
+        _LiveTargets = !Guest.Summary.IsRunning ? [] : _LiveTargets is [var current] && current == target ? _LiveTargets : [target];
+        // Key = (datacenter, VM): the page is reused from one VM to another, VM 100 of one datacenter is not that of another.
+        var key = (Datacenter.Id, Guest.Summary.VmId);
+        // Last value of a stopped VM: read again at each shutdown (from the page too) and cleared on VM change or on start.
+        var lastKey = (key.Item1, key.Item2, Guest.Summary.IsRunning);
+        if (_LastKnownFor != lastKey)
+        {
+            _LastKnownFor = lastKey;
+            (_LastAt, _LastCpu, _LastMem) = (null, null, null);
+            if (!lastKey.IsRunning)
+                await LoadLastKnownAsync();
+        }
+
+        if (_LoadedFor == key)
+            return;
+        _LoadedFor = key;
+        _CloudInit = null;
+        _CpuPeak = null;
+        _CpuPeakAt = null;
+        _MemPeakAt = null;
+        _MemPeak = null;
+        // Maxima already read in the background by the inventory: no extra reading; otherwise (VM just started), the VM history.
+        await Task.WhenAll(LoadRrdAsync(), Guest.Summary.CpuPeak is null || Guest.Summary.MemPeak is null ? LoadPeaksAsync() : Task.CompletedTask);
+        if (Guest.Summary.Type == GuestType.Qemu && Guest.Disks.Any(d => d.IsCloudInit))
+            await ReloadCloudInitAsync();
+    }
+
+    private async Task ReloadCloudInitAsync()
+    {
+        _CloudInit = (await _Api.GetCloudInitAsync(Datacenter.Id, Guest.Summary.VmId)).Data;
+        StateHasChanged();
+    }
+
+    private async Task RegenerateCloudInitAsync()
+    {
+        var g = Guest.Summary;
+        var result = await _Runner.RunAsync(
+            new ConfirmDialogRequest(Messages.Ui_CloudInit_RegenerateTitle,
+                string.Format(CultureInfo.CurrentCulture, Messages.Ui_CloudInit_RegenerateMessage, g.Name, string.Join(", ", _CloudInit?.Pending ?? [])),
+                Messages.Ui_CloudInit_Regenerate, Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.CloudInit))),
+            () => _Api.RegenerateCloudInitAsync(Datacenter.Id, g.VmId), T("Cloud-init — {0}", g.Name));
+        if (result is not null)
+            await ReloadCloudInitAsync();
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Warning = await _Settings.GetIntegerAsync(FicheVmSettings.UsageWarningPercent);
+        _Critical = Math.Max(_Warning, await _Settings.GetIntegerAsync(FicheVmSettings.UsageCriticalPercent));
+        _PeakHours = (int)await _Settings.GetIntegerAsync(InterfaceSettings.PeakHours);
+        // Style of the CPU and RAM tiles chosen in My account; without an answer, style 1 without details.
+        if ((await _Api.GetMyTileStyleAsync()).Data is { } tiles)
+        {
+            _TileStyle = UsageTileStyles.Effective(tiles.Style);
+            _TileDetails = tiles.ShowDetails;
+        }
+        _AverageMinutes = LiveAverage.Minutes(await _Settings.GetIntegerAsync(DirectSettings.AverageMinutes));
+    }
+
+    /// <summary>
+    ///     Addresses of the IP card: the agent's ones once read, otherwise those of the page with their interface, otherwise the addresses only
+    ///     (page of an old API).
+    /// </summary>
+    private IReadOnlyList<GuestIpAddress> IpList =>
+        Addresses ?? (Guest.Addresses.Count > 0 ? Guest.Addresses : Guest.IpAddresses.Select(a => new GuestIpAddress(a, null)).ToList());
+
+    private static string IpTitle(GuestIpAddress address) =>
+        address.Interface is { } nic ? $"{address.Address} ({nic})" : address.Address;
+
+    private async Task SelectTimeframeAsync(string timeframe)
+    {
+        if (_Timeframe == timeframe)
+            return;
+        _Timeframe = timeframe;
+        await LoadRrdAsync();
+    }
+
+    private async Task LoadRrdAsync()
+    {
+        var asked = _Timeframe;
+        var response = await _Api.GetGuestRrdAsync(Datacenter.Id, Guest.Summary.VmId, asked);
+        // Slow response of a period already left: it does not overwrite the curves of the displayed period.
+        if (asked != _Timeframe)
+            return;
+        if (response.Success && response.Data is not null)
+        {
+            _Times = response.Data.Select(p => p.Time).ToList();
+            _Cpu = response.Data.Select(p => p.Cpu ?? 0).ToList();
+            _Mem = response.Data.Select(p => p.MemUsed ?? 0).ToList();
+            _NetIn = response.Data.Select(p => p.NetIn ?? 0).ToList();
+            _NetOut = response.Data.Select(p => p.NetOut ?? 0).ToList();
+            _DiskRead = response.Data.Select(p => p.DiskRead ?? 0).ToList();
+            _DiskWrite = response.Data.Select(p => p.DiskWrite ?? 0).ToList();
+            _RrdError = null;
+        }
+        else
+            _RrdError = response.Error;
+    }
+
+    /// <summary>Last known value of a stopped VM: last reading of the week with a CPU or a RAM value (rrddata "week").</summary>
+    private async Task LoadLastKnownAsync()
+    {
+        var response = await _Api.GetGuestRrdAsync(Datacenter.Id, Guest.Summary.VmId, "week");
+        if (!response.Success || response.Data is not { } points)
+            return;
+        var total = Guest.Summary.MemTotal;
+        var last = points.Where(p => p.Cpu is not null || p.MemUsed is not null).OrderByDescending(p => p.Time).FirstOrDefault();
+        if (last is null)
+            return;
+        _LastAt = last.Time;
+        _LastCpu = last.Cpu;
+        _LastMem = total > 0 && last.MemUsed is { } used ? Math.Clamp(used / total, 0, 1) : null;
+    }
+
+    /// <summary>Maximum of the maxima period of CPU and RAM (rrddata "day"), when the inventory has not read it in the background yet.</summary>
+    private async Task LoadPeaksAsync()
+    {
+        var response = await _Api.GetGuestRrdAsync(Datacenter.Id, Guest.Summary.VmId, "day");
+        if (!response.Success || response.Data is not { } points)
+            return;
+        var since = UsagePeak.Since(DateTimeOffset.UtcNow, _PeakHours);
+        (_CpuPeak, _MemPeak) = UsagePeak.OfGuest(points, Guest.Summary.MemTotal, since);
+        _CpuPeakAt = UsagePeak.TimeOfMax(points, since, p => p.Cpu);
+        _MemPeakAt = Guest.Summary.MemTotal > 0 ? UsagePeak.TimeOfMax(points, since, p => p.MemUsed / Guest.Summary.MemTotal) : null;
+    }
+
+    private string When(int index) =>
+        index < _Times.Count
+            ? _Times[index].ToLocalTime().ToString(_Timeframe is "hour" or "day" ? "HH:mm" : "dd/MM HH:mm", CultureInfo.CurrentCulture)
+            : "";
+
+
+    private static string Rate(double bytesPerSecond) => DisplayFormat.Bytes((long)bytesPerSecond) + "/s";
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task ToggleOnbootAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var enable = !Guest.Onboot;
+            var g = Guest.Summary;
+            var label = $"{(enable ? T("Démarrage auto activé") : T("Démarrage auto désactivé"))} — {g.Name}";
+            // Test datacenter: in one click, without a window.
+            if (GuestPowerRules.OnbootInOneClick(Datacenter.Protection))
+            {
+                if (await _Runner.RunNowAsync(() => _Api.SetOnbootAsync(Datacenter.Id, g.VmId, enable), label) is not null)
+                    await OnChanged.InvokeAsync();
+                return;
+            }
+
+            var result = await _Runner.RunAsync(
+                new ConfirmDialogRequest(enable ? Messages.Ui_Onboot_EnableTitle : Messages.Ui_Onboot_DisableTitle,
+                    string.Format(CultureInfo.CurrentCulture, enable ? Messages.Ui_Onboot_EnableMessage : Messages.Ui_Onboot_DisableMessage, g.Name),
+                    Messages.Dialog_Button_Confirm, Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.SetOnboot))),
+                () => _Api.SetOnbootAsync(Datacenter.Id, g.VmId, enable), label);
+            if (result is not null)
+                await OnChanged.InvokeAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task ToggleAgentAsync()
+    {
+        var enable = Guest.Agent != true;
+        // Running VM: a single "Restart now / Later / Cancel" window (GuestAgentDialog, opened by the page).
+        if (OffersRestart(Guest) && OnAgentRestart.HasDelegate)
+        {
+            await OnAgentRestart.InvokeAsync(enable);
+            return;
+        }
+
+        if (await SetAgentAsync(_Runner, _Api, Datacenter, Guest, enable) is not null)
+            await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>The agent changes on a VM that can reboot right away: the three-choice window rather than a confirmation.</summary>
+    internal static bool OffersRestart(GuestDetailDto guest) =>
+        GuestAgentRules.OffersRestart(guest.Summary.IsRunning, guest.AllowedActions.Contains(PowerAction.Reboot), guest.Allows(Capabilities.VmPower));
+
+    /// <summary>
+    ///     QEMU agent enabled or disabled without a reboot to offer (VM stopped, or without the right to reboot it): a confirmation.
+    ///     VM running, the page opens <c>GuestAgentDialog</c> instead ("Restart now", "Later", "Cancel"). Null if nothing was done.
+    /// </summary>
+    internal static async Task<OperationResult?> SetAgentAsync(GuestActionRunner runner, IProxmoxApiClient api, DatacenterRef datacenter, GuestDetailDto guest,
+        bool enable)
+    {
+        var g = guest.Summary;
+        var confirm = new ConfirmDialogRequest(enable ? Messages.Ui_Agent_EnableTitle : Messages.Ui_Agent_DisableTitle,
+            string.Format(CultureInfo.CurrentCulture, enable ? Messages.Ui_Agent_EnableMessage : Messages.Ui_Agent_DisableMessage, g.Name),
+            Messages.Dialog_Button_Confirm, Target: new OperationTarget(datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.SetAgent)));
+        var label = $"{(enable ? T("Agent QEMU activé") : T("Agent QEMU désactivé"))} — {g.Name}";
+        return await runner.RunAsync(confirm, () => api.SetAgentAsync(datacenter.Id, g.VmId, enable), label);
+    }
+
+    private Task CopyAllAsync()
+    {
+        _IpOpen = false;
+        return CopyAsync(string.Join(Environment.NewLine, (IpList.Count > 0 ? IpList : Guest.ConfiguredAddresses).Select(a => a.Address)));
+    }
+
+    // Like CopyButton: clipboardHelper.copy says whether the copy succeeded (execCommand fallback over HTTP); "Copied" only in that case.
+    private async Task CopyAsync(string text)
+    {
+        bool copied;
+        try
+        {
+            copied = await _Js.InvokeAsync<bool>("clipboardHelper.copy", text);
+        }
+        catch (JSException)
+        {
+            copied = false;
+        }
+
+        var shown = text.Replace(Environment.NewLine, ", ", StringComparison.Ordinal);
+        if (copied)
+            _Toasts.ShowSuccess(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Copy_Done, shown));
+        else
+            _Toasts.ShowWarning(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Copy_AddressFailed, shown));
+    }
+}

@@ -1,0 +1,211 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    Actions on a backup of a NAS or of a directory: a single window per action.
+    ④bis "Note and protection": the note and the "Protected" box are saved together. ④ter "Delete": irreversible, the VM name
+    to type (target card), what will be left of it. ④quater: protected, deletion is refused by default, with the action that removes the protection.
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="vm-dialog" CloseLabel="@(_Mode == Mode.Refused ? T("Fermer") : T("Annuler"))">
+    <ChildContent>
+        @if (_Backup is { } backup)
+        {
+            <p class="mb-2">
+                @T("Sauvegarde du") <strong>@DisplayFormat.ShortDateTime(backup.Created)</strong> · @DisplayFormat.Bytes(backup.Size) ·
+                <span class="text-muted small text-break">@backup.VolId</span>
+            </p>
+            @switch (_Mode)
+            {
+                case Mode.Edit:
+                    <div class="vmx-section">
+                        <label class="vmx-label" for="bvd-notes">@T("Note")</label>
+                        <input id="bvd-notes" type="text" class="form-control @(NotesError is null ? "" : "is-invalid")" maxlength="1024" @bind="_Notes" @bind:event="oninput"/>
+                        <span class="form-text">@T("Elle se retrouve dans la liste et dans Proxmox.")</span>
+                        @if (NotesError is not null)
+                        {
+                            <span class="text-danger small" role="alert">@NotesError</span>
+                        }
+                    </div>
+                    <label class="vmx-check"><input type="checkbox" class="form-check-input" @bind="_Protected"/> @T("Protégée")</label>
+                    <span class="form-text">@T("Ni la rétention ni un « Purger » ne la suppriment ; il faut d'abord retirer la protection.")</span>
+                    break;
+                case Mode.Delete:
+                    <div class="vmx-note" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                        <span class="vmx-note-text">
+                            <strong>@T("Irréversible.")</strong>
+                            @T("La sauvegarde du {0} ({1}) est effacée du stockage {2}.", DisplayFormat.ShortDateTime(backup.Created), DisplayFormat.Bytes(backup.Size), backup.Storage)
+                            @(_Left.Count == 0
+                                ? T("Il ne restera aucune sauvegarde de {0}.", Guest.Summary.Name)
+                                : _Left.Count == 1
+                                    ? T("Il en restera 1 pour {0}, datant du {1}.", Guest.Summary.Name, DisplayFormat.ShortDate(_Left.Oldest!.Value))
+                                    : T("Il en restera {0} pour {1}, la plus ancienne datant du {2}.", _Left.Count, Guest.Summary.Name, DisplayFormat.ShortDate(_Left.Oldest!.Value)))
+                        </span>
+                    </div>
+                    break;
+                default:
+                    <p class="mb-0">@T("Cette sauvegarde est") <strong>@T("protégée")</strong> @T(": Proxmox refuse de la supprimer. Retirer d'abord la protection, puis recommencer.")</p>
+                    break;
+            }
+        }
+        <ApiErrorAlert Error="_ActionError"/>
+        @if (_Mode != Mode.Refused)
+        {
+            <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, _Mode == Mode.Delete ? AuditActions.BackupDelete : AuditActions.BackupVolumeEdit))"
+                                 HeavyTargetName="@(_Mode == Mode.Delete ? Guest.Summary.Name : null)" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @switch (_Mode)
+        {
+            case Mode.Edit:
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Backup is null || NotesError is not null)" CssClass="vm-dialog-primary" OnClick="SaveAsync">
+                    <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+                </ArmedSubmit>
+                break;
+            case Mode.Delete:
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Backup is null)" Tone="ActionTone.Red" CssClass="vm-dialog-primary" OnClick="DeleteAsync">
+                    <i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")
+                </ArmedSubmit>
+                break;
+            default:
+                <button type="button" class="btn btn-cmd vm-dialog-primary" disabled="@_Access.IsViewingAs" @onclick="UnprotectAsync">
+                    <i class="bi bi-shield-slash" aria-hidden="true"></i> @T("Retirer la protection")
+                </button>
+                break;
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private enum Mode
+    {
+        Edit,
+        Delete,
+        Refused
+    }
+
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private ErrorDetail? _ActionError;
+    private Mode _Mode;
+    private BackupDto? _Backup;
+    private string _Notes = "";
+    private bool _Protected;
+    private bool _Ready;
+    private bool _Busy;
+    private (int Count, DateTimeOffset? Oldest) _Left;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Note, protection or deletion done: the tab reads its backups again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private string Title => _Backup is not { } b ? "" : _Mode switch
+    {
+        Mode.Edit => T("Note et protection"),
+        _ => T("Supprimer la sauvegarde du {0}", DisplayFormat.ShortDate(b.Created))
+    };
+
+    private string? NotesError => PbsValidator.Notes(_Notes);
+
+    /// <summary>Opens "Note and protection"; <paramref name="protect" />: the box ticked by default ("Protect" menu), unticked ("Remove protection").</summary>
+    public Task EditAsync(BackupDto backup, bool? protect = null)
+    {
+        (_Notes, _Protected) = (backup.Notes ?? "", protect ?? backup.Protected);
+        return OpenAsync(backup, Mode.Edit);
+    }
+
+    /// <summary>Opens "Delete"; a protected backup opens the refusal (④quater); <paramref name="all" />: those of the VM, to say what will be left of them.</summary>
+    public Task DeleteAsync(BackupDto backup, IEnumerable<BackupDto> all)
+    {
+        _Left = BackupVolumeRules.Remaining(all, backup.VolId);
+        return OpenAsync(backup, backup.Protected ? Mode.Refused : Mode.Delete);
+    }
+
+    private async Task OpenAsync(BackupDto backup, Mode mode)
+    {
+        (_Backup, _Mode, _Busy, _Ready, _ActionError) = (backup, mode, false, false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task UnprotectAsync()
+    {
+        if (_Backup is not { } backup)
+            return;
+        (_Notes, _Protected) = (backup.Notes ?? "", false);
+        (_Mode, _Ready) = (Mode.Edit, false);
+        StateHasChanged();
+        await Task.Yield();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task SaveAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (_Backup is not { } backup)
+                return;
+            _Busy = true;
+            _ActionError = null;
+            var result = await _Runner.RunInFormAsync(() => _Api.UpdateBackupVolumeAsync(Datacenter.Id, Guest.Summary.VmId,
+                    new BackupVolumeRequest { VolId = backup.VolId, Notes = _Notes.Trim(), Protected = _Protected }),
+                T("Sauvegarde du {0} — {1}", DisplayFormat.ShortDateTime(backup.Created), Guest.Summary.Name), onError: error => _ActionError = error);
+            await DoneAsync(result);
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (_Backup is not { } backup)
+                return;
+            _Busy = true;
+            _ActionError = null;
+            var result = await _Runner.RunInFormAsync(() => _Api.DeleteBackupVolumeAsync(Datacenter.Id, Guest.Summary.VmId, backup.VolId, _TargetCard?.Typed ?? ""),
+                T("Suppression de la sauvegarde du {0} — {1}", DisplayFormat.ShortDateTime(backup.Created), Guest.Summary.Name), onError: error => _ActionError = error);
+            await DoneAsync(result);
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task DoneAsync(OperationResult? result)
+    {
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

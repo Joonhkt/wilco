@@ -1,0 +1,250 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Access of a firewall, entered from the card of its gateway on the diagram: type (pfSense, Stormshield, strongSwan/Shorewall), address,
+    mode (REST API with one key per appliance, or SSH with the Wilco key on a read-only account). The key is never sent back by
+    the API: if empty, the saved one is kept. "Read now" reads its tunnels right away, without changing anything on it.
+*@
+<DetailDialog @ref="_Dialog" Form="true" OnClose="ForgetSecrets" TitleIcon="bi-shield-lock" Title="@(_Existing is null ? T("Pare-feu de la passerelle {0}", _GatewayIp) : T("Pare-feu « {0} »", _Existing.Name))" CloseLabel="Annuler">
+    <ChildContent>
+        <p class="text-muted small">
+            @T("Ses tunnels IPsec sont lus en fond, en lecture seule : rien n'est écrit sur le pare-feu.")
+        </p>
+        <div class="form-grid">
+            <div>
+                <label class="form-label" for="nf-name">@T("Nom")</label>
+                <input id="nf-name" class="form-control" @bind="_Name" maxlength="@NetworkValidator.NameMax" placeholder="@T("fw-lyon")" autocomplete="off"/>
+            </div>
+            <div>
+                <label class="form-label" for="nf-gateway">@T("Passerelle")</label>
+                <input id="nf-gateway" class="form-control font-mono" @bind="_GatewayIp" placeholder="172.22.0.1" autocomplete="off"/>
+            </div>
+            <div>
+                <span class="form-label">@T("Type")</span>
+                <SingleSelect TValue="FirewallKind" AriaLabel="@T("Type de pare-feu")" Icon="bi-shield-lock" Value="_Kind" ValueChanged="KindChanged" Options="_Kinds"/>
+            </div>
+            <div>
+                <span class="form-label">@T("Accès")</span>
+                <SingleSelect TValue="FirewallAccessMode" AriaLabel="@T("Mode d'accès")" Icon="bi-plug" @bind-Value="_Mode" Options="Modes"/>
+            </div>
+            <div class="full-width">
+                <label class="form-label" for="nf-address">@(_Mode == FirewallAccessMode.Api ? T("Adresse de l'API") : T("Hôte SSH"))</label>
+                <input id="nf-address" class="form-control font-mono" @bind="_Address" maxlength="@NetworkAccessValidator.AddressMax" autocomplete="off"
+                       placeholder="@(_Mode == FirewallAccessMode.Api ? "https://172.22.0.1" : "fw-metz.example.net")"/>
+            </div>
+            @if (_Mode == FirewallAccessMode.Ssh || _Kind == FirewallKind.Stormshield)
+            {
+                <div>
+                    <label class="form-label" for="nf-user">@(_Mode == FirewallAccessMode.Ssh ? T("Compte SSH (lecture seule)") : T("Compte de l'API (lecture seule)"))</label>
+                    <input id="nf-user" class="form-control font-mono" @bind="_Username" maxlength="@NetworkAccessValidator.UsernameMax" placeholder="@Entities.Constants.Product.Id" autocomplete="off"/>
+                </div>
+            }
+            @if (_Mode == FirewallAccessMode.Ssh)
+            {
+                <div>
+                    <label class="form-label" for="nf-port">@T("Port SSH")</label>
+                    <input id="nf-port" type="number" min="1" max="65535" class="form-control" @bind="_Port" placeholder="22"/>
+                </div>
+            }
+            else
+            {
+                <div>
+                    <label class="form-label" for="nf-secret">@(_Kind == FirewallKind.Stormshield ? T("Mot de passe") : T("Clé d'API"))</label>
+                    <input id="nf-secret" type="password" class="form-control" @bind="_Secret" maxlength="@NetworkAccessValidator.SecretMax" autocomplete="new-password"
+                           placeholder="@(_Existing is { HasSecret: true } saved && saved.Kind == _Kind && saved.Mode == _Mode ? T("enregistrée : vide pour la garder") : "")"/>
+                </div>
+                <div class="full-width">
+                    <label class="form-check mb-0">
+                        <input type="checkbox" class="form-check-input" @bind="_SkipTls"/> @T("Ne pas vérifier le certificat (certificat interne du boîtier)")
+                    </label>
+                </div>
+            }
+        </div>
+        <div class="form-text net-access-help">
+            @if (_Mode == FirewallAccessMode.Ssh)
+            {
+                <text>
+                    @T("Lu avec la clé SSH de maintenance (Intégrations) : ajoutez sa clé publique au compte. Commandes lancées, toujours les mêmes :") <code>swanctl --list-sas</code>, <code>swanctl --list-conns</code>@T(", sinon") <code>ipsec statusall</code> @T("; un compte non root passe par") <code>sudo -n</code>@T(", à autoriser pour ces seules commandes. La clé d'hôte est retenue à la première lecture.")
+                </text>
+            }
+            else if (_Kind == FirewallKind.Stormshield)
+            {
+                <text>@T("Compte administrateur en lecture seule (droits de supervision) ; commandes lues : MONITOR GETSPD et MONITOR GETSA.")</text>
+            }
+            else
+            {
+                <text>@T("pfSense : paquet pfSense-pkg-RESTAPI (v2) ou pfSense Plus, clé créée pour un compte en lecture seule (System › REST API › Keys).")</text>
+            }
+        </div>
+        @if (_Result is { } result)
+        {
+            <div class="net-access-result @(result.Success ? "net-access-ok" : "net-access-ko")">
+                <i class="bi @(result.Success ? "bi-check-circle" : "bi-exclamation-triangle")" aria-hidden="true"></i> @result.Message
+            </div>
+        }
+        <FormError Message="@_FormError"/>
+    </ChildContent>
+    <FooterStart>
+        @if (_Existing is not null)
+        {
+            <button type="button" class="btn @(_ConfirmDelete ? "btn-danger" : "btn-outline-danger") me-auto" @onclick="DeleteAsync" disabled="@_Busy"><i class="bi bi-trash" aria-hidden="true"></i> @(_ConfirmDelete ? T("Confirmer la suppression") : T("Supprimer"))</button>
+            <button type="button" class="btn btn-outline-secondary" @onclick="ReadAsync" disabled="@_Busy"
+                    title="@T("Lit ses tunnels aussitôt, avec l'accès enregistré (enregistrez d'abord une modification)")"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Lire maintenant")</button>
+        }
+    </FooterStart>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@_Busy"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private bool _ConfirmDelete;
+    private static IReadOnlyList<SelectOption<FirewallKind>> _Kinds =>
+        [.. Enum.GetValues<FirewallKind>().Select(k => new SelectOption<FirewallKind>(k, NetworkReport.FirewallKindText(k)))];
+
+    private DetailDialog _Dialog = null!;
+    private NetworkFirewallDto? _Existing;
+
+    private string _Name = "";
+    private string _GatewayIp = "";
+    private FirewallKind _Kind = FirewallKind.PfSense;
+    private FirewallAccessMode _Mode = FirewallAccessMode.Api;
+    private string _Address = "";
+    private string _Username = "";
+    private int? _Port;
+    private string _Secret = "";
+    private bool _SkipTls;
+    private bool _Busy;
+    private string? _FormError;
+    private NetworkAccessTestDto? _Result;
+
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    /// <summary>Modes allowed for the type: Stormshield through its API, strongSwan through SSH, pfSense both.</summary>
+    private IReadOnlyList<SelectOption<FirewallAccessMode>> Modes => _Kind switch
+    {
+        FirewallKind.Stormshield => [new(FirewallAccessMode.Api, T("API REST"))],
+        FirewallKind.StrongSwan => [new(FirewallAccessMode.Ssh, T("SSH (clé de {app})"))],
+        _ => [new(FirewallAccessMode.Api, T("API REST")), new(FirewallAccessMode.Ssh, T("SSH (clé de {app})"))]
+    };
+
+    /// <summary>Opens the form: an access to edit, or a new one for the given gateway.</summary>
+    public async Task ShowAsync(NetworkFirewallDto? existing, string? gatewayIp, string? gatewayName)
+    {
+        _Busy = false;
+        _Existing = existing;
+        _Name = existing?.Name ?? gatewayName ?? "";
+        _GatewayIp = existing?.GatewayIp ?? gatewayIp ?? "";
+        _Kind = existing?.Kind ?? FirewallKind.PfSense;
+        _Mode = existing?.Mode ?? FirewallAccessMode.Api;
+        _Address = existing?.Address ?? (gatewayIp is null ? "" : $"https://{gatewayIp}");
+        _Username = existing?.Username ?? "";
+        _Port = existing?.Port;
+        _Secret = "";
+        _SkipTls = existing?.SkipTlsVerification ?? false;
+        _FormError = null;
+        _Result = null;
+        StateHasChanged();
+        _ConfirmDelete = false;
+        await _Dialog.ShowAsync();
+    }
+
+    /// <summary>
+    ///     Other type: the saved secret (key of the old type) is no longer offered (the API would refuse it: new destination), and the
+    ///     result of a reading made with the old type disappears.
+    /// </summary>
+    private void KindChanged(FirewallKind kind)
+    {
+        if (kind != _Kind)
+            _Result = null;
+        _Kind = kind;
+        _Mode = kind switch
+        {
+            FirewallKind.Stormshield => FirewallAccessMode.Api,
+            FirewallKind.StrongSwan => FirewallAccessMode.Ssh,
+            _ => _Mode
+        };
+        if (_Mode == FirewallAccessMode.Ssh && _Address.StartsWith("https://", StringComparison.Ordinal))
+            _Address = _Address["https://".Length..].TrimEnd('/');
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = new NetworkFirewallRequest
+        {
+            Name = _Name.Trim(), GatewayIp = _GatewayIp.Trim(), Kind = _Kind, Mode = _Mode, Address = _Address.Trim(), Port = _Mode == FirewallAccessMode.Ssh ? _Port : null,
+            Username = string.IsNullOrWhiteSpace(_Username) ? (_Existing is null && _Mode == FirewallAccessMode.Ssh ? Entities.Constants.Product.Id : null) : _Username.Trim(), Secret = _Mode == FirewallAccessMode.Api && _Secret.Length > 0 ? _Secret : null,
+            SkipTlsVerification = _Mode == FirewallAccessMode.Api && _SkipTls
+        };
+        // Same rules as the API, which validates again (and refuses a gateway that already has a firewall).
+        _FormError = NetworkAccessValidator.Firewall(request, _Existing);
+        if (_FormError is not null)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SaveNetworkFirewallAsync(_Existing?.Id, request);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _FormError = response.Error?.Message ?? T("Enregistrement impossible.");
+            return;
+        }
+
+        _Secret = "";
+        _Toasts.ShowSuccess(T("Pare-feu « {0} » enregistré : ses tunnels seront lus à la prochaine lecture du rapport, ou par « Lire maintenant ».", response.Data.Name));
+        _Existing = response.Data;
+        await OnSaved.InvokeAsync();
+    }
+
+    private async Task ReadAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Existing is not { } firewall)
+            return;
+        _Busy = true;
+        _Result = null;
+        var response = await _Api.ReadNetworkFirewallAsync(firewall.Id);
+        _Busy = false;
+        _Result = response.Data ?? new NetworkAccessTestDto { Success = false, Message = response.Error?.Message ?? T("Lecture impossible.") };
+        await OnSaved.InvokeAsync();
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Existing is not { } firewall)
+            return;
+        // A single window: the first click asks for confirmation right here, the second deletes.
+        if (!_ConfirmDelete)
+        {
+            _ConfirmDelete = true;
+            return;
+        }
+
+        _Busy = true;
+        var response = await _Api.DeleteNetworkFirewallAsync(firewall.Id);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _FormError = response.Error?.Message ?? T("Suppression impossible.");
+            return;
+        }
+
+        await CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    // Any closing, Esc included, forgets the entered secret.
+    private void ForgetSecrets() => _Secret = "";
+}

@@ -1,0 +1,143 @@
+@page "/clients/alerts"
+@attribute [Authorize(Roles = UserRoles.UseClients)]
+@inject IProxmoxApiClient _Api
+
+<PageTitle>@T("Alertes des clients - {app}")</PageTitle>
+
+@*
+    Alerts of the Clients space: one ring per type (backups, checks, stopped VMs), filters
+    as pills, list with the oldest first; "Open" leads to the client page, on the tab concerned. Same alerts as the badges
+    of the clients home (ClientAlertsBoard core).
+*@
+<div class="ca-page">
+    <div class="page-header ca-head" data-row-fit="actions">
+        <h1 data-rf-keep>@T("Alertes")<span class="ca-title-dot" aria-hidden="true">.</span></h1>
+        <span class="ca-hint" data-rf-keep>@T("ce qui demande un geste chez un client, la plus vieille d'abord")</span>
+        <div data-rf-keep>
+            <RefreshButton OnClick="LoadAsync" Loading="@(_Loading)" />
+        </div>
+    </div>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (_Alerts is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else
+    {
+        var items = _Alerts.Items;
+        @if (_Alerts.Notes.Count > 0)
+        {
+            <div class="alert alert-warning mb-0">
+                <strong><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Lecture partielle")</strong>@T(" : ")@string.Join(" ", _Alerts.Notes)
+            </div>
+        }
+
+        @* Without an alert: a single message, neither an empty ring ("No data") nor badges at 0. *@
+        @if (items.Count == 0)
+        {
+            <section class="card-section">
+                <p class="ca-empty"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Aucune alerte : rien à faire chez les clients.")</p>
+            </section>
+        }
+        else
+        {
+        <div class="ca-grid">
+            <section class="card-section ca-ring" aria-label="@T("Alertes par type")">
+                <DonutChart Bare Title="@T("Alertes par type")" Unit="@Words.Of(items.Count, T("alerte"), T("alertes"))" Segments="Segments(items)"/>
+            </section>
+
+            <section class="card-section ca-list" aria-label="@T("Alertes")">
+                <div class="ca-pills" role="group" aria-label="@T("Filtre")">
+                    <button type="button" class="ca-pill" aria-pressed="@(_Filter is null ? "true" : "false")" @onclick="() => _Filter = null">
+                        @T("Toutes · {0}", items.Count)
+                    </button>
+                    @foreach (var category in ClientAlertsBoard.Categories)
+                    {
+                        <button type="button" class="ca-pill" aria-pressed="@(_Filter == category ? "true" : "false")" @onclick="() => _Filter = category">
+                            @Plural(category) · @ClientAlertsBoard.Count(items, category)
+                        </button>
+                    }
+                </div>
+
+                <ul class="ca-items">
+                    @foreach (var item in ClientAlertsBoard.Filter(items, _Filter))
+                    {
+                        <li class="ca-item @(item.Planned ? "ca-planned" : "")">
+                            <span class="ca-swatch" style="background:@Color(item.Category)" title="@Singular(item.Category)" aria-hidden="true"></span>
+                            <span class="ca-text">
+                                <strong>@item.Name</strong> · @item.Label
+                                @if (item.Planned)
+                                {
+                                    <span class="ca-muted">@T("Maintenance prévue")</span>
+                                }
+                                @if (item.Hint is { } hint)
+                                {
+                                    <span class="ca-muted">@hint</span>
+                                }
+                            </span>
+                            <span class="ca-muted ca-subject">@item.Subject</span>
+                            <a class="btn btn-secondary btn-sm" href="@ClientAlertsBoard.Link(item)"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir")</a>
+                        </li>
+                    }
+                </ul>
+            </section>
+        </div>
+        }
+    }
+</div>
+
+@code {
+    private ClientAlertsDto? _Alerts;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private ClientAlertCategory? _Filter;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Loading = true;
+        var response = await _Api.GetClientAlertsAsync();
+        _Loading = false;
+        _Error = response.Error;
+        _Alerts = response.Data ?? _Alerts;
+    }
+
+    private static IReadOnlyList<DonutSegment> Segments(IReadOnlyList<ClientAlertItemDto> items) =>
+    [
+        .. ClientAlertsBoard.Categories.Select(c => new DonutSegment(Plural(c), ClientAlertsBoard.Count(items, c), Color(c)))
+    ];
+
+    // Colours: backups in orange, checks in red, stopped VMs in grey.
+    private static string Color(ClientAlertCategory category) => category switch
+    {
+        ClientAlertCategory.Backup => "var(--warning)",
+        ClientAlertCategory.Check => "var(--danger)",
+        _ => "var(--text-muted)"
+    };
+
+    private static string Plural(ClientAlertCategory category) => category switch
+    {
+        ClientAlertCategory.Backup => T("Sauvegardes"),
+        ClientAlertCategory.Check => T("Vérifications"),
+        _ => T("Arrêtées")
+    };
+
+    private static string Singular(ClientAlertCategory category) => category switch
+    {
+        ClientAlertCategory.Backup => T("Sauvegarde"),
+        ClientAlertCategory.Check => T("Vérification@@contrôle"),
+        _ => T("VM arrêtée")
+    };
+}

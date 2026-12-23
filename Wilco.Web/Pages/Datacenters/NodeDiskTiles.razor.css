@@ -1,0 +1,56 @@
+/* Disks as navy tiles (in both themes, at the top of the Disks view of the Storages tab): turquoise icon, name, type and size,
+   usage, remaining lifetime captioned on a track; yellow if worn or orphan OSD, red if SMART failed. */
+.np-disks {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 0.75rem;
+}
+
+.np-disk {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+    padding: 0.875rem;
+    border-radius: var(--radius-12);
+    background: var(--np-navy);
+    color: var(--np-navy-text);
+}
+
+.np-disk > .bi { font-size: 1.438rem; line-height: 1; color: var(--np-teal); }
+.np-disk b { overflow: hidden; font-size: 0.8125rem; text-overflow: ellipsis; white-space: nowrap; }
+.np-disk-size { font-size: 0.75rem; font-weight: 600; }
+.np-disk-use,
+.np-disk-life,
+.np-disk-smart { font-size: 0.75rem; color: var(--np-navy-muted); }
+
+.np-disk-bar { display: block; height: 5px; border-radius: 3px; background: var(--np-navy-track); overflow: hidden; }
+.np-disk-bar > span { display: block; height: 100%; border-radius: 3px; background: var(--np-teal); }
+
+.np-disk-warning { box-shadow: inset 0 0 0 2px var(--np-amber); }
+.np-disk-warning > .bi,
+.np-disk-warning .np-disk-use { color: var(--np-amber); }
+.np-disk-warning .np-disk-bar > span { background: var(--np-amber); }
+
+.np-disk-critical { box-shadow: inset 0 0 0 2px var(--danger); }
+.np-disk-critical > .bi,
+.np-disk-critical .np-disk-use { color: var(--danger); }
+.np-disk-critical .np-disk-bar > span { background: var(--danger); }
+
+.np-disks-note { margin: 0 0 0.75rem; }
+
+/* "Wipe" on the tile of an orphan OSD: amber pill, filled on hover. */
+.np-disk-action {
+    align-self: flex-start;
+    padding: 0.125rem 0.75rem;
+    border: 1px solid var(--np-amber);
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--np-amber);
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.np-disk-action:hover,
+.np-disk-action:focus-visible { background: var(--np-amber); color: var(--np-navy); }

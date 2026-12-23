@@ -1,0 +1,382 @@
+@page "/tools/backup-planner"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject RouteResolver _Routes
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@inject GuestActionRunner _Runner
+@inject IDialogService _Dialogs
+@using Wilco.Pages.Datacenters
+@using Wilco.Shared.Components.Planning
+
+<PageTitle>@T("Planificateur de sauvegardes - {app}")</PageTitle>
+
+@*
+    Tools › Backup planner: datacenters as tabs like the Inventory ("All" or a single
+    one), each with its color badge (a click opens the palette); Week calendar (one block per planned run, of its average
+    or longest duration; two backups at the same time on two sub-rows; orange: same destination or same node at the same moment;
+    grey: first time; dragging a block shifts all its runs), Backups (switch, multiple selection, grouped bar at the bottom),
+    History (actual runs, not started, manual; filter in one click). Any change: a single window, target and arming at the bottom
+    (PlannerChangeDialog, BackupJobDialog); buttons according to the right on each datacenter, never in "view as".
+*@
+<div class="bp">
+    <div class="page-header bp-head" data-row-fit="actions">
+        <h1>@T("Planificateur de sauvegardes")<span class="bp-dot" aria-hidden="true">.</span></h1>
+        @if (_Plan is { } plan)
+        {
+            @* Never on two lines: "⋯" then icons only (TabFitMore, tab-fit.js). *@
+            <div class="dc-tabs" role="tablist" aria-label="Datacenters" data-tab-fit>
+                @if (plan.Datacenters.Count > 1)
+                {
+                    <button role="tab" aria-selected="@(IsAll ? "true" : "false")" class="dc-tab @(IsAll ? "active" : "")" @onclick="() => SelectDatacenter(null)"
+                            title="@T("Tout")" data-fit-item>
+                        <i class="bi bi-grid" aria-hidden="true"></i> <span class="tab-fit-label">@T("Tout")</span> <span class="dc-tab-count">@plan.Jobs.Count</span>
+                    </button>
+                }
+                @foreach (var dc in plan.Datacenters)
+                {
+                    var active = dc.Id == CurrentDc;
+                    <span class="dc-tab bp-tab @(active ? "active" : "")" title="@dc.Name" data-fit-item>
+                        @if (CanColor)
+                        {
+                            <button type="button" class="bp-swatch" style="background:@dc.Color" title="@T("Choisir la couleur")" aria-label="@T("Couleur de {0}", dc.Name)"
+                                    aria-expanded="@(_ColorFor == dc.Id ? "true" : "false")" @onclick="() => _ColorFor = _ColorFor == dc.Id ? null : dc.Id"></button>
+                        }
+                        else
+                        {
+                            <span class="bp-swatch" style="background:@dc.Color" aria-hidden="true"></span>
+                        }
+                        <button type="button" role="tab" class="bp-tab-label" aria-selected="@(active ? "true" : "false")" @onclick="() => SelectDatacenter(dc.Id)">
+                            <i class="bi bi-buildings" aria-hidden="true"></i> <span class="tab-fit-label">@dc.Name</span> <span class="dc-tab-count">@plan.Jobs.Count(j => j.DatacenterId == dc.Id)</span>
+                        </button>
+                        @if (dc.Error is not null)
+                        {
+                            <i class="bi bi-exclamation-triangle-fill text-danger" title="@dc.Error"></i>
+                        }
+                        @if (_ColorFor == dc.Id)
+                        {
+                            <span class="menu-backdrop" @onclick="() => _ColorFor = null"></span>
+                            <span class="bp-palette" role="dialog" aria-label="@T("Couleur de {0}", dc.Name)">
+                                <b>@T("Couleur de {0}", dc.Name)</b>
+                                <span class="bp-palette-grid">
+                                    @foreach (var (color, index) in DatacenterColors.Palette.Select((c, i) => (c, i + 1)))
+                                    {
+                                        <button disabled="@_Sending" type="button" class="bp-palette-dot @(color == dc.Color ? "on" : "")" style="background:@color"
+                                                aria-label="@T("Couleur {0}", index)" aria-pressed="@(color == dc.Color ? "true" : "false")"
+                                                @onclick="() => SetColorAsync(dc, color)"></button>
+                                    }
+                                </span>
+                            </span>
+                        }
+                    </span>
+                }
+                <TabFitMore Items="DcTabs(plan)" Current="@(CurrentDc ?? AllDcKey)" OnSelect="@((string k) => SelectDatacenter(k == AllDcKey ? null : k))"/>
+            </div>
+        }
+        <span class="bp-head-end" data-rf-keep>
+            <SyncStamp ReadAt="_ReadAt" Loading="_Loading" OnRefresh="() => LoadAsync(true)" Title="@T("Sauvegardes et tâches relues sur chaque datacenter")"/>
+        </span>
+    </div>
+
+    <ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync(true)"/>
+
+    @if (_Plan is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else
+    {
+        <DetailTabs AriaLabel="@T("Vues du planificateur")" Current="@_View" Items="Views" OnSelect="v => _View = v"/>
+
+        @foreach (var dc in VisibleDatacenters.Where(d => d.Error is not null))
+        {
+            <div class="alert alert-warning" role="status"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("{0} : {1}", dc.Name, dc.Error)</div>
+        }
+
+        @switch (_View)
+        {
+            case ViewAgenda:
+                <PlanningAgenda Items="_Items" OnRangeChanged="RangeChanged" OnItemClick="OpenItemAsync" OnMove="MoveAsync"
+                                CanAdd="CanManage(CurrentDc)" OnSlotClicked="AddAtAsync" OnDayClicked="AddOnAsync"
+                                DayStartHour="DayStart" SnapMinutes="Snap" HoursPreference="@HoursPreference" TitleId="bp-agenda-title">
+                    <HeaderContent Context="view">
+                        <CsvExportButton FileName="agenda-sauvegardes" Build="BuildAgendaCsv"/>
+                        @if (view == PlanningView.Week)
+                        {
+                            <span class="bp-seg" role="group" aria-label="@T("Durée des blocs")">
+                                <button type="button" class="@(_Longest ? "" : "on")" aria-pressed="@(_Longest ? "false" : "true")" @onclick="() => SetLongest(false)">@T("Moyenne")</button>
+                                <button type="button" class="@(_Longest ? "on" : "")" aria-pressed="@(_Longest ? "true" : "false")" @onclick="() => SetLongest(true)">@T("La plus longue")</button>
+                            </span>
+                            <span class="bp-grow"></span>
+                            @foreach (var (key, pairs) in _Overlaps)
+                            {
+                                <span class="bp-pill bp-pill-warning">@Words.N(pairs, T("chevauchement"), T("chevauchements")) @OverlapLabel(key)</span>
+                            }
+                        }
+                    </HeaderContent>
+                    <LegendContent Context="view">
+                        <span class="bp-legend-item"><i class="bp-key bp-key-warning" aria-hidden="true"></i> @T("même destination ou même nœud au même moment")</span>
+                        <span class="bp-legend-item"><i class="bp-key bp-key-unknown" aria-hidden="true"></i> @T("première fois, durée inconnue")</span>
+                        @if (view == PlanningView.Week && CanManageAny)
+                        {
+                            <span class="bp-legend-item">@T("glisser un bloc décale tous ses passages")</span>
+                        }
+                    </LegendContent>
+                </PlanningAgenda>
+                break;
+
+            case ViewJobs:
+                <section class="bp-card" aria-labelledby="bp-jobs-title">
+                    @* Grouped actions bar placed at the top (My account): over the card header, without pushing anything. *@
+                    <BulkBarTopSlot/>
+                    <div class="bp-card-head">
+                        <strong id="bp-jobs-title">@T("Sauvegardes")</strong>
+                        <span class="bp-grow"></span>
+                        <a class="bp-head-link" href="@AuditHref">@T("Changements")</a>
+                        <CsvExportButton FileName="sauvegardes-programmees" Build="BuildJobsCsv"/>
+                        @if (CanManage(CurrentDc))
+                        {
+                            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => OpenJobAsync(null)"><i class="bi bi-archive" aria-hidden="true"></i> @T("Nouvelle sauvegarde")</button>
+                        }
+                    </div>
+                    @if (VisibleJobs.Count == 0)
+                    {
+                        <p class="bp-muted">@T("Aucune sauvegarde programmée.")</p>
+                    }
+                    else
+                    {
+                        <div class="table-responsive">
+                            <table class="table bp-table bp-jobs-table">
+                                <thead>
+                                <tr>
+                                    @if (CanManageAny)
+                                    {
+                                        <th class="bp-check">
+                                            <input type="checkbox" class="form-check-input" aria-label="@T("Tout cocher")" checked="@AllChecked" @onchange="ToggleAll"/>
+                                        </th>
+                                    }
+                                    @* "Active" right after the checkbox, the ⋯ menu at the end of the row. *@
+                                    <th class="bp-active">Active</th>
+                                    <th>@T("Sauvegarde")</th>
+                                    <th>@T("Quand")</th>
+                                    <th>@T("Durée estimée")</th>
+                                    <th>@T("Stockage")</th>
+                                    @if (CanManageAny)
+                                    {
+                                        <th class="bp-more-col"><span class="visually-hidden">@T("Autres actions")</span></th>
+                                    }
+                                </tr>
+                                </thead>
+                                <tbody>
+                                @foreach (var job in VisibleJobs)
+                                {
+                                    var key = Key(job);
+                                    var selected = _Selected.Contains(key);
+                                    var manage = CanManage(job.DatacenterId);
+                                    <tr class="@(selected ? "row-selected" : "")">
+                                        @if (CanManageAny)
+                                        {
+                                            <td class="bp-check">
+                                                @if (manage)
+                                                {
+                                                    <input type="checkbox" class="form-check-input" aria-label="@T("Cocher {0}", NameOf(job))" checked="@selected"
+                                                           @onchange="() => Toggle(key)"/>
+                                                }
+                                            </td>
+                                        }
+                                        <td class="bp-active">
+                                            @if (manage)
+                                            {
+                                                <button type="button" role="switch" class="bp-switch @(job.Job.Enabled ? "on" : "")" aria-checked="@(job.Job.Enabled ? "true" : "false")"
+                                                        aria-label="@($"{NameOf(job)} active")" @onclick="() => ToggleEnabledAsync(job)"></button>
+                                            }
+                                            else
+                                            {
+                                                <span class="bp-pill @(job.Job.Enabled ? "bp-pill-success" : "")">@(job.Job.Enabled ? T("oui") : T("non"))</span>
+                                            }
+                                        </td>
+                                        <td>
+                                            <span class="bp-name" title="@job.Job.Id">
+                                                <span class="bp-swatch-sm" style="background:@ColorOf(job.DatacenterId)" aria-hidden="true"></span>
+                                                @if (manage)
+                                                {
+                                                    <button type="button" class="bp-link" @onclick="() => OpenJobAsync(job)">@NameOf(job)</button>
+                                                }
+                                                else
+                                                {
+                                                    <b>@NameOf(job)</b>
+                                                }
+                                            </span>
+                                            <span class="bp-sub bp-wide-only">@SubOf(job)</span>
+                                            @* Phone: a card, what the columns say on one line under the name. *@
+                                            <span class="bp-sub bp-phone-only">@string.Join(" · ", new[] { SubOf(job), BackupJobRules.Schedule(job.Job.Schedule), EstimateText(job), job.Job.Storage ?? "" }.Where(s => !string.IsNullOrEmpty(s)))</span>
+                                            @if (job.Job.FleecingStorage is null && job.TargetKey?.StartsWith("pbs:", StringComparison.Ordinal) == true)
+                                            {
+                                                <span class="bp-pill bp-hint" title="@T("Fleecing : la VM écrit dans une copie locale pendant sa sauvegarde, elle est moins ralentie (PVE 8.2+). À régler dans la sauvegarde.")">@T("conseil : fleecing")</span>
+                                            }
+                                        </td>
+                                        <td class="bp-wide-only" title="@job.Job.Schedule">@BackupJobRules.Schedule(job.Job.Schedule)</td>
+                                        <td class="bp-wide-only">@EstimateText(job)</td>
+                                        <td class="bp-wide-only" title="@(job.TargetLabel is { } t && t != job.Job.Storage ? t : null)">@job.Job.Storage</td>
+                                        @if (CanManageAny)
+                                        {
+                                            <td class="bp-more-col">
+                                                @if (manage)
+                                                {
+                                                    <BackupJobMenu Name="@NameOf(job)" OnEdit="() => OpenJobAsync(job)" OnRun="() => RunJobAsync(job)" OnHistory="() => ShowHistory(job)" OnDelete="() => DeleteJobAsync(job)"/>
+                                                }
+                                            </td>
+                                        }
+                                    </tr>
+                                }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </section>
+                break;
+
+            default:
+                var runs = FilteredRuns;
+                var failedCount = JobRuns.Count(BackupPlannerRules.IsFailure);
+                <section class="bp-card" aria-labelledby="bp-history-title">
+                    <div class="bp-card-head">
+                        <strong id="bp-history-title">@T("Historique")</strong>
+                        <span class="bp-pill">@Words.N(runs.Count, T("passage"), T("passages"))</span>
+                        @if (failedCount > 0)
+                        {
+                            <button type="button" class="bp-pill bp-pill-danger bp-pill-button @(_FailedOnly ? "on" : "")" aria-pressed="@(_FailedOnly ? "true" : "false")"
+                                    title="@(_FailedOnly ? T("Tout montrer") : T("Ne montrer que ceux-là"))" @onclick="() => _FailedOnly = !_FailedOnly">@T("{0} en échec", failedCount)</button>
+                        }
+                        @if (_JobFilter is { } filter)
+                        {
+                            <button type="button" class="bp-pill bp-pill-button on" title="@T("Toutes les sauvegardes")" @onclick="() => _JobFilter = null">
+                                @RunName(filter.DatacenterId, filter.JobId) <i class="bi bi-x" aria-hidden="true"></i>
+                            </button>
+                        }
+                        <span class="bp-grow"></span>
+                        <CsvExportButton FileName="sauvegardes-historique" Build="() => BuildHistoryCsv(runs)"/>
+                    </div>
+                    @* Average end per backup: orange dot when the last runs (3 by default) finished after the deadline. *@
+                    @if (EndTiles is { Count: > 0 } tiles)
+                    {
+                        <div class="bp-ends" aria-label="@T("Fin moyenne")">
+                            @foreach (var (name, end) in tiles)
+                            {
+                                <a class="bp-end" href="@RunHref(end.Latest)"
+                                   title="@(end.Late ? T("Les {0} derniers passages ont fini après {1} h : voir le dernier", _Plan!.LateRuns, _Plan!.DeadlineHour) : T("Voir le dernier passage"))">
+                                    <span class="bp-end-name">@name</span>
+                                    <span class="bp-end-time">@T("Fin moyenne") <b>@end.Average</b></span>
+                                    @if (end.Late)
+                                    {
+                                        <span class="bp-end-dot" aria-label="@T("Après l'heure limite")"></span>
+                                    }
+                                </a>
+                            }
+                        </div>
+                    }
+                    @if (runs.Count == 0)
+                    {
+                        <p class="bp-muted">@T("Aucun passage sur la période lue.")</p>
+                    }
+                    else
+                    {
+                        <div class="table-responsive">
+                            <table class="table bp-table bp-history">
+                                <thead>
+                                <tr><th>@T("Quand")</th><th>@T("Sauvegarde")</th><th>@T("Résultat")</th><th>@T("Durée")</th><th>@T("Écrit")</th><th>@T("Journal")</th></tr>
+                                </thead>
+                                <tbody>
+                                @foreach (var run in runs)
+                                {
+                                    <tr>
+                                        <td title="@DisplayFormat.DateTime(run.Start)">
+                                            <a class="bp-link" href="@RunHref(run)" title="@T("Voir le passage, VM par VM")">@When(run.Missed ? run.ScheduledAt : run.Start)</a>
+                                        </td>
+                                        <td>
+                                            <span class="bp-name">
+                                                <span class="bp-swatch-sm" style="background:@ColorOf(run.DatacenterId)" aria-hidden="true"></span>
+                                                @if (run.Manual)
+                                                {
+                                                    var runName = run.VmId is { } vm ? run.VmName ?? $"VM {vm}" : T("Plusieurs VM");
+                                                    <span class="bp-vm-name" title="@runName">@runName</span>
+                                                    <span class="bp-pill">@T("hors planning")</span>
+                                                }
+                                                else
+                                                {
+                                                    <button type="button" class="bp-link" title="@T("Ne montrer que cette sauvegarde")"
+                                                            @onclick="() => _JobFilter = (run.DatacenterId, run.JobId)">@RunName(run.DatacenterId, run.JobId)</button>
+                                                }
+                                            </span>
+                                        </td>
+                                        <td>
+                                            @if (run.Missed)
+                                            {
+                                                <span class="bp-pill bp-pill-danger">@T("non lancée")</span>
+                                            }
+                                            else if (run.End is null)
+                                            {
+                                                <span class="bp-pill">@T("en cours")</span>
+                                            }
+                                            else if (run.Ok)
+                                            {
+                                                <span class="bp-pill bp-pill-success">@T("réussie")</span>
+                                            }
+                                            else if (run.Warning)
+                                            {
+                                                <span class="bp-pill bp-pill-warning">@T("avertissements")</span>
+                                                <span class="bp-sub">@(run.Status ?? T("voir le journal"))</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="bp-pill bp-pill-danger">@T("échec")</span>
+                                                <span class="bp-sub">@(run.Error ?? run.Status ?? T("voir le journal"))</span>
+                                            }
+                                        </td>
+                                        <td>@(run.Missed ? "—" : run.End is { } end ? BackupPlannerRules.Duration((int)Math.Floor((end - run.Start).TotalMinutes)) : T("en cours"))</td>
+                                        <td>@WrittenText(run)</td>
+                                        <td>
+                                            @foreach (var task in run.Tasks)
+                                            {
+                                                <button type="button" class="btn btn-link btn-sm bp-log" @onclick="() => OpenLogAsync(run, task)">@(run.Tasks.Count > 1 ? task.Node : T("Journal"))</button>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </section>
+                break;
+        }
+
+        @if (CanManageAny)
+        {
+            <BulkBar Count="SelectedItems.Count" Noun="@Words.Of(SelectedItems.Count, T("sauvegarde"), T("sauvegardes"))" Where="@SelectedWhere" OnClear="() => _Selected.Clear()">
+                <Actions>
+                    <BulkButton Icon="bi-toggle-on" Label="@T("Activer")" OnClick="() => BulkAsync(BackupJobsChange.Enable)"/>
+                    <BulkButton Icon="bi-toggle-off" Label="@T("Désactiver")" OnClick="() => BulkAsync(BackupJobsChange.Disable)"/>
+                    <BulkButton Icon="bi-hdd" Label="@T("Changer de stockage")" CssClass="gbar-wide" OnClick="() => BulkAsync(BackupJobsChange.Storage)"/>
+                </Actions>
+                <Menu>
+                    @* Phone: Enable and Disable in the bar, the rest in "⋯" (the three buttons overlapped there at 390 px). *@
+                    <button type="button" role="menuitem" class="btn-cmd gbar-menu-item gbar-phone-only" @onclick="() => BulkAsync(BackupJobsChange.Storage)">
+                        <i class="bi bi-hdd" aria-hidden="true"></i> @T("Changer de stockage")
+                    </button>
+                </Menu>
+            </BulkBar>
+        }
+    }
+</div>
+
+<PlannerChangeDialog @ref="_Change" OnDone="AfterChangeAsync"/>
+<TaskLogDialog @ref="_Log"/>
+@if (_Edit is { } edit)
+{
+    <BackupJobDialog @ref="_JobDialog" Datacenter="edit.Datacenter" Nodes="edit.Nodes" Guests="edit.Guests" OnSaved="_ => AfterChangeAsync()"/>
+}

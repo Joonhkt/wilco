@@ -1,0 +1,152 @@
+@using Entities.Settings
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject PublicSettingsState _Settings
+
+@* Recent tasks of the VM (page summary): state, task (its log on click), node, author, duration, start. The Tasks tab shows them all. *@
+<section class="vm-recent" aria-label="@T("Dernières tâches")">
+    <div class="vm-recent-head">
+        <h2>@T("Dernières tâches")<span class="vm-recent-dot">.</span></h2>
+        <button type="button" class="btn btn-link btn-sm" @onclick="OnShowAll">@T("Toutes les tâches")</button>
+    </div>
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_Tasks is null && _Error is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (_Tasks is { Count: 0 })
+    {
+        <p class="vm-recent-empty">@T("Aucune tâche récente.")</p>
+    }
+    else if (_Tasks is not null)
+    {
+        <ul class="vm-recent-list">
+            @foreach (var task in _Tasks)
+            {
+                var (icon, tone, state) = StateOf(task.State);
+                <li class="vm-recent-row">
+                    @if (task.State == TaskState.Running)
+                    {
+                        <RunningIcon Label="@state" AdditionalClass="vm-recent-state vm-recent-running" />
+                    }
+                    else
+                    {
+                        <i class="bi @icon vm-recent-state vm-recent-@tone" title="@(task.ExitStatus is { Length: > 0 } exit && task.State != TaskState.Ok ? T("{0} : {1}", state, exit) : state)"
+                           aria-label="@state"></i>
+                    }
+                    @* Operation no., short form, the full one on hover; space kept for a task launched outside wilco. *@
+                    <span class="vm-recent-no"><OperationNo Number="@task.OperationNumber" Short="true"/></span>
+                    @* wilco action without a Proxmox task (package update): no Proxmox log to open. *@
+                    @if (task.IsLocal)
+                    {
+                        <span class="vm-recent-name">@TaskDisplay.Title(task)</span>
+                    }
+                    else
+                    {
+                        <button type="button" class="vm-recent-name" @onclick="() => OpenAsync(task)" title="@T("Voir le journal de la tâche")">@TaskDisplay.Title(task)</button>
+                    }
+                    <span class="vm-recent-detail">@Detail(task)</span>
+                    <span class="vm-recent-date">@DisplayFormat.DateTime(task.StartedAt)</span>
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+<TaskLogDialog @ref="_LogDialog"/>
+
+@code {
+    private IReadOnlyList<TaskDto>? _Tasks;
+    private ErrorDetail? _Error;
+    private TaskLogDialog? _LogDialog;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    /// <summary>"All tasks": opens the Tasks tab of the page.</summary>
+    [Parameter]
+    public EventCallback OnShowAll { get; set; }
+
+    /// <summary>Tasks read by the page at the same time as the VM (no second reading); null: the list reads them itself.</summary>
+    [Parameter]
+    public Task<ApiResponse<IReadOnlyList<TaskDto>>>? TasksRead { get; set; }
+
+    private Task<ApiResponse<IReadOnlyList<TaskDto>>>? _Shown;
+    private bool _Started;
+    private int _Count = (int)SettingRules.DefaultInteger(InterfaceSettings.VmSummaryTaskCount);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.TaskUpdated += OnTaskUpdated;
+        _Count = (int)Math.Max(1, await _Settings.GetIntegerAsync(InterfaceSettings.VmSummaryTaskCount));
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_Started && ReferenceEquals(TasksRead, _Shown))
+            return;
+        _Started = true;
+        _Shown = TasksRead;
+        // Page reading reused; without it (list reopened after a task), the list reads itself, then follows the tasks.
+        if (TasksRead is not null)
+            Show(await TasksRead);
+        else if (_Tasks is null)
+            await LoadAsync();
+        await BirthFallbackAsync();
+    }
+
+    /// <summary>
+    ///     Nothing live (newly cloned VM: the qmclone task carries the source's no.): the same reading as the Tasks tab, which adds its
+    ///     birth to it (otherwise "No recent task" while Tasks shows the cloning).
+    /// </summary>
+    private async Task BirthFallbackAsync()
+    {
+        if (_Tasks is not { Count: 0 })
+            return;
+        var page = await _Api.GetGuestTaskPageAsync(Guest.Datacenter.Id, Guest.Summary.VmId);
+        if (page.Success && page.Data is { Tasks.Count: > 0 } data)
+            Show(ApiResponse<IReadOnlyList<TaskDto>>.Ok(data.Tasks));
+    }
+
+    private async Task LoadAsync() => Show(await _Api.GetGuestTasksAsync(Guest.Datacenter.Id, Guest.Summary.VmId));
+
+    private void Show(ApiResponse<IReadOnlyList<TaskDto>> response)
+    {
+        (_Tasks, _Error) = response.Success
+            // Reused no.: nothing from before the creation of this VM ("meta ctime"), like the Tasks tab.
+            ? ((response.Data ?? []).Where(t => Guest.CreatedAt is not { } born || t.StartedAt >= born.AddMinutes(-1))
+                .OrderByDescending(t => t.StartedAt).Take(_Count).ToList(), null)
+            : (_Tasks, response.Error);
+        StateHasChanged();
+    }
+
+    private async Task OpenAsync(TaskDto task)
+    {
+        if (_LogDialog is not null && !task.IsLocal)
+            await _LogDialog.ShowAsync(task);
+    }
+
+    private static (string Icon, string Tone, string Label) StateOf(TaskState state) => state switch
+    {
+        TaskState.Running => ("bi-arrow-repeat", "running", T("En cours")),
+        TaskState.Ok => ("bi-check-circle-fill", "ok", "OK"),
+        TaskState.Warning => ("bi-exclamation-triangle-fill", "warning", T("Avertissements")),
+        _ => ("bi-x-circle-fill", "error", T("Erreur"))
+    };
+
+    /// <summary>Node, author (the person of the application, otherwise the Proxmox user) and duration.</summary>
+    private static string Detail(TaskDto task)
+    {
+        var duration = TaskDisplay.HasDuration(task) ? TaskDisplay.ShortDuration(task, DateTimeOffset.UtcNow) : null;
+        return string.Join(" · ", new[] { task.Node, TaskDisplay.Who(task), duration }.Where(p => !string.IsNullOrEmpty(p)));
+    }
+
+    private void OnTaskUpdated(TaskDto task)
+    {
+        if (task.DatacenterId == Guest.Datacenter.Id && task.TargetId == Guest.Summary.VmId.ToString(CultureInfo.InvariantCulture))
+            _ = InvokeAsync(LoadAsync);
+    }
+
+    public void Dispose() => _Hub.TaskUpdated -= OnTaskUpdated;
+}

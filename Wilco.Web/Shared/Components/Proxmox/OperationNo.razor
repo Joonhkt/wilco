@@ -1,0 +1,69 @@
+@implements IDisposable
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+
+@*
+    Number of an operation (docs/numeros.md): the pill OPENS the operation page ("/operations/26A-42"), without opening
+    the line that holds it; the small icon on the right COPIES the full number and a toast says "Number copied". Short form ("26A-42") on request,
+    the full number on hover over the icon. Nothing when the operation has no number (started outside the application).
+*@
+@if (!string.IsNullOrEmpty(Number))
+{
+    var shortNumber = OperationNumber.ShortOf(Number) ?? Number;
+    <span class="op-no @(_Copied ? "op-no-done" : "")">
+        <a class="op-no-link" href="/operations/@Uri.EscapeDataString(shortNumber)" title="@T("Ouvrir l'opération {0}", shortNumber)" @onclick:stopPropagation="true">@(Short ? shortNumber : Number)</a>
+        <button @ref="_Button" type="button" class="op-no-copy" title="@T("{0} : copier le n°", Number)" aria-label="@T("Copier le n° {0}", Number)"
+                @onclick="CopyAsync" @onclick:stopPropagation="true"><i class="bi @(_Copied ? "bi-check2" : "bi-copy")" aria-hidden="true"></i></button>
+    </span>
+}
+
+@code {
+    private static readonly TimeSpan _Feedback = TimeSpan.FromSeconds(2);
+    private readonly CtsSlot _Disposal = new();
+    private ElementReference _Button;
+    private bool _Copied;
+    private bool _Disposed;
+
+    /// <summary>Full number ("11131.26A-42"), null or empty: nothing is shown.</summary>
+    [Parameter]
+    public string? Number { get; set; }
+
+    /// <summary>Short form on screen ("26A-42"); the full number is still copied.</summary>
+    [Parameter]
+    public bool Short { get; set; }
+
+    private async Task CopyAsync()
+    {
+        try
+        {
+            _Copied = await _Js.InvokeAsync<bool>("clipboardHelper.copy", Number ?? "", _Button);
+        }
+        catch (JSException)
+        {
+            _Copied = false;
+        }
+
+        if (_Disposed || !_Copied)
+            return;
+        _Toasts.ShowSuccess(T("{0} est dans le presse-papiers.", Number ?? ""), T("N° copié"));
+        StateHasChanged();
+        try
+        {
+            await Task.Delay(_Feedback, _Disposal.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        _Copied = false;
+    }
+
+    public void Dispose()
+    {
+        if (_Disposed)
+            return;
+        _Disposed = true;
+        _Disposal.Dispose();
+    }
+}

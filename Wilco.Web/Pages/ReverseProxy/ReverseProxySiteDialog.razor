@@ -1,0 +1,456 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject NavigationManager _Navigation
+
+@*
+    "Add a site", "Edit", "Remove" on a reverse proxy: a single window. Input (names,
+    destination server taken from the inventory or typed, certificate, entry point or frontend, proxy middlewares); the preview
+    (exact lines that change) is prepared by itself, collapsed behind "See the preview"; then the arming (OperationTargetCard)
+    and the action. Grouped action (sites checked in the list): remove or change the target, same window. The site through which
+    {app} is opened requires its name to be typed (name to retype from the card).
+    The API validates everything again, writes only {app}'s files and undoes a refusal.
+*@
+<ArmedDialog @ref="_Dialog" Title="@Title" TitleIcon="@TitleIcon" CssClass="rps-dialog" CloseLabel="@(_Result is null ? T("Annuler") : T("Fermer"))" OnClose="Closed">
+    <ChildContent>
+        @if (_Loading)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Options is { Writable: false } blocked)
+        {
+            <p class="rps-err" role="alert"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @blocked.WhyNot</p>
+            @if (blocked.OfferAccountInstall && _Proxy is { } own)
+            {
+                @* The account refuses the key or sudo: "Install the write account" in this window, then the action is resumed. *@
+                <ReverseProxyAccountInstall @ref="_Install" @key="own.Id" Proxy="own" OnInstalled="RetryAsync" OnFooterChanged="@(() => StateHasChanged())"/>
+            }
+        }
+        else if (_Result is { } result)
+        {
+            <p class="@(result.Applied ? "rps-ok" : "rps-err")" role="status">
+                <i class="bi @(result.Applied ? "bi-check-circle-fill" : "bi-arrow-counterclockwise")" aria-hidden="true"></i> @result.Message
+            </p>
+            @if (result.Details.Count > 0)
+            {
+                <ul class="rps-details">
+                    @foreach (var detail in result.Details)
+                    {
+                        <li>@detail</li>
+                    }
+                </ul>
+            }
+        }
+        else if (_Options is not null && _Proxy is { } proxy)
+        {
+            @if (_Batch is { } batch)
+            {
+                @* Grouped action: the checked sites, one per line; change the target: a single new target. *@
+                <p>@(_Change == ReverseProxySiteChange.Remove ? T("Ces sites ne seront plus servis par {0} :", proxy.Name) : T("Nouvelle cible pour ces sites de {0} :", proxy.Name))</p>
+                <div class="rps-sites"><ObjectLines Text="@ObjectList.Lines(batch.Select(l => l.Host))"/></div>
+                @if (_Change == ReverseProxySiteChange.Edit)
+                {
+                    @TargetFields
+                }
+            }
+            else if (_Change == ReverseProxySiteChange.Remove)
+            {
+                <p>@T("Le site {0} ne sera plus servi par {1}.", _Hosts, proxy.Name)</p>
+            }
+            else
+            {
+                <div class="rps-form">
+                    <div class="rps-full">
+                        <label class="form-label" for="rps-hosts">@T("Nom du site")</label>
+                        <input id="rps-hosts" class="form-control" @bind="_Hosts" @bind:event="oninput" @bind:after="Changed" placeholder="status.example.com" autocomplete="off" spellcheck="false"/>
+                        <span class="rps-hint">@T("Plusieurs noms : séparés par une virgule.")</span>
+                    </div>
+                    @TargetFields
+                    @if (proxy.Kind == ReverseProxyKind.Traefik)
+                    {
+                        <div>
+                            <label class="form-label">@T("Certificat")</label>
+                            <SingleSelect TValue="string" Options="CertificateOptions" Value="_Certificate" ValueChanged="OnCertificate" Icon="bi-patch-check"/>
+                        </div>
+                    }
+                    <div>
+                        <label class="form-label">@(proxy.Kind == ReverseProxyKind.Traefik ? T("Point d'entrée") : T("Frontend"))</label>
+                        <SingleSelect TValue="string" Options="EntryOptions" Value="_EntryPoint" ValueChanged="OnEntry" Icon="bi-door-open"/>
+                    </div>
+                    @if (proxy.Kind == ReverseProxyKind.Traefik && _Options.Middlewares.Count > 0)
+                    {
+                        <div class="rps-full">
+                            <label class="form-label">@T("Middlewares (facultatif)")</label>
+                            <MultiSelect TValue="string" Label="@T("Middlewares")" AllLabel="@T("Aucun")" Icon="bi-funnel" Options="MiddlewareOptions" Selected="_Middlewares" SelectedChanged="OnMiddlewares"/>
+                        </div>
+                    }
+                </div>
+                @* Nothing red on a window that is still empty: the error comes once a name is typed. *@
+                @if (Error is { } error && _Hosts.Trim().Length > 0)
+                {
+                    <p class="rps-err" role="alert">@error</p>
+                }
+            }
+
+            @* "Change the target" still empty: nothing red (like "Add"); the error comes once a target or a port is typed. *@
+            @if (Error is { } formError && _Batch is not null && (_TargetIp.Length > 0 || _Port.Trim().Length > 0))
+            {
+                <p class="rps-err" role="alert">@formError</p>
+            }
+            @if (_Previewing)
+            {
+                <LoadingSpinner Inline/>
+            }
+            <ReverseProxyPreview Preview="_Preview"/>
+            @if (_Preview?.ConfirmName is { } own)
+            {
+                <p class="rps-warn" role="alert"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                    <span><strong>@T("C'est l'adresse de {app}.")</strong> @T("{0} : le changer peut couper l'accès à {app} par ce nom.", own)</span></p>
+            }
+            @if (_Target is { } target)
+            {
+                <OperationTargetCard @ref="_Card" Target="target" HeavyTargetName="@_Preview?.ConfirmName" ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+            @if (_ApplyError is { } applyError)
+            {
+                <p class="rps-err" role="alert">@applyError</p>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Result is null && !_Loading && _Options is { Writable: false, OfferAccountInstall: true } && _Install is { Live: true })
+        {
+            @_Install.FooterButtons
+        }
+        @if (_Result is null && _Options is { Writable: true })
+        {
+            @* The preview is prepared by itself as soon as the input is valid (collapsed): the action waits for it to be ready. *@
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Preview is null || _Previewing)" Tone="@(_Change == ReverseProxySiteChange.Remove ? ActionTone.Red : ActionTone.Neutral)" OnClick="ApplyAsync">
+                <i class="bi @SubmitIcon" aria-hidden="true"></i> @SubmitLabel
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    /// <summary>Destination server: VM or CT from the inventory, or another address, and its port (a single window or a grouped action).</summary>
+    private RenderFragment TargetFields => __builder =>
+    {
+                    <div class="rps-full">
+                        <label class="form-label" for="rps-target">@(_Batch is null ? T("Serveur de destination") : T("Nouveau serveur de destination"))</label>
+                        <div class="rps-target">
+                            <SingleSelect TValue="string" Id="rps-target" Options="TargetOptions" Value="_TargetIp" ValueChanged="OnTargetAsync" Icon="bi-display" Placeholder="@T("Choisir une VM ou un CT")"/>
+                            <input class="form-control" @bind="_Port" @bind:event="oninput" @bind:after="Changed" placeholder="@T("port")" aria-label="@T("Port")" inputmode="numeric"/>
+                        </div>
+                        @if (_TargetIp == Other)
+                        {
+                            <input class="form-control rps-other" @bind="_OtherIp" @bind:event="oninput" @bind:after="Changed" placeholder="172.21.0.42" aria-label="@T("Adresse IP")" autocomplete="off"/>
+                        }
+                        <label class="rps-check"><input type="checkbox" @bind="_TargetHttps" @bind:after="Changed"/> @T("Le serveur répond en HTTPS")</label>
+                    </div>
+    };
+
+    private const string Other = "other";
+    private const string ResolverPrefix = "r:";
+    private const string ProxyCertificate = "proxy";
+    private const string NoTls = "none";
+
+    private ArmedDialog _Dialog = null!;
+    private ReverseProxyAccountInstall? _Install;
+    private OperationTargetCard? _Card;
+    private OperationTarget? _Target;
+    private ReverseProxyDto? _Proxy;
+    private ReverseProxyEditOptionsDto? _Options;
+    private ReverseProxySitePreviewDto? _Preview;
+    private ReverseProxySiteResultDto? _Result;
+    private ReverseProxySiteChange _Change;
+    private string? _Site;
+    private string _Hosts = "";
+    private string _TargetIp = "";
+    private string _OtherIp = "";
+    private string _Port = "";
+    private bool _TargetHttps;
+    private string _Certificate = ProxyCertificate;
+    private string _EntryPoint = "";
+    private IReadOnlySet<string> _Middlewares = new HashSet<string>();
+    private IReadOnlyList<GuestServicesDto> _Guests = [];
+    private string? _ApplyError;
+    private bool _Loading, _Previewing, _Busy, _Ready;
+    private IReadOnlyList<ReverseProxyLine>? _Batch;
+    private CancellationTokenSource? _Debounce;
+    private int _Version;
+    private int _Opens;
+
+    /// <summary>The proxy has changed (written, undone): the page re-reads it.</summary>
+    [Parameter]
+    public EventCallback<string> OnChanged { get; set; }
+
+    private string Title => _Batch is { } batch
+        ? _Change == ReverseProxySiteChange.Remove ? T("Retirer {0}", Words.N(batch.Count, T("site"), T("sites"))) : T("Changer la cible de {0}", Words.N(batch.Count, T("site"), T("sites")))
+        : _Change switch
+    {
+        ReverseProxySiteChange.Add => T("Ajouter un site à {0}", _Proxy?.Name),
+        ReverseProxySiteChange.Edit => T("Modifier {0}", FirstHost),
+        _ => T("Retirer {0}", FirstHost)
+    };
+
+    private string TitleIcon => _Batch is not null && _Change == ReverseProxySiteChange.Edit ? "bi-arrow-left-right" : _Change switch { ReverseProxySiteChange.Add => "bi-plus-lg", ReverseProxySiteChange.Edit => "bi-pencil", _ => "bi-trash" };
+
+    private string SubmitIcon => _Change == ReverseProxySiteChange.Remove ? "bi-trash" : "bi-check-lg";
+
+    private string SubmitLabel => _Batch is not null
+        ? _Change == ReverseProxySiteChange.Remove ? T("Retirer les sites") : T("Changer la cible")
+        : _Change switch
+    {
+        ReverseProxySiteChange.Add => T("Ajouter le site"), ReverseProxySiteChange.Edit => T("Enregistrer"), _ => T("Retirer le site")
+    };
+
+    private string FirstHost => ReverseProxySiteValidator.Hosts(_Hosts.Split(',')).FirstOrDefault() ?? _Site ?? "";
+
+    private IReadOnlyList<SelectOption<string>> TargetOptions =>
+    [
+        .. _Guests.Where(g => g.Address.Length > 0).OrderBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(g => new SelectOption<string>(g.Address, $"{g.Name} · {g.Address} ({g.VmId})")),
+        new(Other, T("Autre adresse"))
+    ];
+
+    private IReadOnlyList<SelectOption<string>> CertificateOptions =>
+    [
+        .. (_Options?.Resolvers ?? []).Select(r => new SelectOption<string>(ResolverPrefix + r, r == "letsencrypt" || r.Contains("acme", StringComparison.OrdinalIgnoreCase) ? $"Let's Encrypt ({r})" : r)),
+        new(ProxyCertificate, T("Certificat par défaut du proxy")),
+        new(NoTls, T("Sans TLS"))
+    ];
+
+    private IReadOnlyList<SelectOption<string>> EntryOptions => [.. (_Options?.EntryPoints ?? []).Select(e => new SelectOption<string>(e, e))];
+
+    private IReadOnlyList<SelectOption<string>> MiddlewareOptions => [.. (_Options?.Middlewares ?? []).Select(m => new SelectOption<string>(m, m))];
+
+    private string TargetAddress => $"{(_TargetIp == Other ? _OtherIp.Trim() : _TargetIp)}:{_Port.Trim()}";
+
+    private ReverseProxySiteRequest Request => new()
+    {
+        Change = _Change, Site = _Site, Hosts = _Hosts.Split(','), Target = TargetAddress, TargetHttps = _TargetHttps,
+        Tls = _Proxy?.Kind == ReverseProxyKind.HaProxy
+            ? ReverseProxySiteTls.ProxyCertificate
+            : _Certificate.StartsWith(ResolverPrefix, StringComparison.Ordinal) ? ReverseProxySiteTls.Resolver : _Certificate == NoTls ? ReverseProxySiteTls.None : ReverseProxySiteTls.ProxyCertificate,
+        CertResolver = _Certificate.StartsWith(ResolverPrefix, StringComparison.Ordinal) ? _Certificate[ResolverPrefix.Length..] : null,
+        EntryPoint = _EntryPoint, Middlewares = [.. _Middlewares]
+    };
+
+    /// <summary>Input error (same validation as the API), null if it passes.</summary>
+    private string? Error => _Proxy is null || _Change == ReverseProxySiteChange.Remove ? null
+        : _Batch is null ? ReverseProxySiteValidator.Validate(Request, _Proxy.Kind)
+        : ReverseProxySiteValidator.IsTarget(TargetAddress) ? null : Entities.Resources.Messages.Validation_ProxySite_Target;
+
+    private ReverseProxySiteBatchRequest BatchRequest => new()
+    {
+        Change = _Change, Sites = [.. (_Batch ?? []).Select(l => l.WilcoSite).OfType<string>()], Target = _Change == ReverseProxySiteChange.Edit ? TargetAddress : null,
+        TargetHttps = _TargetHttps
+    };
+
+    /// <summary>Grouped action on the checked wilco sites (list view): remove, or change their target.</summary>
+    public async Task ShowBatchAsync(ReverseProxyDto proxy, ReverseProxySiteChange change, IReadOnlyList<ReverseProxyLine> lines)
+    {
+        await OpenAsync(proxy, change, null, lines);
+        if (change == ReverseProxySiteChange.Remove && _Options is { Writable: true })
+            await PreviewAsync();
+    }
+
+    /// <summary>Opens the window on an action: add (<paramref name="line" /> null), edit or remove the wilco site of the row.</summary>
+    public async Task ShowAsync(ReverseProxyDto proxy, ReverseProxySiteChange change, ReverseProxyLine? line = null)
+    {
+        await OpenAsync(proxy, change, line, null);
+        if (change == ReverseProxySiteChange.Remove && _Options is { Writable: true })
+            await PreviewAsync();
+        else if (change == ReverseProxySiteChange.Edit)
+            Changed();
+    }
+
+    private async Task OpenAsync(ReverseProxyDto proxy, ReverseProxySiteChange change, ReverseProxyLine? line, IReadOnlyList<ReverseProxyLine>? batch)
+    {
+        // Window reopened: the preview and readings of the previous opening still in flight are ignored.
+        _Version++;
+        _Debounce?.Cancel();
+        var opened = ++_Opens;
+        (_Proxy, _Change, _Site, _Batch, _Options, _Preview, _Result, _ApplyError, _Ready, _Loading) = (proxy, change, line?.WilcoSite, batch, null, null, null, null, false, true);
+        (_Hosts, _TargetIp, _OtherIp, _Port, _TargetHttps, _Certificate, _EntryPoint, _Middlewares) = (line?.Host ?? "", "", "", "", false, ProxyCertificate, "", new HashSet<string>());
+        await _Dialog.ShowAsync();
+        // Each reading checked before writing: a late earlier opening never fills this one.
+        var options = await _Api.GetReverseProxySiteOptionsAsync(proxy.Id, change == ReverseProxySiteChange.Add || batch is not null ? null : _Site);
+        if (opened != _Opens)
+            return;
+        var services = await _Api.GetServicesAsync();
+        if (opened != _Opens)
+            return;
+        var all = (await _Api.GetDatacentersAsync()).Data ?? [];
+        if (opened != _Opens)
+            return;
+        _Options = options.Data ?? new ReverseProxyEditOptionsDto { WhyNot = options.Error?.Message };
+        _Guests = [.. (services.Data ?? []).SelectMany(d => d.Guests)];
+        var dc = ProductionArmingRules.ToArm(all, d => d.Protection).FirstOrDefault();
+        _Target = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("reverse proxy {0} · {1}", proxy.Name, ReverseProxySites.Host(proxy.Address)));
+        Fill(_Options);
+        _Loading = false;
+        StateHasChanged();
+        if (_Card is not null)
+            await _Card.ResetAsync();
+    }
+
+    /// <summary>Fields filled with the site as written (Edit, Remove), otherwise the proxy's most common values.</summary>
+    private void Fill(ReverseProxyEditOptionsDto options)
+    {
+        _EntryPoint = options.EntryPoints.FirstOrDefault() ?? "";
+        _Certificate = options.Resolvers.Count > 0 ? ResolverPrefix + options.Resolvers[0] : ProxyCertificate;
+        if (options.Current is not { } current)
+            return;
+        _Hosts = ObjectList.Values(current.Hosts);
+        var colon = current.Target.LastIndexOf(':');
+        var ip = colon > 0 ? current.Target[..colon] : current.Target;
+        _Port = colon > 0 ? current.Target[(colon + 1)..] : "";
+        (_TargetIp, _OtherIp) = _Guests.Any(g => g.Address == ip) ? (ip, "") : (Other, ip);
+        _TargetHttps = current.TargetHttps;
+        _EntryPoint = current.EntryPoint ?? _EntryPoint;
+        _Certificate = current.Tls switch
+        {
+            ReverseProxySiteTls.Resolver => ResolverPrefix + current.CertResolver, ReverseProxySiteTls.None => NoTls, _ => ProxyCertificate
+        };
+        _Middlewares = new HashSet<string>(current.Middlewares, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    ///     Input changed: the preview rebuilds by itself once the input has settled (0.6 s) and is valid, collapsed (shown only
+    ///     on click); a response arriving after another input is ignored.
+    /// </summary>
+    private void Changed()
+    {
+        (_Preview, _ApplyError) = (null, null);
+        _Version++;
+        _Debounce?.Cancel();
+        _Debounce?.Dispose();
+        _Debounce = new CancellationTokenSource();
+        _ = PreviewSoonAsync(_Debounce.Token);
+    }
+
+    private async Task PreviewSoonAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(600), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (Error is null && _Options is { Writable: true } && _Result is null)
+            await InvokeAsync(PreviewAsync);
+    }
+
+    public void Dispose()
+    {
+        _Debounce?.Cancel();
+        _Debounce?.Dispose();
+    }
+
+    private Task OnTargetAsync(string value)
+    {
+        _TargetIp = value;
+        // A single web service known on the VM: its port is suggested.
+        if (_Port.Length == 0 && _Guests.FirstOrDefault(g => g.Address == value) is { } guest && guest.Services.Select(s => s.Port).Distinct().ToList() is [var port])
+            _Port = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Changed();
+        return Task.CompletedTask;
+    }
+
+    private void OnCertificate(string value) => (_Certificate, _) = (value, Reset());
+
+    private void OnEntry(string value) => (_EntryPoint, _) = (value, Reset());
+
+    private void OnMiddlewares(IReadOnlySet<string> value) => (_Middlewares, _) = (value, Reset());
+
+    private bool Reset()
+    {
+        Changed();
+        return true;
+    }
+
+    private async Task PreviewAsync()
+    {
+        if (_Proxy is null || Error is not null)
+            return;
+        var version = _Version;
+        (_Previewing, _ApplyError) = (true, null);
+        var host = new Uri(_Navigation.BaseUri).Host;
+        var response = _Batch is null
+            ? await _Api.PreviewReverseProxySiteAsync(_Proxy.Id, Request, host)
+            : await _Api.PreviewReverseProxySitesAsync(_Proxy.Id, BatchRequest, host);
+        if (version != _Version)
+        {
+            _Previewing = false;
+            return;
+        }
+        (_Preview, _ApplyError, _Previewing) = (response.Data, response.Data is null ? response.Error?.Message : null, false);
+        StateHasChanged();
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_Busy || _Proxy is null || _Preview is null)
+            return;
+        (_Busy, _ApplyError) = (true, null);
+        ApiResponse<ReverseProxySiteResultDto>? response = null;
+        var preview = _Preview;
+        await _Runner.RunInFormAsync(async () =>
+        {
+            response = await _Api.ApplyReverseProxySiteAsync(_Proxy.Id, new ReverseProxySiteApplyRequest { PreviewId = preview.PreviewId, ConfirmName = preview.ConfirmName });
+            // The proxy refused and the old file is restored: the window says so, no "done" toast.
+            if (response is { Success: true, Data.Applied: false })
+                return ApiResponse<OperationResult>.Fail("NOT_APPLIED", response.Data.Message);
+            return response.Success ? ApiResponse<OperationResult>.Ok(new OperationResult()) : ApiResponse<OperationResult>.Fail(response.Error?.Code ?? "error", response.Error?.Message ?? "");
+        }, Title, error => _ApplyError = error?.Message);
+        if (response?.Data is { } result)
+        {
+            _Result = result;
+            await OnChanged.InvokeAsync(_Proxy.Id);
+        }
+        else
+        {
+            // The preview is consumed at sending (or has expired): a new one is prepared to retry, the error stays displayed. "Remove" has
+            // no field to change: "redo the preview" only left closing the window.
+            // Failure in the middle of a batch (SSH cut after some sites were already done): the page is re-read, otherwise it showed the previous state.
+            var failed = _ApplyError;
+            await OnChanged.InvokeAsync(_Proxy.Id);
+            // New preview refused in turn (batch: a site is no longer there): the reason of the write failure remains the one stated.
+            await PreviewAsync();
+            _ApplyError = failed ?? _ApplyError;
+        }
+
+        _Busy = false;
+    }
+
+    /// <summary>Write account installed: the options are re-read, the input resumes in the same window.</summary>
+    private async Task RetryAsync()
+    {
+        if (_Proxy is null)
+            return;
+        var options = await _Api.GetReverseProxySiteOptionsAsync(_Proxy.Id, _Change == ReverseProxySiteChange.Add || _Batch is not null ? null : _Site);
+        if (options.Data is not { Writable: true } fresh)
+            return;
+        _Options = fresh;
+        Fill(fresh);
+        StateHasChanged();
+        if (_Card is not null)
+            await _Card.ResetAsync();
+        // "Remove" has no field to change: its preview is prepared right away; the other actions rebuild it on input.
+        if (_Change == ReverseProxySiteChange.Remove)
+            await PreviewAsync();
+        else
+            Changed();
+    }
+
+    private void Closed()
+    {
+        _Debounce?.Cancel();
+        (_Preview, _ApplyError, _Batch) = (null, null, null);
+    }
+}

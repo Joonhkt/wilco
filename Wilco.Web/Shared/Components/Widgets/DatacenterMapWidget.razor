@@ -1,0 +1,425 @@
+@*
+    Datacenter map (home): one card per datacenter, width according to its nodes. At the top, its connection state, its protection
+    (production: arming required; test: armed by default) and N+1 capacity (from two nodes up). One tile per node: ring of the
+    RAM now, bar of the peak CPU over the maxima period, tool if it is in maintenance, orange or red border according to the RAM
+    threshold and the health points that target it. Then the datacenter RAM bar (mark of the dashboard threshold) and the Ceph one (mark of the
+    Health warning threshold). Below, one strip per PBS server (datastores, failed jobs), linked by a dotted line to the
+    datacenters that back up to it; finally the legend. Each element leads to its page; the details are in the tooltips.
+    Live: the CPU bar of each node becomes its curve of the last 5 minutes (click: the details), the RAM
+    ring follows the readings; a datacenter that no longer answers says so on its card, its curves stop at the time of the outage, nothing moves.
+*@
+@using Entities.Settings
+@inject PublicSettingsState _Settings
+<WidgetLoad Response="Board.Data.Dashboard(null)" Context="dashboard">
+    @{
+        var sites = dashboard.Datacenters.OrderBy(d => d.Datacenter.Name, StringComparer.CurrentCulture).ToList();
+        var findings = Board.Data.Health?.Data?.Findings ?? [];
+        var cephs = Board.Data.Ceph?.Data ?? [];
+        var servers = Board.Data.Pbs?.Data ?? [];
+        var statuses = Board.Data.Connectivity?.Data ?? [];
+        var writers = servers.SelectMany(DatacenterMap.Writers).ToHashSet(StringComparer.Ordinal);
+        var hours = dashboard.PeakHours;
+        // Datacenters whose Ceph has its strip: reachable, with visible nodes, Ceph installed or unreadable.
+        var cephSites = sites.Where(s => s.Reachable && dashboard.Nodes.Any(n => n.DatacenterId == s.Datacenter.Id))
+            .Select(s => cephs.FirstOrDefault(c => c.Datacenter.Id == s.Datacenter.Id))
+            .Where(c => c is not null && (c.Installed || c.Error is not null))
+            .ToDictionary(c => c!.Datacenter.Id, c => c!, StringComparer.Ordinal);
+    }
+    @if (sites.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucun datacenter.")</div>
+    }
+    else
+    {
+        <div class="dcmap">
+            <LiveScope Targets="LiveTargets(sites)" Context="live">
+            <div class="dcmap-sites">
+                @foreach (var dc in sites)
+                {
+                    var id = dc.Datacenter.Id;
+                    var nodes = dashboard.Nodes.Where(n => n.DatacenterId == id).OrderBy(n => n.Name, StringComparer.Ordinal).ToList();
+                    var status = statuses.FirstOrDefault(s => s.Id == id);
+                    var maintenance = Board.Data.Maintenance.GetValueOrDefault(id)?.Data ?? [];
+                    var down = dc.Reachable ? live.DownSince(id) : null;
+                    <div class="dcmap-col" style="flex-grow:@InvariantNumber.Tenths(DatacenterMap.Weight(nodes.Count))">
+                        <article class="dcmap-site" aria-label="@dc.Datacenter.Name">
+                            <header class="dcmap-site-head">
+                                @State(dc, status)
+                                <a class="dcmap-site-name" href="@AppLinks.Datacenter(id)">@dc.Datacenter.Name</a>
+                                @if (dc.Datacenter.Protection == DatacenterProtection.Production)
+                                {
+                                    <i class="bi bi-lock-fill dcmap-danger" role="img" aria-label="@T("Production : armement requis")" title="@T("Production : armement requis")"></i>
+                                }
+                                else
+                                {
+                                    <i class="bi bi-flask dcmap-ok" role="img" aria-label="@T("Test : armé d'office")" title="@T("Test : armé d'office")"></i>
+                                }
+                                <span class="dcmap-grow"></span>
+                                @if (dc.Reachable && DatacenterMap.ShowsNodeLoss(nodes.Count))
+                                {
+                                    @NodeLoss(id)
+                                }
+                            </header>
+                            @if (!dc.Reachable)
+                            {
+                                <p class="dcmap-down" title="@dc.Error?.Message"><i class="bi bi-x-circle-fill dcmap-danger" aria-hidden="true"></i> @(dc.Slow ? T("Lent, non lu") : T("Injoignable"))</p>
+                            }
+                            else if (nodes.Count == 0)
+                            {
+                                @* Restricted scope (pool, object group): neither node nor RAM read, a sentence rather than a bar at 0.0 %. *@
+                                <p class="dcmap-scoped"><i class="bi bi-funnel" aria-hidden="true"></i> @T("Périmètre restreint : nœuds et RAM non visibles.")</p>
+                            }
+                            else
+                            {
+                                @if (down is { } since)
+                                {
+                                    <p class="dcmap-lost"><i class="bi bi-wifi-off dcmap-danger" aria-hidden="true"></i> <strong>@T("Ne répond plus depuis {0}", LiveFormat.Time(since))</strong> · @T("courbes arrêtées, reprise seule")</p>
+                                }
+                                @* Constant-size tiles: according to the card width, 4, 3 or 2 per row (balanced rows), otherwise one column. *@
+                                var wide = DatacenterMap.Spans(nodes.Count, 4);
+                                var medium = DatacenterMap.Spans(nodes.Count, 3);
+                                var narrow = DatacenterMap.Spans(nodes.Count, 2);
+                                <div class="dcmap-nodes @(down is null ? null : "dcmap-frozen") @(DatacenterMap.HasLongName(nodes.Select(n => n.Name)) ? "dcmap-nodes-long" : null)">
+                                    @for (var i = 0; i < nodes.Count; i++)
+                                    {
+                                        var node = nodes[i];
+                                        @Node(id, node, DatacenterMap.FindingsOf(findings, id, node.Name), maintenance.FirstOrDefault(m => m.Node == node.Name), hours, live, dc.Datacenter.Name,
+                                            $"--sp-l:{wide[i]};--sp-m:{medium[i]};--sp-s:{narrow[i]};--n:{Math.Max(node.Name.Length, 4)}")
+                                    }
+                                </div>
+                                <div class="@(down is null ? null : "dcmap-frozen")">
+                                    @Ram(dc, nodes)
+                                </div>
+                            }
+                        </article>
+                        @* Each card keeps its height; the line starts at its bottom and goes down to the Ceph or PBS strip. *@
+                        @if (cephSites.ContainsKey(id) || (servers.Count > 0 && writers.Contains(id)))
+                        {
+                            <span class="dcmap-link dcmap-link-down" aria-hidden="true"></span>
+                        }
+                    </div>
+                }
+            </div>
+            </LiveScope>
+            @* Ceph apart from the cluster, as a strip like the backups, under the card of its datacenter; the line to the PBS passes underneath. *@
+            @if (cephSites.Count > 0)
+            {
+                <div class="dcmap-sites dcmap-ceph-row">
+                    @foreach (var dc in sites)
+                    {
+                        var id = dc.Datacenter.Id;
+                        <div class="dcmap-col" style="flex-grow:@InvariantNumber.Tenths(DatacenterMap.Weight(dashboard.Nodes.Count(n => n.DatacenterId == id)))">
+                            @if (cephSites.TryGetValue(id, out var c))
+                            {
+                                @Ceph(c, dc.Datacenter.Name)
+                            }
+                            @if (servers.Count > 0 && writers.Contains(id))
+                            {
+                                <span class="dcmap-link dcmap-link-down" aria-hidden="true"></span>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+            @foreach (var server in servers)
+            {
+                @Pbs(server, sites)
+            }
+            @* No visible node (restricted scope): the sentence on the cards is enough, no legend of absent curves. *@
+            @if (sites.Any(s => dashboard.Nodes.Any(n => n.DatacenterId == s.Datacenter.Id)))
+            {
+            <div class="dcmap-legend">
+                <span><span class="dcmap-legend-ring" aria-hidden="true"></span>@T("RAM du nœud")</span>
+                <span><span class="dcmap-legend-cpu" aria-hidden="true"></span>@T("CPU, 5 dernières minutes")</span>
+                <span><span class="dcmap-legend-peak" aria-hidden="true"></span>max @hours h</span>
+                <span><span class="dcmap-legend-marker" aria-hidden="true"></span>@T("seuil d'alerte")</span>
+                <span title="@T("RAM au-dessus du seuil, ou point de santé sur le nœud")"><span class="dcmap-legend-watch" aria-hidden="true"></span>@T("à surveiller")</span>
+                <span><i class="bi bi-lock-fill dcmap-danger" aria-hidden="true"></i>production</span>
+                <span><i class="bi bi-shield-fill-check dcmap-ok" aria-hidden="true"></i>N+1</span>
+            </div>
+            }
+        </div>
+    }
+</WidgetLoad>
+
+@code {
+    private const double Circumference = 2 * Math.PI * 18;
+    private static CultureInfo _Culture => CultureInfo.CurrentCulture;
+
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    /// <summary>Ceph thresholds: those of Health and of the Ceph page (public settings, 75 / 85 % by default).</summary>
+    private CephCapacityThresholds _Ceph = CephCapacityThresholds.Default;
+
+    protected override async Task OnInitializedAsync() => _Ceph = await _Settings.GetCephThresholdsAsync();
+
+    /// <summary>Datacenter state: green dot, orange triangle (degraded: fallback URL, slowness…), red cross (unreachable).</summary>
+    private static RenderFragment State(DatacenterHealth dc, InfraStatusDto? status) => __builder =>
+    {
+        if (!dc.Reachable || status?.State == InfraState.Down)
+        {
+            var reason = status?.Reason ?? dc.Error?.Message ?? T("injoignable");
+            <i class="bi bi-x-circle-fill dcmap-state dcmap-danger" role="img" aria-label="@T("Injoignable : {0}", reason)" title="@reason"></i>
+        }
+        else if (status?.State == InfraState.Degraded)
+        {
+            var reason = status.Reason ?? ConnectivityRules.Label(status.State);
+            <i class="bi bi-exclamation-triangle-fill dcmap-state dcmap-warning" role="img" aria-label="@T("Dégradé : {0}", reason)" title="@reason"></i>
+        }
+        else
+        {
+            var latency = status?.LatencyMs is { } ms ? $" · {ms} ms" : "";
+            <span class="dcmap-dot @(status?.State == InfraState.Unknown ? "dcmap-dot-unknown" : "")" role="img"
+                  aria-label="@(T("Joignable") + latency)" title="@(T("Joignable") + latency)"></span>
+        }
+    };
+
+    /// <summary>N+1 capacity of the datacenter: green, orange (partly), red (not absorbed, quorum lost) shield.</summary>
+    private RenderFragment NodeLoss(string datacenterId) => __builder =>
+    {
+        var response = Board.Data.Capacity.GetValueOrDefault(datacenterId);
+        if (response?.Data is not { } report)
+            return;
+        var (_, _, label) = CapacityWidget.Verdict(report);
+        var (icon, tone) = report.Verdict switch
+        {
+            NodeLossVerdict.QuorumLost or NodeLossVerdict.NotAbsorbed => ("bi-shield-fill-x", "dcmap-danger"),
+            NodeLossVerdict.Partial => ("bi-shield-fill-exclamation", "dcmap-warning"),
+            _ when !report.SurvivesNodeLoss => ("bi-shield-fill-exclamation", "dcmap-warning"),
+            _ => ("bi-shield-fill-check", "dcmap-ok")
+        };
+        <a class="dcmap-nodeloss" href="@($"/reports/pra?dc={AppLinks.Dc(datacenterId)}")" title="@label">
+            <i class="bi @icon @tone" role="img" aria-label="@label"></i>
+        </a>
+    };
+
+    /// <summary>Tile of a node: RAM ring, full name, CPU, each with its "max 24 h"; border according to its level, details in a tooltip.</summary>
+    private RenderFragment Node(string datacenterId, NodeSummary node, IReadOnlyList<HealthFindingDto> findings, NodeMaintenanceStatusDto? maintenance,
+        int hours, LiveScope live, string datacenterName, string tileStyle) => __builder =>
+    {
+        var level = DatacenterMap.NodeLevel(node, Board.RamThreshold, findings);
+        var samples = live.Samples(datacenterId);
+        var frozen = live.DownSince(datacenterId) is not null;
+        var cpuLine = LivePlot.Node(samples, node.Name, m => m.Cpu);
+        // Unreadable statistics (token without Sys.Audit): "Unreadable", never 0 %.
+        var unreadable = node is { Online: true, StatsUnavailable: true };
+        var shows = node.Online && !unreadable && cpuLine.Any(p => p.Value is not null);
+        var ram = (shows && !frozen ? LivePlot.NodeLast(samples, node.Name, LivePlot.MemoryRatio) : null) ?? DisplayFormat.Ratio(node.MemUsed, node.MemTotal);
+        var over = ram > Board.RamThreshold;
+        var cpu = (shows && !frozen ? LivePlot.Last(cpuLine) : null) ?? node.CpuUsage;
+        var cpuPeak = UsagePeak.Shown(node.CpuPeak, cpu);
+        var ramPeak = UsagePeak.Shown(node.MemPeak, ram);
+        var cpuText = node.CpuPeak is null || cpuPeak is null ? T("CPU {0} maintenant", DisplayFormat.WholePercent(cpu)) : T("CPU {0} maintenant · {1} au plus haut sur {2} h", DisplayFormat.WholePercent(cpu), DisplayFormat.WholePercent(cpuPeak.Value), hours);
+        var inMaintenance = maintenance is { ActiveJobId: not null } or { PendingReturn: > 0 };
+        var tip = new List<string> { node.Name };
+        if (!node.Online)
+            tip.Add(T("hors ligne"));
+        else if (unreadable)
+            tip.Add(UnreadableStats.Cause);
+        else
+        {
+            tip.Add((over ? T("RAM {0} (seuil {1})", DisplayFormat.WholePercent(ram), DisplayFormat.WholePercent(Board.RamThreshold)) : $"RAM {DisplayFormat.WholePercent(ram)}")
+                    + (node.MemPeak is not null && ramPeak is { } top ? T(" · {0} au plus haut sur {1} h", DisplayFormat.WholePercent(top), hours) : ""));
+            tip.Add(cpuText);
+        }
+
+        if (maintenance?.ActiveJobId is not null)
+            tip.Add(T("en maintenance") + (maintenance.ActivePhase is { } phase ? $" ({phase})" : ""));
+        else if (maintenance?.PendingReturn > 0)
+            tip.Add(T("{0} à faire revenir", Words.N(maintenance.PendingReturn, T("VM évacuée"), T("VM évacuées"))));
+        tip.AddRange(findings.Where(f => f.Severity != HealthSeverity.Info).Select(f => f.Title));
+        <a data-tone="none" class="dcmap-node dcmap-node-@level.ToString().ToLowerInvariant()" href="@AppLinks.Node(datacenterId, node.Name)" style="@tileStyle" title="@string.Join(" · ", tip)">
+            <span class="dcmap-ring" role="img" aria-label="@(unreadable ? $"RAM {T("Illisible")}" : node.Online ? $"RAM {DisplayFormat.WholePercent(ram)}" : T("Hors ligne"))">
+                <svg viewBox="0 0 44 44" aria-hidden="true">
+                    <circle class="dcmap-ring-track" cx="22" cy="22" r="18"/>
+                    @if (node.Online && !unreadable && ram > 0)
+                    {
+                        <circle class="dcmap-ring-fill @(over ? "dcmap-ring-over" : "")" cx="22" cy="22" r="18" transform="rotate(-90 22 22)"
+                                stroke-dasharray="@Dash(ram)"/>
+                    }
+                    @if (node.Online && !unreadable)
+                    {
+                        <RingPeak Fraction="ram" Peak="node.MemPeak" Cx="22" Cy="22" Radius="18" Stroke="5"
+                                  PeakLevel="@(ramPeak > Board.RamThreshold ? "usage-warning" : "usage-progress")"/>
+                    }
+                </svg>
+                <span class="dcmap-ring-text">
+                    <strong class="@(unreadable ? "dcmap-unreadable" : null)">@(unreadable ? T("Illisible") : node.Online ? $"{InvariantNumber.Tenths(Math.Round(ram * 100))}{DisplayFormat.PercentSign}" : "—")</strong>
+                    @if (!unreadable)
+                    {
+                        <small>RAM</small>
+                    }
+                </span>
+            </span>
+            <span class="dcmap-node-name">
+                @if (inMaintenance)
+                {
+                    <i class="bi bi-tools dcmap-maintenance" role="img" aria-label="@T("En maintenance")"></i>
+                }
+                <span class="dcmap-node-text">@node.Name</span>
+            </span>
+            @if (shows)
+            {
+                var request = new LiveDetailRequest(LiveTarget.ForNode(datacenterId, node.Name), node.Name, datacenterName, AppLinks.Node(datacenterId, node.Name),
+                    T("Ouvrir la fiche du nœud"));
+                <span class="dcmap-cpu dcmap-cpu-live">
+                    <i class="bi bi-cpu" role="img" aria-label="CPU"></i>
+                    <LiveSpark Points="cpuLine" End="live.End(datacenterId)" Top="1" Height="28" Label="CPU" Frozen="frozen" OnOpen="() => live.OpenAsync(request)"/>
+                    @(frozen ? "—" : InvariantNumber.Tenths(Math.Round(cpu * 100)))
+                </span>
+            }
+            else if (unreadable)
+            {
+                <span class="dcmap-cpu dcmap-unreadable" title="@UnreadableStats.Cause">@T("Illisible")</span>
+            }
+            else if (node.Online)
+            {
+                <span class="dcmap-cpu" title="@cpuText">
+                    <i class="bi bi-cpu" role="img" aria-label="CPU"></i>
+                    <PeakBar CssClass="dcmap-peak dcmap-peak-thin" Fraction="cpu" Peak="node.CpuPeak" Level="dcmap-cpu-fill" PeakLevel="usage-progress" Title="@cpuText"/>
+                    @InvariantNumber.Tenths(Math.Round(cpu * 100))
+                </span>
+            }
+            else
+            {
+                <span class="dcmap-offline"><i class="bi bi-x-circle-fill" aria-hidden="true"></i> @T("hors ligne")</span>
+            }
+        </a>
+    };
+
+    /// <summary>Datacenter RAM (online nodes), mark of the dashboard threshold, "max 24 h" of the aggregated series of its nodes.</summary>
+    private RenderFragment Ram(DatacenterHealth dc, IReadOnlyList<NodeSummary> nodes) => __builder =>
+    {
+        var (used, total, fraction) = DatacenterMap.Ram(nodes);
+        var stats = UnreadableStats.Of(nodes);
+        var over = !stats.All && fraction > Board.RamThreshold;
+        var peak = UsagePeak.Shown(dc.MemPeak, fraction);
+        var tip = T("RAM de {0} : {1} utilisés ({2} sur {3})", dc.Datacenter.Name, DisplayFormat.Percent(fraction), DisplayFormat.Bytes(used), DisplayFormat.Bytes(total))
+                  + (dc.MemPeak is not null && peak is { } top ? T(" · {0} au plus haut", DisplayFormat.Percent(top)) : "") + " · " + T("seuil d'alerte {0}", DisplayFormat.WholePercent(Board.RamThreshold));
+        if (stats.All)
+            tip = $"{dc.Datacenter.Name} : {UnreadableStats.Cause}";
+        else if (stats.Note is { } note)
+            tip += " · " + note;
+        <a class="dcmap-metric" href="@AppLinks.Datacenter(dc.Datacenter.Id)" title="@tip">
+            <i class="bi @(over ? "bi-exclamation-triangle-fill dcmap-warning" : "bi-check-circle-fill dcmap-ok")" aria-hidden="true"></i>
+            <strong>RAM</strong>
+            <span class="dcmap-metric-bar" role="img" aria-label="@tip">
+                <PeakBar CssClass="dcmap-peak" Fraction="fraction" Peak="dc.MemPeak" Level="@(over ? "usage-warning" : "usage-progress")" Marker="Board.RamThreshold"
+                         PeakLevelOf="@(p => p > Board.RamThreshold ? "usage-warning" : "usage-progress")" Title="@tip"/>
+            </span>
+            <span class="dcmap-value @(stats.All ? "dcmap-unreadable" : null)">@(stats.All ? T("Illisible") : DisplayFormat.Percent(fraction))</span>
+        </a>
+    };
+
+    /// <summary>Ceph strip of a datacenter, like a PBS one: raw capacity (mark of the Health threshold), status if it is not good.</summary>
+    private RenderFragment Ceph(CephDatacenterDto ceph, string name) => __builder =>
+    {
+        var level = CephHealthLevel.Of(ceph);
+        var (icon, tone) = ceph.Error is not null ? ("bi-x-circle-fill", "dcmap-danger") : CephHealthLevel.Tone(level) switch
+        {
+            "ok" => (CephHealthLevel.Icon(level), "dcmap-ok"),
+            "warn" => (CephHealthLevel.Icon(level), "dcmap-warning"),
+            "bad" => (CephHealthLevel.Icon(level), "dcmap-danger"),
+            _ => ("bi-question-circle-fill", "dcmap-muted")
+        };
+        var used = ceph.Capacity is { } capacity ? DisplayFormat.Ratio(capacity.Used, capacity.Total) : 0;
+        var tip = ceph.Error is not null
+            ? T("Ceph illisible : {0}", ceph.Error)
+            : T("Ceph : {0}", ceph.Health is null ? T("statut inconnu") : CephHealthLevel.Word(level))
+              + (ceph.Capacity is { } c ? T(" · {0} brut ({1} sur {2})", DisplayFormat.Percent(used), DisplayFormat.Bytes(c.Used), DisplayFormat.Bytes(c.Total)) : "")
+              + (ceph.Capacity is { } n && DatacenterSheetRules.CephNet(n) is { } net ? T(" · utilisé {0} sur {1} utiles", DisplayFormat.Bytes(net.Used), DisplayFormat.Bytes(net.Total)) : "")
+              + T(" · avertissement à {0}", DisplayFormat.WholePercent(_Ceph.Warning))
+              + (ceph.Flags.Count > 0 ? " · " + T("{0} posé", ObjectList.Values(ceph.Flags)) : "");
+        var bar = _Ceph.Severity(used) switch
+        {
+            HealthSeverity.Critical => "usage-critical",
+            HealthSeverity.Warning => "usage-warning",
+            _ => "usage-progress"
+        };
+        var href = AppLinks.Ceph(ceph.Datacenter.Id);
+        <article class="dcmap-pbs dcmap-ceph" aria-label="@T("Ceph de {0}", name)">
+            <span class="dcmap-pbs-id">
+                <span class="dcmap-pbs-icon" aria-hidden="true"><i class="bi bi-diagram-3-fill"></i></span>
+                <a class="dcmap-site-name" href="@href" title="@tip">Ceph</a>
+            </span>
+            @if (ceph.Capacity is not null)
+            {
+                <a class="dcmap-store" href="@href" title="@tip">
+                    <strong>@T("brut")</strong>
+                    <span class="dcmap-metric-bar" role="img" aria-label="@tip">
+                        <PeakBar CssClass="dcmap-peak" Fraction="used" Level="@bar" Marker="_Ceph.Warning" Title="@tip"/>
+                    </span>
+                    <span class="dcmap-value">@DisplayFormat.Percent(used)</span>
+                </a>
+            }
+            @if (tone != "dcmap-ok")
+            {
+                var word = ceph.Error is not null ? T("illisible") : ceph.Health is null ? T("statut inconnu") : CephHealthLevel.Word(level);
+                <span class="dcmap-pill @(tone == "dcmap-warning" ? "dcmap-pill-warning" : "dcmap-pill-danger")" title="@tip" role="img" aria-label="@tip">
+                    <i class="bi @icon" aria-hidden="true"></i>@word
+                </span>
+            }
+        </article>
+    };
+
+    /// <summary>Strip of a PBS server: usage of each datastore, failed jobs; the datacenters that back up to it in a tooltip.</summary>
+    private static RenderFragment Pbs(PbsOverviewDto server, IReadOnlyList<DatacenterHealth> sites) => __builder =>
+    {
+        var href = $"{AppLinks.Pbs(server.Server.Id)}";
+        var from = DatacenterMap.Writers(server);
+        var names = sites.Where(s => from.Contains(s.Datacenter.Id)).Select(s => s.Datacenter.Name).ToList();
+        var failed = server.Jobs.Where(j => j.Failed).ToList();
+        <article class="dcmap-pbs" aria-label="@server.Server.Name">
+            <span class="dcmap-pbs-id">
+                <span class="dcmap-pbs-icon" aria-hidden="true"><i class="bi bi-archive-fill"></i></span>
+                <a class="dcmap-site-name" href="@href" title="@(names.Count > 0 ? T("Sauvegardes de {0}", ObjectList.Lines(names)) : server.Server.Name)">@server.Server.Name</a>
+            </span>
+            @if (!server.Reachable)
+            {
+                <span class="dcmap-pill dcmap-pill-danger" title="@server.Error?.Message"><i class="bi bi-x-circle-fill" aria-hidden="true"></i>@T("injoignable")</span>
+            }
+            else
+            {
+                @foreach (var store in server.Datastores.Where(d => d.UsageReadable && d.Total > 0))
+                {
+                    var used = DisplayFormat.Ratio(store.Used, store.Total);
+                    var tip = T("Datastore {0} : {1} ({2} sur {3})", store.Name, DisplayFormat.Percent(used), DisplayFormat.Bytes(store.Used), DisplayFormat.Bytes(store.Total))
+                              + (store.EstimatedFull is { } full ? " · " + T("plein vers le {0}", full.ToLocalTime().ToString("dd/MM/yyyy", _Culture)) : "");
+                    <a class="dcmap-store" href="@href" title="@tip">
+                        <strong>@store.Name</strong>
+                        <span class="dcmap-metric-bar" role="img" aria-label="@tip">
+                            <PeakBar CssClass="dcmap-peak" Fraction="used" Peak="store.UsedPeak" LevelOf="UsagePeak.BlueLevel" PeakLevelOf="UsagePeak.BlueLevel"
+                                     Title="@tip"/>
+                        </span>
+                        <span class="dcmap-value">@DisplayFormat.Percent(used)</span>
+                    </a>
+                }
+                @if (failed.Count > 0)
+                {
+                    var text = T("{0} PBS en échec : {1}", Words.N(failed.Count, "job", "jobs"), ObjectList.Values(failed.Select(j => $"{j.Type} {j.Store}".Trim())));
+                    <span class="dcmap-pill dcmap-pill-danger" title="@text" role="img" aria-label="@text">
+                        <i class="bi bi-x-circle-fill" aria-hidden="true"></i>@Words.N(failed.Count, "job", "jobs")
+                    </span>
+                }
+            }
+        </article>
+    };
+
+    /// <summary>Live subscription: each reachable datacenter of the map.</summary>
+    private IReadOnlyList<LiveTarget> LiveTargets(IReadOnlyList<DatacenterHealth> sites)
+    {
+        var ids = sites.Where(d => d.Reachable).Select(d => d.Datacenter.Id).ToList();
+        if (!_LiveTargets.Select(t => t.DatacenterId).SequenceEqual(ids, StringComparer.Ordinal))
+            _LiveTargets = [.. ids.Select(LiveTarget.ForDatacenter)];
+        return _LiveTargets;
+    }
+
+    private IReadOnlyList<LiveTarget> _LiveTargets = [];
+
+    private static string Dash(double fraction) =>
+        string.Create(CultureInfo.InvariantCulture, $"{Math.Round(Math.Clamp(fraction, 0, 1), 2) * Circumference:0.#} {Circumference:0.#}");
+}

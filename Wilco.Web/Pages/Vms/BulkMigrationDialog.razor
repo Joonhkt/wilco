@@ -1,0 +1,293 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Migrate…" window of the inventory (several VMs): the same as that of a VM page. Context (VM, RAM to
+    absorb, reserve, hot), VMs that will not leave (local resources) or whose local disks will be copied over, then the plan:
+    source nodes, targets with the ring of their RAM after all the VMs arrive, Proxmox verdict VM by VM and "recommended".
+    "Migrate N VMs to …" starts a single job (one step per VM, n/N in the tasks banner), after confirmation and arming.
+*@
+<DetailDialog @ref="_Dialog" Title="@(Guests.Count == 1 ? T("Migrer 1 VM") : T("Migrer {0} VM", Guests.Count))" CssClass="vm-dialog vm-dialog-wide" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Plan is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else
+        {
+            <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+            @if (_Plan is { } plan)
+            {
+                <section class="mig-context" aria-label="@T("Contexte de la migration")">
+                    <div class="mig-fact">
+                        <strong>@plan.GuestCount</strong>
+                        <span>@(plan.GuestCount == 1 ? (plan.RunningCount == 1 ? T("VM cochée, en marche") : T("VM cochée, à l'arrêt")) : T("VM cochées, dont {0} en marche", plan.RunningCount))</span>
+                    </div>
+                    <div class="mig-fact">
+                        <strong>@(plan.MemToAbsorb > 0 ? DisplayFormat.Bytes(plan.MemToAbsorb) : "—")</strong>
+                        <span>@(plan.MemToAbsorb > 0 ? T("RAM à absorber par la cible") : T("aucune VM en marche : aucune RAM à absorber"))</span>
+                    </div>
+                    <div class="mig-fact"><strong>@plan.ReservePercent %</strong><span>@T("réserve gardée sur la cible")</span></div>
+                    <label class="mig-fact mig-fact-toggle" title="@T("Les VM en marche restent en service ; un conteneur en marche est redémarré sur la cible")">
+                        <strong class="mig-fact-text"><input type="checkbox" class="form-check-input" @bind="_Online"/> @(_Online ? T("À chaud") : T("À froid"))</strong>
+                        <span>@(_Online ? T("les VM en marche restent en service") : T("les VM en marche sont arrêtées le temps de migrer"))</span>
+                    </label>
+                    @if (plan.HaManaged > 0)
+                    {
+                        <div class="mig-fact" title="@T("Proxmox confie leur migration au gestionnaire HA")"><strong class="mig-fact-text">ha-manager</strong><span>@(plan.HaManaged == 1 ? T("pilote 1 VM (en HA)") : T("pilote {0} VM (en HA)", plan.HaManaged))</span></div>
+                    }
+                </section>
+                <HaErrorNotice DatacenterId="@Datacenter.Id" All="Guests" Disabled="@(_Access.IsViewingAs || !_Ready)" OnRepaired="LoadAsync"
+                               OnError="@(error => _ActionError = error)"/>
+
+                @if (HiddenNote is not null)
+                {
+                    <div class="alert alert-warning">
+                        <i class="bi bi-eye-slash"></i>
+                        <div>@HiddenNote</div>
+                    </div>
+                }
+                @if (plan.Blocked.Count > 0)
+                {
+                    <div class="alert alert-danger">
+                        <i class="bi bi-x-octagon"></i>
+                        <div><ObjectLines Text="@T("Ne partiront pas (ressources locales attachées) : {0}", ObjectList.Below(plan.Blocked))"/></div>
+                    </div>
+                }
+                @if (plan.LocalDisks.Count > 0)
+                {
+                    <div class="alert alert-warning">
+                        <i class="bi bi-device-hdd"></i>
+                        <div><ObjectLines Text="@T("Disques sur stockage local, recopiés vers la cible (--with-local-disks) : {0}", ObjectList.Below(plan.LocalDisks))"/></div>
+                    </div>
+                }
+
+                @if (plan.AutoTarget)
+                {
+                    @* Account with groups without a member node: no node named, the API takes the freest one for each VM. *@
+                    <p class="form-text">@T("Nœud : automatique, le plus libre.")</p>
+                }
+                else
+                {
+                <MigrationPlanView Candidates="plan.Candidates" Bulk SourceKicker="@(plan.SourceNodes.Count > 1 ? T("Nœuds actuels") : T("Nœud actuel"))"
+                                   SourceName="@ObjectList.Values(plan.SourceNodes)" SourceGuest="@(plan.GuestCount == 1 ? T("1 VM") : T("{0} VM", plan.GuestCount))"
+                                   Target="@_Target" TargetChanged="SelectTarget"/>
+                }
+@if (!ScheduleMode && BulkCandidate is { } over && MigrationReserveRules.CanOverride(over))
+                {
+                    @* RAM reserve as the only cause: the person can exceed it for this migration, never automatically. *@
+                    <label class="gdd-check">
+                        <input type="checkbox" class="form-check-input" @bind="_OverrideReserve"/>
+                        <span>
+                            <strong>@T("Migrer quand même (au-delà de {0} %)", MigrationReserveRules.Ceiling(plan.ReservePercent))</strong>
+                            <small>@T("RAM prévue sur {0} : {1} %, pour cette seule migration.", over.Node, (int)Math.Round(over.MemUsageAfter * 100))</small>
+                        </span>
+                    </label>
+                }
+                @if (NeedsStorage)
+                {
+                    @* Local disks: the person chooses the destination storage, one for all VMs; nothing by default. *@
+                    <div class="vmx-section">
+                        <span class="vmx-label">@T("Stockage d'arrivée")</span>
+                        <SingleSelect TValue="string" Options="StorageOptions" Value="@(_Storage ?? "")" ValueChanged="s => _Storage = string.IsNullOrEmpty(s) ? null : s"
+                                      AriaLabel="@T("Stockage d'arrivée")" Placeholder="@(StorageOptions.Count == 0 ? T("Aucun stockage avec la place sur ce nœud") : T("Choisir un stockage"))"/>
+                    </div>
+                }
+            }
+        }
+        @if (!ScheduleMode)
+        {
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, Moving == 1 ? T("1 VM") : string.Format(CultureInfo.CurrentCulture, Messages.Ui_Bulk_Scope, Moving),
+                                                          Passkey: PasskeyPlan.ForGuestsTool(ToolIds.Migration, Guests.Select(g => (g.Type, g.VmId)))))"
+                             ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (OnBack.HasDelegate)
+        {
+            <button type="button" class="btn btn-secondary vm-dialog-secondary" @onclick="BackAsync"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+        }
+        @* Reason for the greyed button in the footer, in place of the help: never a bubble over the list. *@
+        <span class="vm-dialog-hint">
+            @(SubmitReason ?? T("Une tâche dans le bandeau, une étape par VM ; chaque VM est revérifiée, un refus n'arrête pas les autres."))
+        </span>
+        <button type="button" class="btn btn-outline-secondary vm-dialog-secondary" @onclick="LoadAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Recalculer")</button>
+        @if (ScheduleMode)
+        {
+            <button type="button" class="btn btn-primary btn-cmd vm-dialog-primary" disabled="@(_Plan is null || _Target is null || _Plan.AutoTarget || BulkCandidate is { Fits: false } || SubmitReason is not null)" @onclick="ScheduleAsync">
+                <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Valider l'action")
+            </button>
+        }
+        else
+        {
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Plan is null || _Target is null || StorageReason is not null || (!_Plan.AutoTarget && !MigrationReserveRules.CanSubmit(BulkCandidate, _OverrideReserve)))" CssClass="btn-cmd vm-dialog-primary" OnClick="MigrateAsync">
+            <i class="bi bi-arrow-left-right" aria-hidden="true"></i>
+            @if (_Target is not null && _Plan?.AutoTarget != true)
+            {
+                @(Moving == 1 ? T("Migrer 1 VM vers {0}", _Target) : T("Migrer {0} VM vers {1}", Moving, _Target))
+            }
+            else
+            {
+                @(Moving == 1 ? T("Migrer 1 VM") : T("Migrer {0} VM", Moving))
+            }
+        </ArmedSubmit>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private BulkMigrationPlanDto? _Plan;
+    private ErrorDetail? _Error;
+    private string? _Target;
+    private bool _Online = true;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Checked VMs (all of the <see cref="Datacenter" /> datacenter).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<GuestSummary> Guests { get; set; } = [];
+
+    /// <summary>Scheduling mode (planner): same fields, without arming; "Confirm the action" returns the settings instead of migrating.</summary>
+    [Parameter]
+    public bool ScheduleMode { get; set; }
+
+    /// <summary>Scheduling: the action and its settings, returned by "Confirm the action".</summary>
+    [Parameter]
+    public EventCallback<ActionStepEdit> OnScheduled { get; set; }
+
+    /// <summary>Job started: the page clears its selection and re-reads the inventory.</summary>
+    [Parameter]
+    public EventCallback OnLaunched { get; set; }
+
+    /// <summary>VMs checked but hidden by the search or a filter of the inventory: they leave too, the window says so.</summary>
+    [Parameter]
+    public string? HiddenNote { get; set; }
+
+    /// <summary>"Back": returns to the choice of VMs that opened this window (Bulk actions of the node); without it, no button.</summary>
+    [Parameter]
+    public EventCallback OnBack { get; set; }
+
+    private string? _Storage;
+    private bool _OverrideReserve;
+
+    private MigrationCandidate? BulkCandidate => _Plan?.Candidates.FirstOrDefault(c => c.Node == _Target);
+
+    /// <summary>
+    ///     VMs that are leaving have local disks: the destination storage is chosen (immediate or scheduled migration, kept in the plan);
+    ///     never with an automatic target (no node named, no storage to offer: the API decides for each VM).
+    /// </summary>
+    private bool NeedsStorage => _Plan is { LocalDisks.Count: > 0, AutoTarget: false } && _Target is not null;
+
+    private IReadOnlyList<SelectOption<string>> StorageOptions =>
+    [
+        .. (_Plan?.Candidates.FirstOrDefault(c => c.Node == _Target)?.StorageChoices ?? [])
+            .Select(s => new SelectOption<string>(s.Storage, $"{s.Storage} ({StorageSquare.FreeText(s)})"))
+    ];
+
+    /// <summary>Reason for the greyed button: destination storage not chosen yet.</summary>
+    private string? StorageReason => NeedsStorage && _Storage is null ? T("Choisissez le stockage d'arrivée des disques locaux")
+        : !ScheduleMode && BulkCandidate is { Fits: false } && !_OverrideReserve ? T("Réserve de RAM dépassée : cochez « Migrer quand même »") : null;
+
+    /// <summary>Reason stated in the footer when the button is greyed out (none while the plan is being read).</summary>
+    private string? SubmitReason => _Plan is null || _Target is null ? null : StorageReason;
+
+    private void SelectTarget(string? target)
+    {
+        _Target = target;
+        _OverrideReserve = false;
+        // Other node, other storages: a choice it does not have is forgotten.
+        if (_Storage is not null && StorageOptions.All(o => o.Value != _Storage))
+            _Storage = null;
+    }
+
+    /// <summary>VMs that will leave: those of the target node, otherwise the ticked ones minus those that will not leave (local resources).</summary>
+    private int Moving => BulkCandidate?.Moving ?? Math.Max(0, Guests.Count - (_Plan?.Blocked.Count ?? 0));
+
+    private async Task BackAsync()
+    {
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnBack.InvokeAsync();
+    }
+
+    /// <summary>Opens the window and (re)reads the plan of the ticked VMs.</summary>
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        _Plan = null;
+        _Error = null;
+        _Online = true;
+        _Storage = null;
+        _OverrideReserve = false;
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetBulkMigrationPlanAsync(new BulkMigrationPlanRequest { Targets = Targets() });
+        if (response.Success && response.Data is not null)
+        {
+            _Plan = response.Data;
+            _Error = null;
+            SelectTarget(_Plan.AutoTarget ? ResourceScopeRules.AutoNodeAlias : _Plan.Candidates.FirstOrDefault(c => c.Recommended)?.Node);
+        }
+        else
+            _Error = response.Error;
+    }
+
+    private List<GuestTarget> Targets() => [.. Guests.Select(g => new GuestTarget { DatacenterId = g.DatacenterId, VmId = g.VmId, Name = g.Name })];
+
+    private async Task ScheduleAsync()
+    {
+        if (_Target is null)
+            return;
+        await OnScheduled.InvokeAsync(new ActionStepEdit { Kind = ActionStepKind.Migrate, TargetNode = _Target, Online = _Online, Storage = NeedsStorage ? _Storage : null });
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+
+    private async Task MigrateAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Plan is null || _Target is null)
+            return;
+        var target = _Target;
+        // Automatic target: "(auto)" is only an internal alias, never shown.
+        var title = _Plan.AutoTarget
+            ? Moving == 1 ? T("Migrer 1 VM") : T("Migrer {0} VM", Moving)
+            : Moving == 1
+                ? string.Format(CultureInfo.CurrentCulture, Messages.Ui_BulkMigrate_Title_One, target)
+                : string.Format(CultureInfo.CurrentCulture, Messages.Ui_BulkMigrate_Title, Moving, target);
+        if (StorageReason is not null)
+            return;
+        var request = new BulkMigrateRequest { TargetNode = target, Online = _Online, Targets = Targets(), TargetStorage = NeedsStorage ? _Storage : null,
+            OverrideReserve = _OverrideReserve && BulkCandidate is { Fits: false } };
+        _Busy = true;
+        _ActionError = null;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.BulkMigrateAsync(request), title, null, error => _ActionError = error);
+        _Busy = false;
+        if (job is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnLaunched.InvokeAsync();
+    }
+}

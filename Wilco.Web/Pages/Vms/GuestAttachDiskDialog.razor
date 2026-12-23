@@ -1,0 +1,116 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Attach the volume" window (VM page › Resources › Disks, unused volume): bus then slot
+    (the first free one is proposed), target and arming at the bottom. The volume options are kept.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Rattacher le volume")" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Unused is { } unused)
+        {
+            <p class="text-muted small">
+                <code>@unused.VolumeId</code>@(unused.SizeBytes is { } size ? $" · {DisplayFormat.Bytes(size)}" : ""), @T("resté sans disque depuis un détachement.")
+            </p>
+
+            <div class="vmx-section">
+                <label class="vmx-label" for="attach-bus">@T("Bus")</label>
+                <SingleSelect TValue="string" Icon="bi-hdd-network" Id="attach-bus" Options="BusOptions()" Value="_Bus" ValueChanged="SetBus" AriaLabel="@T("Bus du disque")"/>
+            </div>
+            <div class="vmx-section">
+                <label class="vmx-label" for="attach-slot">@T("Emplacement")</label>
+                <SingleSelect TValue="string" Icon="bi-hdd" Id="attach-slot" Options="SlotOptions()" Value="@(_Slot ?? string.Empty)" ValueChanged="v => _Slot = v" AriaLabel="@T("Emplacement du disque")"/>
+                @if (Free.Count == 0)
+                {
+                    <span class="form-text text-danger">@Messages.Disk_NoFreeSlot</span>
+                }
+            </div>
+        }
+
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.AttachDisk))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <span class="vm-dialog-hint">@VmDetail.DiskHotplugHint(Guest)</span>
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : null)" Above="true" CssClass="vm-dialog-primary">
+            <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(!CanRun)" @onclick="RunAsync">
+                <i class="bi bi-hdd" aria-hidden="true"></i> @T("Rattacher")
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private ErrorDetail? _ActionError;
+    private OperationTargetCard? _TargetCard;
+    private GuestDisk? _Unused;
+    private string _Bus = "scsi";
+    private string? _Slot;
+    private bool _Busy;
+    private bool _Ready;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Keys already taken in the configuration (disks, drives, unused volumes): a taken slot is not proposed.</summary>
+    private IEnumerable<string> Taken => Guest.Disks.Select(d => d.Key);
+
+    private IReadOnlyList<string> Free => [.. Enumerable.Range(0, 31).Select(i => $"{_Bus}{i}").Where(k => DiskEditRules.IsSlot(k) && !Taken.Contains(k, StringComparer.Ordinal))];
+
+    private bool CanRun => _Unused is not null && _Slot is not null && Free.Contains(_Slot) && !_Busy && !Locked && !_Access.IsViewingAs && _Ready;
+
+    private List<SelectOption<string>> BusOptions() => DiskEditRules.Buses.Select(b => new SelectOption<string>(b, b.ToUpperInvariant())).ToList();
+
+    private List<SelectOption<string>> SlotOptions() => Free.Select((k, i) => new SelectOption<string>(k, k) { Hint = i == 0 ? T("premier libre") : null }).ToList();
+
+    private void SetBus(string bus)
+    {
+        _Bus = bus;
+        _Slot = Free.FirstOrDefault();
+    }
+
+    public async Task ShowAsync(GuestDisk unused)
+    {
+        _Busy = false;
+        (_Unused, _Busy, _ActionError) = (unused, false, null);
+        // The bus of the other data disks first, like "Add a disk".
+        _Bus = Guest.Disks.Where(GuestFacts.IsDataDisk).Select(d => DiskEditRules.Bus(d.Key)).FirstOrDefault(b => b is not null && DiskEditRules.Buses.Contains(b)) ?? "scsi";
+        _Slot = Free.FirstOrDefault();
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (!CanRun || _Unused is not { } unused || _Slot is not { } slot)
+            return;
+        var g = Guest.Summary;
+        _Busy = true;
+        _ActionError = null;
+        var request = new AttachDiskRequest { Unused = unused.Key, Bus = _Bus, Slot = slot };
+        var result = await _Runner.RunInFormAsync(() => _Api.AttachDiskAsync(Datacenter.Id, g.VmId, request), T("Rattacher {0} — {1}", unused.Key, g.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

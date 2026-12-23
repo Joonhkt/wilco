@@ -1,0 +1,11 @@
+.hmd-grid {
+    display: grid;
+    grid-template-columns: minmax(7rem, auto) 1fr;
+    gap: .5rem .75rem;
+    align-items: center;
+}
+
+.hmd-kinds {
+    display: flex;
+    gap: .5rem;
+}

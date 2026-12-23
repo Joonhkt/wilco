@@ -1,0 +1,154 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    Launch of a catalogue operation on a client: what it does, its parameters (same rules as the API, which revalidates), and at the
+    bottom the client and its datacenter recalled, client code to type again and arming depending on the operation (OperationTargetCard):
+    a single window. The form stays open if the launch fails (values kept). Read only in "View as".
+*@
+<ArmedDialog @ref="_Dialog" CssClass="client-op-dialog" OnClose="OnClosed">
+    <TitleContent>
+        @if (_Operation is { } op)
+        {
+            <i class="bi @CategoryIcon(op.Category)"></i> @op.Label <span class="text-muted">· @ClientName</span>
+        }
+    </TitleContent>
+    <ChildContent>
+        @if (_Operation is { } op)
+        {
+            @if (!string.IsNullOrWhiteSpace(op.Description))
+            {
+                <p>@op.Description</p>
+            }
+            <p class="text-muted small">
+                <i class="bi bi-play-circle"></i> @T("Template Semaphore « {0} », lancé avec l'environnement Semaphore de {1}.", op.TemplateName, ClientName)
+                <br/><i class="bi bi-shield-check"></i> @T("Confirmation : {0}", ConfirmationHint(op.Confirmation, Datacenter))
+            </p>
+            @if (_Notice is { } notice)
+            {
+                <div class="alert alert-warning"><i class="bi bi-signpost-split" aria-hidden="true"></i> @notice</div>
+            }
+            <ClientMaintenanceNotice Maintenance="Maintenance"/>
+            <ClientParameterForm Parameters="op.Parameters" Values="_Values" Disabled="@(_Busy || _Access.IsViewingAs)" IdPrefix="@($"op{op.Id}")"/>
+            <FormError Message="@_FormError"/>
+            <OperationTargetCard @ref="_TargetCard" Target="TargetOf(op, Code, ClientName, Datacenter)"
+                                 HeavyTargetName="@(ClientOperationRules.RequiresRetype(op.Confirmation) ? Code : null)" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Operation is { } op)
+        {
+            <button type="button" class="btn btn-cmd @(op.Confirmation == ClientOperationConfirmation.Simple ? "btn-primary" : "btn-warning")" @onclick="LaunchAsync"
+                    disabled="@(_Busy || _Access.IsViewingAs || !_Ready)" title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : null)">
+                @if (_Busy)
+                {
+                    <LoadingSpinner Inline/>
+                }
+                else
+                {
+                    <i class="bi bi-play-fill" aria-hidden="true"></i>
+                }
+                @T("Lancer")
+            </button>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private ClientOperationDto? _Operation;
+    private Dictionary<string, string?> _Values = [];
+    private string? _FormError;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string ClientName { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Task launched: the page follows it live.</summary>
+    [Parameter]
+    public EventCallback<ClientRunDto> OnLaunched { get; set; }
+
+    /// <summary>Client contacts and maintenance window: recalled in the form and the confirmation.</summary>
+    [Parameter]
+    public ClientMaintenanceDto? Maintenance { get; set; }
+
+    private string? _Notice;
+
+    /// <summary>
+    ///     Opens the form, default values of the catalogue, possibly pre-filled (latest version offered by the page's update);
+    ///     <paramref name="notice" /> is displayed at the top (channel change).
+    /// </summary>
+    public async Task ShowAsync(ClientOperationDto operation, IReadOnlyDictionary<string, string?>? prefill = null, string? notice = null)
+    {
+        _Operation = operation;
+        _Notice = notice;
+        _Values = ClientOperationRules.Defaults(operation.Parameters);
+        foreach (var (name, value) in prefill ?? new Dictionary<string, string?>())
+            _Values[name] = value;
+        _FormError = null;
+        _Busy = false;
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task LaunchAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Operation is not { } op || _Access.IsViewingAs)
+            return;
+        // Same rules as the API (which revalidates).
+        _FormError = ClientOperationValidator.Values(op.Parameters, _Values);
+        if (_FormError is not null)
+            return;
+
+        _Busy = true;
+        var retype = ClientOperationRules.RequiresRetype(op.Confirmation);
+        var request = new ClientOperationLaunchRequest { Values = new Dictionary<string, string?>(_Values), ConfirmCode = retype ? Code : null };
+        var run = await _Runner.RunClientInFormAsync(() => _Api.LaunchClientOperationAsync(Code, op.Id, request), op.Label);
+        _Busy = false;
+        if (run is null)
+            return;
+        await CloseAsync();
+        await OnLaunched.InvokeAsync(run);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    // Closed: the typed values ("secret" parameters included) do not remain in the window.
+    private void OnClosed() => _Values = [];
+
+    /// <summary>Target of a client's operation (bottom of the form): the client and its datacenter, arming according to the level set in the catalogue.</summary>
+    public static OperationTarget TargetOf(ClientOperationDto operation, string code, string clientName, DatacenterRef datacenter) =>
+        new(datacenter, $"{clientName} ({code})", Client: code, ArmingRequired: ClientOperationRules.RequiresArming(operation.Confirmation));
+
+    /// <summary>What the confirmation will ask, in one sentence (form, catalogue preview).</summary>
+    public static string ConfirmationHint(ClientOperationConfirmation confirmation, DatacenterRef? datacenter) => confirmation switch
+    {
+        ClientOperationConfirmation.Simple => T("le client et son datacenter rappelés."),
+        ClientOperationConfirmation.Retype => T("ressaisie du code du client."),
+        _ => datacenter?.Protection == DatacenterProtection.Test
+            ? T("ressaisie du code du client ; le datacenter de test est armé d'office.")
+            : T("ressaisie du code du client et armement de {0} (code à recopier, tracé).", datacenter?.Name ?? T("son datacenter"))
+    };
+
+    public static string CategoryIcon(ClientOperationCategory category) => category switch
+    {
+        ClientOperationCategory.Update => "bi-arrow-up-circle",
+        ClientOperationCategory.Deploy => "bi-plus-square",
+        ClientOperationCategory.Destroy => "bi-trash3",
+        _ => "bi-wrench-adjustable"
+    };
+}

@@ -1,0 +1,205 @@
+@*
+    Reports › Load and optimization: the block of a datacenter (never a sum across datacenters). Reading header (period covered,
+    requested, actual step, value), coverage warning, then the six cards: vCPU, heat map, saturated VMs, RAM, hosts, Ceph.
+    No action, no recommendation: figures, dates, durations.
+*@
+@inject IProxmoxApiClient _Api
+@{
+    var tile = Dc.Error is null && Dc.Cluster.PeakVcpu > 0 ? LoadReportDisplay.Tile(new LoadReportDto { Datacenters = [Dc] }) : null;
+}
+<ReportSection Title="@Dc.DatacenterName" Sub="@tile?.Figure" Pill="@Pill()" PillTone="@(Dc.Error is not null ? "bad" : Dc.Saturated.Count > 0 ? "warn" : "ok")" Anchor="@("charge-" + Dc.DatacenterId)">
+    @if (Dc.Error is not null)
+    {
+        <p class="lr-error">@T("Datacenter illisible : {0}", Dc.Error)</p>
+    }
+    else if (Dc.Partial)
+    {
+        @* Account limited to pools or VMs: its VMs only (saturated, RAM); no node, no cluster, no Ceph, no capacity. *@
+        <p class="lr-note">@T("Vos VM seulement : les nœuds, le cluster et Ceph demandent le datacenter entier (page Droits).")</p>
+        @Saturated()
+        <LoadMemory Report="Report" Dc="Dc"/>
+    }
+    else
+    {
+        <CascadingValue Value="_Edit">
+            <LoadCapacityTop Dc="Dc" Timeframe="@Report.Timeframe" Cf="@Report.Cf"/>
+            <LoadCapacitySections Dc="Dc"/>
+        </CascadingValue>
+        <dl class="lr-facts">
+            <div><dt>@T("Période couverte")</dt><dd>@LoadReportDisplay.Covered(Dc)</dd><dd class="lr-dim">@T("{0}, {1}", LoadReportDisplay.ZoneLabel(), LoadReportDisplay.Span(Dc.CoveredSeconds))</dd></div>
+            <div><dt>@T("Période demandée")</dt><dd>@LoadReportDisplay.TimeframeLabel(Report.Timeframe)</dd><dd class="lr-dim">@LoadReportDisplay.Span(Report.RequestedSeconds)</dd></div>
+            <div>
+                <dt>@T("Pas réel")</dt>
+                <dd>@(Dc.StepSeconds is { } step ? LoadReportDisplay.Span(step) : "—")</dd>
+                @if (LoadReportDisplay.PointsPerSeries(Dc) is { } points)
+                {
+                    <dd class="lr-dim">@T("{0} points par série", points)</dd>
+                }
+            </div>
+            <div>
+                <dt>@T("Valeur")</dt>
+                <dd>@LoadReportDisplay.CfLabel(Report.Cf)</dd>
+                @if (LoadReportDisplay.UpperBoundNote(Report.Cf) is not null)
+                {
+                    <dd class="lr-dim" title="@T("En Maximum, on additionne le pic de chaque VM, même s'ils n'arrivent pas en même temps : le total réel est au plus égal à cette somme.")">@T("la somme des VM est un majorant")</dd>
+                }
+            </div>
+            <div><dt>@T("VM lues")</dt><dd>@Dc.GuestsRead</dd><dd class="lr-dim">@T("sur {0}@@quantité", Dc.GuestsTotal)</dd></div>
+        </dl>
+        @if (LoadReportDisplay.CoverageWarning(Dc) is { } warning)
+        {
+            <p class="lr-warning" role="status"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <strong>@warning</strong> @LoadReportDisplay.CoverageDetail(Dc, Report.RequestedSeconds)</p>
+        }
+
+        <section class="lr-card" aria-label="@T("vCPU")" id="@($"charge-{Dc.DatacenterId}-{LoadRecommendationRules.SectionVcpu}")">
+            <header class="lr-card-head">
+                <h3>@T("vCPU")</h3><span class="lr-dim">@T("par nœud et pour le cluster, en vCPU et en cœurs")</span>
+            </header>
+            <SortableTable TItem="LoadVcpuDto" Items="Vcpu" CssClass="lr-vcpu" ExportFileName="@("charge-vcpu-" + Dc.DatacenterName)" ColumnCount="8">
+                <HeaderTemplate Context="sort">
+                    @sort.Header("Nœud", null, null, v => v.Node ?? T("Cluster"))
+                    @sort.Header("Cœurs", null, null, v => v.Cores)
+                    @sort.Header("vCPU alloués (toutes / en marche)", null, null, v => $"{v.AllocatedAll} / {v.AllocatedRunning}")
+                    @sort.Header("Ratio (en marche / cœurs)", null, null, v => v.RatioRunning)
+                    @sort.Header("Pic des vCPU utilisés (et sa date)", null, null, v => $"{LoadReportDisplay.Number(v.PeakVcpu)} ({LoadReportDisplay.At(v.PeakAt)})")
+                    @sort.Header("vCPU p95 / p99", null, null, v => $"{LoadReportDisplay.Number(v.P95)} / {LoadReportDisplay.Number(v.P99)}")
+                    @sort.Header("Hôte : cœurs utilisés (pic / p95 / p99)", null, null, v => $"{LoadReportDisplay.Fixed(v.HostPeakCores)} / {LoadReportDisplay.Fixed(v.HostP95Cores)} / {LoadReportDisplay.Fixed(v.HostP99Cores)}")
+                    @sort.Header("Hors VM au pic de l'hôte (et sa date)", null, null, v => v.Node is null || v.OutsideGuestsAtHostPeak is null ? "—" : $"{LoadReportDisplay.Fixed(v.OutsideGuestsAtHostPeak)} ({LoadReportDisplay.At(v.HostPeakAt)})")
+                </HeaderTemplate>
+                <RowTemplate Context="row">
+                    <td class="fw-semibold lr-node">@(row.Node ?? T("Cluster {0}", Dc.DatacenterName))</td>
+                    <td class="lr-num">@LoadReportDisplay.Number(row.Cores)</td>
+                    <td class="lr-num">@row.AllocatedAll / @row.AllocatedRunning</td>
+                    <td class="lr-num">@LoadReportDisplay.Fixed(row.RatioRunning)</td>
+                    <td class="lr-num"><strong>@LoadReportDisplay.Number(row.PeakVcpu)</strong><span class="lr-dim lr-when">@LoadReportDisplay.At(row.PeakAt)</span></td>
+                    <td class="lr-num">@LoadReportDisplay.Number(row.P95) / @LoadReportDisplay.Number(row.P99)</td>
+                    <td class="lr-num">@LoadReportDisplay.Fixed(row.HostPeakCores) / @LoadReportDisplay.Fixed(row.HostP95Cores) / @LoadReportDisplay.Fixed(row.HostP99Cores)</td>
+                    <td class="lr-num">
+                        @if (row.Node is null || row.OutsideGuestsAtHostPeak is null)
+                        {
+                            @("—")
+                        }
+                        else
+                        {
+                            <strong>@LoadReportDisplay.Fixed(row.OutsideGuestsAtHostPeak)</strong><span class="lr-dim lr-when">@LoadReportDisplay.At(row.HostPeakAt)</span>
+                        }
+                    </td>
+                </RowTemplate>
+            </SortableTable>
+            <p class="lr-note">@T("Hors VM : cœurs consommés par l'hôte moins la somme des vCPU des VM au même pas (Ceph, Proxmox).") @LoadReportDisplay.MigrationNote
+                @if (Report.Cf != "AVERAGE")
+                {
+                    @(" ")@T("En Maximum, la somme des VM est un majorant du pic réel.")
+                }
+            </p>
+        </section>
+
+        <LoadHeatmap Report="Report" Dc="Dc"/>
+
+        @Saturated()
+
+        <LoadMemory Report="Report" Dc="Dc"/>
+
+        <section class="lr-card" aria-label="@T("Hôtes")" id="@($"charge-{Dc.DatacenterId}-{LoadRecommendationRules.SectionHosts}")">
+            <header class="lr-card-head">
+                <h3>@T("Hôtes")</h3><span class="lr-dim">@T("attente disque, charge, pression PSI (some), moyenne et pic")</span>
+            </header>
+            <SortableTable TItem="LoadHostDto" Items="Dc.Hosts" ExportFileName="@("charge-hotes-" + Dc.DatacenterName)" ColumnCount="12">
+                <HeaderTemplate Context="sort">
+                    @sort.Header("Nœud", h => h.Node)
+                    @sort.Header("CPU", h => LoadReportDisplay.CpuText(h.Specs), null, h => LoadReportDisplay.CpuText(h.Specs))
+                    @sort.Header("RAM", h => LoadReportDisplay.RamText(h.Specs), null, h => LoadReportDisplay.RamText(h.Specs))
+                    @sort.Header("Disques", h => LoadReportDisplay.DisksText(h.Specs), null, h => LoadReportDisplay.DisksText(h.Specs))
+                    @sort.Header("Cœurs", h => h.Cores)
+                    @sort.Header("iowait pic", h => h.IowaitPeak, null, h => LoadReportDisplay.Percent(h.IowaitPeak * 100))
+                    @sort.Header("iowait p95", h => h.IowaitP95, null, h => LoadReportDisplay.Percent(h.IowaitP95 * 100))
+                    @sort.Header("Load moyenne", h => h.LoadAverage, null, h => LoadReportDisplay.Number(h.LoadAverage, 2))
+                    @sort.Header("Load pic", h => h.LoadPeak, null, h => LoadReportDisplay.Number(h.LoadPeak, 2))
+                    @sort.Header("PSI cpu moyenne / pic", h => h.Cpu.Peak, null, h => Psi(h.Cpu))
+                    @sort.Header("PSI io moyenne / pic", h => h.Io.Peak, null, h => Psi(h.Io))
+                    @sort.Header("PSI memory moyenne / pic", h => h.Memory.Peak, null, h => Psi(h.Memory))
+                </HeaderTemplate>
+                <RowTemplate Context="row">
+                    <td class="fw-semibold lr-node">@row.Node</td>
+                    <td title="@LoadReportDisplay.CpuTooltip(row.Specs)">@LoadReportDisplay.CpuText(row.Specs)</td>
+                    <td title="@LoadReportDisplay.RamTooltip(row.Specs)">@LoadReportDisplay.RamText(row.Specs)</td>
+                    <td title="@LoadReportDisplay.DisksTooltip(row.Specs)">@LoadReportDisplay.DisksText(row.Specs)</td>
+                    <td class="lr-num">@LoadReportDisplay.Number(row.Cores)</td>
+                    <td class="lr-num">@LoadReportDisplay.Percent(row.IowaitPeak * 100)</td>
+                    <td class="lr-num">@LoadReportDisplay.Percent(row.IowaitP95 * 100)</td>
+                    <td class="lr-num">@LoadReportDisplay.Number(row.LoadAverage, 2)</td>
+                    <td class="lr-num">@LoadReportDisplay.Number(row.LoadPeak, 2)</td>
+                    <td class="lr-num">@Psi(row.Cpu)</td>
+                    <td class="lr-num">@Psi(row.Io)</td>
+                    <td class="lr-num">@Psi(row.Memory)</td>
+                </RowTemplate>
+            </SortableTable>
+        </section>
+
+        <LoadCeph Dc="Dc"/>
+    }
+</ReportSection>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadReportDto Report { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public LoadDatacenterDto Dc { get; set; } = null!;
+
+    /// <summary>After a capacity input (target CPU, reference): the report is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private LoadCapacityEdit _Edit = null!;
+
+    protected override void OnParametersSet() => _Edit = new LoadCapacityEdit(Dc.DatacenterId, Report.Timeframe, Report.Cf, _Api, () => OnChanged.InvokeAsync());
+
+    /// <summary>The cluster, then each node (the cluster counts the VMs on their current node).</summary>
+    private IReadOnlyList<LoadVcpuDto> Vcpu => Dc.Cluster.Partial ? Dc.Nodes : [Dc.Cluster, .. Dc.Nodes];
+
+    private string? Pill() => Dc.Error is not null ? T("illisible")
+        : Dc.Saturated.Count > 0 ? Words.N(Dc.Saturated.Count, T("VM saturée@@compte"), T("VM saturées@@compte")) : null;
+
+    /// <summary>"3,1 % / 8,2 %": average and peak of the "some" pressure; "—" without PSI (Proxmox VE 8).</summary>
+    private static string Psi(LoadPsiDto psi) => psi.Average is null && psi.Peak is null ? "—" : $"{LoadReportDisplay.Percent(psi.Average)} / {LoadReportDisplay.Percent(psi.Peak)}";
+
+    /// <summary>"Saturated VMs" card: whole block, or only the VMs of a limited account.</summary>
+    private RenderFragment Saturated() => __builder =>
+    {
+        <section class="lr-card" aria-label="@T("VM saturées")">
+            <header class="lr-card-head">
+                <h3>@T("VM saturées")</h3>
+                <span class="lr-dim">@T("vCPU utilisés à {0} ou plus de leurs vCPU", Report.SaturationPercent + DisplayFormat.PercentSign)</span>
+                <span class="lr-count">@Words.N(Dc.Saturated.Count, "VM", T("VM@@pluriel"))</span>
+            </header>
+            @if (Dc.Saturated.Count == 0)
+            {
+                <EmptyState Icon="bi-inbox" Title="@T("Aucune VM n'atteint ses vCPU sur la période.")" AdditionalClass="empty-state-compact"/>
+            }
+            else
+            {
+                <SortableTable TItem="LoadSaturatedDto" Items="Dc.Saturated" ExportFileName="@("charge-vm-saturees-" + Dc.DatacenterName)" ColumnCount="7">
+                    <HeaderTemplate Context="sort">
+                        @sort.Header("VM", v => v.Name)
+                        @sort.Header("Nœud", v => v.Node)
+                        @sort.Header("vCPU", v => v.VCpus)
+                        @sort.Header("Part des points au seuil", v => v.Share, null, v => LoadReportDisplay.Share(v.Share))
+                        @sort.Header("Épisodes", v => v.Episodes)
+                        @sort.Header("Durée cumulée", v => v.TotalSeconds, null, v => LoadReportDisplay.Span(v.TotalSeconds))
+                        @sort.Header("Plus longue série", v => v.LongestSeconds, null, v => LoadReportDisplay.Span(v.LongestSeconds))
+                    </HeaderTemplate>
+                    <RowTemplate Context="row">
+                        <td class="fw-semibold">@row.Name <span class="lr-dim">@row.VmId</span></td>
+                        <td>@row.Node</td>
+                        <td class="lr-num">@row.VCpus</td>
+                        <td class="lr-num">@LoadReportDisplay.Share(row.Share)</td>
+                        <td class="lr-num">@row.Episodes</td>
+                        <td class="lr-num">@LoadReportDisplay.Span(row.TotalSeconds)</td>
+                        <td class="lr-num">@LoadReportDisplay.Span(row.LongestSeconds)</td>
+                    </RowTemplate>
+                </SortableTable>
+            }
+        </section>
+    };
+}

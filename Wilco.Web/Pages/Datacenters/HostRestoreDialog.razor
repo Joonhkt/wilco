@@ -1,0 +1,145 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Restore, in three steps", a single window: 1. the copy, 2. what is taken back, 3. where: placed
+    aside in /root/restauration-jj-mm-hhmm on the node, never on top, with the diff commands to compare; target and arming at the bottom
+    (OperationTargetCard), the action directly (RunClientInFormAsync). Rules: HostBackupRules (the API checks everything again).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="hrd" Title="@T("Restaurer, en trois temps")" OnClose="OnClosed">
+    <ChildContent>
+        @if (_State is { } s)
+        {
+            <ol class="hrd-steps">
+                <li class="hrd-step">
+                    <span class="hrd-num" aria-hidden="true">1</span>
+                    <div class="hrd-body">
+                        <strong>@T("La copie")</strong>
+                        <div class="hrd-copies" role="radiogroup" aria-label="@T("Copie")">
+                            @foreach (var copy in s.Copies.Take(MaxShown))
+                            {
+                                var on = copy.Time == _Copy;
+                                <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="hrd-copy @(on ? "on" : "")"
+                                        @onclick="() => _Copy = copy.Time">
+                                    <span>@CopyLabel(copy.Time)</span>
+                                    <span class="hrd-size">@DisplayFormat.Bytes(copy.Size)</span>
+                                </button>
+                            }
+                        </div>
+                    </div>
+                </li>
+                <li class="hrd-step">
+                    <span class="hrd-num @(_Copy is null ? "off" : "")" aria-hidden="true">2</span>
+                    <div class="hrd-body">
+                        <strong>@T("Ce qu'on reprend")</strong>
+                        <div class="hrd-parts">
+                            @foreach (var (part, label) in _Parts)
+                            {
+                                var on = _Chosen.Contains(part);
+                                <button type="button" class="hrd-part @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="() => Toggle(part)">@label</button>
+                            }
+                        </div>
+                    </div>
+                </li>
+                <li class="hrd-step">
+                    <span class="hrd-num @(_Chosen.Count == 0 ? "off" : "")" aria-hidden="true">3</span>
+                    <div class="hrd-body">
+                        <strong>@T("Où")</strong>
+                        @if (Folder is { } folder)
+                        {
+                            <span>@T("Posé à côté, jamais par-dessus :") <strong>@folder</strong>@T(", sur le nœud.")</span>
+                            @foreach (var command in HostBackupRules.DiffCommands(folder, _Chosen))
+                            {
+                                <span class="hrd-code"><code>@command</code><CopyButton Text="@command" Compact Title="@T("Copier la commande")"/></span>
+                            }
+                            <span class="hrd-hint">@T("La commande à lancer pour comparer, puis remettre à la main ; un nœud réinstallé suit l'aide « Réinstaller un nœud ».")</span>
+                        }
+                    </div>
+                </li>
+            </ol>
+            <ApiErrorAlert Error="_Error"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, Node, Passkey: PasskeyPlan.ForAudits([AuditActions.NodeHostRestore], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_State is not null)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Copy is null || _Chosen.Count == 0)" OnClick="RunAsync">
+                <i class="bi bi-pin-angle" aria-hidden="true"></i> @T("Poser la copie à côté")
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    /// <summary>Copies offered at most (the most recent).</summary>
+    private const int MaxShown = 5;
+
+    private static (HostRestorePart Part, string Label)[] _Parts =>
+    [
+        (HostRestorePart.Network, T("réseau")), (HostRestorePart.Ssh, T("clés SSH")), (HostRestorePart.Etc, T("/etc entier")),
+        (HostRestorePart.Cluster, T("configuration du cluster")), (HostRestorePart.Root, "/root"), (HostRestorePart.Cron, T("tâches cron"))
+    ];
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private HostBackupDto? _State;
+    private DateTimeOffset? _Copy;
+    private readonly List<HostRestorePart> _Chosen = [];
+    private ErrorDetail? _Error;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string Node { get; set; } = "";
+
+    private string? Folder => _Copy is { } copy && _Chosen.Count > 0 ? HostBackupRules.Folder(copy, TimeZoneInfo.Local) : null;
+
+    public async Task ShowAsync(HostBackupDto state)
+    {
+        _Busy = false;
+        (_State, _Copy, _Error, _Ready, _Busy) = (state, state.Copies.FirstOrDefault()?.Time, null, false, false);
+        _Chosen.Clear();
+        _Chosen.Add(HostRestorePart.Network);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void Toggle(HostRestorePart part)
+    {
+        if (!_Chosen.Remove(part))
+            _Chosen.Add(part);
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Copy is not { } copy || _Chosen.Count == 0)
+            return;
+        _Busy = true;
+        var folder = Folder;
+        var request = new HostRestoreRequest { BackupTime = copy.ToUnixTimeSeconds(), Parts = [.. _Chosen] };
+        var result = await _Runner.RunClientInFormAsync(() => _Api.RestoreHostAsync(Datacenter.Id, Node, request), T("Restaurer la configuration de {0}", Node),
+            T("Copie posée dans {0} sur {1}.", folder, Node), error => _Error = error);
+        _Busy = false;
+        if (result is not null)
+            await CloseAsync();
+    }
+
+    private static string CopyLabel(DateTimeOffset time)
+    {
+        var local = TimeZoneInfo.ConvertTime(time, TimeZoneInfo.Local);
+        return $"{HostBackupRules.CopyDay(time, DateTimeOffset.Now, TimeZoneInfo.Local)} {local:HH:mm}";
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed() => (_State, _Copy) = (null, null);
+}

@@ -1,0 +1,178 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    "See members" of a linked group: all the people of the group, those of Entra ID (Microsoft Graph, nested groups
+    included, as at sign-in) and those who already came with it, one row per person; key figures, filters like the Inventory (search,
+    arrival, role obtained), CSV export of what is displayed. Read on opening, with its own indicator.
+*@
+<div class="lgm-head">
+    <h2 class="lgm-title" id="lgm-title">@T("Membres de {0}", Group.Name)<span class="lgm-dot" aria-hidden="true">.</span></h2>
+    <button type="button" class="btn btn-link btn-sm btn-icon" title="@T("Fermer")" aria-label="@T("Fermer")" @onclick="OnClose"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+</div>
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@if (_Data is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner Inline/>
+    }
+}
+else
+{
+    var members = _Data.Members;
+    var came = members.Count(m => m.SignedIn);
+    @switch (_Data.State)
+    {
+        case DirectoryMembersState.PermissionMissing:
+            <div class="lgm-warn" role="status">
+                <i class="bi bi-shield-exclamation" aria-hidden="true"></i>
+                <span>@T("Lecture des membres non accordée dans Entra ID (GroupMember.Read.All) : seules les personnes déjà venues sont listées.")</span>
+                @if (_Data.ConsentUrl is { } consent)
+                {
+                    <a class="btn btn-secondary btn-sm" href="@consent" target="_blank" rel="noopener"><i class="bi bi-key" aria-hidden="true"></i> @T("Accorder dans Entra ID")</a>
+                }
+            </div>
+            break;
+        case DirectoryMembersState.Unavailable:
+            <p class="lgm-hint">@T("Entra ID ne répond pas : seules les personnes déjà venues sont listées.")</p>
+            break;
+        case DirectoryMembersState.NotReadable:
+            <p class="lgm-hint">@T("Cet annuaire ne donne pas ses membres : seules les personnes déjà venues sont listées.")</p>
+            break;
+    }
+    <section class="lgm-kpis" aria-label="@T("Chiffres clés")" data-row-fit="kpi">
+        @foreach (var (value, icon, label, count) in Kpis(members.Count, came))
+        {
+            var active = value is null ? _Venues.Count == 0 : _Venues.Count == 1 && _Venues.Contains(value);
+            <button type="button" data-tone="none" class="lgm-kpi @(active ? "active" : "")" aria-pressed="@(active ? "true" : "false")" @onclick="() => PickVenue(value)">
+                <span class="lgm-kpi-icon"><i class="bi @icon" aria-hidden="true"></i></span>
+                <span class="lgm-kpi-text"><b>@DisplayFormat.Count(count)</b><span>@label</span></span>
+            </button>
+        }
+    </section>
+    <div class="filters-bar lgm-filters" data-row-fit="filters">
+        <div class="search-wrapper" data-rf-keep>
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input class="form-control form-control-sm search-input" placeholder="@T("Nom ou mail")" @bind-value="_Search" @bind-value:event="oninput"
+                   autocomplete="off" aria-label="@T("Rechercher")" maxlength="200"/>
+        </div>
+        <MultiSelect TValue="string" Label="@T("Venue")" AllLabel="@T("Toutes les venues")" Icon="bi-door-open" Options="VenueOptions(members)" @bind-Selected="_Venues"/>
+        <MultiSelect TValue="string" Label="@T("Rôle")" AllLabel="@T("Tous les rôles")" Icon="bi-shield-fill-check" Options="RoleOptions(members)" @bind-Selected="_Roles"/>
+        <span class="ms-auto" data-rf-keep></span>
+        <span data-rf-keep><CsvExportButton FileName="membres-groupe" Build="BuildCsv"/></span>
+    </div>
+    var shown = Shown(members);
+    @if (shown.Count == 0)
+    {
+        <p class="lgm-hint">@(members.Count == 0 ? T("Aucune personne dans ce groupe.") : T("Aucune personne ne correspond aux filtres."))</p>
+    }
+    else
+    {
+        <div class="lgm-table-wrap">
+            <table class="lgm-table">
+                <thead>
+                <tr>
+                    <th scope="col">@T("Nom")</th>
+                    <th scope="col">@T("Mail")</th>
+                    <th scope="col">@T("Déjà venu")</th>
+                    <th scope="col">@T("Rôles obtenus")</th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var member in shown.Take(_Limit))
+                {
+                    <tr>
+                        <td class="lgm-name">@member.DisplayName
+                            @if (!member.InDirectory && _Data.State == DirectoryMembersState.Read)
+                            {
+                                <span class="lgm-tag" title="@T("Venu avec ce groupe, plus membre dans Entra ID : perd ce rôle à sa prochaine relecture.")">@T("plus dans Entra")</span>
+                            }
+                        </td>
+                        <td>@member.Email</td>
+                        <td>@(member.LastSignInAt is { } at ? DisplayFormat.ShortDateTime(at) : T("Jamais"))</td>
+                        <td>@RolesText(member)</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+        @if (shown.Count > _Limit)
+        {
+            <button type="button" class="btn btn-secondary btn-sm lgm-more" @onclick="() => _Limit += PageSize"><i class="bi bi-chevron-down" aria-hidden="true"></i> @T("Afficher {0} de plus", Math.Min(PageSize, shown.Count - _Limit))</button>
+        }
+    }
+}
+
+@code {
+    private const int PageSize = 200;
+    private LinkedGroupMembersDto? _Data;
+    private ErrorDetail? _Error;
+    private string _LoadedFor = "";
+    private string _Search = "";
+    private IReadOnlySet<string> _Venues = new HashSet<string>();
+    private IReadOnlySet<string> _Roles = new HashSet<string>();
+    private int _Limit = PageSize;
+
+    [Parameter, EditorRequired]
+    public LinkedGroupDto Group { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedFor == Group.GroupId)
+            return;
+        _LoadedFor = Group.GroupId;
+        (_Data, _Search, _Venues, _Roles, _Limit) = (null, "", new HashSet<string>(), new HashSet<string>(), PageSize);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var groupId = Group.GroupId;
+        _Error = null;
+        var response = await _Api.GetLinkedGroupDirectoryMembersAsync(groupId);
+        if (groupId != _LoadedFor)
+            return;
+        (_Data, _Error) = (response.Data, response.Error);
+    }
+
+    private IReadOnlyList<LinkedGroupMemberDto> Shown(IReadOnlyList<LinkedGroupMemberDto> members) => LinkedGroupMembersRules.Filter(members, _Search, _Venues, _Roles);
+
+    private IEnumerable<(string? Value, string Icon, string Label, int Count)> Kpis(int total, int came) =>
+    [
+        (null, "bi-people", T("membres"), total),
+        (LinkedGroupMembersRules.Came, "bi-person-check", T("déjà venus"), came),
+        (LinkedGroupMembersRules.Never, "bi-person-dash", T("jamais venus"), total - came)
+    ];
+
+    private void PickVenue(string? value) => _Venues = value is null ? new HashSet<string>() : new HashSet<string> { value };
+
+    private IReadOnlyList<SelectOption<string>> VenueOptions(IReadOnlyList<LinkedGroupMemberDto> members) =>
+    [
+        new(LinkedGroupMembersRules.Came, T("Déjà venu")) { Count = members.Count(m => m.SignedIn) },
+        new(LinkedGroupMembersRules.Never, T("Jamais venu")) { Count = members.Count(m => !m.SignedIn) }
+    ];
+
+    private IReadOnlyList<SelectOption<string>> RoleOptions(IReadOnlyList<LinkedGroupMemberDto> members) =>
+    [
+        .. LinkedGroupMembersRules.RoleValues(members).Select(role => new SelectOption<string>(role, role == LinkedGroupMembersRules.NoRole ? T("Aucun rôle") : role)
+        {
+            Count = members.Count(m => role == LinkedGroupMembersRules.NoRole ? m.Roles.Count == 0 : m.Roles.Contains(role))
+        })
+    ];
+
+    // Role held back (a group that would make them admin): it waits for its access request, as their page says.
+    private string RolesText(LinkedGroupMemberDto member) =>
+        member.Blocked ? T("Bloqué")
+        : member.AwaitingRoles.Count > 0 ? ObjectList.Values(member.Roles.Append(T("{0} sur demande d'accès", ObjectList.Values(member.AwaitingRoles))))
+        : member.Roles.Count == 0 ? T("Aucun") : ObjectList.Values(member.Roles);
+
+    // What is displayed: filters and order of the table.
+    private string BuildCsv() => CsvExport.Build(Shown(_Data?.Members ?? []),
+    [
+        new CsvColumn<LinkedGroupMemberDto>(T("Nom"), m => m.DisplayName), new(T("Mail"), m => m.Email),
+        new(T("Déjà venu"), m => m.LastSignInAt is { } at ? DisplayFormat.DateTime(at) : T("Jamais")), new(T("Rôles obtenus"), RolesText)
+    ]);
+}

@@ -1,0 +1,148 @@
+@implements IDisposable
+@*
+    Number field with − / + arrows: + goes to the next multiple of the step, − to the previous one, within the bounds
+    (StepperRules); keyboard input stays free, the window says under the field what is wrong.
+*@
+<span class="num-stepper @CssClass">
+    <button type="button" class="num-stepper-btn" aria-label="@T("{0} : moins", AriaLabel)" disabled="@(Disabled || Value <= Min)"
+            @onclick="() => SetAsync(StepperRules.Down(Value, Step, Min, Max, StartAt))">
+        <i class="bi bi-dash-lg" aria-hidden="true"></i>
+    </button>
+    <input type="number" class="form-control form-control-sm num-stepper-input @(Invalid ? "is-invalid" : "")" inputmode="numeric" aria-label="@AriaLabel"
+           value="@_Text" placeholder="@Placeholder" disabled="@Disabled" @oninput="OnInput" @onchange="FlushAsync"/>
+    <button type="button" class="num-stepper-btn" aria-label="@T("{0} : plus", AriaLabel)" disabled="@(Disabled || Value >= Max)"
+            @onclick="() => SetAsync(StepperRules.Up(Value, Step, Min, Max, StartAt))">
+        <i class="bi bi-plus-lg" aria-hidden="true"></i>
+    </button>
+    @if (!string.IsNullOrEmpty(Unit))
+    {
+        <span class="num-stepper-unit">@Unit</span>
+    }
+</span>
+
+@code {
+    [Parameter]
+    public int? Value { get; set; }
+
+    [Parameter]
+    public EventCallback<int?> ValueChanged { get; set; }
+
+    [Parameter]
+    public int Min { get; set; }
+
+    [Parameter]
+    public int Max { get; set; } = int.MaxValue;
+
+    /// <summary>Step of the arrows (5 for a disk in GB, 1 for the RAM of a VM).</summary>
+    [Parameter]
+    public int Step { get; set; } = 1;
+
+    /// <summary>Value taken by an arrow on an empty field: the announced default value (null: the minimum).</summary>
+    [Parameter]
+    public int? StartAt { get; set; }
+
+    [Parameter, EditorRequired]
+    public string AriaLabel { get; set; } = "";
+
+    /// <summary>Unit written after the field ("GB", "vCPU"), none otherwise.</summary>
+    [Parameter]
+    public string? Unit { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    /// <summary>Grey text of the empty field (the value Proxmox takes without it).</summary>
+    [Parameter]
+    public string? Placeholder { get; set; }
+
+    /// <summary>Input refused by the window (said under the field): the field in red.</summary>
+    [Parameter]
+    public bool Invalid { get; set; }
+
+    /// <summary>Text entered as is ("2.5" is not an integer: Value becomes null, the window says so).</summary>
+    [Parameter]
+    public EventCallback<string?> TextChanged { get; set; }
+
+    /// <summary>Typing pause before notifying the window (ms): a keystroke on its way is not overwritten by the echo of an earlier one.</summary>
+    [Parameter]
+    public int DebounceMs { get; set; } = 250;
+
+    // Text of the field: the person's as long as it says the same as Value ("2.5" or empty = null), otherwise Value (arrow, window).
+    private string? _Text;
+    private string? _Unsent;
+    private bool _SkipRender;
+    private readonly CtsSlot _Pending = new();
+
+    protected override void OnParametersSet()
+    {
+        // Keystroke not sent yet: the parent renders with the old value (another check finishing), the input wins.
+        if (_Unsent is { } typed)
+        {
+            Value = Parse(typed);
+            return;
+        }
+
+        if (_Text is null || Parse(_Text) != Value)
+            _Text = Value?.ToString(CultureInfo.InvariantCulture);
+    }
+
+    // A keystroke does not redraw the field (the echo of an earlier one would erase the next): the window is notified after the pause.
+    protected override bool ShouldRender()
+    {
+        var skip = _SkipRender;
+        _SkipRender = false;
+        return !skip;
+    }
+
+    private static int? Parse(string? text) => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : null;
+
+    private void OnInput(ChangeEventArgs e)
+    {
+        _SkipRender = true;
+        _Text = _Unsent = e.Value?.ToString() ?? "";
+        Value = Parse(_Text);
+        _Pending.Renew();
+        _ = SendAfterPauseAsync(_Pending.Token);
+    }
+
+    private async Task SendAfterPauseAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(Math.Max(0, DebounceMs), token);
+            await InvokeAsync(FlushAsync);
+        }
+        catch (OperationCanceledException)
+        {
+            // Next keystroke: it is the one that will notify the window.
+        }
+    }
+
+    /// <summary>Notifies the window of the pending input (pause over, or field left).</summary>
+    private async Task FlushAsync()
+    {
+        _Pending.Cancel();
+        if (_Unsent is not { } text)
+            return;
+        _Unsent = null;
+        await ValueChanged.InvokeAsync(Parse(text));
+        await TextChanged.InvokeAsync(text);
+    }
+
+    private async Task SetAsync(int? value)
+    {
+        _Pending.Cancel();
+        _Unsent = null;
+        Value = value;
+        _Text = value?.ToString(CultureInfo.InvariantCulture);
+        await ValueChanged.InvokeAsync(value);
+    }
+
+    public void Dispose()
+    {
+        _Pending.Dispose();
+    }
+}

@@ -1,0 +1,342 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+@inject NavigationManager _Navigation
+@*
+    "Add a production": ① name, served datacenters, then the command to copy on the VM (single-use
+    token, valid 1 h); ② the link code to compare with that of the VM, then the admin passkey (or, without a passkey, their
+    arming on these datacenters). A single window; read again every 3 s while waiting for the VM.
+    Link left pending (tab closed without "Cancel"): shown next to the button and in the window, with
+    "Cancel the link" (and "Resume" when the VM is waiting for the code); "Create" replaces it (old token revoked by the API, audited).
+*@
+<button type="button" class="btn btn-primary" @onclick="OpenAsync"><i class="bi bi-hdd-network" aria-hidden="true"></i> @T("Ajouter une prod")</button>
+@EnAttente
+
+<dialog @ref="_DialogRef" class="form-dialog ajouter-prod" @onclose="FermeAsync" data-esc-text="@T("Échap encore pour abandonner la saisie")">
+    <header class="dialog-header">
+        <h3>@T("Ajouter une prod")</h3>
+        <button type="button" class="dialog-close-btn" @onclick="AnnulerAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
+    </header>
+    <div class="dialog-content">
+        @if (_Cree is null)
+        {
+            <p class="ap-time">@T("Crée la commande à lancer sur la VM de la prod pour la lier à {app}. Rien n'est modifié ici.")</p>
+            <label class="form-label" for="prod-nom">@T("Nom de la prod")</label>
+            <input id="prod-nom" class="form-control" @bind="_Nom" maxlength="64" placeholder="@T("Prod 3")"/>
+            <label class="form-label ap-label">@T("Datacenters servis par cette prod")</label>
+            <MultiSelect TValue="string" Label="@T("Choisir les datacenters")" Options="_Options" Choice="true" @bind-Selected="_Choisis"/>
+            @EnAttente
+            @if (_Attente.Any(a => a.Datacenters.Any(_Choisis.Contains)))
+            {
+                <p class="ap-time">@T("Créer remplace la liaison en attente : son jeton ne sert plus.")</p>
+            }
+        }
+        else if (_Etat?.Code is not { } code)
+        {
+            <div class="dashboard-tabs ap-tabs" role="tablist" aria-label="@T("Installation du connecteur")">
+                <button type="button" role="tab" class="tab-btn @(_Lxc ? "" : "tab-active")" aria-selected="@(_Lxc ? "false" : "true")" @onclick="() => _Lxc = false"><i class="bi bi-box-seam" aria-hidden="true"></i> Docker</button>
+                <button type="button" role="tab" class="tab-btn @(_Lxc ? "tab-active" : "")" aria-selected="@(_Lxc ? "true" : "false")" @onclick="() => _Lxc = true"><i class="bi bi-boxes" aria-hidden="true"></i> LXC</button>
+            </div>
+            @if (_Lxc)
+            {
+                <p class="ap-step"><i class="ap-num">1</i>@(_Cree.CommandeLxc.StartsWith("pct ", StringComparison.Ordinal) ? T("Sur le nœud, lance cette commande pour le conteneur créé depuis le modèle LXC (remplace <CTID>).") : T("Sur un nœud Proxmox, en root, lance cette commande : elle crée le conteneur puis le lie."))</p>
+                <div class="ap-cmd"><code>@_Cree.CommandeLxc</code></div>
+            }
+            else
+            {
+                <p class="ap-step"><i class="ap-num">1</i>@T("Sur la VM de la prod, lance cette commande.")</p>
+                <div class="ap-cmd"><code>@_Cree.Commande</code></div>
+            }
+            <p class="ap-time"><i class="bi bi-clock" aria-hidden="true"></i> @T("Jeton à usage unique, valable 1 h : plus que") @Minutes min.</p>
+        }
+        else
+        {
+            <p class="ap-step"><i class="ap-num">2</i>@T("Vérifiez que ce code est le même sur la VM.")</p>
+            <div class="ap-code" aria-label="@T("Code de liaison")">@foreach (var chiffre in code)
+                {
+                    <span>@chiffre</span>
+                }</div>
+            @if (_Lie)
+            {
+                <p class="ap-ok"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Prod liée. Le connecteur ouvre son tunnel.")</p>
+            }
+            else if (_PasskeyRequise)
+            {
+                <p class="ap-wait">@T("En attente de votre passkey : elle lie cette prod à {app}.")</p>
+            }
+            else
+            {
+                <p class="ap-wait">@T("Arme ces datacenters, puis valide : ton armement lie cette prod à {app}.")</p>
+            }
+        }
+        @if (_Erreur is { } erreur)
+        {
+            <p class="ap-err" role="alert">@erreur</p>
+        }
+    </div>
+    <footer class="dialog-footer">
+        <button type="button" class="btn btn-secondary" @onclick="AnnulerAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @(_Lie ? T("Fermer") : T("Annuler"))</button>
+        @* Token expired, cancelled or revoked: "Create the link command" comes back (CreerAsync starts again with a new token). *@
+        @if (_Cree is null || _Fini)
+        {
+            <DisabledReason Reason="@RaisonCreer" Above="true">
+                <button type="button" class="btn btn-primary" disabled="@(RaisonCreer is not null || _Occupe)" @onclick="CreerAsync"><i class="bi bi-terminal" aria-hidden="true"></i> @T("Créer la commande de liaison")</button>
+            </DisabledReason>
+        }
+        else if (_Etat?.Code is null && !_Fini)
+        {
+            <button type="button" class="btn btn-primary" @onclick="CopierAsync"><i class="bi bi-copy" aria-hidden="true"></i> @T("Copier la commande")</button>
+        }
+        else if (!_Lie && !_Fini && _PasskeyRequise)
+        {
+            <button type="button" class="btn btn-primary" disabled="@_Occupe" @onclick="SignerAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Signer avec ma passkey")</button>
+        }
+        else if (!_Lie && !_Fini)
+        {
+            <button type="button" class="btn btn-primary" disabled="@_Occupe" @onclick="ValiderAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Valider")</button>
+        }
+    </footer>
+</dialog>
+
+@code {
+    private static readonly TimeSpan _Relecture = TimeSpan.FromSeconds(3);
+    private ElementReference _DialogRef;
+    private IReadOnlyList<SelectOption<string>> _Options = [];
+    private IReadOnlySet<string> _Choisis = new HashSet<string>();
+    private string _Nom = "";
+    private AjouterProdDto? _Cree;
+    private ConnecteurDto? _Etat;
+    private bool _PasskeyRequise;
+    private bool _Lie;
+    // Token expired, cancelled or revoked: rereading stopped, no more action button.
+    private bool _Fini;
+    private bool _Lxc;
+    private bool _Revoque;
+    private bool _Occupe;
+    private string? _Erreur;
+    private readonly CtsSlot _Suivi = new();
+    private IReadOnlyList<ConnecteurDto> _Attente = [];
+    private Dictionary<string, string> _Noms = new(StringComparer.Ordinal);
+
+    /// <summary>Reason for the greyed "Create": no free datacenter (all served by a linked production), or none chosen.</summary>
+    private string? RaisonCreer => _Options.Count == 0
+        ? T("Tous les datacenters ont déjà leur connecteur.")
+        : _Choisis.Count == 0 ? T("Choisissez au moins un datacenter.") : null;
+
+    /// <summary>Pending links (token issued, not linked yet): end of the token, "Cancel the link", "Resume" if the VM is waiting for the code.</summary>
+    private RenderFragment EnAttente => __builder =>
+    {
+        @foreach (var attente in _Attente)
+        {
+            <p class="ap-pending" role="status">
+                <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                <span>@T("Liaison en attente") : @attente.Nom (@ObjectList.Values(attente.Datacenters.Select(d => _Noms.GetValueOrDefault(d, d)))), @T("expire à") @attente.Expire.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.CurrentCulture)</span>
+                @if (attente.Etat == "AttenteLiaison" && _Cree is null)
+                {
+                    <button type="button" class="btn btn-sm @ActionTones.Css(ActionTone.Neutral)" @onclick="() => ReprendreAsync(attente)"><i class="bi bi-play" aria-hidden="true"></i> @T("Reprendre")</button>
+                }
+                <button type="button" class="btn btn-sm @ActionTones.Css(ActionTone.Red)" disabled="@_Occupe" @onclick="() => AnnulerLiaisonAsync(attente)"><i class="bi bi-x-circle" aria-hidden="true"></i> @T("Annuler la liaison")</button>
+            </p>
+        }
+    };
+
+    protected override Task OnInitializedAsync() => RelireAsync();
+
+    /// <summary>Free datacenters (not already served by a linked production), pending links and link mode.</summary>
+    private async Task RelireAsync()
+    {
+        var datacenters = (await _Api.GetDatacentersAsync()).Data ?? [];
+        var connecteurs = (await _Api.GetConnecteursAsync()).Data;
+        var items = connecteurs?.Items ?? [];
+        var servis = items.Where(c => c.Etat == "Lie").SelectMany(c => c.Datacenters).ToHashSet(StringComparer.Ordinal);
+        _Noms = datacenters.ToDictionary(d => d.Id, d => d.Name, StringComparer.Ordinal);
+        _Options = [.. datacenters.Where(d => !servis.Contains(d.Id)).Select(d => new SelectOption<string>(d.Id, d.Name))];
+        _Attente = [.. items.Where(c => c.Etat is "AttenteDemande" or "AttenteLiaison" && c.Expire > DateTimeOffset.UtcNow && c.Id != _Cree?.Id)];
+        _PasskeyRequise = connecteurs?.PasskeyRequise ?? false;
+    }
+
+    /// <summary>"Cancel the link": token revoked by the API (audited), the list read again.</summary>
+    private async Task AnnulerLiaisonAsync(ConnecteurDto attente)
+    {
+        if (_Occupe)
+            return;
+
+        _Occupe = true;
+        var reponse = await _Api.RetirerConnecteurAsync(attente.Id);
+        _Erreur = reponse.Data is null ? reponse.Error?.Message : null;
+        await RelireAsync();
+        _Occupe = false;
+    }
+
+    /// <summary>"Resume": the VM has already sent its request; the window reopens on the link code.</summary>
+    private async Task ReprendreAsync(ConnecteurDto attente)
+    {
+        await OpenAsync();
+        (_Cree, _Etat) = (new AjouterProdDto { Id = attente.Id, Expire = attente.Expire }, attente);
+        _Suivi.Renew();
+        _ = SuivreAsync(_Suivi.Token);
+    }
+
+    private int Minutes => _Cree is null ? 0 : Math.Max(0, (int)Math.Ceiling((_Cree.Expire - DateTimeOffset.UtcNow).TotalMinutes));
+
+    private async Task OpenAsync()
+    {
+        (_Cree, _Etat, _Lie, _Fini, _Lxc, _Revoque, _Erreur, _Nom, _Choisis) = (null, null, false, false, false, false, null, "", new HashSet<string>());
+        await RelireAsync();
+        await _Js.TryVoidAsync("dialogHelper.showModal", _DialogRef);
+    }
+
+    private async Task CreerAsync()
+    {
+        if (_Occupe)
+            return;
+
+        _Occupe = true;
+        var reponse = await _Api.AjouterProdAsync(new AjouterProdRequest { Nom = _Nom, Datacenters = [.. _Choisis] }, _Navigation.BaseUri);
+        _Occupe = false;
+        if (reponse.Data is not { } cree)
+        {
+            _Erreur = reponse.Error?.Message;
+            return;
+        }
+
+        _Cree = cree;
+        (_Erreur, _Fini) = (null, false);
+        _Suivi.Renew();
+        _ = SuivreAsync(_Suivi.Token);
+    }
+
+    /// <summary>Reads the enrollment again every 3 s until the link code, then until the link.</summary>
+    private async Task SuivreAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && !_Lie && !_Fini)
+            {
+                await Task.Delay(_Relecture, ct);
+                var liste = await _Api.GetConnecteursAsync(ct);
+                _Etat = liste.Data?.Items.FirstOrDefault(c => c.Id == _Cree?.Id) ?? _Etat;
+                _Lie = ConnecteurEnrolRules.Lie(_Etat?.Etat);
+                _Fini = ConnecteurEnrolRules.Fini(_Etat?.Etat);
+                if (_Fini)
+                    _Erreur = T("Jeton expiré ou enrôlement annulé : recommence.");
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private Task CopierAsync() =>
+        _Cree is null ? Task.CompletedTask : _Js.TryVoidAsync("clipboardHelper.copy", _Lxc ? _Cree.CommandeLxc : _Cree.Commande, _DialogRef);
+
+    private async Task ValiderAsync()
+    {
+        if (_Occupe)
+            return;
+
+        _Occupe = true;
+        var reponse = await _Api.LierConnecteurAsync(_Cree!.Id);
+        _Occupe = false;
+        Conclure(reponse);
+    }
+
+    /// <summary>Passkey: challenge (enrollment + code), browser assertion, then link.</summary>
+    private async Task SignerAsync()
+    {
+        if (_Occupe)
+            return;
+
+        _Occupe = true;
+        try
+        {
+            var defi = await _Api.DefiLiaisonConnecteurAsync(_Cree!.Id);
+            if (defi.Data is not { } emis)
+            {
+                _Erreur = defi.Error?.Message;
+                return;
+            }
+
+            var outcome = PasskeyOutcome.Parse(await _Js.InvokeAsync<string>("passkeyHelper.get", emis.Options));
+            if (!outcome.Ok)
+            {
+                _Erreur = outcome.Cancelled ? null : outcome.Error == "Unsupported" ? T("Ce navigateur ne gère pas les passkeys.") : T("La passkey n'a pas répondu.");
+                return;
+            }
+
+            Conclure(await _Api.LierConnecteurParPasskeyAsync(_Cree.Id, new PasskeyResponseRequest { ChallengeId = emis.ChallengeId, Response = outcome.Response }));
+        }
+        catch (JSException)
+        {
+            _Erreur = T("Passkey indisponible dans ce navigateur.");
+        }
+        finally
+        {
+            _Occupe = false;
+        }
+    }
+
+    private void Conclure(ApiResponse<ConnecteurDto> reponse)
+    {
+        if (reponse.Data is { } lie)
+            (_Etat, _Lie, _Erreur) = (lie, true, null);
+        else
+            _Erreur = reponse.Error?.Message;
+    }
+
+    /// <summary>Cancel, the cross or Escape: a token created and not linked yet is revoked (audited by the API), no token stays pending.</summary>
+    private async Task AnnulerAsync()
+    {
+        await RevoquerAsync();
+        await CloseAsync();
+    }
+
+    /// <summary>Window closed (Escape included): stops the rereading and revokes the token left without a link.</summary>
+    private async Task FermeAsync()
+    {
+        Stop();
+        await RevoquerAsync();
+    }
+
+    private async Task RevoquerAsync()
+    {
+        if (_Cree is not { } cree || _Lie || _Fini || _Revoque)
+            return;
+        _Revoque = true;
+        await _Api.RetirerConnecteurAsync(cree.Id);
+        await RelireAsync();
+    }
+
+    private async Task CloseAsync()
+    {
+        Stop();
+        await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+    }
+
+    private void Stop()
+    {
+        _Suivi.Cancel();
+    }
+
+    /// <summary>Page left or tab closed without "Cancel": the token left without a link is revoked anyway (best effort, without waiting).</summary>
+    public void Dispose()
+    {
+        _Suivi.Dispose();
+        if (_Cree is { } cree && !_Lie && !_Revoque)
+        {
+            _Revoque = true;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await _Api.RetirerConnecteurAsync(cree.Id);
+                }
+                catch (Exception)
+                {
+                    // Circuit already closed: the link stays visible ("Cancel the link") and "Create" replaces it.
+                }
+            });
+        }
+    }
+}

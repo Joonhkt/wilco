@@ -1,0 +1,2 @@
+# Files read inside a Linux container (slapd, sh): LF line endings, even on a Windows machine.
+* text eol=lf

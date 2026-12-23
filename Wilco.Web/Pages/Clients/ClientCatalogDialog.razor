@@ -1,0 +1,365 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+
+@*
+    Catalogue operation: Semaphore template (survey taken over as parameters), label, description, category, required function,
+    confirmation, parameters (name, label, type, mandatory, default, help, choices), rank, active; and
+    the preview of what the operator will see on a client's page. Same rules as the API (which revalidates and checks the template in
+    Semaphore). The lists are SingleSelect, outside any <label>. Read only in "View as".
+*@
+<DetailDialog @ref="_Dialog" Form="true" CssClass="client-catalog-dialog" TitleIcon="bi-ui-checks-grid" Title="@((_Existing is null ? T("Nouvelle opération") : T("Opération « {0} »", _Existing.Label)) + (ReadOnly ? T(" — lecture seule (voir comme)") : ""))" CloseLabel="Annuler">
+    <ChildContent>
+        <div class="client-catalog-editor">
+            <div class="form-grid">
+                <div class="full-width">
+                    <span class="form-label">@T("Template Semaphore")</span>
+                    @if (_Templates is null)
+                    {
+                        <LoadingSpinner Inline/>
+                    }
+                    else if (!_Templates.Configured)
+                    {
+                        <ConnectorNotConfigured Name="Semaphore"/>
+                    }
+                    else
+                    {
+                        <SingleSelect TValue="int" AriaLabel="@T("Template Semaphore")" Placeholder="@T("Choisir le template")" Icon="bi-play-circle" Disabled="ReadOnly"
+                                      Value="_TemplateId" ValueChanged="PickTemplate" Options="TemplateOptions"/>
+                        @if (_Templates.Error is { } templatesError)
+                        {
+                            <div class="form-text text-warning"><i class="bi bi-exclamation-triangle"></i> @templatesError</div>
+                        }
+                        else if (_TemplateId > 0 && !ReadOnly)
+                        {
+                            <button type="button" class="btn btn-link btn-sm p-0" @onclick="ResetParameters"
+                                    title="@T("Remplacer les paramètres par ceux du questionnaire du template")">@T("Reprendre les paramètres du template")</button>
+                        }
+                    }
+                </div>
+                <div>
+                    <label class="form-label" for="cat-label">@T("Libellé du bouton")</label>
+                    <input id="cat-label" class="form-control" @bind="_Label" @bind:event="oninput" disabled="@ReadOnly" placeholder="@T("Relancer l'application")"/>
+                </div>
+                <div>
+                    <label class="form-label" for="cat-sort">@T("Rang")</label>
+                    <input id="cat-sort" class="form-control" type="number" min="0" max="999" @bind="_SortOrder" disabled="@ReadOnly"/>
+                    <div class="form-text">@T("Ordre dans sa catégorie (les plus petits d'abord).")</div>
+                </div>
+                <div class="full-width">
+                    <label class="form-label" for="cat-desc">@T("Description (montrée à l'opérateur)")</label>
+                    <textarea id="cat-desc" class="form-control" rows="2" @bind="_Description" @bind:event="oninput" disabled="@ReadOnly"></textarea>
+                </div>
+                <div>
+                    <span class="form-label">@T("Catégorie")</span>
+                    <SingleSelect Icon="bi-tag" TValue="ClientOperationCategory" AriaLabel="@T("Catégorie")" Disabled="ReadOnly" Value="_Category" ValueChanged="SetCategory"
+                                  Options="@([.. Enum.GetValues<ClientOperationCategory>().Select(c => new SelectOption<ClientOperationCategory>(c, ClientOperationRules.CategoryLabel(c)))])"/>
+                </div>
+                <div>
+                    <span class="form-label">@T("Fonction exigée sur le client")</span>
+                    <SingleSelect Icon="bi-key" TValue="string" AriaLabel="@T("Fonction exigée")" Disabled="ReadOnly" @bind-Value="_Capability"
+                                  Options="@([.. ClientOperationRules.AllowedCapabilities(_Category).Select(f => new SelectOption<string>(f, FunctionCatalog.Find(f)?.Label ?? f))])"/>
+                </div>
+                <div>
+                    <span class="form-label">@T("Confirmation")</span>
+                    <SingleSelect Icon="bi-shield-check" TValue="ClientOperationConfirmation" AriaLabel="@T("Confirmation")" Disabled="ReadOnly" @bind-Value="_Confirmation"
+                                  Options="@([.. ClientOperationRules.AllowedConfirmations(_Category).Select(c => new SelectOption<ClientOperationConfirmation>(c, ClientOperationRules.ConfirmationLabel(c)))])"/>
+                </div>
+                <div class="full-width">
+                    <label class="form-check">
+                        <input type="checkbox" class="form-check-input" @bind="_Active" disabled="@ReadOnly"/>
+                        @T("Active") <span class="text-muted small">@T("(désactivée : elle quitte les fiches ; les tâches déjà lancées la citent toujours)")</span>
+                    </label>
+                </div>
+            </div>
+
+            <h4 class="h6 mt-3">@T("Paramètres")</h4>
+            <p class="text-muted small">
+                @T("Saisis au lancement et transmis à la tâche.") <code>client_code</code>, <code>client_name</code>, <code>confirmation</code> @T("(code ressaisi) et")
+                <code>motif</code> @T("(destruction) sont fournis par l'application : jamais demandés. Choix d'une liste :") <code>@T("valeur=libellé ; valeur=libellé")</code>.
+            </p>
+            @if (_Parameters.Count > 0)
+            {
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle client-catalog-params">
+                        <thead>
+                        <tr>
+                            <th>@T("Nom")</th>
+                            <th>@T("Libellé")</th>
+                            <th style="width:150px">@T("Type")</th>
+                            <th>@T("Obligatoire")</th>
+                            <th>@T("Défaut")</th>
+                            <th>@T("Aide · choix")</th>
+                            <th><span class="visually-hidden">@T("Retirer")</span></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var row in _Parameters)
+                        {
+                            <tr>
+                                <td><input class="form-control form-control-sm font-mono" @bind="row.Name" @bind:event="oninput" disabled="@ReadOnly" aria-label="@T("Nom de la variable")"/></td>
+                                <td><input class="form-control form-control-sm" @bind="row.Label" @bind:event="oninput" disabled="@ReadOnly" aria-label="@T("Libellé")"/></td>
+                                <td>
+                                    <SingleSelect Icon="bi-braces" TValue="ClientParameterType" AriaLabel="@T("Type")" Disabled="ReadOnly" @bind-Value="row.Type"
+                                                  Options="@([.. Enum.GetValues<ClientParameterType>().Select(t => new SelectOption<ClientParameterType>(t, ClientOperationRules.ParameterTypeLabel(t)))])"/>
+                                </td>
+                                <td class="text-center"><input type="checkbox" class="form-check-input" @bind="row.Required" disabled="@ReadOnly" aria-label="@T("Obligatoire")"/></td>
+                                <td>
+                                    <input class="form-control form-control-sm" @bind="row.DefaultValue" @bind:event="oninput" aria-label="@T("Valeur par défaut")"
+                                           disabled="@(ReadOnly || row.Type == ClientParameterType.Secret || ClientOperationRules.IsProvided(row.Name))"/>
+                                </td>
+                                <td>
+                                    <input class="form-control form-control-sm" @bind="row.Help" @bind:event="oninput" disabled="@ReadOnly" placeholder="@T("Aide")" aria-label="@T("Aide")"/>
+                                    @if (row.Type == ClientParameterType.Choice)
+                                    {
+                                        <input class="form-control form-control-sm mt-1 font-mono" @bind="row.Choices" @bind:event="oninput" disabled="@ReadOnly"
+                                               placeholder="@T("oui=Oui ; non=Non")" aria-label="@T("Choix de la liste")"/>
+                                    }
+                                </td>
+                                <td>
+                                    <button type="button" class="btn btn-sm btn-outline-danger btn-icon" @onclick="() => _Parameters.Remove(row)" disabled="@ReadOnly" title="@T("Retirer ce paramètre")" aria-label="@T("Retirer ce paramètre")">
+                                        <i class="bi bi-x-lg"></i>
+                                    </button>
+                                </td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="AddParameter" disabled="@ReadOnly"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Ajouter un paramètre")</button>
+
+            <h4 class="h6 mt-3"><i class="bi bi-eye"></i> @T("Aperçu : ce que verra l'opérateur sur la fiche d'un client")</h4>
+            <div class="client-catalog-preview">
+                <div class="client-op-card">
+                    <div>
+                        <span class="badge badge-secondary">@ClientOperationRules.CategoryLabel(_Category)</span>
+                        <div><strong>@(string.IsNullOrWhiteSpace(_Label) ? T("(libellé)") : _Label)</strong></div>
+                        @if (!string.IsNullOrWhiteSpace(_Description))
+                        {
+                            <div class="text-muted small">@_Description</div>
+                        }
+                        <div class="text-muted small"><i class="bi bi-shield-check"></i> @T("Confirmation : {0}", ClientOperationDialog.ConfirmationHint(_Confirmation, null))</div>
+                        <div class="text-muted small"><i class="bi bi-person-lock"></i> @T("Réservée à qui a « {0} » sur le client.", FunctionCatalog.Find(_Capability)?.Label ?? _Capability)</div>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-cmd btn-outline-primary" disabled><i class="bi bi-play-fill" aria-hidden="true"></i> @T("Lancer")</button>
+                </div>
+                <ClientParameterForm Parameters="PreviewParameters" Values="_PreviewValues" IdPrefix="preview" ShowProvided/>
+            </div>
+        </div>
+        <FormError Message="@_FormError"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@(_Busy || ReadOnly)" title="@(ReadOnly ? T("Lecture seule (voir comme)") : null)">
+            @if (_Busy)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else
+            {
+                <i class="bi bi-check-lg" aria-hidden="true"></i>
+            }
+            @T("Enregistrer")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private DetailDialog _Dialog = null!;
+    private ClientOperationDto? _Existing;
+    private ClientCatalogTemplatesDto? _Templates;
+    private ClientCatalogProposalsDto? _Proposals;
+    private int _TemplateId;
+    private string _TemplateName = "";
+    private int? _ProjectId;
+    private string _Label = "";
+    private string _Description = "";
+    private ClientOperationCategory _Category = ClientOperationCategory.Maintenance;
+    private string _Capability = Capabilities.ClientsOperate;
+    private ClientOperationConfirmation _Confirmation = ClientOperationConfirmation.Retype;
+    private int _SortOrder = 100;
+    private bool _Active = true;
+    private List<ParameterRow> _Parameters = [];
+    private Dictionary<string, string?> _PreviewValues = [];
+    private string? _FormError;
+    private bool _Busy;
+
+    [Parameter]
+    public EventCallback<ClientOperationDto> OnSaved { get; set; }
+
+    [Parameter]
+    public bool ReadOnly { get; set; }
+
+    private IReadOnlyList<SelectOption<int>> TemplateOptions
+    {
+        get
+        {
+            var options = (_Templates?.Templates ?? []).Select(t => new SelectOption<int>(t.Template.Id, t.Template.Name)
+            {
+                Hint = t.OperationIds.Count == 0 ? T("n° {0}", t.Template.Id) : T("n° {0} · déjà au catalogue", t.Template.Id)
+            }).ToList();
+            if (_TemplateId > 0 && options.All(o => o.Value != _TemplateId))
+                options.Add(new SelectOption<int>(_TemplateId, _TemplateName) { Hint = T("introuvable dans le projet") });
+            return options;
+        }
+    }
+
+    private IReadOnlyList<ClientOperationParameter> PreviewParameters => [.. _Parameters.Select(r => r.ToParameter())];
+
+    /// <summary>Opens an existing operation, or a new one (empty or proposed from a template).</summary>
+    public async Task ShowAsync(ClientOperationDto? existing, ClientOperationUpsertRequest? proposal = null)
+    {
+        var ct = _Reads.Renew();
+        _Existing = existing;
+        _FormError = null;
+        _Busy = false;
+        if (existing is not null)
+        {
+            Fill(new ClientOperationUpsertRequest
+            {
+                ProjectId = existing.ProjectId, TemplateId = existing.TemplateId, TemplateName = existing.TemplateName, Label = existing.Label,
+                Description = existing.Description, Category = existing.Category, Capability = existing.Capability, Parameters = existing.Parameters,
+                Confirmation = existing.Confirmation, Active = existing.Active, SortOrder = existing.SortOrder
+            });
+        }
+        else
+        {
+            Fill(proposal ?? new ClientOperationUpsertRequest());
+        }
+
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var templates = await _Api.GetClientCatalogTemplatesAsync();
+        if (ct.IsCancellationRequested)
+            return;
+        // Failed read: the error message is shown under the list, never "Semaphore not configured" instead.
+        _Templates = templates.Success && templates.Data is not null
+            ? templates.Data
+            : new ClientCatalogTemplatesDto { Configured = true, Error = templates.Error?.Message ?? T("Templates Semaphore illisibles.") };
+        if (existing is null)
+        {
+            var proposals = await _Api.GetClientCatalogProposalsAsync();
+            if (ct.IsCancellationRequested)
+                return;
+            _Proposals = proposals.Data;
+        }
+
+        StateHasChanged();
+    }
+
+    private void Fill(ClientOperationUpsertRequest request)
+    {
+        _ProjectId = request.ProjectId;
+        _TemplateId = request.TemplateId;
+        _TemplateName = request.TemplateName;
+        _Label = request.Label;
+        _Description = request.Description ?? "";
+        _Category = request.Category;
+        _Capability = request.Capability;
+        _Confirmation = request.Confirmation;
+        _SortOrder = request.SortOrder;
+        _Active = request.Active;
+        _Parameters = [.. request.Parameters.Select(ParameterRow.From)];
+        _PreviewValues = ClientOperationRules.Defaults(request.Parameters);
+    }
+
+    /// <summary>Template chosen: new operation, everything is proposed from it; existing operation, only the template changes.</summary>
+    private void PickTemplate(int id)
+    {
+        if (_Templates?.Templates.FirstOrDefault(t => t.Template.Id == id)?.Template is not { } template)
+            return;
+        if (_Existing is null)
+        {
+            // Proposal computed by the API (it knows the start of the name of the update templates).
+            Fill(_Proposals?.Proposals.FirstOrDefault(p => p.Operation.TemplateId == id)?.Operation ?? ClientOperationRules.Propose(template, null));
+            return;
+        }
+
+        _TemplateId = template.Id;
+        _TemplateName = template.Name;
+        _ProjectId = template.ProjectId;
+    }
+
+    private void ResetParameters()
+    {
+        if (_Templates?.Templates.FirstOrDefault(t => t.Template.Id == _TemplateId)?.Template is not { } template)
+            return;
+        var parameters = ClientOperationRules.FromSurvey(template.SurveyVars);
+        _Parameters = [.. parameters.Select(ParameterRow.From)];
+        _PreviewValues = ClientOperationRules.Defaults(parameters);
+    }
+
+    private void SetCategory(ClientOperationCategory category)
+    {
+        _Category = category;
+        if (!ClientOperationRules.AllowedCapabilities(category).Contains(_Capability))
+            _Capability = ClientOperationRules.DefaultCapability(category);
+        if (!ClientOperationRules.AllowedConfirmations(category).Contains(_Confirmation))
+            _Confirmation = ClientOperationRules.DefaultConfirmation(category);
+    }
+
+    private void AddParameter() => _Parameters.Add(new ParameterRow());
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (ReadOnly)
+            return;
+        var request = new ClientOperationUpsertRequest
+        {
+            Version = _Existing?.Version, ProjectId = _ProjectId, TemplateId = _TemplateId, TemplateName = _TemplateName.Trim(), Label = _Label.Trim(),
+            Description = TextRules.NullIfBlank(_Description), Category = _Category, Capability = _Capability,
+            Parameters = PreviewParameters, Confirmation = _Confirmation,
+            Active = _Active, SortOrder = _SortOrder
+        };
+        // Same rules as the API (which revalidates, and checks the template in Semaphore).
+        _FormError = ClientOperationValidator.Upsert(request);
+        if (_FormError is not null)
+            return;
+
+        _Busy = true;
+        var response = _Existing is null ? await _Api.CreateClientOperationAsync(request) : await _Api.UpdateClientOperationAsync(_Existing.Id, request);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _FormError = response.Error?.Message ?? T("Enregistrement impossible.");
+            return;
+        }
+
+        await CloseAsync();
+        await OnSaved.InvokeAsync(response.Data);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    /// <summary>Editable line of the parameters table.</summary>
+    private sealed class ParameterRow
+    {
+        public string Name { get; set; } = "";
+        public string Label { get; set; } = "";
+        public ClientParameterType Type { get; set; } = ClientParameterType.Text;
+        public bool Required { get; set; }
+        public string? DefaultValue { get; set; }
+        public string? Help { get; set; }
+        public string? Choices { get; set; }
+
+        public static ParameterRow From(ClientOperationParameter p) => new()
+        {
+            Name = p.Name, Label = p.Label, Type = p.Type, Required = p.Required, DefaultValue = p.DefaultValue, Help = p.Help,
+            Choices = ClientOperationRules.FormatChoices(p.Choices)
+        };
+
+        public ClientOperationParameter ToParameter() => new()
+        {
+            Name = Name.Trim(), Label = Label.Trim(), Type = Type, Required = Required,
+            DefaultValue = Type == ClientParameterType.Secret || string.IsNullOrWhiteSpace(DefaultValue) ? null : DefaultValue.Trim(),
+            Help = TextRules.NullIfBlank(Help),
+            Choices = Type == ClientParameterType.Choice ? ClientOperationRules.ParseChoices(Choices) : []
+        };
+    }
+}

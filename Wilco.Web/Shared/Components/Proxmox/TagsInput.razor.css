@@ -1,0 +1,41 @@
+.tags-input-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.3rem 0.5rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-10);
+    background: var(--bg-primary);
+}
+
+.tags-input-box {
+    flex: 1 1 8rem;
+    min-width: 6rem;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: inherit;
+    padding: 0.2rem 0;
+}
+
+.tags-input-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.15rem;
+    padding: 0.05rem 0.35rem 0.05rem 0.55rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    font-weight: 500;
+}
+
+.tags-input-x {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    padding: 0;
+    line-height: 1;
+    cursor: pointer;
+}

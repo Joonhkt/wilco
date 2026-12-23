@@ -1,0 +1,110 @@
+@* Capacity › CPU distribution: stacked dev / ci / other area over time (cores used, physical cores, threads and target threads lines), then bars per host of the 5 most demanding VMs. *@
+@{
+    var split = Capacity.CpuSplit;
+    var series = split.Series;
+    var max = _Max;
+    var areas = LoadCapacitySectionRules.Stack(series, max, Left, Right, Top, Bottom);
+    var trace = LoadCapacitySectionRules.Trace(split.Trace);
+    var thresholds = Capacity.Thresholds;
+    // Labels that fall at the same height each keep their place (LabelYs).
+    var labels = new List<(string Class, double Value, string Text, string Tip)>();
+    // Cores = threads (12 and 12): a single label, not two identical ones.
+    if (split.Cores is { } coreCount && split.Threads > 0 && Math.Abs(coreCount - split.Threads) < 0.5)
+        labels.Add(("lcs-l-cores", coreCount, T("{0} cœurs et threads", LoadReportDisplay.Number(coreCount, 0)), T("Cœurs physiques et threads des hôtes (matériel lu, maxcpu de Proxmox)")));
+    else
+    {
+        if (split.Cores is { } cores)
+            labels.Add(("lcs-l-cores", cores, T("{0} cœurs physiques", LoadReportDisplay.Number(cores, 0)), T("Cœurs physiques des hôtes (matériel lu)")));
+        if (split.Threads > 0)
+            labels.Add(("lcs-l-threads", split.Threads, T("{0} threads actuels", LoadReportDisplay.Number(split.Threads, 0)), T("Threads des hôtes (maxcpu de Proxmox)")));
+    }
+    if (split.TargetThreads is { } targetThreads)
+        labels.Add(("lcs-l-target", targetThreads, T("{0} threads cibles", LoadReportDisplay.Number(targetThreads, 0)), T("Threads des CPU commandés")));
+    var labelYs = LoadCapacitySectionRules.LabelYs(labels.Select(l => YNum(l.Value)).ToList());
+}
+<LoadCapacitySectionsBox Title="@T("Répartition du CPU")" Sub="@T("cœurs utilisés par groupe de VM, dans le temps et par hôte")" Open="true">
+    @if (series.Count < 2)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Pas de mesure sur la période.")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        <svg class="lcs-area" viewBox="0 0 900 220" role="img" aria-label="@T("Cœurs utilisés dans le temps, par groupe de VM")">
+            <text x="@(Left - 6)" y="@Y(0)" text-anchor="end" class="lcs-axis">0</text>
+            <text x="@(Left - 6)" y="@(Top + 4)" text-anchor="end" class="lcs-axis">@LoadReportDisplay.Number(max, 0)</text>
+            <polygon class="lcs-a-other" points="@areas.Other"><title>@T("Autres VM") (@trace)</title></polygon>
+            <polygon class="lcs-a-ci" points="@areas.Ci"><title>@T("VM ci") (@trace)</title></polygon>
+            <polygon class="lcs-a-dev" points="@areas.Dev"><title>@T("VM dev") (@trace)</title></polygon>
+            @for (var i = 0; i < labels.Count; i++)
+            {
+                var line = labels[i];
+                <g class="@line.Class"><line x1="@Left" x2="@Right" y1="@Y(line.Value)" y2="@Y(line.Value)"/><text x="@Right" y="@labelYs[i].ToString("0.#", CultureInfo.InvariantCulture)" text-anchor="end">@line.Text</text><title>@line.Tip</title></g>
+            }
+            <text x="@Left" y="214" class="lcs-axis">@LoadReportDisplay.At(series[0].Time)</text>
+            <text x="@Right" y="214" text-anchor="end" class="lcs-axis">@LoadReportDisplay.At(series[^1].Time)</text>
+        </svg>
+        <div class="lcs-legend">
+            <span><i class="lcs-sw lcs-g-dev"></i>@T("dev")</span>
+            <span><i class="lcs-sw lcs-g-ci"></i>@T("ci")</span>
+            <span><i class="lcs-sw lcs-g-other"></i>@T("autre")</span>
+        </div>
+        @if (split.Hosts.Count > 0)
+        {
+            <h4 class="lcs-subtitle">@T("Par hôte, en moyenne")</h4>
+            @foreach (var host in split.Hosts)
+            {
+                <div class="lcs-row" title="@trace">
+                    <span class="lcs-label">@host.Node</span>
+                    <span class="lcs-track">
+                        <span class="lcs-stack">
+                            @foreach (var segment in LoadCapacitySectionRules.HostSegments(host))
+                            {
+                                <span class="lcs-seg lcs-g-@segment.Kind" style="width: @segment.Width.ToString("0.#", CultureInfo.InvariantCulture)%" title="@segment.Tip">@(segment.Width >= 14 ? segment.Label : "")</span>
+                            }
+                        </span>
+                    </span>
+                    <span class="lcs-text">@Ratio(host)</span>
+                </div>
+            }
+            <div class="lcs-legend">
+                <span><i class="lcs-sw lcs-g-dev"></i>@T("dev")</span>
+                <span><i class="lcs-sw lcs-g-ci"></i>@T("ci")</span>
+                <span><i class="lcs-sw lcs-g-other"></i>@T("autre")</span>
+                <span><i class="lcs-sw lcs-free"></i>@T("libre")</span>
+            </div>
+            <p class="lr-note">@T("Par hôte : les 5 VM les plus gourmandes, longueur = threads de l'hôte.")</p>
+        }
+        <p class="lr-note">@GroupsNote(thresholds)</p>
+    }
+</LoadCapacitySectionsBox>
+
+@code {
+    private const double Left = 40;
+    private const double Right = 892;
+    private const double Top = 10;
+    private const double Bottom = 196;
+
+    [Parameter, EditorRequired]
+    public LoadDatacenterDto Dc { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public LoadCapacityDto Capacity { get; set; } = null!;
+
+    // Closest scale (12 cores: 15, not 20) with 15 % of air above the highest line for its labels.
+    private double _Max => LoadCapacitySectionRules.FineMax(1.15 * Math.Max(Math.Max(LoadCapacitySectionRules.StackTop(Capacity.CpuSplit.Series), Capacity.CpuSplit.Cores ?? 0),
+        Math.Max(Capacity.CpuSplit.Threads, Capacity.CpuSplit.TargetThreads ?? 0)));
+
+    private double YNum(double value) => LoadCapacitySectionRules.Y(value, _Max, Top, Bottom);
+
+    private string Y(double value) => YNum(value).ToString("0.#", CultureInfo.InvariantCulture);
+
+    private static string Ratio(LoadSplitHostDto host) =>
+        host.RatioCores is { } ratio && host.Cores is { } cores
+            ? T("{0} vCPU pour {1} cœurs, ×{2}", host.VcpuRunning, LoadReportDisplay.Number(cores, 0), LoadReportDisplay.Number(ratio))
+            : T("{0} vCPU en marche", host.VcpuRunning);
+
+    private static string GroupsNote(LoadCapacityThresholds thresholds) =>
+        string.IsNullOrWhiteSpace(thresholds.DevPatterns)
+            ? T("Groupe dev non réglé (Paramètres, Interface, Charge).")
+            : T("Groupes réglés : dev = {0}, ci = {1}, autre = le reste.", thresholds.DevPatterns, string.IsNullOrWhiteSpace(thresholds.CiPatterns) ? T("non réglé") : thresholds.CiPatterns);
+}

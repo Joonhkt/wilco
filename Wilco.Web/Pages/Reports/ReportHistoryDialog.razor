@@ -1,0 +1,170 @@
+@inject IProxmoxApiClient _Api
+
+@* "History" of a report (reports in the database): kept runs, newest first; a click shows a run and its rows. *@
+<DetailDialog @ref="_Dialog" TitleIcon="bi-clock-history" Title="@T("Historique : {0}", _Title)" CssClass="detail-dialog-wide">
+    <ChildContent>
+        @* A failed reading or run: the error above, the list already read stays below. *@
+        @if (_Error is not null)
+        {
+            <FormError Message="@_Error"/>
+        }
+        @if (_Detail is { } detail)
+        {
+            <button type="button" class="btn btn-link rh-back" @onclick="() => (_Detail, _Error) = (null, null)"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Tous les passages")</button>
+            <div class="rh-tools"><CsvExportButton FileName="historique-passage" Build="BuildItemsCsv"/></div>
+            <p class="rh-head">
+                <strong>@detail.Run.DatacenterName</strong> · @Span(detail.Run)
+                @if (detail.Run.Status == ReportRunStatus.Failed) { <span class="rh-failed">@T("non lu")</span> }
+            </p>
+            <div class="rh-counters">
+                @foreach (var c in detail.Run.Counters)
+                {
+                    <span class="rh-counter"><span class="rh-value">@c.Value</span> @Counter(c.Key)</span>
+                }
+            </div>
+            @if (detail.Items.Count > 0)
+            {
+                <table class="table table-sm rh-table">
+                    <tbody>
+                    @foreach (var item in detail.Items)
+                    {
+                        <tr>
+                            <td>@item.Name</td>
+                            <td><span class="rh-state rh-@item.State" title="@item.Reason">@State(item.State)</span></td>
+                            <td class="rh-num">@(item.Count is { } n ? n.ToString(System.Globalization.CultureInfo.CurrentCulture) : item.At is { } at ? DisplayFormat.ShortDateTime(at) : "")</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            }
+        }
+        else if (_Runs is null)
+        {
+            @if (_Error is null)
+            {
+                <LoadingSpinner Inline="true"/>
+            }
+        }
+        else if (_Runs.Count == 0)
+        {
+            <p class="text-muted">@T("Rien de gardé encore : le premier passage s'écrit à la prochaine lecture.")</p>
+        }
+        else
+        {
+            <div class="rh-tools"><CsvExportButton FileName="historique" Build="BuildRunsCsv"/></div>
+            <table class="table table-sm rh-table">
+                <tbody>
+                @foreach (var run in _Runs)
+                {
+                    <tr class="rh-row" @onclick="() => OpenAsync(run.Id)" tabindex="0" data-own-enter @onkeydown="e => KeyAsync(e, run.Id)">
+                        <td>@Span(run)</td>
+                        <td>@run.DatacenterName</td>
+                        <td>@if (run.Status == ReportRunStatus.Failed) { <span class="rh-failed">@T("non lu")</span> } else { @Short(run) }</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        }
+    </ChildContent>
+</DetailDialog>
+
+@code {
+    private DetailDialog _Dialog = null!;
+    private IReadOnlyList<ReportRunDto>? _Runs;
+    private ReportRunDetailDto? _Detail;
+    private string? _Error;
+    private string _Title = "";
+
+    /// <summary>Opens the history of a report.</summary>
+    public async Task ShowAsync(ReportHistoryKind kind, string title)
+    {
+        (_Title, _Runs, _Detail, _Error) = (title, null, null, null);
+        await _Dialog.ShowAsync();
+        var response = await _Api.GetReportRunsAsync(kind);
+        if (response.Success)
+            _Runs = response.Data ?? [];
+        else
+            _Error = response.Error?.Message ?? T("Historique illisible.");
+        StateHasChanged();
+    }
+
+    private async Task OpenAsync(long id)
+    {
+        _Error = null;
+        var response = await _Api.GetReportRunAsync(id);
+        if (response.Success)
+            _Detail = response.Data;
+        else
+            _Error = response.Error?.Message ?? T("Passage illisible.");
+    }
+
+    private string BuildRunsCsv() => CsvExport.Build(_Runs ?? [],
+    [
+        new CsvColumn<ReportRunDto>(T("Début"), r => DisplayFormat.DateMinutes(r.StartedAt)),
+        new(T("Dernier passage"), r => DisplayFormat.DateMinutes(r.ConfirmedAt)),
+        new(T("Passages"), r => r.Reads.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        new(T("Datacenter"), r => r.DatacenterName),
+        new(T("Résumé"), r => r.Status == ReportRunStatus.Failed ? T("non lu") : string.Join(" · ", r.Counters.Select(c => $"{c.Value} {Counter(c.Key)}")))
+    ]);
+
+    private string BuildItemsCsv() => CsvExport.Build(_Detail?.Items ?? [],
+    [
+        new CsvColumn<ReportRunItemDto>(T("Nom"), i => i.Name),
+        new(T("État"), i => State(i.State)),
+        new(T("Nombre"), i => i.Count?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? ""),
+        new(T("Date"), i => i.At is { } at ? DisplayFormat.DateMinutes(at) : ""),
+        new(T("Raison"), i => i.Reason ?? "")
+    ]);
+
+    private Task KeyAsync(KeyboardEventArgs e, long id) => e.Key is "Enter" or " " ? OpenAsync(id) : Task.CompletedTask;
+
+    /// <summary>First run, and last one with the same result if different ("12/11 08:00 → 12/11 14:30 · 79 runs").</summary>
+    private static string Span(ReportRunDto run) => run.Reads <= 1
+        ? DisplayFormat.ShortDateTime(run.StartedAt)
+        : T("{0} → {1} · {2} passages", DisplayFormat.ShortDateTime(run.StartedAt), DisplayFormat.ShortDateTime(run.ConfirmedAt), run.Reads);
+
+    /// <summary>Summary of a run: the two or three counters that tell the state.</summary>
+    private static string Short(ReportRunDto run) => string.Join(" · ", run.Counters.Where(c => c.Key is "critical" or "high" or "uncovered" or "late" or "packages" or "reboot" or "survives" or "osdsUp")
+        .Select(c => c.Key == "survives" ? c.Value == 1 ? T("survit à la perte d'un nœud") : T("ne survit pas à la perte d'un nœud") : $"{c.Value} {Counter(c.Key)}"));
+
+    private static string Counter(string key) => key switch
+    {
+        "guests" => T("VM"),
+        "findings" => T("failles"),
+        "critical" => T("critiques"),
+        "high" => T("hautes"),
+        "medium" => T("moyennes"),
+        "low" => T("basses"),
+        "protected" => T("protégées"),
+        "late" => T("en retard"),
+        "uncovered" => T("sans sauvegarde"),
+        "nodes" => T("nœuds"),
+        "packages" => T("paquets en attente"),
+        "reboot" => T("redémarrages à prévoir"),
+        "unread" => T("non lus"),
+        "survives" => T("survit à la perte d'un nœud"),
+        "available" => T("Ceph présent"),
+        "osds" => T("OSD"),
+        "osdsUp" => T("OSD up"),
+        "osdsIn" => T("OSD in"),
+        "checks" => T("alertes"),
+        _ => key
+    };
+
+    private static string State(string state) => state switch
+    {
+        "protected" => T("protégée"),
+        "late" => T("en retard"),
+        "uncovered" => T("sans sauvegarde"),
+        "critical" => T("critique"),
+        "high" => T("haute"),
+        "medium" => T("moyenne"),
+        "low" => T("basse"),
+        "none" => T("aucune faille"),
+        "unread" => T("non lue"),
+        "updates" => T("mises à jour"),
+        "uptodate" => T("à jour"),
+        "error" => T("non lu"),
+        _ => state
+    };
+}

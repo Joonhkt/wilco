@@ -1,0 +1,535 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject IToastService _Toasts
+@inject NavigationManager _Nav
+@*
+    The team's "Connect to Entra ID" (Integrations): a single window, like the client directory. Target and
+    arming at the bottom (OperationTargetCard: the API requires being armed on production), sign-in to Microsoft with a code (copied,
+    page opened in a new tab), then the 7 steps live (the state is re-read every 2 s, the next part started as soon as signed in);
+    a step in error carries "Resume" (or "Other account" for an account without rights). The secret is never shown.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="vm-dialog ea-dialog" Title="@Title" CloseButton="@(!Finished)" CloseLabel="@(Rows.Any(r => r.Status == ClientDirectoryRules.Failed) ? T("Fermer") : T("Masquer"))" OnClose="ClosedAsync">
+    <ChildContent>
+        @if (_State is not { } state)
+        {
+            <LoadingSpinner/>
+        }
+        else
+        {
+            @if (!state.Started && state.SignIn is null && !state.SignedIn)
+            {
+                <p class="ea-lead">@T("Connectez-vous à Microsoft avec un compte administrateur du locataire. {app} crée ensuite tout seul l'application « {0} », ses permissions et son secret, puis la teste.", state.ExpectedName ?? AppIdentity.Name)</p>
+            }
+            @if (ShowAddress)
+            {
+                @* Permanent address first: the return addresses registered at Microsoft derive from it. *@
+                <label class="ea-field">
+                    <span class="ea-label">@T("Adresse définitive de {0}", Product)</span>
+                    <input class="form-control form-control-sm font-mono" @bind="_Address" @bind:event="oninput" disabled="@_Busy" spellcheck="false"/>
+                    @if (AddressError is { } wrong)
+                    {
+                        <span class="ea-error">@wrong</span>
+                        <a class="btn btn-sm @ActionTones.Css(ActionTone.Blue)" href="@PublicAddressRules.SettingsLink"><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Régler l'adresse")</a>
+                    }
+                    else
+                    {
+                        @foreach (var uri in ExpectedUris)
+                        {
+                            <span class="ea-muted font-mono">@uri</span>
+                        }
+                    }
+                </label>
+                @* Label of the installation: optional; once set, this installation has its own Azure application. *@
+                <label class="ea-field">
+                    <span class="ea-label">@T("Étiquette de l'installation")</span>
+                    <input id="ea-tag" class="form-control form-control-sm font-mono" @ref="_TagInput" @bind="_Tag" @bind:event="oninput" disabled="@_Busy" spellcheck="false"
+                           maxlength="@EntraInstallationRules.MaxLength" placeholder="@(state.SuggestedTag ?? "lab")"/>
+                    @if (TagError is { } wrongTag)
+                    {
+                        <span class="ea-error">@wrongTag</span>
+                    }
+                    else
+                    {
+                        <span class="ea-muted">@(EntraInstallationRules.Normalize(_Tag) is null ? T("Facultatif. Vide : l'application commune ; réglée : une application à part pour cette installation.") : T("Application à part, étiquetée {0} dans Azure.", EntraInstallationRules.AppTag(_Tag)))</span>
+                    }
+                </label>
+                @if (!state.Started)
+                {
+                    <p class="ea-note">@T("Le code se saisit chez Microsoft : {app} ne voit jamais votre mot de passe.")</p>
+                }
+            }
+            @if (state.SignIn is null && state.SharedWith.Count > 0)
+            {
+                @* Application already used by another installation: nothing is written at Microsoft before the answer. *@
+                <div class="ea-question" role="radiogroup" aria-labelledby="ea-question-title">
+                    <strong id="ea-question-title">@T("Cette application Entra sert déjà à {0}. Que faire ?", ObjectList.Values(state.SharedWith))</strong>
+                    <label class="ea-choice">
+                        <input type="radio" name="ea-share" checked="@(_Choice == ChoiceOwn)" disabled="@_Busy" @onchange="() => Choose(ChoiceOwn)"/>
+                        <span><strong>@T("Créer une application à part pour cette installation")</strong> <span class="ea-muted">@T("Recommandé")</span></span>
+                    </label>
+                    @if (_Choice == ChoiceOwn && !ShowAddress)
+                    {
+                        <label class="ea-field ea-sub">
+                            <span class="ea-label">@T("Étiquette de l'installation")</span>
+                            <input class="form-control form-control-sm font-mono" @bind="_Tag" @bind:event="oninput" disabled="@_Busy" spellcheck="false" maxlength="@EntraInstallationRules.MaxLength"/>
+                            @if (TagError is { } wrongOwn)
+                            {
+                                <span class="ea-error">@wrongOwn</span>
+                            }
+                        </label>
+                    }
+                    <label class="ea-choice">
+                        <input type="radio" name="ea-share" checked="@(_Choice == ChoiceShare)" disabled="@_Busy" @onchange="() => Choose(ChoiceShare)"/>
+                        <span><strong>@T("Partager : ajouter mon adresse")</strong> <span class="ea-muted">@T("Un « Relancer » d'un côté peut couper l'autre.")</span></span>
+                    </label>
+                    <label class="ea-choice">
+                        <input type="radio" name="ea-share" checked="@(_Choice == ChoiceReplace)" disabled="@_Busy" @onchange="() => Choose(ChoiceReplace)"/>
+                        <span><strong>@T("Remplacer : retirer l'adresse de l'autre installation")</strong></span>
+                    </label>
+                    @if (_Choice == ChoiceReplace)
+                    {
+                        <div class="ea-alert">
+                            <strong>@T("{0} ne pourra plus se connecter par Entra ID.", ObjectList.Values(state.SharedWith))</strong>
+                            <label class="ea-field">
+                                <span>@T("Saisissez {0} pour confirmer", state.SharedWith[0])</span>
+                                <input class="form-control form-control-sm font-mono" @bind="_ReplaceTyped" @bind:event="oninput" disabled="@_Busy" spellcheck="false" autocomplete="off"/>
+                            </label>
+                        </div>
+                    }
+                </div>
+            }
+            @if (state.SignIn is null && state.NewApplication && state.InstallationTag is { } ownTag)
+            {
+                <p class="ea-note"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Application à part pour cette installation (étiquette {0}) : le consentement administrateur s'y donne une fois, à l'étape « Permissions accordées ».", ownTag)</p>
+            }
+            @if (state.SignIn is null && state.MissingRedirectUris.Count > 0)
+            {
+                @foreach (var uri in state.MissingRedirectUris)
+                {
+                    <p class="ea-note"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Adresse de retour manquante : {0}", uri)</p>
+                }
+            }
+            @if (state.SignIn is null)
+            {
+                @foreach (var uri in state.ExtraRedirectUris)
+                {
+                    <p class="ea-note"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Adresse de retour en trop : {0}", uri) <span class="text-muted">@T("Inconnue de {app} : à retirer chez Microsoft si elle ne sert plus")</span></p>
+                }
+            }
+            @if (state.SignIn is null && state.NameToFix is { } oldName)
+            {
+                <p class="ea-note"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Nom dans Azure : « {0} » → « {1} »", oldName, state.ExpectedName ?? AppIdentity.Name)</p>
+            }
+
+            @* Refusal of an attempt from a previous opening ("expired code"): not shown on opening, only after an attempt seen here. *@
+            @if (state.SignInError is { } refused && state.SignIn is null && _SignInSeen)
+            {
+                <div class="ea-alert">
+                    <strong>@T("Connexion refusée chez Microsoft.")</strong>
+                    <span>@refused</span>
+                </div>
+            }
+
+            @if (state.SignIn is { } pending)
+            {
+                <div class="ea-code">
+                    <span class="ea-muted">@T("Microsoft affichera « Microsoft Azure CLI » : c'est normal, {0} passe par ce programme de Microsoft pour créer l'application.", Product)</span>
+                    <span>@T("Allez sur cette page et saisissez le code") <span class="font-mono">@ClientDirectoryDialog.ShortUri(pending.VerificationUri)</span></span>
+                    <div class="ea-letters" aria-label="@pending.UserCode">
+                        @foreach (var c in pending.UserCode)
+                        {
+                            <span class="ea-letter font-mono">@c</span>
+                        }
+                    </div>
+                    <div class="ea-code-actions">
+                        <CopyButton Text="@pending.UserCode" Label="@T("Copier le code")" CssClass="btn btn-outline-secondary btn-sm"/>
+                        <a class="btn btn-primary btn-sm" href="@pending.VerificationUri" target="_blank" rel="noopener noreferrer"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir la page")</a>
+                    </div>
+                    <span class="ea-wait"><LoadingSpinner Inline/> @T("En attente de votre connexion, le code expire dans {0}", ClientDirectoryDialog.Countdown(pending.ExpiresAt))</span>
+                    <span class="ea-muted">@T("Utilisez un compte administrateur du locataire de l'équipe.")</span>
+                </div>
+            }
+            else if (state.Started || state.SignedIn)
+            {
+                <ol class="ea-steps">
+                    @foreach (var row in Rows)
+                    {
+                        <li class="ea-step ea-@row.Status.ToLowerInvariant()">
+                            <span class="ea-ico">@StatusIcon(row.Status)</span>
+                            <span class="ea-step-text">
+                                <strong>@StepTitle(row.Step)</strong>
+                                <span class="ea-muted">@(row.Status == ClientDirectoryRules.Failed ? (row.Rights ? row.Reason : T("{0} Rien n'est perdu.", row.Reason ?? "")) : StepDetail(row.Step, state))</span>
+                            </span>
+                            @if (row.Status == ClientDirectoryRules.Failed)
+                            {
+                                <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@_Busy" @onclick="@(row.Rights ? SignInAsync : ResumeAsync)">
+                                    <i class="bi @(row.Rights ? "bi-person" : "bi-arrow-clockwise")" aria-hidden="true"></i> @(row.Rights ? T("Autre compte") : T("Reprendre"))
+                                </button>
+                            }
+                        </li>
+                    }
+                </ol>
+                @if (Rows.Any(r => r.Status == ClientDirectoryRules.Failed && !r.Rights))
+                {
+                    <p class="ea-note">@T("Reprendre repart de l'étape en erreur : l'application déjà créée est gardée.")</p>
+                }
+            }
+            <FormError Message="@_Error"/>
+            @if (_Target is not null && NeedsAction)
+            {
+                <OperationTargetCard @ref="_TargetCard" Target="_Target" ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_State is { } s)
+        {
+            @if (Asking(s))
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@AnswerBlocked" OnClick="AnswerAsync">
+                    @if (_Choice == ChoiceReplace)
+                    {
+                        <i class="bi bi-x-circle" aria-hidden="true"></i> @T("Remplacer")
+                    }
+                    else if (_Choice == ChoiceShare)
+                    {
+                        <i class="bi bi-share" aria-hidden="true"></i> @T("Partager")
+                    }
+                    else
+                    {
+                        <i class="bi bi-microsoft" aria-hidden="true"></i> @T("Créer l'application")
+                    }
+                </ArmedSubmit>
+            }
+            else if (_Again || Finished && NeedsFix(s))
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(AddressError is not null || TagError is not null)" OnClick="AgainAsync">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @(_Again ? T("Relancer") : T("Corriger"))
+                </ArmedSubmit>
+            }
+            else if (Finished)
+            {
+                <button type="button" class="btn btn-cmd act-green" @onclick="() => _Dialog.CloseAsync()"><i class="bi bi-check2" aria-hidden="true"></i> @T("Terminer")</button>
+            }
+            else if (s.SignIn is null && (!s.SignedIn && NeedsSignIn(s) || s.SignInError is not null))
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(AddressError is not null || TagError is not null)" OnClick="SignInAsync">
+                    <i class="bi bi-microsoft" aria-hidden="true"></i> @(s.SignInError is not null && _SignInSeen ? T("Recommencer la connexion") : T("Se connecter à Microsoft"))
+                </ArmedSubmit>
+            }
+            else if (s.SignIn is null && (_Halted || Rows.Any(r => r.Status == ClientDirectoryRules.Failed && !r.Rights)))
+            {
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(AddressError is not null)" OnClick="ResumeAsync">
+                    <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Reprendre")
+                </ArmedSubmit>
+            }
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private OperationTarget? _Target;
+    private EntraAppStateDto? _State;
+    private System.Threading.Timer? _Timer;
+    private string? _Error;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _InFlight;
+    private bool _Open;
+
+    // "Retry" (card): the application is applied again (return addresses, name) then tested, even if everything is done.
+    private bool _Again;
+    private string _Address = "";
+    private string? _SavedAddress;
+
+    // Label of the installation and answer to "This Entra application is already used by …".
+    private const string ChoiceOwn = "own";
+    private const string ChoiceShare = "share";
+    private const string ChoiceReplace = "replace";
+    private string _Tag = "";
+    private string? _SavedTag;
+    private string _Choice = ChoiceOwn;
+    private string _ReplaceTyped = "";
+    private ElementReference _TagInput;
+
+    /// <summary>
+    ///     A sign-in was started or followed during this opening of the window: its refusal is shown; never that of a previous attempt (a
+    ///     stale "expired code", on opening).
+    /// </summary>
+    private bool _SignInSeen;
+
+    // A refusal from the API (not armed, address) stops the automatic continuation until the next action: never calls in a loop.
+    private bool _Halted;
+
+    /// <summary>End of the work (window closed on "Finish", or hidden): the card re-reads its state.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    // Product name in lowercase ("wilco"), never the configured brand.
+    private static string Product => AppIdentity.DefaultName.ToLowerInvariant();
+
+    private bool Finished => _State is { Ready: true } && !_Again;
+
+    private static bool NeedsFix(EntraAppStateDto s) => s.MissingRedirectUris.Count > 0 || s.NameToFix is not null;
+
+    /// <summary>Address field: before the first sign-in, on "Retry", or when the address in force is not suitable.</summary>
+    private bool ShowAddress => _State is { SignIn: null } s && (!s.Started && !s.SignedIn || _Again || s.AddressProblem is not null);
+
+    private string? AddressError => !ShowAddress ? null
+        : string.IsNullOrWhiteSpace(_Address) ? T("Saisissez l'adresse de {0}, en https.", Product)
+        : PublicAddressRules.Error(_Address) is { } error ? error
+        : Entities.Services.SignInRules.RedirectNeedsHttps(_Address.Trim().TrimEnd('/') + Entities.Services.SignInRules.ReturnPath) ? T("Entra ID refuse une adresse en http hors localhost.") : null;
+
+    private string? TagError => EntraInstallationRules.Error(_Tag);
+
+    private static bool Asking(EntraAppStateDto s) => s.SignIn is null && s.SharedWith.Count > 0;
+
+    /// <summary>Answer ready: a valid new label (separate application), or the other installation's address typed again (Replace).</summary>
+    private bool AnswerBlocked => _State is not { } s || _Choice switch
+    {
+        ChoiceOwn => EntraInstallationRules.Normalize(_Tag) is not { } tag || TagError is not null || tag == s.InstallationTag,
+        ChoiceReplace => s.SharedWith.Count == 0 || !EntraInstallationRules.ConfirmsRoot(_ReplaceTyped, s.SharedWith[0]),
+        _ => false
+    };
+
+    private void Choose(string choice)
+    {
+        _Choice = choice;
+        if (choice == ChoiceOwn && EntraInstallationRules.Normalize(_Tag) is null)
+            _Tag = _State?.SuggestedTag ?? "";
+    }
+
+    private IReadOnlyList<string> ExpectedUris => PublicAddressRules.Normalize(_Address) is { } root
+        ? [root + Entities.Services.SignInRules.ReturnPath, root + "/signin-oidc", root + "/signout-callback-oidc"] : [];
+
+    private string Title => Finished ? T("Entra ID connecté") : T("Connexion à Entra ID");
+
+    private IReadOnlyList<ClientDirectoryStepDto> Rows => _State is not { } s ? []
+        : [.. s.Steps.Select((step, i) => _InFlight && step.Status == ClientDirectoryRules.ToDo && s.Steps.Take(i).All(p => p.Status == ClientDirectoryRules.Done)
+            ? step with { Status = ClientDirectoryRules.Running } : step)];
+
+    /// <summary>The arming card stays as long as an action awaits the operator (sign-in, resume); hidden while it runs by itself.</summary>
+    private bool NeedsAction => _State is { } q && Asking(q) || _State is { } s && s.SignIn is null && (_Again || Finished && NeedsFix(s)) || _State is { } t && !Finished && t.SignIn is null && (_Halted || t.SignInError is not null || NeedsSignIn(t) || Rows.Any(r => r.Status == ClientDirectoryRules.Failed));
+
+    private static bool NeedsSignIn(EntraAppStateDto s) => s.Steps.FirstOrDefault(x => x.Step == "Connexion")?.Status != ClientDirectoryRules.Done;
+
+    /// <remarks><c>focusTag</c>: opened by "Set up" from Health (shared application), the cursor goes to the label field.</remarks>
+    public async Task ShowAsync(EntraAppStateDto? state = null, bool again = false, bool focusTag = false)
+    {
+        _Busy = false;
+        (_Error, _Busy, _InFlight, _Ready, _Halted, _Open, _Again) = (null, false, false, false, false, true, again);
+        _State = state ?? (await _Api.GetEntraAppAsync()).Data;
+        (_SavedTag, _Choice, _ReplaceTyped) = (_State?.InstallationTag, ChoiceOwn, "");
+        _Tag = _SavedTag ?? (focusTag ? _State?.SuggestedTag ?? "" : "");
+        _SavedAddress = (await _Api.GetPublicAddressAsync()).Data?.Url;
+        _Address = _SavedAddress ?? _Nav.BaseUri.TrimEnd('/');
+        _SignInSeen = _State?.SignIn is not null;
+        var all = (await _Api.GetDatacentersAsync()).Data ?? [];
+        var dc = ProductionArmingRules.ToArm(all, d => d.Protection).FirstOrDefault();
+        _Target = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("application « {0} », une fois", _State?.ExpectedName ?? AppIdentity.Name));
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        if (focusTag)
+        {
+            try
+            {
+                await _TagInput.FocusAsync();
+            }
+            catch (InvalidOperationException)
+            {
+                // Field not displayed (sign-in in progress at Microsoft): nothing to do.
+            }
+        }
+        _Timer ??= new System.Threading.Timer(_ => _ = InvokeAsync(TickAsync), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+    }
+
+    private async Task SignInAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Halted = false;
+        _Busy = true;
+        _Error = null;
+        _SignInSeen = true;
+        await ActAsync(() => _Api.EntraAppSignInAsync(), T("connexion à Microsoft"), T("Code de Microsoft prêt."));
+        _Busy = false;
+    }
+
+    /// <summary>"Retry" or "Fix": address saved if changed, then the application applied again and tested (sign-in requested if needed).</summary>
+    private async Task AgainAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Halted, _Busy, _Error, _InFlight) = (false, true, null, true);
+        await ActAsync(() => _Api.EntraAppRunAsync(again: true), T("connexion à Entra ID"), T("Connexion à Entra ID relancée."));
+        (_InFlight, _Busy) = (false, false);
+        if (_Error is null)
+            _Again = false;
+    }
+
+    /// <summary>
+    ///     Answer to "This Entra application is already used by …": separate application (label saved then retry), share or replace
+    ///     (label never saved).
+    /// </summary>
+    private async Task AnswerAsync()
+    {
+        if (_Busy)
+            return;
+
+        (_Halted, _Busy, _Error, _InFlight) = (false, true, null, true);
+        var removed = _Choice == ChoiceReplace ? ObjectList.Values(_State?.SharedWith ?? []) : "";
+        await (_Choice switch
+        {
+            ChoiceReplace => ActAsync(() => _Api.EntraAppAnswerAsync(true, _ReplaceTyped), T("connexion à Entra ID"), T("Adresses de {0} retirées de l'application.", removed), withTag: false),
+            ChoiceShare => ActAsync(() => _Api.EntraAppAnswerAsync(false, null), T("connexion à Entra ID"), T("Application partagée : votre adresse est ajoutée."), withTag: false),
+            _ => ActAsync(() => _Api.EntraAppRunAsync(again: true), T("connexion à Entra ID"), T("Application à part en cours de création."))
+        });
+        (_InFlight, _Busy) = (false, false);
+        if (_Error is null)
+            (_Again, _ReplaceTyped) = (false, "");
+    }
+
+    /// <summary>Label saved if changed (before the action that follows); the application of the new label is looked up or created by the retry.</summary>
+    private async Task<ApiResponse<EntraAppStateDto>?> SaveTagAsync()
+    {
+        var tag = EntraInstallationRules.Normalize(_Tag);
+        if (tag == EntraInstallationRules.Normalize(_SavedTag))
+            return null;
+        var saved = await _Api.SetEntraAppTagAsync(tag);
+        if (!saved.Success)
+            return ApiResponse<EntraAppStateDto>.Fail(saved.Error?.Code ?? "error", saved.Error?.Message ?? "");
+        _SavedTag = saved.Data?.InstallationTag;
+        return null;
+    }
+
+    /// <summary>Permanent address saved in the public address setting (same check and same audit as Settings), if changed.</summary>
+    private async Task<ApiResponse<EntraAppStateDto>?> SaveAddressAsync()
+    {
+        if (!ShowAddress || PublicAddressRules.Normalize(_Address) is not { } address || address == PublicAddressRules.Normalize(_SavedAddress))
+            return null;
+        var saved = await _Api.SetPublicAddressAsync(address);
+        if (!saved.Success)
+            return ApiResponse<EntraAppStateDto>.Fail(saved.Error?.Code ?? "error", saved.Error?.Message ?? "");
+        _SavedAddress = saved.Data?.Url ?? address;
+        return null;
+    }
+
+    private async Task ResumeAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Halted = false;
+        _Busy = true;
+        _Error = null;
+        _InFlight = true;
+        await ActAsync(() => _Api.EntraAppRunAsync(), T("connexion à Entra ID"), T("Connexion à Entra ID reprise."));
+        (_InFlight, _Busy) = (false, false);
+    }
+
+    /// <summary>Operator action: arming of the card, then the call; a refusal stays in the window.</summary>
+    private async Task ActAsync(Func<Task<ApiResponse<EntraAppStateDto>>> call, string label, string done, bool withTag = true)
+    {
+        ApiResponse<EntraAppStateDto>? last = null;
+        await _Runner.RunInFormAsync(async () =>
+        {
+            last = await SaveAddressAsync() ?? (withTag ? await SaveTagAsync() : null) ?? await call();
+            return last.Success ? ApiResponse<OperationResult>.Ok(new OperationResult()) : ApiResponse<OperationResult>.Fail(last.Error?.Code ?? "error", last.Error?.Message ?? "");
+        }, label, done, error => (_Error, _Halted) = (error?.Message, true));
+        if (last?.Data is { } state)
+            _State = state;
+    }
+
+    /// <summary>Every 2 s, window open: state re-read (the operator's sign-in is detected there), then the next part started once signed in.</summary>
+    private async Task TickAsync()
+    {
+        if (!_Open || _InFlight || _Halted || _Busy || _State is null || Finished)
+            return;
+        _InFlight = true;
+        try
+        {
+            if ((await _Api.GetEntraAppAsync()).Data is not { } state)
+                return;
+            _State = state;
+            _SignInSeen |= state.SignIn is not null;
+            if (state.SignIn is not null || state.SignInError is not null || !state.SignedIn || state.AddressProblem is not null || state.SharedWith.Count > 0
+                || Rows.Any(r => r.Status == ClientDirectoryRules.Failed) || state.Ready)
+                return;
+            var run = await _Api.EntraAppRunAsync();
+            if (run.Data is { } ran)
+            {
+                _State = ran;
+                if (ran.Ready)
+                {
+                    _Toasts.ShowSuccess(T("Entra ID connecté : le bouton « Se connecter avec votre compte Entra ID » est prêt."));
+                    await OnDone.InvokeAsync();
+                }
+            }
+            else
+                (_Error, _Halted) = (run.Error?.Message, true);
+        }
+        finally
+        {
+            _InFlight = false;
+            StateHasChanged();
+        }
+    }
+
+    private string StepTitle(string step) => step switch
+    {
+        "Connexion" => T("Connexion à Microsoft"),
+        "Locataire" => T("Locataire de l'équipe"),
+        "Application" => T("Application « {0} »", _State?.ExpectedName ?? AppIdentity.Name),
+        "Principal" => T("Principal de service"),
+        "Consentement" => T("Permissions accordées"),
+        "Secret" => T("Secret rangé dans le fournisseur"),
+        "Test" => T("Test de connexion"),
+        _ => step
+    };
+
+    private string StepDetail(string step, EntraAppStateDto state) => step switch
+    {
+        "Connexion" => T("compte administrateur du locataire"),
+        "Locataire" => state.Tenant ?? "",
+        "Application" => state.ClientId ?? T("adresses de retour, groupes dans le jeton"),
+        "Principal" => T("pour le consentement"),
+        "Consentement" => "openid, profile, email, " + ObjectList.Values(SignInRules.GraphPermissions),
+        "Secret" => T("chiffré, jamais montré"),
+        "Test" => T("comme « Tester » du fournisseur"),
+        _ => ""
+    };
+
+    private static RenderFragment StatusIcon(string status) => __builder =>
+    {
+        switch (status)
+        {
+            case ClientDirectoryRules.Done:
+                <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+                break;
+            case ClientDirectoryRules.Running:
+                <LoadingSpinner Inline/>
+                break;
+            case ClientDirectoryRules.Failed:
+                <i class="bi bi-exclamation-octagon-fill" aria-hidden="true"></i>
+                break;
+            default:
+                <i class="bi bi-circle" aria-hidden="true"></i>
+                break;
+        }
+    };
+
+    private async Task ClosedAsync()
+    {
+        _Open = false;
+        await OnDone.InvokeAsync();
+    }
+
+    public void Dispose() => _Timer?.Dispose();
+}

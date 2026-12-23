@@ -1,0 +1,46 @@
+@* "More actions" menu of a datacenter or a PBS (card, diagram panel): edit, web interface, token commands, delete. *@
+
+<div class="vm-more endpoint-menu">
+    <button type="button" class="btn btn-icon page-more-btn endpoint-menu-btn @(_Open ? "active" : "")" @onclick="() => _Open = !_Open"
+            title="@T("Plus d'actions")" aria-label="@(T("Plus d'actions pour {0}", Endpoint.Name))" aria-haspopup="menu" aria-expanded="@(_Open ? "true" : "false")">
+        <i class="bi bi-three-dots" aria-hidden="true"></i>
+    </button>
+    @if (_Open)
+    {
+        <div class="vm-more-backdrop" @onclick="() => _Open = false"></div>
+        <div class="vm-more-menu" role="menu" aria-label="@(T("Actions de {0}", Endpoint.Name))" @onclick="() => _Open = false">
+            @if (OnEdit.HasDelegate)
+            {
+                <button type="button" class="vm-more-item act-blue" role="menuitem" @onclick="() => OnEdit.InvokeAsync(Endpoint)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+            }
+            <a class="vm-more-item" role="menuitem" href="@WebLinks.Root(Endpoint)" target="_blank" rel="noopener">
+                <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Interface web")
+            </a>
+            <a class="vm-more-item" role="menuitem" href="@TokenGuideLink">
+                <i class="bi bi-key" aria-hidden="true"></i> @T("Commandes du jeton")
+            </a>
+            <span class="endpoint-menu-separator" aria-hidden="true"></span>
+            <button type="button" class="vm-more-item act-red" role="menuitem" @onclick="() => OnDelete.InvokeAsync(Endpoint)">
+                <i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")
+            </button>
+        </div>
+    }
+</div>
+
+@code {
+    private bool _Open;
+
+    [Parameter, EditorRequired]
+    public DatacenterDto Endpoint { get; set; } = null!;
+
+    /// <summary>Edit: absent from the menu when the page already shows the button (diagram panel).</summary>
+    [Parameter]
+    public EventCallback<DatacenterDto> OnEdit { get; set; }
+
+    [Parameter]
+    public EventCallback<DatacenterDto> OnDelete { get; set; }
+
+    /// <summary>Token guide, with the commands written for the token of this datacenter or this PBS.</summary>
+    private string TokenGuideLink =>
+        $"/infrastructure?tab=token&{(Endpoint.Kind == EndpointKind.Pbs ? "pbs" : "pve")}={Uri.EscapeDataString(Endpoint.TokenId)}";
+}

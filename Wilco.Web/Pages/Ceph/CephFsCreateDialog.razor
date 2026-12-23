@@ -1,0 +1,218 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "New CephFS" (Ceph page, Pools tab, no. 32·58 and 32·59), a single window: the name, the banner of the
+    metadata servers (MDS) — green if two are free, yellow with the nodes where to create some otherwise (two ticked by default: one
+    active, one standby) —, the Proxmox storage, the PGs folded under "Advanced settings", then what the application will do in order (or
+    the command if there is nothing to create first), the target and the arming. A second CephFS is allowed. Rules: CephCreateRules,
+    revalidated by the API.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="cfc" Title="@T("Nouveau CephFS")" TitleIcon="bi-folder-plus" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Open && _Plan is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Open && _Plan is { } plan)
+        {
+            var errors = Errors;
+            var mds = CephCreateRules.MdsPlan(plan);
+            var (data, metadata) = CephCreateRules.FsPools(_Name.Trim());
+            <label class="cfc-field">
+                <span class="form-label">@T("Nom du CephFS")</span>
+                <input type="text" class="form-control @(errors.Name is null ? "" : "is-invalid")" maxlength="40" @bind="_Name" aria-label="@T("Nom du CephFS")"/>
+            </label>
+            <FormError Message="@errors.Name"/>
+            <p class="cfc-hint">@T("{app} crée les pools « {0} » et « {1} ».", data, metadata)</p>
+
+            @if (mds.Ready)
+            {
+                <div class="cfc-mds cfc-mds-ok">
+                    <strong><i class="bi bi-check-circle" aria-hidden="true"></i> @T("{0} serveurs de métadonnées prêts", mds.Free.Count)</strong>
+                    <span>@T("{0}. {app} ne crée rien de plus.", Roles(mds.Free))</span>
+                </div>
+            }
+            else
+            {
+                <div class="cfc-mds cfc-mds-warn">
+                    @if (mds.Required)
+                    {
+                        <strong><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Aucun serveur de métadonnées libre")</strong>
+                        <span>@T("CephFS en demande au moins un. {app} en crée un par nœud choisi ci-dessous, puis le CephFS. Deux nœuds : un actif et un de secours.")</span>
+                    }
+                    else
+                    {
+                        <strong><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("1 serveur de métadonnées, sans secours")</strong>
+                        <span>@T("{0}. Si ce nœud tombe, CephFS s'arrête. Ajouter un secours est conseillé.", Roles(mds.Free))</span>
+                    }
+                    <MultiSelect TValue="string" Choice="true" Label="@T("Nœuds")" Icon="bi-hdd-rack" AriaLabel="@T("Nœuds où créer un serveur de métadonnées")"
+                                 Options="NodeOptions(plan)" @bind-Selected="_MdsNodes"/>
+                    <FormError Message="@errors.Mds"/>
+                </div>
+            }
+
+            <label class="form-check form-switch cfc-switch">
+                <input type="checkbox" class="form-check-input" @bind="_AddStorage"/>
+                <span><strong>@T("Ajouter aux stockages de Proxmox")</strong><small>@T("Le CephFS devient un stockage (ISO, modèles, sauvegardes, snippets).")</small></span>
+            </label>
+
+            <button type="button" class="cfc-fold" aria-expanded="@(_Advanced ? "true" : "false")" @onclick="() => _Advanced = !_Advanced">
+                <i class="bi @(_Advanced ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Réglages avancés")
+            </button>
+            @if (_Advanced)
+            {
+                <div class="cfc-advanced">
+                    <label>
+                        <span class="form-label">@T("PG du pool de données")</span>
+                        <input type="number" class="form-control @(errors.PgNum is null ? "" : "is-invalid")" min="@ProxmoxValidator.MinCephFsPgNum" max="@ProxmoxValidator.MaxCephPgNum"
+                               @bind="_PgTyped" @bind:event="oninput" aria-label="@T("PG du pool de données")"/>
+                    </label>
+                    <FormError Message="@errors.PgNum"/>
+                    <p class="cfc-hint">@T("Ignoré tant que l'autoscaler est actif ; le pool de métadonnées reste petit.")</p>
+                </div>
+            }
+
+            @if (errors.First is null)
+            {
+                @if (Created.Count > 0)
+                {
+                    <div class="cfc-steps">
+                        <span class="form-label">@T("Ce que {app} fait, dans l'ordre")</span>
+                        <ol>
+                            @foreach (var node in Created)
+                            {
+                                <li>@T("Créer le serveur de métadonnées sur {0}", node)</li>
+                            }
+                            <li>@(Created.Count > 1 ? T("Attendre qu'ils soient prêts") : T("Attendre qu'il soit prêt"))</li>
+                            <li>@(_AddStorage ? T("Créer le CephFS « {0} » et son stockage", _Name.Trim()) : T("Créer le CephFS « {0} »", _Name.Trim()))</li>
+                        </ol>
+                    </div>
+                }
+                else
+                {
+                    <FoldedCommand Command="@CephCreateRules.FsCommand(Request)"/>
+                }
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("CephFS {0}", _Name.Trim()), Passkey: PasskeyPlan.ForTool(ToolIds.CephFsCreate)))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Plan is null || Errors.First is not null)" OnClick="RunAsync">
+            <i class="bi bi-folder-plus" aria-hidden="true"></i> @SubmitLabel
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CephCreatePlanDto? _Plan;
+    private ErrorDetail? _Error;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _Advanced;
+
+    private string _Name = "cephfs";
+    private bool _AddStorage = true;
+    private string _PgTyped = "128";
+    private IReadOnlySet<string> _MdsNodes = new HashSet<string>(StringComparer.Ordinal);
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Job launched, with the two expected pools: the page follows the job, rereads Ceph and highlights the new lines.</summary>
+    [Parameter]
+    public EventCallback<(JobDto Job, IReadOnlyList<string> Pools)> OnLaunched { get; set; }
+
+    /// <summary>Checked nodes where to create an MDS (none when two free MDS are already there: the green banner offers nothing).</summary>
+    private IReadOnlyList<string> Created => _Plan is { } plan && !CephCreateRules.MdsPlan(plan).Ready ? [.. _MdsNodes.Order(StringComparer.Ordinal)] : [];
+
+    private CephFsCreateRequest Request => new()
+    {
+        Name = _Name.Trim(),
+        MdsNodes = Created,
+        PgNum = int.TryParse(_PgTyped, NumberStyles.None, CultureInfo.InvariantCulture, out var pg) ? pg : -1,
+        AddStorage = _AddStorage
+    };
+
+    private CephFsCreateErrors Errors => CephCreateRules.FsErrors(Request, _Plan);
+
+    private string SubmitLabel => Created.Count switch
+    {
+        0 => T("Créer le CephFS"),
+        1 => T("Créer 1 serveur et le CephFS"),
+        var n => T("Créer {0} serveurs et le CephFS", n)
+    };
+
+    /// <summary>Free MDS and the role they will take: the first active, the others standby.</summary>
+    private static string Roles(IReadOnlyList<string> free) =>
+        ObjectList.Values(free.Select((node, i) => i == 0 ? T("{0} (actif)", node) : T("{0} (secours)", node)));
+
+    /// <summary>Nodes without an MDS: those without Ceph remain selectable, their refusal is said under the list.</summary>
+    private static IReadOnlyList<SelectOption<string>> NodeOptions(CephCreatePlanDto plan) =>
+    [
+        .. plan.Nodes.Where(n => !CephCreateRules.HasMds(plan, n.Name))
+            .Select(n => new SelectOption<string>(n.Name, n.Name) { Icon = "bi-hdd-rack", Hint = n.State == CephNodeState.Ready ? null : T("sans Ceph") })
+    ];
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_Open, _Busy, _Ready, _Plan, _Error, _Advanced, _AddStorage, _PgTyped) = (true, false, false, null, null, false, true, "128");
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await ReadAsync(ct);
+    }
+
+    private Task LoadAsync() => ReadAsync(_Reads.Renew());
+
+    private async Task ReadAsync(CancellationToken ct)
+    {
+        _Error = null;
+        var response = await _Api.GetCephCreatePlanAsync(Datacenter.Id);
+        if (ct.IsCancellationRequested)
+            return;
+        (_Plan, _Error) = (response.Data, response.Error);
+        if (_Plan is { } plan)
+        {
+            _Name = CephCreateRules.FreeName("cephfs", "", name => CephCreateRules.FsErrors(new CephFsCreateRequest { Name = name, MdsNodes = ["-"] }, plan).Name is null);
+            _MdsNodes = new HashSet<string>(CephCreateRules.MdsPlan(plan).Proposed, StringComparer.Ordinal);
+        }
+
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = Request;
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.CreateCephFsAsync(Datacenter.Id, request), T("Nouveau CephFS"));
+        _Busy = false;
+        if (job is null)
+            return;
+        await _Dialog.CloseAsync();
+        var (data, metadata) = CephCreateRules.FsPools(request.Name);
+        await OnLaunched.InvokeAsync((job, [data, metadata]));
+    }
+
+    private void OnClosed()
+    {
+        _Reads.Cancel();
+        _Open = false;
+    }
+}

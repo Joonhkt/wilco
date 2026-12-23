@@ -1,0 +1,13 @@
+/* "Add a site" / "Edit" / "Remove" window of a reverse proxy. */
+::deep.rps-dialog { width: min(52rem, calc(100vw - 2rem)); }
+.rps-form { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem 1rem; }
+.rps-full { grid-column: 1 / -1; }
+.rps-target { display: grid; grid-template-columns: 1fr 6.5rem; gap: 0.5rem; }
+.rps-other { margin-top: 0.5rem; }
+.rps-hint { display: block; margin-top: 0.25rem; color: var(--text-muted); font-size: 0.75rem; }
+.rps-check { display: inline-flex; align-items: center; gap: 0.4rem; margin-top: 0.4rem; color: var(--text-muted); font-size: 0.8125rem; }
+.rps-warn { display: flex; gap: 0.5rem; margin: 0.75rem 0 0; padding: 0.5rem 0.75rem; border-radius: var(--radius-8); background: var(--warning-bg); color: var(--warning-text); font-size: 0.8125rem; }
+.rps-ok { color: var(--success-text); }
+.rps-err { color: var(--danger-text); }
+.rps-sites { margin: 0.25rem 0 0.75rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-8); background: var(--bg-secondary); font-family: var(--font-mono); font-size: 0.8125rem; line-height: 1.7; }
+.rps-details { margin: 0.5rem 0 0; padding-left: 1.1rem; font-size: 0.8125rem; }

@@ -1,0 +1,42 @@
+/* Zone, VNet or subnet: fields in a column, one sentence, then the target and arming. */
+
+.sdo-intro {
+    margin: 0 0 0.875rem;
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+}
+
+.sdo-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-bottom: 0.75rem;
+}
+
+.sdo-fields .form-label { margin: 0.4rem 0 0; }
+
+.sdo-check {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+    font-size: 0.875rem;
+}
+
+.sdo-range {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.5rem;
+}
+
+.sdo-invalid {
+    margin: 0 0 0.5rem;
+    color: var(--danger-text);
+    font-size: 0.8125rem;
+}
+
+.sdo-note {
+    margin: 0 0 0.75rem;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}

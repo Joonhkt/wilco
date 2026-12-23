@@ -1,0 +1,258 @@
+@using System.Text
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    Run a command: one VM per command, a single window: the target, the command, the arming
+    (or the passkey signature of the exact command and of its VM) and the result. "VM command" function; the API validates everything again
+    (length, VM running, arming, signed scope) and audits the command and its code, never the output.
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="vm-dialog gcmd-dialog" CloseLabel="@(_Result is null ? T("Annuler") : T("Fermer"))">
+    <ChildContent>
+        @{ var g = Guest.Summary; }
+        <div class="gcmd-target">
+            <i class="bi @(g.Type == GuestType.Lxc ? "bi-box" : "bi-display")" aria-hidden="true"></i>
+            <span class="gcmd-target-name"><strong>@g.Name</strong><span class="text-muted small">@Detail</span></span>
+            <span class="gcmd-state gcmd-state-@StateTone">@StateLabel</span>
+        </div>
+
+        @if (_Result is { } result)
+        {
+            <div class="gcmd-run">
+                <div class="gcmd-run-head">
+                    <code class="gcmd-sent">@_Sent</code>
+                    <span class="text-muted small">@Seconds(result.Seconds)</span>
+                    <span class="gcmd-code gcmd-code-@(result.ExitCode == 0 ? "ok" : "ko")">@T("code {0}", result.ExitCode?.ToString(CultureInfo.InvariantCulture) ?? "?")</span>
+                    @if (result.Truncated)
+                    {
+                        <span class="gcmd-code gcmd-code-warn">@T("tronquée")</span>
+                    }
+                    <button type="button" class="btn btn-link btn-sm p-0" @onclick="() => _OutputHidden = !_OutputHidden">
+                        @(_OutputHidden ? T("Afficher la sortie") : T("Masquer la sortie"))
+                    </button>
+                </div>
+                @if (!_OutputHidden)
+                {
+                    <StepOutputPane Text="@(result.Output ?? "")"/>
+                }
+                @if (result.TimedOut)
+                {
+                    <p class="gcmd-note gcmd-note-warn">@T("Interrompue après {0} (durée maximale). La sortie lue s'arrête ici.", Duration(_Limits?.MaxSeconds ?? 0))</p>
+                }
+                @if (result.Truncated)
+                {
+                    <p class="gcmd-note gcmd-note-warn">@T("Sortie tronquée à {0}.", DisplayFormat.Bytes(_Limits?.MaxOutputBytes ?? 0))</p>
+                    <p class="text-muted small mb-0">@T("Le journal d'audit garde la commande et son code, jamais la sortie. Filtre la commande (head, grep) pour une sortie plus courte.")</p>
+                }
+            </div>
+        }
+        else if (_Error is { } error && !_Busy)
+        {
+            <div class="gcmd-refusal" role="alert">
+                <strong>@(SignatureRefused ? T("Refusé par le connecteur.") : T("Rien n'a été lancé."))</strong>
+                <span>@error.Message</span>
+                @if (SignatureRefused)
+                {
+                    <span class="text-muted small">@T("Cela arrive si la commande a changé après la signature. Signe de nouveau.")</span>
+                }
+            </div>
+        }
+        else
+        {
+            <label class="gcmd-field">
+                <span class="gcmd-label">@T("Commande")</span>
+                <textarea class="form-control gcmd-input" rows="3" spellcheck="false" autocomplete="off" placeholder="@T("Écris une commande")"
+                          @bind="_Command" @bind:event="oninput" @bind:after="() => _Touched = true" disabled="@(Blocked is not null || _Busy)"></textarea>
+            </label>
+            <div class="gcmd-meta">
+                <span class="@(TooLong ? "gcmd-count-over" : "text-muted")">
+                    @(TooLong ? T("{0} sur {1} octets : trop longue", Bytes, MaxBytes) : T("{0} sur {1} octets", Bytes, MaxBytes))
+                </span>
+                <span class="text-muted">@T("Lancée par sh, ou PowerShell sur Windows")</span>
+            </div>
+            @if (_Limits is not null)
+            {
+            <div class="gcmd-facts">
+                <span><span class="text-muted">@T("Durée maximale")</span> <strong>@Duration(_Limits.MaxSeconds)</strong></span>
+                <span><span class="text-muted">@T("Sortie gardée")</span> <strong>@T("{0} au plus", DisplayFormat.Bytes(_Limits.MaxOutputBytes))</strong></span>
+            </div>
+            }
+            @if (Blocked is { } why)
+            {
+                <p class="gcmd-note gcmd-note-warn">@why</p>
+            }
+            else if (TooLong)
+            {
+                <p class="gcmd-note gcmd-note-warn">@T("Coupe la commande, ou mets-la dans un script déjà présent dans la VM.")</p>
+            }
+            else if (_Touched && string.IsNullOrWhiteSpace(_Command))
+            {
+                <p class="gcmd-note">@T("La commande est vide. Rien n'a été lancé.")</p>
+            }
+            @if (_Busy)
+            {
+                @* The card stays mounted during the launch: the passkey (or code) signature is done first, in this window. *@
+                <div class="gcmd-run">
+                    <div class="gcmd-run-head">
+                        <LoadingSpinner Inline/>
+                        <code class="gcmd-sent">@_Sent</code>
+                        <span class="text-muted small">@T("Commande en cours")</span>
+                        <span class="text-muted small">@T("{0} s sur {1}", _Elapsed, _Limits?.MaxSeconds ?? 0)</span>
+                    </div>
+                    <p class="text-muted small mb-0">@T("Fermer la fenêtre n'arrête pas la commande : elle va au bout et reste au journal d'audit.")</p>
+                </div>
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: PasskeyPlan.ForGuestCommand(g.Type, g.VmId, _Command)))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Result is { } done)
+        {
+            <CopyButton Text="@done.Output" Label="@T("Copier la sortie")" CssClass="vm-dialog-primary"/>
+        }
+        else if (_Error is not null && !_Busy)
+        {
+            <button type="button" class="btn btn-primary vm-dialog-primary" @onclick="RetryAsync">
+                <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @(SignatureRefused ? T("Signer de nouveau") : T("Réessayer"))
+            </button>
+        }
+        else
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!CanRun)" Tone="ActionTone.Blue" CssClass="vm-dialog-primary btn-cmd" OnClick="RunAsync">
+                <i class="bi bi-play-fill" aria-hidden="true"></i>@T("Lancer")
+            </ArmedSubmit>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private bool _Busy;
+    // Window opening: a command launched before never writes into the reopened form.
+    private int _Generation;
+    // A command is still going out (window closed then reopened): only one at a time.
+    private bool _Running;
+    private bool _Touched;
+    private bool _OutputHidden;
+    private string _Command = "";
+    private string _Sent = "";
+    private int _Elapsed;
+    private Timer? _Ticker;
+    private GuestCommandLimitsDto? _Limits;
+    private GuestCommandResultDto? _Result;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    private string Title => _Result is not null ? T("Résultat de {0}", Guest.Summary.Name) : T("Lancer une commande dans {0}", Guest.Summary.Name);
+
+    private string Detail => Guest.Summary.Type == GuestType.Lxc
+        ? T("conteneur {0} · pct exec", Guest.Summary.VmId)
+        : T("VM {0} · agent QEMU", Guest.Summary.VmId);
+
+    private int Bytes => Encoding.UTF8.GetByteCount(_Command);
+
+    private int MaxBytes => _Limits?.MaxCommandBytes ?? GuestCommandRules.MaxCommandBytes;
+
+    private bool TooLong => Bytes > MaxBytes;
+
+    private bool AgentOff => Guest.Summary.Type == GuestType.Qemu && Guest.Agent == false;
+
+    /// <summary>Why nothing can be sent to this VM (stopped, QEMU agent disabled); null if it can receive a command.</summary>
+    private string? Blocked => PasskeyOnTest ? T("Sur un datacenter de test, l'armement par passkey de la production bloque les commandes libres dans les VM : commande impossible ici tant que ce réglage est actif.")
+        : _Running && !_Busy ? T("La commande précédente tourne encore dans {0} : attendez sa fin.", Guest.Summary.Name)
+        : !Guest.Summary.IsRunning ? T("{0} est arrêtée : rien ne peut lui être lancé.", Guest.Summary.Name)
+        : AgentOff ? T("L'agent QEMU de {0} n'est pas activé : rien ne peut lui être lancé.", Guest.Summary.Name)
+        : null;
+
+    /// <summary>"Production arming by passkey" turned on on a test datacenter: the veto requires the command signature, which this datacenter does not offer.</summary>
+    private bool PasskeyOnTest => _Limits?.ProductionPasskey == true && Datacenter.Protection == DatacenterProtection.Test;
+
+    private bool CanRun => _Limits is not null && Blocked is null && !TooLong && !string.IsNullOrWhiteSpace(_Command);
+
+    private string StateLabel => !Guest.Summary.IsRunning ? T("arrêtée") : AgentOff ? T("agent muet") : T("en marche");
+
+    private string StateTone => Guest.Summary.IsRunning && !AgentOff ? "ok" : "off";
+
+    /// <summary>Connector refusal on a production datacenter: signed scope missing or other command (⑫).</summary>
+    private bool SignatureRefused => _Error?.Code == ApiErrorCodes.DatacenterLocked && Datacenter.Protection == DatacenterProtection.Production;
+
+    private static string Duration(int seconds) => seconds >= 60 && seconds % 60 == 0
+        ? T("{0} min", seconds / 60)
+        : T("{0} s", seconds);
+
+    private static string Seconds(double seconds) => T("{0} s", seconds.ToString("0.#", CultureInfo.CurrentCulture));
+
+    public async Task ShowAsync()
+    {
+        _Generation++;
+        (_Command, _Sent, _Touched, _Busy, _Result, _Error, _Elapsed, _OutputHidden) = ("", "", false, false, null, null, 0, false);
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        var response = await _Api.GetGuestCommandLimitsAsync(Datacenter.Id, Guest.Summary.VmId);
+        (_Limits, _Error) = (response.Data, response.Error);
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Running)
+            return;
+        var (name, command, generation) = (Guest.Summary.Name, _Command, _Generation);
+        (_Busy, _Running, _Error, _Elapsed, _Sent) = (true, true, null, 0, command);
+        _Ticker?.Dispose();
+        _Ticker = new Timer(_ => _ = InvokeAsync(() =>
+        {
+            if (generation != _Generation)
+                return;
+            _Elapsed++;
+            StateHasChanged();
+        }), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        try
+        {
+            var result = await _Runner.RunValueInFormAsync(() => _Api.RunGuestCommandAsync(Datacenter.Id, Guest.Summary.VmId, new GuestCommandRequest { Command = command }),
+                T("Commande dans {0}", name), T("Commande terminée dans {0}", name), error =>
+                {
+                    if (generation == _Generation)
+                        _Error = error;
+                });
+            if (generation == _Generation)
+                _Result = result;
+        }
+        finally
+        {
+            _Running = false;
+            _Ticker?.Dispose();
+            _Ticker = null;
+            if (generation == _Generation)
+                _Busy = false;
+        }
+    }
+
+    /// <summary>"Retry" or "Sign again": back to the form, the command kept; a new signature is requested at launch.</summary>
+    private async Task RetryAsync()
+    {
+        _Error = null;
+        if (_Limits is null)
+        {
+            var response = await _Api.GetGuestCommandLimitsAsync(Datacenter.Id, Guest.Summary.VmId);
+            (_Limits, _Error) = (response.Data, response.Error);
+        }
+
+        StateHasChanged();
+        await Task.Yield();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    public void Dispose() => _Ticker?.Dispose();
+}

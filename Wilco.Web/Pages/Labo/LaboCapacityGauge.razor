@@ -1,0 +1,102 @@
+@inject PublicSettingsState _PublicSettings
+@*
+    Capacity safeguards of the lab: cluster RAM (and lab RAM if it has a ceiling), with the effect of a creation ("62 % → 68 %, ceiling 85 %");
+    node by node for admins. Same calculation as the API (LaboCapacity).
+*@
+@{
+    var before = Check?.ClusterPercentBefore ?? LaboCapacity.ClusterPercent(Capacity);
+    var after = Check?.ClusterPercentAfter ?? before;
+    var laboAfter = Check?.LaboAfterMb ?? Capacity.LaboReservedMb;
+}
+<div class="labo-capacity">
+    <div class="labo-capacity-line">
+        <span class="labo-capacity-label"><i class="bi bi-memory"></i> @T("RAM du cluster")</span>
+        <div class="labo-gauge" role="img" aria-label="@ClusterText(before, after)">
+            <div class="labo-gauge-fill @LaboFleet.CapLevel(before, Capacity.ClusterRamMaxPercent, _Warning)" style="width:@CssLength.FromPercent(before)"></div>
+            @if (after > before)
+            {
+                <div class="labo-gauge-next @LaboFleet.CapLevel(after, Capacity.ClusterRamMaxPercent, _Warning)" style="left:@CssLength.FromPercent(before);width:@CssLength.FromPercent(after - before)"></div>
+            }
+            <div class="labo-gauge-cap" style="left:@CssLength.FromPercent(Capacity.ClusterRamMaxPercent)" title="@T("Plafond {0} %", Capacity.ClusterRamMaxPercent)"></div>
+        </div>
+        <span class="labo-capacity-value @(after > Capacity.ClusterRamMaxPercent ? "text-danger fw-semibold" : "")">@ClusterText(before, after)</span>
+    </div>
+    @if (Capacity.LaboRamMaxMb > 0 || Check is not null)
+    {
+        var laboBefore = Capacity.LaboReservedMb;
+        <div class="labo-capacity-line">
+            <span class="labo-capacity-label"><i class="bi bi-eyedropper"></i> @T("RAM du labo")</span>
+            @if (Capacity.LaboRamMaxMb > 0)
+            {
+                var max = (double)Capacity.LaboRamMaxMb;
+                <div class="labo-gauge" role="img" aria-label="@LaboText(laboBefore, laboAfter)">
+                    <div class="labo-gauge-fill @LaboFleet.CapLevel(laboBefore * 100 / max, 100, _Warning)" style="width:@CssLength.FromPercent(laboBefore * 100 / max)"></div>
+                    @if (laboAfter > laboBefore)
+                    {
+                        <div class="labo-gauge-next @LaboFleet.CapLevel(laboAfter * 100 / max, 100, _Warning)" style="left:@CssLength.FromPercent(laboBefore * 100 / max);width:@CssLength.FromPercent((laboAfter - laboBefore) * 100 / max)"></div>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="labo-gauge labo-gauge-none"></div>
+            }
+            <span class="labo-capacity-value @(Capacity.LaboRamMaxMb > 0 && laboAfter > Capacity.LaboRamMaxMb ? "text-danger fw-semibold" : "")">@LaboText(laboBefore, laboAfter)</span>
+        </div>
+    }
+    @if (ShowNodes)
+    {
+        @foreach (var node in Capacity.Nodes)
+        {
+            var used = LaboFleet.NodePercent(node);
+            <div class="labo-capacity-line labo-capacity-node">
+                <span class="labo-capacity-label"><i class="bi bi-hdd-rack"></i> @node.Name</span>
+                @if (node.Online)
+                {
+                    <div class="labo-gauge" role="img" aria-label="@T("{0} : {1}", node.Name, $"{used:0.#}{DisplayFormat.PercentSign}")">
+                        <div class="labo-gauge-fill @LaboFleet.CapLevel(used, Capacity.NodeRamMaxPercent, _Warning)" style="width:@CssLength.FromPercent(used)"></div>
+                        <div class="labo-gauge-cap" style="left:@CssLength.FromPercent(Capacity.NodeRamMaxPercent)" title="@T("Plafond par nœud {0} %", Capacity.NodeRamMaxPercent)"></div>
+                    </div>
+                    <span class="labo-capacity-value" title="@T("RAM utilisée, plus celle des VM du labo éteintes sur ce nœud ({0})", LaboUi.Memory(node.LaboStoppedMb))">
+                        @used.ToString("0.#", CultureInfo.CurrentCulture) % · @LaboUi.Memory(node.MemUsedMb + node.LaboStoppedMb) / @LaboUi.Memory(node.MemTotalMb)
+                    </span>
+                }
+                else
+                {
+                    <span class="badge badge-secondary">@T("hors ligne")</span>
+                }
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public LaboCapacityDto Capacity { get; set; } = null!;
+
+    /// <summary>Effect of a creation (before → after), if the page is preparing one.</summary>
+    [Parameter]
+    public LaboCapacityCheck? Check { get; set; }
+
+    /// <summary>Node-by-node detail (admins).</summary>
+    [Parameter]
+    public bool ShowNodes { get; set; }
+
+    private string ClusterText(double before, double after) =>
+        after > before
+            ? string.Format(CultureInfo.CurrentCulture, Messages.Labo_Ui_Capacity_Effect, before, after, Capacity.ClusterRamMaxPercent)
+            : T("{0:0.#} %, plafond {1} %", before, Capacity.ClusterRamMaxPercent);
+
+    private string LaboText(long before, long after) =>
+        after <= before
+            ? Capacity.LaboRamMaxMb > 0
+                ? string.Format(CultureInfo.CurrentCulture, Messages.Labo_Ui_Capacity_LaboNow, before / 1024.0, Capacity.LaboRamMaxMb / 1024.0)
+                : string.Format(CultureInfo.CurrentCulture, Messages.Labo_Ui_Capacity_LaboNowNoCap, before / 1024.0)
+            : Capacity.LaboRamMaxMb > 0
+            ? string.Format(CultureInfo.CurrentCulture, Messages.Labo_Ui_Capacity_Labo, before / 1024.0, after / 1024.0, Capacity.LaboRamMaxMb / 1024.0)
+            : string.Format(CultureInfo.CurrentCulture, Messages.Labo_Ui_Capacity_LaboNoCap, before / 1024.0, after / 1024.0);
+    /// <summary>Share of the ceiling that turns a gauge orange (setting "Lab gauges in orange").</summary>
+    private long _Warning = 85;
+
+    protected override async Task OnInitializedAsync() => _Warning = await _PublicSettings.GetIntegerAsync(Entities.Settings.LaboSettings.GaugeWarningPercent);
+}

@@ -1,0 +1,29 @@
+.blg { margin-top: 0.9rem; padding-top: 0.35rem; border-top: 1px solid var(--border-subtle); }
+.blg-head { display: flex; align-items: center; gap: 0.5rem; width: 100%; padding: 0.45rem 0.25rem; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 0.875rem; text-align: left; cursor: pointer; }
+.blg-head > i:first-child { flex: none; color: var(--text-muted); font-size: 0.75rem; }
+.blg-flask { flex: none; color: var(--text-muted); }
+.blg-head b { font-weight: 600; color: var(--text-secondary); }
+.blg-spacer { flex: 1; }
+.blg-hint { white-space: nowrap; font-size: 0.75rem; color: var(--text-muted); }
+.blg-pill { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.1rem 0.55rem; border-radius: var(--radius-pill); background: var(--badge-neutral-bg); color: var(--badge-neutral-text); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.blg-rows { display: flex; flex-direction: column; gap: 2px; margin: 0.25rem 0 0.1rem; }
+.blg-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) auto; gap: 0.6rem; align-items: center; padding: 0.4rem 0.6rem; border-radius: var(--radius-8); font-size: 0.8125rem; color: var(--text-secondary); }
+.blg-row:nth-child(odd) { background: var(--bg-secondary); }
+.blg-row a { color: var(--text-secondary); font-weight: 600; text-decoration: none; }
+.blg-sub { display: block; color: var(--text-muted); font-size: 0.75rem; }
+.blg-who { display: flex; flex-direction: column; min-width: 0; }
+.blg-who > span { display: flex; align-items: center; gap: 0.35rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.blg-who > span > i { color: var(--text-muted); }
+.blg-who .blg-when { color: var(--text-muted); font-size: 0.75rem; }
+.blg-end { text-align: right; }
+.blg-btn { white-space: nowrap; opacity: 0.85; }
+.blg-foot { margin: 0.35rem 0.25rem 0; display: flex; gap: 0.4rem; align-items: flex-start; color: var(--text-muted); font-size: 0.75rem; }
+.blg-foot > i { flex: none; margin-top: 0.1rem; }
+
+@media (max-width: 640px) {
+    .blg-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .blg-who { grid-column: 1 / -1; grid-row: 2; }
+    .blg-hint { display: none; }
+    .blg-btn { font-size: 0; gap: 0; }
+    .blg-btn > i { font-size: 0.875rem; }
+}

@@ -1,0 +1,97 @@
+@*
+    Physical disks of a node as tiles (navy panel, in both themes), at the top of the Disks view of the Storages tab: name,
+    type and size (same unit as the table), usage (pool, OSD), remaining lifetime as a captioned bar; a worn or SMART-failed disk
+    stands out in yellow or red (Health thresholds), a disk marked for an OSD absent from Ceph in yellow ("Orphan OSD").
+    Summary: ZFS pools and Ceph OSDs of the node. The detail (model, serial, SMART) is in the table, opened with one click. An orphan OSD is
+    cleaned up in one click ("Wipe", CephOrphanDialog window) for those who can maintain the datacenter's nodes.
+*@
+@inject AccessState _Access
+@if (Disks.DisksError is not null)
+{
+    <p class="text-muted small"><i class="bi bi-exclamation-triangle"></i> @T("Disques illisibles : {0}", Disks.DisksError)</p>
+}
+else if (Disks.Disks.Count == 0)
+{
+    <p class="text-muted small">@T("Aucun disque physique (nœud virtuel ?).")</p>
+}
+else
+{
+    @if (Summary(Disks) is { Length: > 0 } text)
+    {
+        <p class="np-note np-disks-note">@text</p>
+    }
+    <div class="np-disks">
+        @foreach (var disk in Disks.Disks)
+        {
+            var orphan = NodePlanRules.IsOrphanOsd(disk, Disks);
+            var severity = disk.Severity switch
+            {
+                HealthSeverity.Critical => "np-disk-critical",
+                HealthSeverity.Warning => "np-disk-warning",
+                _ => orphan ? "np-disk-warning" : ""
+            };
+            <div class="np-disk @severity" title="@Title(disk, orphan)">
+                <i class="bi @(disk.Severity is null && !orphan ? Icon(disk) : "bi-exclamation-triangle-fill")" aria-hidden="true"></i>
+                <b>@NodePlanRules.ShortDevice(disk.DevPath)</b>
+                <span class="np-disk-size">@NodePlanRules.DiskKind(disk.Type) @NodePlanRules.DiskSize(disk.Size)</span>
+                <span class="np-disk-use">@NodePlanRules.DiskUse(disk, Disks)</span>
+                @if (disk.Wearout is { } wearout)
+                {
+                    <span class="np-disk-life">@T("Vie restante {0} %", wearout)</span>
+                    <span class="np-disk-bar" aria-hidden="true"><span style="@($"width:{Math.Clamp(wearout, 0, 100).ToString(CultureInfo.InvariantCulture)}%")"></span></span>
+                }
+                else
+                {
+                    <span class="np-disk-smart">@T("SMART {0}", (disk.Health ?? "?"))</span>
+                }
+                @if (orphan && CanWipe)
+                {
+                    <button type="button" class="np-disk-action" @onclick="() => _Dialog!.ShowAsync(disk.DevPath)"
+                            title="@(T("Effacer {0} pour le réutiliser", NodePlanRules.ShortDevice(disk.DevPath)))">
+                        @T("Effacer")
+                    </button>
+                }
+            </div>
+        }
+    </div>
+    @if (Datacenter is not null)
+    {
+        <CephOrphanDialog @ref="_Dialog" Datacenter="Datacenter" Node="@Node" OnLaunched="OnLaunched"/>
+    }
+}
+
+@code {
+    private CephOrphanDialog? _Dialog;
+
+    /// <summary>Disks of the node, read by the Disks view.</summary>
+    [Parameter, EditorRequired]
+    public NodeDisksDto Disks { get; set; } = null!;
+
+    /// <summary>Datacenter of the node ("Wipe" an orphan OSD); null: read-only tiles.</summary>
+    [Parameter]
+    public DatacenterRef? Datacenter { get; set; }
+
+    [Parameter]
+    public string Node { get; set; } = "";
+
+    /// <summary>Wipe started: the tab reads the disks again at the end of the job.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private bool CanWipe => Datacenter is { } dc && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, dc.Id);
+
+    /// <summary>"rpool ONLINE · 4 OSD up": state of the ZFS pools, Ceph OSDs of the node in service.</summary>
+    private static string Summary(NodeDisksDto disks) =>
+        string.Join(" · ", disks.ZfsPools.Select(p => $"{p.Name} {p.Health}")
+            .Concat(disks.Osds.Count > 0 ? [T("{0} OSD up{1}", disks.Osds.Count(o => o.Up), (disks.Osds.Any(o => !o.Up) ? T(" sur {0}", disks.Osds.Count) : ""))] : []));
+
+    private static string Icon(NodeDiskDto disk) => disk.Type == "hdd" ? "bi-device-hdd-fill" : "bi-device-ssd-fill";
+
+    private string Title(NodeDiskDto disk, bool orphan) =>
+        string.Join(" · ", new[]
+        {
+            NodePlanRules.ShortDevice(disk.DevPath), $"{NodePlanRules.DiskKind(disk.Type)} {NodePlanRules.DiskSize(disk.Size)}", disk.Model,
+            orphan ? T("{0} : absent de Ceph, reste d'un OSD supprimé", NodePlanRules.DiskUse(disk, Disks)) : NodePlanRules.DiskUse(disk, Disks),
+            $"SMART {disk.Health ?? "?"}", disk.Wearout is { } wearout ? T("durée de vie restante {0} %", wearout) : null
+        }.OfType<string>());
+}

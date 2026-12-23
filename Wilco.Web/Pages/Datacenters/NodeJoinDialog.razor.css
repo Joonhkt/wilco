@@ -1,0 +1,236 @@
+/* Add a node: access lists, check lines (dot, label, message, button),
+   what changes, chips of the network choices, countdown, TOTP QR. Shared by the steps (::deep). */
+
+.nwz {
+    width: min(720px, calc(var(--vw100) - 2rem));
+    max-width: 720px;
+}
+
+.nwz ::deep .nw-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 0.75rem;
+}
+
+.nwz ::deep .nw-list,
+.nwz ::deep .nw-card {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-10);
+}
+
+.nwz ::deep .nw-card {
+    margin-bottom: 0.75rem;
+    padding: 0 0.75rem;
+}
+
+.nwz ::deep .nw-item {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    margin: 0;
+    padding: 0.5rem 0.75rem;
+    border-top: 1px solid var(--border-light);
+    font-size: 0.8125rem;
+}
+
+.nwz ::deep .nw-item:first-child,
+.nwz ::deep .nw-row:first-child { border-top: 0; }
+
+.nwz ::deep .nw-item.on { background: var(--info-bg); }
+
+.nwz ::deep .nw-item-name {
+    flex: 1 1 auto;
+    font-weight: 500;
+}
+
+.nwz ::deep .nw-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.5rem 0;
+    border-top: 1px solid var(--border-light);
+    font-size: 0.8125rem;
+}
+
+.nwz ::deep .nw-row b {
+    flex: 0 0 10rem;
+    font-weight: 600;
+}
+
+.nwz ::deep .nw-msg {
+    flex: 1 1 12rem;
+    min-width: 0;
+    color: var(--text-secondary);
+    white-space: pre-line;
+}
+
+.nwz ::deep .nw-dot {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--text-disabled);
+}
+
+.nwz ::deep .nw-dot.ok { background: var(--success); }
+
+.nwz ::deep .nw-dot.warn { background: var(--warning); }
+
+.nwz ::deep .nw-dot.bad { background: var(--danger); }
+
+.nwz ::deep .nw-counts {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+}
+
+.nwz ::deep .nw-count {
+    margin-left: 0.5rem;
+    font-size: 1.75rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.nwz ::deep .nw-count:first-child { margin-left: 0; }
+
+.nwz ::deep .nw-muted,
+.nwz ::deep .nw-hint {
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+}
+
+.nwz ::deep .nw-hint { margin: 0.25rem 0 0.75rem; }
+
+.nwz ::deep .nw-ok { color: var(--success-text); font-size: 0.75rem; font-weight: 600; }
+
+.nwz ::deep .nw-warn { color: var(--warning-text); }
+
+.nwz ::deep .nw-alert {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem;
+    font-size: 0.8125rem;
+}
+
+/* The text stays to the right of the icon, on several lines if needed, instead of moving alone to the next line. */
+.nwz ::deep .nw-alert > .bi + * { flex: 1 1 12rem; min-width: 0; }
+
+.nwz ::deep .nw-change {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin: 0 0 0.5rem 1.2rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-8);
+    background: var(--warning-bg);
+    color: var(--warning-text);
+    font-size: 0.8125rem;
+}
+
+.nwz ::deep .nw-change-actions,
+.nwz ::deep .nw-chips {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+}
+
+.nwz ::deep .nw-chips { margin-bottom: 0.75rem; }
+
+.nwz ::deep .nw-chip {
+    padding: 0.3rem 0.625rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-8);
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+}
+
+.nwz ::deep .nw-chip.on {
+    border-color: var(--primary);
+    background: var(--info-bg);
+    color: var(--info-text);
+    font-weight: 600;
+}
+
+.nwz ::deep .nw-chip:disabled { opacity: 0.6; }
+
+.nwz ::deep .nw-revert { flex-direction: column; align-items: flex-start; }
+
+.nwz ::deep .nw-revert .nw-chips { margin: 0; }
+
+.nwz ::deep .nw-cd {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+}
+
+.nwz ::deep .nw-password,
+.nwz ::deep .nw-select { max-width: 18rem; }
+
+.nwz ::deep .nw-code { width: 6.5rem; font-variant-numeric: tabular-nums; }
+
+.nwz ::deep .nw-totp {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin: 0 0 0.5rem 1.2rem;
+    padding: 0.75rem;
+    border-radius: var(--radius-8);
+    background: var(--bg-secondary);
+    font-size: 0.8125rem;
+}
+
+.nwz ::deep .nw-qr {
+    flex: none;
+    width: 9.5rem;
+    height: 9.5rem;
+}
+
+.nwz ::deep .nw-qr svg { width: 100%; height: 100%; }
+
+.nwz ::deep .nw-totp-side {
+    display: flex;
+    flex: 1 1 14rem;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.nwz ::deep .nw-secret {
+    color: var(--text-primary);
+    font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+    letter-spacing: 0.05em;
+}
+
+.nwz ::deep .nw-install { margin: 0 0 1rem; }
+
+.nwz ::deep .nw-install-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.375rem;
+    font-size: 0.875rem;
+}
+
+.nwz ::deep .nw-command {
+    max-height: 8rem;
+    margin: 0;
+    padding: 0.5rem 0.75rem;
+    overflow: auto;
+    border-radius: var(--radius-8);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 0.75rem;
+}
+
+@media (max-width: 600px) {
+    .nwz ::deep .nw-row b { flex-basis: 100%; }
+}

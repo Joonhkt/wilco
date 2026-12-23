@@ -1,0 +1,507 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject AiSolutionRunner _Solutions
+@inject NavigationManager _Nav
+
+@*
+    "Explain": card under a Health alert or in the log of a task. The API masks the text
+    (IP addresses, host names, known names) before sending it to Claude; two sentences, then one or two concrete solutions: an action
+    (button named and colored like the action, opened in its usual window: arming, rights rechecked, audit), a command (Copy;
+    existing terminal, command typed without Enter; "Run" a read from the whitelist, after confirmation and arming, output under
+    the solution), a screen to open. "It doesn't work" asks again for other solutions (one call per click, "ia.essais" times at most),
+    then gives the text to copy for another AI or support, and a "Paste the answer" field that reads it back as buttons. No chat.
+*@
+<div class="ai-card @(Compact ? "ai-card-compact" : "")" role="status" aria-live="polite">
+    <i class="bi bi-stars ai-card-icon" aria-hidden="true"></i>
+    <div class="ai-card-text">
+        @* Conversation page: a console block on demand, to solve without going through "It doesn't work". *@
+        @if (Page && CurrentTarget is not null)
+        {
+            <div class="ai-card-actions ai-console-open">
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="AddConsole"
+                        title="@T("Ajoute une console sous le dernier message : les droits et l'armement sont ceux de la console")">
+                    <i class="bi @(HostPlace() is null ? "bi-display" : "bi-terminal")" aria-hidden="true"></i> @(HostPlace() is null ? T("Ouvrir la console") : T("Ouvrir le shell"))
+                </button>
+            </div>
+        }
+        @if (_Current is null && _Error is null)
+        {
+            <span class="ai-card-wait"><LoadingSpinner Inline/> @T("Explication en cours")</span>
+        }
+        else if (_Error is not null && _Current is null)
+        {
+            <span class="ai-card-error">@_Error</span>
+        }
+        else if (_Current is { } current)
+        {
+            <span>@current.Text</span>
+            @if (Page && Conversation is { Tried.Count: > 0 })
+            {
+                <details class="ai-tried">
+                    <summary><i class="bi bi-clock-history" aria-hidden="true"></i> @T("Déjà proposées ({0})", Conversation.Tried.Count)</summary>
+                    <div class="ai-sols ai-sols-tried">@Rows(Conversation.Tried)</div>
+                </details>
+            }
+            @if (current.Solutions.Count > 0)
+            {
+                <div class="ai-sols">@Rows(current.Solutions)</div>
+            }
+            @* "It doesn't work" adds a console block here, under the message: the previous ones stay, collapsible. *@
+            @if (CurrentTarget is { } consoleTarget)
+            {
+                foreach (var block in _Consoles)
+                {
+                    <AiConsoleBlock @key="block" Target="consoleTarget" Host="block.Host" Node="block.Node" Index="block.Index" ConversationId="current.ConversationId"
+                                    Commands="ConsoleCommands(block.Host)" @bind-Open="block.Open"/>
+                }
+            }
+            @if (_Handoff is { } handoff)
+            {
+                <section class="ai-handoff" aria-label="@T("Texte à copier")">
+                    <h5><i class="bi bi-clipboard-plus" aria-hidden="true"></i> @T("Texte pour une autre IA ou le support")</h5>
+                    <small>@T("Consigne, journal complet masqué, solutions essayées et format de réponse : collez-le dans l'outil de votre choix.")</small>
+                    <pre class="ai-handoff-text">@handoff</pre>
+                    <CopyButton Text="@handoff" Label="@T("Copier le texte")" CssClass="btn btn-outline-secondary btn-sm"/>
+                    <label class="ai-paste-label" for="@_PasteId"><i class="bi bi-clipboard-check" aria-hidden="true"></i> @T("Coller la réponse")</label>
+                    <textarea id="@_PasteId" class="form-control ai-paste" rows="4" maxlength="@AiFixRules.MaxPaste" @bind="_Paste"
+                              placeholder="@T("Réponse de l'autre IA, avec ses lignes ACTION:, COMMANDE: ou LIEN:")"></textarea>
+                    <div class="ai-card-actions">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="ReadPaste"><i class="bi bi-magic" aria-hidden="true"></i> @T("Lire la réponse")</button>
+                    </div>
+                    @if (_PasteError is not null)
+                    {
+                        <span class="ai-card-error">@_PasteError</span>
+                    }
+                    @if (_Pasted.Count > 0)
+                    {
+                        <div class="ai-sols">@Rows(_Pasted)</div>
+                    }
+                </section>
+            }
+            @if (_Error is not null)
+            {
+                <span class="ai-card-error">@_Error</span>
+            }
+            @if (current.ConversationId is { } id)
+            {
+                <div class="ai-card-actions">
+                    @if (_Handoff is null)
+                    {
+                        var last = current.Retries >= current.MaxRetries;
+                        <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@_Busy" @onclick="RetryAsync"
+                                title="@(last ? T("Plus de nouvel appel : le texte à copier pour une autre IA ou le support") : T("Redemander d'autres solutions à l'IA ({0} sur {1})", current.Retries + 1, current.MaxRetries))">
+                            @if (_Busy)
+                            {
+                                <LoadingSpinner Inline/>
+                            }
+                            else
+                            {
+                                <i class="bi @(last ? "bi-clipboard-plus" : "bi-arrow-repeat")" aria-hidden="true"></i>
+                            }
+                            @(last ? T("Toujours pas : texte à copier") : T("Ça ne marche pas"))
+                        </button>
+                        @if (!last && current.Retries > 0)
+                        {
+                            <small class="ai-card-count">@T("{0} sur {1}", current.Retries, current.MaxRetries)</small>
+                        }
+                    }
+                    @if (!Page)
+                    {
+                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => OpenPageAsync(id)" title="@T("La même explication dans une page, avec le contexte envoyé")">
+                            <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir en page")
+                        </button>
+                    }
+                </div>
+            }
+        }
+    </div>
+    @if (!Page)
+    {
+        <button type="button" class="btn btn-icon btn-sm" aria-label="@T("Fermer l'explication")" title="@T("Fermer")" @onclick="OnClose">
+            <i class="bi bi-x-lg" aria-hidden="true"></i>
+        </button>
+    }
+</div>
+
+@code {
+    private readonly string _PasteId = "ai-paste-" + Guid.NewGuid().ToString("N")[..8];
+    private object? _Loaded;
+    private AiExplanationDto? _Current;
+    private string? _Error;
+    private bool _Busy;
+    private bool _Applying;
+    private string? _Handoff;
+    private string? _Paste;
+    private string? _PasteError;
+    private IReadOnlyList<AiSolutionDto> _Pasted = [];
+    private IReadOnlyList<AiSolutionAction> _Offered = [];
+    private Dictionary<AiSolutionAction, string?> _CanApply = [];
+
+    /// <summary>What each proposed command allows here (ready terminal, console, "Run"), per filled command.</summary>
+    private Dictionary<string, AiCommandOptions> _Commands = new(StringComparer.Ordinal);
+
+    /// <summary>Outputs of the commands run from this card, per filled command.</summary>
+    private Dictionary<string, AiCommandRunDto> _Runs = new(StringComparer.Ordinal);
+
+    private bool _Running;
+
+    /// <summary>Console blocks added by "It doesn't work" (one per click), in order; emptied when the card changes alert.</summary>
+    private readonly List<ConsoleBlock> _Consoles = [];
+
+    private sealed class ConsoleBlock(int index, bool host, string? node)
+    {
+        public int Index { get; } = index;
+
+        public bool Host { get; } = host;
+
+        public string? Node { get; } = node;
+
+        public bool Open { get; set; } = true;
+    }
+
+    /// <summary>Alert to explain: text, check, object type, names to mask.</summary>
+    [Parameter]
+    public AiExplainRequest? Request { get; set; }
+
+    /// <summary>Node of the explained check (Health), used in "{noeud}" of the commands when the target has none.</summary>
+    [Parameter]
+    public string? Node { get; set; }
+
+    /// <summary>Reopened conversation ("Open as a page" page, history): nothing is asked of the AI again on opening.</summary>
+    [Parameter]
+    public AiConversationDto? Conversation { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    /// <summary>Targeted VM or container: actions that can be offered (filtered by the person's right) and screens of the VM.</summary>
+    [Parameter]
+    public AiSolutionTarget? Target { get; set; }
+
+    /// <summary>Before an action or "Open as a page": closes the window that carries the card (log of a task), only one window at a time.</summary>
+    [Parameter]
+    public Func<Task>? BeforeApply { get; set; }
+
+    /// <summary>Without side margin: in a window or a panel (logs), not under a Health row.</summary>
+    [Parameter]
+    public bool Compact { get; set; }
+
+    /// <summary>On the dedicated page: neither "Open as a page" nor close button.</summary>
+    [Parameter]
+    public bool Page { get; set; }
+
+    private readonly CtsSlot _Cancel = new();
+
+    private AiSolutionTarget? CurrentTarget => Target ?? (Conversation?.Target is { } t ? AiSolutionRunner.From(t) : null);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var source = (object?)Conversation ?? Request;
+        if (ReferenceEquals(_Loaded, source) || source is null)
+            return;
+        // New alert (reused card) or closed card: the explanation in progress is abandoned, never shown under another alert.
+        var cancel = _Cancel.Renew();
+        (_Loaded, _Current, _Error, _Handoff, _Paste, _PasteError, _Pasted, _CanApply) = (source, null, null, null, null, null, [], []);
+        _Commands = new Dictionary<string, AiCommandOptions>(StringComparer.Ordinal);
+        _Consoles.Clear();
+        _Runs = new Dictionary<string, AiCommandRunDto>(StringComparer.Ordinal);
+        if (Conversation?.Latest.Run is { } run)
+            _Runs[run.Command] = run;
+        if (Conversation is { } conversation)
+        {
+            (_Current, _Offered) = (conversation.Latest, conversation.Actions);
+            await CheckGesturesAsync(source);
+            return;
+        }
+
+        var request = Request!;
+        ApiResponse<AiExplanationDto> response;
+        try
+        {
+            // Only the actions the person can run now are sent to the AI.
+            _Offered = CurrentTarget is { } target ? await _Solutions.AllowedAsync(target, request.Actions) : [];
+            if (cancel.IsCancellationRequested || !ReferenceEquals(_Loaded, source))
+                return;
+            response = await _Api.ExplainAsync(request with { Actions = _Offered, Target = CurrentTarget is { } t ? AiSolutionRunner.Ref(t) : null }, cancel);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (cancel.IsCancellationRequested || !ReferenceEquals(_Loaded, source))
+            return;
+        if (response.Success && response.Data is { } data)
+        {
+            _Current = data;
+            await CheckGesturesAsync(source);
+        }
+        else
+            _Error = response.Error?.Message ?? Messages.Ai_Unavailable;
+    }
+
+    // Proposed action: shown only to whoever can act on the VM now (read again: type, rights, state). Proposed command: ready terminal and
+    // "Run" depending on the machine and the rights.
+    private async Task CheckGesturesAsync(object source, IReadOnlyList<AiSolutionDto>? extra = null)
+    {
+        if (CurrentTarget is not { } target)
+            return;
+        var commands = (_Current?.Solutions ?? []).Concat(Conversation?.Tried ?? []).Concat(extra ?? [])
+            .Where(s => s is { Kind: AiSolutionKind.Command, Command: not null }).Select(s => Filled(s.Command!)).Distinct().Where(c => !_Commands.ContainsKey(c)).ToList();
+        foreach (var command in commands)
+        {
+            var options = await _Solutions.CommandOptionsAsync(target, command);
+            if (!ReferenceEquals(_Loaded, source))
+                return;
+            _Commands[command] = options;
+        }
+
+        var actions = (_Current?.Solutions ?? []).Concat(extra ?? []).Select(s => s.Action).OfType<AiSolutionAction>().Distinct()
+            .Where(a => !_CanApply.ContainsKey(a)).ToList();
+        foreach (var action in actions)
+        {
+            var guest = await _Solutions.CanApplyAsync(target, action);
+            if (!ReferenceEquals(_Loaded, source))
+                return;
+            _CanApply[action] = guest is null ? null : guest.Summary.Name;
+        }
+    }
+
+    private RenderFragment Rows(IReadOnlyList<AiSolutionDto> solutions) => __builder =>
+    {
+        foreach (var solution in solutions)
+        {
+            <div class="ai-sol">
+                <span class="ai-sol-icon"><i class="bi @Icon(solution)" aria-hidden="true"></i></span>
+                <div class="ai-sol-body">
+                    <strong>@Title(solution)</strong>
+                    <small>@Subtitle(solution)</small>
+                    @if (solution is { Kind: AiSolutionKind.Command, Command: { } command })
+                    {
+                        var filled = Filled(command);
+                        <code class="ai-sol-cmd">@filled</code>
+                        @if (AiFixRules.ChangesSomething(filled))
+                        {
+                            <small class="ai-sol-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Cette commande peut changer quelque chose : relisez-la avant de la lancer.")</small>
+                        }
+                        @if (_Runs.TryGetValue(filled, out var run))
+                        {
+                            @* "Run" output: scrollable, secrets masked by the API, 64 KB at most. *@
+                            <div class="ai-run" aria-label="@T("Sortie de la commande")">
+                                <small class="ai-run-head"><i class="bi bi-terminal" aria-hidden="true"></i> @run.Target@(run.ExitCode is { } code ? T(" : code {0}", code) : "")@(run.Truncated ? T(", coupée à 64 Ko") : "")</small>
+                                <pre class="ai-run-output">@run.Output</pre>
+                            </div>
+                        }
+                    }
+                </div>
+                <div class="ai-sol-act">
+                    @switch (solution.Kind)
+                    {
+                        case AiSolutionKind.Action when solution.Action is { } action:
+                            @if (_CanApply.TryGetValue(action, out var name) && name is not null)
+                            {
+                                <button type="button" class="btn btn-sm @AiSolutionRunner.ButtonCss(action)" disabled="@_Applying" title="@($"{AiSolutionRunner.Label(action)} {name}".Trim())"
+                                        @onclick="() => ApplyAsync(action)"><i class="bi @AiSolutionRunner.ButtonIcon(action)" aria-hidden="true"></i> @AiSolutionRunner.ButtonText(action)</button>
+                            }
+                            else
+                            {
+                                <small class="ai-sol-off">@T("Geste impossible ici : droit ou état de la VM")</small>
+                            }
+                            break;
+                        case AiSolutionKind.Command when solution.Command is { } toCopy:
+                            var text = Filled(toCopy);
+                            <CopyButton Text="@text" CssClass="btn btn-outline-secondary btn-sm"/>
+                            @if (_Commands.TryGetValue(text, out var options))
+                            {
+                                @* Ready terminal: the existing terminal opens, the command typed without Enter; otherwise the Console tab. *@
+                                @if (options is { TerminalLabel: { } terminal, TerminalHref: { } terminalHref })
+                                {
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" title="@T("La commande est tapée sans Entrée : vous la relisez, puis la lancez vous-même")"
+                                            @onclick="() => TerminalAsync(options, text, terminalHref)"><i class="bi bi-terminal" aria-hidden="true"></i> @terminal</button>
+                                }
+                                else if (options.ConsoleHref is { } consoleHref)
+                                {
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => GoAsync(consoleHref)"><i class="bi bi-display" aria-hidden="true"></i> @T("Ouvrir la console")</button>
+                                }
+                                @if (options.CanRun && _Current?.ConversationId is { } conversation)
+                                {
+                                    <button type="button" class="btn btn-outline-secondary btn-sm btn-cmd" disabled="@_Running" title="@T("Lecture seule : confirmation, armement, puis la sortie ici")"
+                                            @onclick="() => RunAsync(options, text, conversation)"><i class="bi bi-play-fill" aria-hidden="true"></i> @T("Lancer")</button>
+                                }
+                            }
+                            break;
+                        case AiSolutionKind.Link when solution.Screen is { } screen && AiSolutionRunner.Href(screen, CurrentTarget) is { } href:
+                            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => GoAsync(href)"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir")</button>
+                            break;
+                    }
+                </div>
+            </div>
+        }
+    };
+
+    private static string Icon(AiSolutionDto solution) => solution.Kind switch
+    {
+        AiSolutionKind.Action when solution.Action is { } action => AiSolutionRunner.ButtonIcon(action),
+        AiSolutionKind.Command => "bi-terminal",
+        _ => "bi-compass"
+    };
+
+    private string Title(AiSolutionDto solution) => solution.Title.Length > 0
+        ? solution.Title
+        : solution.Kind switch
+        {
+            AiSolutionKind.Action when solution.Action is { } action => $"{AiSolutionRunner.Label(action)} {CurrentTarget?.Name}".Trim(),
+            AiSolutionKind.Command => T("Commande à lancer"),
+            _ => T("Écran à ouvrir")
+        };
+
+    private static string Subtitle(AiSolutionDto solution) => solution.Kind switch
+    {
+        AiSolutionKind.Action => T("Geste {app} : s'ouvre dans sa fenêtre habituelle, avec armement"),
+        AiSolutionKind.Command => T("À copier, à taper dans un terminal, ou à lancer si c'est une lecture"),
+        _ => T("Écran {app}")
+    };
+
+    private async Task RetryAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Current?.ConversationId is not { } id || _Busy)
+            return;
+        _Busy = true;
+        _Error = null;
+        var source = _Loaded;
+        AddConsole();
+        try
+        {
+            var response = await _Api.RetryAiAsync(id);
+            if (!ReferenceEquals(_Loaded, source))
+                return;
+            if (response is { Success: true, Data: { } data })
+            {
+                if (data.Handoff is { } handoff)
+                    _Handoff = handoff;
+                else
+                {
+                    _Current = data;
+                    await CheckGesturesAsync(source!);
+                }
+            }
+            else
+                _Error = response.Error?.Message ?? Messages.Ai_Unavailable;
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+
+    // "It doesn't work": one more console block under the message, without changing page. Node shell if the answer proposes a host command
+    // and the person has this right; otherwise the VM console. Rights, arming and audit are those of that console.
+    private void AddConsole()
+    {
+        if (CurrentTarget is null)
+            return;
+        var host = HostPlace();
+        _Consoles.Add(new ConsoleBlock(_Consoles.Count + 1, host is not null, host));
+    }
+
+    /// <summary>Node whose shell is suitable: that of the first host command of the displayed answer; null for the VM console.</summary>
+    private string? HostPlace() => (_Current?.Solutions ?? []).Where(s => s is { Kind: AiSolutionKind.Command, Command: not null }).Select(s => Filled(s.Command!))
+        .Select(c => _Commands.GetValueOrDefault(c)).FirstOrDefault(o => o is { Where: AiCommandWhere.Host, TerminalHref: not null })?.Place;
+
+    /// <summary>Commands of the displayed answer that this block can type: the host ones for a node shell, the others for the VM console.</summary>
+    private IReadOnlyList<string> ConsoleCommands(bool host) => (_Current?.Solutions ?? []).Where(s => s is { Kind: AiSolutionKind.Command, Command: not null })
+        .Select(s => Filled(s.Command!)).Distinct().Where(AiCommandRules.CanType)
+        .Where(c => (_Commands.TryGetValue(c, out var o) && o.Where == AiCommandWhere.Host) == host).ToList();
+
+    // Pasted answer from another AI: read back in the same format, same allowed actions and screens, reason given if it is refused.
+    private async Task ReadPaste()
+    {
+        var (solutions, error) = AiFixRules.ParsePasted(_Paste, _Offered, AiFixRules.Screens(CurrentTarget is not null));
+        (_Pasted, _PasteError) = (solutions, error);
+        if (_Loaded is { } source)
+            await CheckGesturesAsync(source, solutions);
+    }
+
+    private async Task OpenPageAsync(long id)
+    {
+        if (BeforeApply is not null)
+            await BeforeApply();
+        _Nav.NavigateTo($"/tasks/conversations/{id}");
+    }
+
+    private async Task GoAsync(string href)
+    {
+        if (BeforeApply is not null)
+            await BeforeApply();
+        _Nav.NavigateTo(href);
+    }
+
+    private string Filled(string command) => AiFixRules.Fill(command, CurrentTarget?.VmId, CurrentTarget?.Node ?? Node, CurrentTarget is not null);
+
+    // Ready terminal: the command handed to the terminal, then its page (node shell, Console tab); the window that carries the card closes first.
+    private async Task TerminalAsync(AiCommandOptions options, string command, string href)
+    {
+        if (CurrentTarget is not { } target || !await _Solutions.OfferTerminalAsync(target, options, command, _Current?.ConversationId))
+            return;
+        await GoAsync(href);
+    }
+
+    // "Run": a single confirmation (exact command, target, arming) outside any window; the output shows under the solution, on
+    // the conversation page if the card was in a window.
+    private async Task RunAsync(AiCommandOptions options, string command, long conversation)
+    {
+        if (CurrentTarget is not { } target || _Running)
+            return;
+        _Running = true;
+        try
+        {
+            var inWindow = !Page && BeforeApply is not null;
+            if (BeforeApply is not null)
+                await BeforeApply();
+            if (await _Solutions.RunCommandAsync(target, options, command, conversation) is not { } run)
+                return;
+            _Runs[command] = run;
+            if (inWindow)
+                _Nav.NavigateTo($"/tasks/conversations/{conversation}");
+        }
+        finally
+        {
+            _Running = false;
+        }
+    }
+
+    private async Task ApplyAsync(AiSolutionAction action)
+    {
+        if (_Applying)
+            return;
+
+        _Applying = true;
+        var id = _Current?.ConversationId;
+        try
+        {
+            if (CurrentTarget is not { } target)
+                return;
+            if (BeforeApply is not null)
+                await BeforeApply();
+            var result = await _Solutions.ApplyAsync(target, action);
+            // Outcome kept with the conversation: the next "It doesn't work" gives it to the AI.
+            if (id is { } conversation)
+                await _Api.ReportAiGestureAsync(conversation, new AiGestureReport
+                {
+                    Action = action, Outcome = result is null ? T("annulé ou refusé") : result.OperationNumber is { } number ? T("lancé, n° {0}", number) : T("lancé")
+                });
+        }
+        finally
+        {
+            _Applying = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _Cancel.Dispose();
+    }
+}

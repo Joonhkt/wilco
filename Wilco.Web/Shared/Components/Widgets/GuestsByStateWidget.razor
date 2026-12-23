@@ -1,0 +1,24 @@
+@* VMs by state: running, stopped, others; each slice leads to the filtered inventory. *@
+<WidgetLoad Response="Board.Data.Dashboard(Board.DatacenterOf(Widget))" Context="dashboard">
+    <DonutChart Bare Title="@T("VM par état")" Unit="VM" Segments="Segments(dashboard)"/>
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private IReadOnlyList<DonutSegment> Segments(DashboardDto dashboard)
+    {
+        var states = GuestStateCounts.Of(dashboard.Guests);
+        var dc = Board.DatacenterOf(Widget) is { } id ? $"dc={AppLinks.Dc(id)}&" : "";
+        return
+        [
+            new(T("En marche"), states.Running, "var(--success)", $"/inventory?{dc}status=running"),
+            new(T("Arrêtées"), states.Stopped, "var(--text-muted)", $"/inventory?{dc}status=stopped"),
+            new(T("Autres (suspendues, inconnues)"), states.Other, "var(--warning)")
+        ];
+    }
+}

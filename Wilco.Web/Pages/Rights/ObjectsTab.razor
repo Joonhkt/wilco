@@ -1,0 +1,219 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+
+@*
+    "Objects" tab of the Permissions page: the object base, defined once and reused everywhere a scope is chosen.
+    Two views: the object groups (what they contain, to whom they are given) and all the objects the application knows, searched by name
+    and by type. Nothing to type: the objects come from the inventory, only groups are created. A click on an object or a group says where
+    it is used. The API checks the "Manage permissions" right again.
+*@
+<div class="obj-bar">
+    <div class="obj-views" role="tablist" aria-label="@T("Vues des objets")">
+        <button type="button" role="tab" class="obj-view @(_AllObjects ? "" : "active")" aria-selected="@(_AllObjects ? "false" : "true")" @onclick="() => _AllObjects = false"><i class="bi bi-folder2-open" aria-hidden="true"></i> @T("Groupes d'objets")</button>
+        <button type="button" role="tab" class="obj-view @(_AllObjects ? "active" : "")" aria-selected="@(_AllObjects ? "true" : "false")" @onclick="() => _AllObjects = true"><i class="bi bi-boxes" aria-hidden="true"></i> @T("Tous les objets")</button>
+    </div>
+    <span class="obj-spacer"></span>
+    @if (!_AllObjects)
+    {
+        <RefreshButton OnClick="LoadAsync" Loading="_Loading"/>
+        <button type="button" class="btn btn-primary" @onclick="() => _Editor!.OpenAsync(null)"><i class="bi bi-folder-plus" aria-hidden="true"></i> @T("Nouveau groupe")</button>
+    }
+</div>
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@if (!_AllObjects && _Groups is not null)
+{
+    <ApiErrorAlert Error="_GivenError" OnRetry="LoadAsync"/>
+}
+
+@if (_AllObjects)
+{
+    <section class="obj-card" aria-label="@T("Tous les objets")">
+        <ObjectSearch OnOpen="@(o => _Usage!.OpenAsync(o.Type, o.Id, o.Label))"/>
+        <p class="obj-note">@T("Les objets viennent de l'inventaire : rien à saisir. Un clic sur un objet dit où il est utilisé.")</p>
+    </section>
+}
+else if (_Groups is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else if (_Groups.Count == 0)
+{
+    <EmptyState Icon="bi-folder2-open" Title="@T("Aucun groupe d'objets.")" AdditionalClass="empty-state-compact"
+                Reason="@T("Un groupe rassemble ce qu'il faut pour faire tourner quelque chose : un pool de VM, son stockage, son réseau, une ISO. On le donne d'un clic avec un rôle.")">
+        <button type="button" class="btn btn-secondary" @onclick="() => _Editor!.OpenAsync(null)"><i class="bi bi-folder-plus" aria-hidden="true"></i> @T("Nouveau groupe")</button>
+    </EmptyState>
+}
+else
+{
+    <section class="obj-card" aria-label="@T("Groupes d'objets")">
+        <div class="obj-table-wrap">
+            <table class="obj-table">
+                <thead>
+                <tr>
+                    <th scope="col">@T("Groupe d'objets")</th>
+                    <th scope="col">@T("Contient")</th>
+                    <th scope="col">@T("Donné à")</th>
+                    <th scope="col" class="obj-col-actions"><span class="visually-hidden">@T("Actions")</span></th>
+                </tr>
+                </thead>
+                <tbody>
+                @foreach (var group in _Groups)
+                {
+                    var current = group;
+                    var (shown, hidden) = ObjectGroupViewRules.Chips(current, 5);
+                    <tr>
+                        <td>
+                            <button type="button" class="obj-name" @onclick="() => OpenUsageAsync(ObjectMemberType.Group, current.Id, current.Name)" title="@T("Où est-il utilisé ?")">
+                                <i class="bi @(current.BuiltIn ? "bi-buildings" : "bi-folder2-open")" aria-hidden="true"></i> @current.Name
+                            </button>
+                            @if (current.BuiltIn)
+                            {
+                                <span class="obj-tag" title="@T("Créé d'office pour chaque datacenter : il contient tout le datacenter, et ne se modifie pas.")">@T("d'office")</span>
+                            }
+                        </td>
+                        <td>
+                            <span class="obj-chips">
+                                @foreach (var member in shown)
+                                {
+                                    var item = member;
+                                    <button type="button" class="obj-chip @(item.NotFound ? "missing" : "")" title="@(item.NotFound ? T("Introuvable : supprimé dans Proxmox. Il ne donne plus rien ; retirez-le.") : ObjectGroupViewRules.TypeName(item.Type))" @onclick="() => OpenUsageAsync(item.Type, item.Id, ObjectGroupViewRules.MemberName(item))">
+                                        <i class="bi @(item.NotFound ? "bi-exclamation-triangle" : ObjectGroupViewRules.Icon(item.Type))" aria-hidden="true"></i> @ObjectGroupViewRules.MemberName(item)
+                                        @if (item.NotFound)
+                                        {
+                                            <span class="obj-missing">@T("introuvable")</span>
+                                        }
+                                    </button>
+                                }
+                                @if (hidden > 0)
+                                {
+                                    <span class="obj-more" title="@T("Ouvrez le groupe pour tout voir")">+@hidden.ToString(System.Globalization.CultureInfo.CurrentCulture)</span>
+                                }
+                                @if (current.Members.Count == 0)
+                                {
+                                    <span class="obj-muted">@T("vide")</span>
+                                }
+                            </span>
+                        </td>
+                        <td class="obj-given">
+                            @if (_GivenError is not null)
+                            {
+                                <span class="obj-muted">—</span>
+                            }
+                            else if (!_Given.TryGetValue(current.Id, out var given))
+                            {
+                                <LoadingSpinner Inline/>
+                            }
+                            else
+                            {
+                                @(given.Length == 0 ? T("Personne ne le tient") : given)
+                            }
+                        </td>
+                        <td class="obj-col-actions">
+                            @if (!current.BuiltIn)
+                            {
+                                <button type="button" class="btn btn-secondary btn-icon" @onclick="() => _Editor!.OpenAsync(current.Id)" title="@T("Modifier")" aria-label="@T("Modifier {0}", current.Name)"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+                                <button type="button" class="btn btn-outline-danger btn-icon" @onclick="() => _Delete!.OpenAsync(current)" title="@T("Supprimer le groupe")" aria-label="@T("Supprimer {0}", current.Name)"><i class="bi bi-trash3" aria-hidden="true"></i></button>
+                            }
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    </section>
+}
+
+<ObjectGroupEditor @ref="_Editor" Groups="_ById" OnSaved="SavedAsync" OnOpenUsage="OpenUsageAsync"/>
+<ObjectGroupDeleteDialog @ref="_Delete" OnDeleted="ChangedAsync" OnOpenUsage="OpenUsageAsync"/>
+<ObjectUsageDialog @ref="_Usage" OnOpenHolder="OnOpenHolder"/>
+
+@code {
+    private IReadOnlyList<ObjectGroupDto>? _Groups;
+    private IReadOnlyDictionary<string, ObjectGroupDto> _ById = new Dictionary<string, ObjectGroupDto>();
+    private readonly Dictionary<string, string> _Given = [];
+    private ErrorDetail? _Error;
+
+    /// <summary>"Given to" unreadable: its error above the list, a dash in the column (no more endless spinner).</summary>
+    private ErrorDetail? _GivenError;
+    private bool _Loading;
+    private bool _AllObjects;
+    private ObjectGroupEditor? _Editor;
+    private ObjectGroupDeleteDialog? _Delete;
+    private ObjectUsageDialog? _Usage;
+    private readonly CtsSlot _Reads = new();
+
+    /// <summary>Groups or keys that change: the page re-reads what depends on them (quick line of roles).</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Person, group of people or key opened from "Where is it used?": the page opens its page.</summary>
+    [Parameter]
+    public EventCallback<ObjectHolderDto> OnOpenHolder { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (RendererInfo.IsInteractive)
+            await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Loading = true;
+        var token = _Reads.Renew();
+        var response = await _Api.GetObjectGroupsAsync(token);
+        if (token.IsCancellationRequested)
+            return;
+        _Loading = false;
+        _Error = response.Error;
+        if (response.Data is not { } groups)
+            return;
+        _Groups = groups;
+        _ById = groups.ToDictionary(g => g.Id, StringComparer.Ordinal);
+        _Given.Clear();
+        _GivenError = null;
+        StateHasChanged();
+        await LoadGivenAsync(groups, token);
+    }
+
+    /// <summary>"Given to" of all groups, read apart in a single reading: the list shows without waiting for it.</summary>
+    private async Task LoadGivenAsync(IReadOnlyList<ObjectGroupDto> groups, CancellationToken token)
+    {
+        var given = await _Api.GetObjectGroupsGivenAsync(token);
+        if (token.IsCancellationRequested)
+            return;
+        if (given.Data is not { } data)
+        {
+            _GivenError = given.Error ?? new ErrorDetail { Code = ApiErrorCodes.InternalError, Message = Messages.Error_Internal };
+            StateHasChanged();
+            return;
+        }
+
+        foreach (var group in groups)
+            _Given[group.Id] = data.TryGetValue(group.Id, out var holders) ? ObjectGroupViewRules.GivenText(holders) : "";
+        StateHasChanged();
+    }
+
+    private Task OpenUsageAsync(ObjectMemberType type, string id, string name) => _Usage!.OpenAsync(type, id, name);
+
+    private Task OpenUsageAsync((ObjectMemberType Type, string Id, string Name) target) => _Usage!.OpenAsync(target.Type, target.Id, target.Name);
+
+    private Task SavedAsync(ObjectGroupDto saved) => ChangedAsync();
+
+    private async Task ChangedAsync()
+    {
+        // Reading cancelled by a new "Refresh": the page is notified anyway.
+        try
+        {
+            await LoadAsync();
+        }
+        finally
+        {
+            await OnChanged.InvokeAsync();
+        }
+    }
+
+    public void Dispose() => _Reads.Dispose();
+}

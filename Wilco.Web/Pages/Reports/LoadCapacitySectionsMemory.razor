@@ -1,0 +1,77 @@
+@* Capacity › RAM: one bar per node (used at peak, mark of the allocated running, physical = 100 %, KSM, swap, ARC), then the N-1 cascade (remaining physical against allocated running). *@
+@{
+    var cf = LoadCapacitySectionRules.Cf(Capacity);
+    var nodes = Dc.MemoryNodes.Where(n => n.HostTotal is > 0).ToList();
+    var ramThreshold = Capacity.Thresholds.RamPercent;
+    var n1 = Capacity.N1;
+}
+<LoadCapacitySectionsBox Title="@T("RAM")" Sub="@T("utilisée, allouée en marche et tolérance à la perte d'un nœud")">
+    @if (nodes.Count == 0)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("RAM des nœuds inconnue.")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        @foreach (var node in nodes)
+        {
+            var total = node.HostTotal!.Value;
+            // Same basis as the tile and the node row: RAM peak without the ZFS ARC (the raw peak counts it).
+            var usedPercent = Capacity.Hosts.FirstOrDefault(h => h.Node == node.Node)?.Axes.FirstOrDefault(a => a.Axis == LoadAxis.Ram)?.Max ?? node.HostPeak / total * 100;
+            var allocatedPercent = node.AllocatedRunning / total * 100;
+            var tone = allocatedPercent > 100 ? "bad" : usedPercent > ramThreshold ? "warn" : "ok";
+            <LoadCapacitySectionsBar Label="@node.Node" Value="usedPercent" Marker="allocatedPercent" MarkerTip="@T("Allouée aux VM en marche : {0} Go", LoadCapacitySectionRules.Gib(node.AllocatedRunning))" Tone="@tone"
+                                     Text="@T("pic {0} Go sur {1} Go, allouée {2} Go ({3} %)", LoadCapacitySectionRules.Gib(usedPercent / 100 * total), LoadCapacitySectionRules.Gib(total), LoadCapacitySectionRules.Gib(node.AllocatedRunning), LoadReportDisplay.Number(allocatedPercent, 0))"
+                                     Detail="@Detail(node)" Tip="@LoadCapacitySectionRules.Trace(Dc, LoadCapacitySectionRules.SourceName(LoadSource.NodeRrd) + ", " + LoadCapacitySectionRules.SourceName(LoadSource.Inventory) + ", " + LoadCapacitySectionRules.SourceName(LoadSource.Ksm), cf)"/>
+        }
+        <p class="lr-note">@T("Barre : RAM de l'hôte au pic, en % de la RAM physique ; repère : RAM allouée aux VM en marche (au-delà de 100 %, la RAM est surallouée).")</p>
+    }
+
+    <h4 class="lcs-subtitle">@T("Si un nœud tombe")</h4>
+    @if (n1 is null)
+    {
+        <p class="lr-empty">@(Capacity.N1NodeFiltered ? T("Filtre Nœud actif : le N-1 se calcule sur tous les nœuds du cluster.") : T("Un seul nœud : pas de cascade N-1."))</p>
+    }
+    else
+    {
+        var percent = n1.RamPercent;
+        <LoadCapacitySectionsBar Label="@n1.Node" Value="percent" Marker="100" MarkerTip="@T("RAM physique restante")" Tone="@(LoadCapacitySectionRules.N1RamFits(n1) ? (percent > ramThreshold ? "warn" : "ok") : "bad")"
+                                 Text="@N1Text(n1)" Detail="@T("RAM physique totale {0} Go, moins le plus gros nœud : {1} Go restants", LoadCapacitySectionRules.Gib(n1.RamTotal), LoadCapacitySectionRules.Gib(n1.RamLeft))"
+                                 Tip="@LoadCapacitySectionRules.Trace(n1.Trace)"/>
+        <p class="lr-note">@T("Barre : RAM utilisée par les VM en marche, en % de la RAM restante sans {0}.", n1.Node)</p>
+    }
+</LoadCapacitySectionsBox>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadDatacenterDto Dc { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public LoadCapacityDto Capacity { get; set; } = null!;
+
+    private static string N1Text(LoadN1Dto n1) =>
+        LoadCapacitySectionRules.N1RamFits(n1)
+            ? T("{0} Go utilisés pour {1} Go restants ({2} %)", LoadCapacitySectionRules.Gib(n1.RamAllocatedRunning), LoadCapacitySectionRules.Gib(n1.RamLeft), LoadReportDisplay.Number(n1.RamPercent, 0))
+            : T("manque {0} Go : {1} Go utilisés pour {2} Go restants", LoadCapacitySectionRules.Gib(n1.RamMissing), LoadCapacitySectionRules.Gib(n1.RamAllocatedRunning), LoadCapacitySectionRules.Gib(n1.RamLeft));
+
+    /// <summary>KSM, swap and ARC, only those that are read; swap at peak.</summary>
+    private static string Detail(LoadMemoryNodeDto node)
+    {
+        var parts = new List<string>();
+        if (node.KsmSharedBytes is > 0)
+        {
+            parts.Add(T("KSM {0} Go à la lecture", LoadCapacitySectionRules.Gib(node.KsmSharedBytes)));
+        }
+
+        if (node.SwapPeak is > 0)
+        {
+            parts.Add(T("swap {0} Go au pic", LoadCapacitySectionRules.Gib(node.SwapPeak)));
+        }
+
+        if (node.ArcBytes is > 0)
+        {
+            parts.Add(T("ARC ZFS {0} Go", LoadCapacitySectionRules.Gib(node.ArcBytes)));
+        }
+
+        return string.Join(Words.Semicolon, parts);
+    }
+}

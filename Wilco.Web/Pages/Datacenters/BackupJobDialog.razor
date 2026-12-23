@@ -1,0 +1,382 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    Scheduled backup (cluster/backup), new or edited from the Backups tab of a datacenter page, in a single
+    window: name, comment just below, schedule (Proxmox calendar), storage, VMs (all, chosen or a pool), active;
+    fleecing visible (FleecingPicker: storage shared by the hosts or folder created on save); "More
+    options" collapsed (mode, compression, retention, excluded VMs, node, note); then the target and arming at the bottom
+    (OperationTargetCard).
+    Rules: ProxmoxValidator.BackupJob, FleecingRules (the API validates again).
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Editing is null ? T("Nouvelle sauvegarde programmée") : T("Sauvegarde programmée · {0}", DisplayName))" CssClass="bjd" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Open)
+        {
+            <div class="bjd-grid">
+                <label class="bjd-field bjd-wide">
+                    <span>@T("Nom")</span>
+                    <input class="form-control" value="@(_Editing ?? _Id)" @oninput="e => _Id = e.Value?.ToString() ?? string.Empty" disabled="@(_Editing is not null)"
+                           maxlength="40" placeholder="@T("ex. sauvegarde-nuit")"/>
+                </label>
+                <label class="bjd-field bjd-wide">
+                    <span>@T("Commentaire")</span>
+                    <input class="form-control" value="@_Comment" @oninput="e => _Comment = e.Value?.ToString() ?? string.Empty" placeholder="@T("ex. Pool Dev, nuit")"
+                           maxlength="@ProxmoxValidator.MaxDescriptionLength"/>
+                </label>
+                <label class="bjd-field">
+                    <span>@T("Horaire")</span>
+                    <input class="form-control" list="bjd-schedules" value="@_Schedule" @oninput="e => _Schedule = e.Value?.ToString() ?? string.Empty" maxlength="128"
+                           placeholder="@T("ex. 21:00, mon..fri 02:30")"/>
+                    <datalist id="bjd-schedules">
+                        @foreach (var (value, label) in _Schedules)
+                        {
+                            <option value="@value">@label</option>
+                        }
+                    </datalist>
+                </label>
+                <div class="bjd-field">
+                    <span>@T("Stockage")</span>
+                    <SingleSelect AriaLabel="@T("Stockage")" TValue="string" Icon="bi-device-hdd" Options="Opts(Storages)" @bind-Value="_Storage"/>
+                </div>
+                <label class="bjd-check"><input type="checkbox" checked="@_Enabled" @onchange="e => _Enabled = e.Value is true"/> @T("Active")</label>
+            </div>
+
+            <span class="bjd-label">@T("VM") <small>@Covered</small></span>
+            <div class="bjd-pills" role="radiogroup" aria-label="@T("VM sauvegardées")">
+                @foreach (var (selection, label) in _Selections)
+                {
+                    <button type="button" class="bjd-pill @(_Selection == selection ? "on" : "")" role="radio" aria-checked="@(_Selection == selection ? "true" : "false")"
+                            @onclick="() => _Selection = selection">
+                        @label
+                    </button>
+                }
+            </div>
+            @if (_Selection == BackupSelection.VmIds)
+            {
+                @* The VM list (BackupGuestPicker), the same as that of the excluded ones of "All". *@
+                <BackupGuestPicker @key="_Session" Guests="Guests" Picked="_VmIds" Never="_Never" Changed="() => StateHasChanged()"/>
+            }
+            else if (_Selection == BackupSelection.Pool)
+            {
+                <SingleSelect TValue="string" Icon="bi-collection" AriaLabel="@T("Pool")" Options="PoolOptions" @bind-Value="_Pool"/>
+            }
+            else
+            {
+                @* Excluded VMs are chosen in the VM list, with their name, instead of comma-separated numbers. *@
+                <details class="bjd-excl" open="@(_ExcludedIds.Count > 0)">
+                    <summary>@T("Exclure des VM") <small>@(_ExcludedIds.Count == 0 ? T("aucune") : Words.N(_ExcludedIds.Count, T("exclue"), T("exclues")))</small></summary>
+                    <BackupGuestPicker @key="_Session" Guests="Guests" Picked="_ExcludedIds" Exclude Never="_Never" Changed="() => StateHasChanged()"/>
+                </details>
+            }
+
+            <FleecingPicker Datacenter="Datacenter" Hosts="FleecingHosts" Storages="_Jobs.FleecingStorages" TakenNames="TakenStorages" Initial="@_InitialFleecing"
+                            Session="_Session" Changed="choice => _Fleecing = choice"/>
+
+            @if (_ProxmoxMail is { } mailTo)
+            {
+                @* A Proxmox "mailto" (auto mode or direct mail) sends a second mail after each run, duplicating wilco's one. *@
+                <label class="bjd-check">
+                    <input type="checkbox" checked="@_DropMail" @onchange="e => _DropMail = e.Value is true"/>
+                    @T("Ne plus envoyer le mail de Proxmox à {0}", mailTo)
+                </label>
+                <small class="bjd-hint">@T("Proxmox l'envoie après chaque passage, en double du mail des sauvegardes.")</small>
+            }
+
+            <details class="bjd-more">
+                <summary>@T("Plus d'options")</summary>
+                <div class="bjd-grid">
+                    <div class="bjd-field">
+                        <span>@T("Mode")</span>
+                        <SingleSelect AriaLabel="@T("Mode")" TValue="string" Icon="bi-play-circle" Options="_ModeOptions" @bind-Value="_Mode"/>
+                    </div>
+                    <div class="bjd-field">
+                        <span>@T("Compression")</span>
+                        <SingleSelect AriaLabel="@T("Compression")" TValue="string" Icon="bi-file-zip" Options="_CompressOptions" @bind-Value="_Compress"/>
+                    </div>
+                </div>
+                <span class="bjd-label">@T("Garder") <small>@T("vide : règle du stockage")</small></span>
+                <div class="bjd-keep">
+                    @foreach (var (key, label) in _Keeps)
+                    {
+                        <label class="bjd-field">
+                            <span>@label</span>
+                            <input type="number" class="form-control" min="1" max="@ProxmoxValidator.MaxKeep" value="@_Keep.GetValueOrDefault(key)"
+                                   @oninput="e => SetKeep(key, e.Value)"/>
+                        </label>
+                    }
+                </div>
+                <div class="bjd-grid">
+                    <div class="bjd-field">
+                        <span>@T("Nœud")</span>
+                        <SingleSelect AriaLabel="@T("Nœud")" TValue="string" Icon="bi-hdd-rack" Options="NodeOptions" @bind-Value="_Node"/>
+                    </div>
+                    <label class="bjd-field">
+                        <span>@T("Note de la sauvegarde")</span>
+                        <input class="form-control" value="@_Notes" @oninput="e => _Notes = e.Value?.ToString() ?? string.Empty" placeholder="@T("{{guestname}}")"
+                               maxlength="@ProxmoxValidator.MaxDescriptionLength"/>
+                    </label>
+                    <label class="bjd-field">
+                        <span>@T("Débit max (Mo/s)")</span>
+                        <input type="number" class="form-control" min="0.1" step="0.1" value="@_Bw" @oninput="e => _Bw = e.Value?.ToString() ?? string.Empty"
+                               placeholder="@T("celui du nœud")"/>
+                    </label>
+                    <div class="bjd-field">
+                        <span>@T("Notification")</span>
+                        <SingleSelect AriaLabel="@T("Notification")" TValue="string" Icon="bi-bell" Options="_NotificationOptions" @bind-Value="_Notification"/>
+                    </div>
+                    <label class="bjd-check">
+                        <input type="checkbox" checked="@_RepeatMissed" @onchange="e => _RepeatMissed = e.Value is true"/> @T("Rattraper un passage manqué")
+                    </label>
+                </div>
+            </details>
+
+            <FormError Message="@(KeepError ?? (_Editing is null && string.IsNullOrWhiteSpace(_Id) ? null : Invalid))"/>
+            <ApiErrorAlert Error="_Error"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("Sauvegardes"), Passkey: PasskeyPlan.ForAudits([AuditActions.BackupJob], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary" disabled="@(_Busy || !_Ready || KeepError is not null || Invalid is not null || _Access.IsViewingAs)" @onclick="SaveAsync">
+            <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private IReadOnlyList<SelectOption<string>> PoolOptions => [new("", T("Choisir un pool")), .. Opts(Pools)];
+
+    private IReadOnlyList<SelectOption<string>> NodeOptions => [new("", T("Tous")), .. Opts(Nodes)];
+
+    private static IReadOnlyList<SelectOption<string>> _ModeOptions =>
+        [new("", T("Celui du nœud")), new("snapshot", T("Snapshot (sans arrêt)")), new("suspend", T("Suspendre")), new("stop", T("Arrêter"))];
+
+    // "auto" written explicitly: shown as the default; an untouched mode is not rewritten (null).
+    private static IReadOnlyList<SelectOption<string>> _NotificationOptions =>
+        [new("", T("Auto")), new("notification-system", T("Notifications de Proxmox")), new("legacy-sendmail", T("Mail direct (mailto)"))];
+
+    private static IReadOnlyList<SelectOption<string>> _CompressOptions =>
+        [new("", T("Celle du nœud")), new("zstd", T("ZSTD")), new("lzo", T("LZO")), new("gzip", T("GZIP")), new("0", T("Aucune"))];
+
+    private static IReadOnlyList<SelectOption<string>> Opts(IEnumerable<string> values) => [.. values.Select(v => new SelectOption<string>(v, v))];
+
+    private static (string Value, string Label)[] _Schedules =>
+    [
+        ("21:00", T("chaque soir à 21 h")),
+        ("01:00", T("chaque nuit à 1 h")),
+        ("mon..fri 21:00", T("en semaine à 21 h")),
+        ("sat 02:00", T("le samedi à 2 h")),
+        ("sun 01:00", T("le dimanche à 1 h"))
+    ];
+
+    private static (BackupSelection Selection, string Label)[] _Selections =>
+        [(BackupSelection.All, T("Toutes")), (BackupSelection.VmIds, T("Choisies")), (BackupSelection.Pool, T("Un pool"))];
+
+    private static (string Key, string Label)[] _Keeps => [("last", T("Dernières")), ("hourly", T("Heures")), ("daily", T("Jours")), ("weekly", T("Semaines")), ("monthly", T("Mois"))];
+
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private BackupJobsDto _Jobs = new();
+    private string? _Editing;
+    private string _Id = "";
+    private string _Schedule = "";
+    private string _Storage = "";
+    private bool _Enabled = true;
+    private BackupSelection _Selection;
+    private readonly HashSet<int> _VmIds = [];
+    private string _Pool = "";
+    private string _Mode = "snapshot";
+    private string _Compress = "zstd";
+    private readonly Dictionary<string, int?> _Keep = new(StringComparer.Ordinal);
+    private readonly HashSet<int> _ExcludedIds = [];
+    private string _Node = "";
+    private string _Notes = "";
+    private string? _InitialFleecing;
+    private FleecingPicker.Choice _Fleecing = new(false, null, null, null);
+    private int _Session;
+    private string _Comment = "";
+    private string? _ProxmoxMail;
+    private bool _DropMail;
+    private string _Bw = "";
+    private long? _ReadBwKib;
+    private string _Notification = "";
+    private string _InitialNotification = "";
+    private bool _RepeatMissed;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public IReadOnlyList<string> Nodes { get; set; } = [];
+
+    /// <summary>VMs of the datacenter, templates included (templates are not offered).</summary>
+    [Parameter]
+    public IReadOnlyList<GuestSummary> Guests { get; set; } = [];
+
+    /// <summary>Saved: the list read again by the API.</summary>
+    [Parameter]
+    public EventCallback<BackupJobsDto> OnSaved { get; set; }
+
+    /// <summary>Backup storages, and that of the edited backup if it is no longer one of them.</summary>
+    private IReadOnlyList<string> Storages =>
+        _Storage.Length > 0 && !_Jobs.Storages.Contains(_Storage, StringComparer.Ordinal) ? [.. _Jobs.Storages, _Storage] : _Jobs.Storages;
+
+    /// <summary>Hosts concerned by the backup: fleecing must be able to write on each one.</summary>
+    private IReadOnlyList<string> FleecingHosts => FleecingRules.Hosts(_Selection, _VmIds, _Pool, _Node, Guests, Nodes);
+
+    /// <summary>Storage names already taken: the fleecing folder suggests a free one.</summary>
+    private IReadOnlyCollection<string> TakenStorages => [.. _Jobs.Storages.Concat(_Jobs.ImageStorages).Concat(_Jobs.FleecingStorages.Select(s => s.Storage)).Distinct(StringComparer.Ordinal)];
+
+    /// <summary>"14 VMs on 3 hosts": what the backup covers.</summary>
+    private string Covered
+    {
+        get
+        {
+            var guests = Guests.Where(g => !g.IsTemplate).GroupBy(g => g.VmId).Select(g => g.First());
+            var count = _Selection switch
+            {
+                BackupSelection.All => guests.Count(g => !_ExcludedIds.Contains(g.VmId)),
+                BackupSelection.VmIds => _VmIds.Count,
+                _ => guests.Count(g => _Pool.Length > 0 && g.Pool == _Pool)
+            };
+            var hosts = FleecingHosts.Count;
+            return T("{0} sur {1}@@lieu", Words.N(count, "VM", T("VM@@pluriel")), Words.N(hosts, T("nœud"), T("nœuds")));
+        }
+    }
+
+    private IReadOnlyList<string> Pools => _Pool.Length > 0 && !_Jobs.Pools.Contains(_Pool, StringComparer.Ordinal) ? [.. _Jobs.Pools, _Pool] : _Jobs.Pools;
+
+    /// <summary>VMs without any backup (reading of the datacenter's backups); null as long as it is not done, or failed.</summary>
+    private IReadOnlySet<int>? _Never;
+
+    /// <summary>Datacenter backups read on opening, for the "Never backed up" filter.</summary>
+    private async Task LoadNeverAsync(CancellationToken ct)
+    {
+        var read = await _Api.GetDatacenterBackupsAsync(Datacenter.Id);
+        if (ct.IsCancellationRequested)
+            return;
+        _Never = BackupJobPickRules.NeverBackedUp(Guests, read.Data);
+        StateHasChanged();
+    }
+
+    private BackupJobRequest Request => new()
+    {
+        Id = (_Editing ?? _Id).Trim(),
+        Enabled = _Enabled,
+        Schedule = _Schedule.Trim(),
+        Storage = _Storage,
+        Mode = _Mode,
+        Compress = _Compress,
+        Selection = _Selection,
+        VmIds = _Selection == BackupSelection.VmIds ? [.. _VmIds.Order()] : [],
+        Excluded = _Selection == BackupSelection.All ? [.. _ExcludedIds.Order()] : [],
+        Pool = _Selection == BackupSelection.Pool ? _Pool : null,
+        Node = TextRules.NullIfBlank(_Node),
+        KeepLast = _Keep.GetValueOrDefault("last"),
+        KeepDaily = _Keep.GetValueOrDefault("daily"),
+        KeepWeekly = _Keep.GetValueOrDefault("weekly"),
+        KeepMonthly = _Keep.GetValueOrDefault("monthly"),
+        NotesTemplate = TextRules.NullIfBlank(_Notes),
+        FleecingStorage = _Fleecing.On ? _Fleecing.Storage : null,
+        NewFleecingFolder = _Fleecing.On ? _Fleecing.Folder : null,
+        Comment = TextRules.NullIfBlank(_Comment),
+        KeepHourly = _Keep.GetValueOrDefault("hourly") ?? 0,
+        BwLimitKib = ClusterConfigRules.ToKib(ParseMegabytes(_Bw), _ReadBwKib) ?? 0,
+        RepeatMissed = _RepeatMissed,
+        NotificationMode = _Notification == _InitialNotification ? null : _Notification,
+        DropProxmoxMail = _ProxmoxMail is not null && _DropMail
+    };
+
+    private static decimal? ParseMegabytes(string text) => ClusterConfigRules.TryParseLimit(text);
+
+    private string? Invalid => ProxmoxValidator.BackupJob(Request, _Editing is null)
+                               ?? (ClusterConfigRules.ValidLimitText(_Bw) ? null : Messages.Validation_Bwlimit)
+                               ?? _Fleecing.Problem;
+
+    /// <summary>Opens the window: a new backup (<paramref name="editing" /> null), or this one; <paramref name="schedule" />: schedule suggested
+    /// for a new one.</summary>
+    public async Task ShowAsync(BackupJobsDto jobs, BackupJobDto? editing, string? schedule = null)
+    {
+        var ct = _Reads.Renew();
+        ArgumentNullException.ThrowIfNull(jobs);
+        _Jobs = jobs;
+        _Editing = editing?.Id;
+        DisplayName = editing is null ? "" : BackupPlannerRules.Name(editing);
+        _Id = "";
+        _Schedule = editing?.Schedule ?? schedule ?? "21:00";
+        _Storage = editing?.Storage ?? jobs.Storages.FirstOrDefault(s => s.Contains("pbs", StringComparison.OrdinalIgnoreCase)) ?? jobs.Storages.FirstOrDefault() ?? "";
+        _Enabled = editing?.Enabled ?? true;
+        _Selection = BackupJobRules.InitialSelection(editing);
+        _VmIds.Clear();
+        _VmIds.UnionWith(editing?.VmIds ?? []);
+        _Pool = editing?.Pool ?? "";
+        // New: snapshot and zstd suggested (chosen, so written). Existing: absent mode and compression remain "the node's"
+        // (vzdump.conf), never silently rewritten.
+        _Mode = editing is null ? "snapshot" : editing.Mode ?? "";
+        _Compress = editing is null ? "zstd" : editing.Compress ?? "";
+        _Keep.Clear();
+        (_Keep["last"], _Keep["daily"], _Keep["weekly"], _Keep["monthly"]) = (editing?.KeepLast, editing?.KeepDaily, editing?.KeepWeekly, editing?.KeepMonthly);
+        _Keep["hourly"] = editing?.KeepHourly;
+        _ProxmoxMail = editing is not null && BackupJobRules.SendsProxmoxMail(editing) ? editing.MailTo : null;
+        _DropMail = false;
+        _ReadBwKib = editing?.BwLimitKib;
+        _Bw = ClusterConfigRules.ToMegabytes(_ReadBwKib)?.ToString(CultureInfo.InvariantCulture) ?? "";
+        _InitialNotification = _Notification = editing?.NotificationMode is { Length: > 0 } mode && mode != "auto" ? mode : "";
+        _RepeatMissed = editing?.RepeatMissed ?? false;
+        _ExcludedIds.Clear();
+        _ExcludedIds.UnionWith(editing?.Excluded ?? []);
+        _Node = editing?.Node ?? "";
+        _Notes = editing is null ? "{{guestname}}" : editing.NotesTemplate ?? "";
+        _InitialFleecing = editing?.FleecingStorage;
+        _Fleecing = new FleecingPicker.Choice(_InitialFleecing is not null, _InitialFleecing, null, null);
+        _Session++;
+        _Comment = editing?.Comment ?? "";
+        _Never = null;
+        (_Open, _Ready, _Busy, _Error) = (true, false, false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        await LoadNeverAsync(ct);
+    }
+
+    // While typing: "-5" or "0" kept so they are refused with their message, no longer erased without a word.
+    private void SetKeep(string key, object? value) =>
+        _Keep[key] = int.TryParse(value?.ToString(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n) ? n : null;
+
+    private string? KeepError => _Keep.Values.Any(k => k is < 1 or > ProxmoxValidator.MaxKeep) ? Messages.Validation_BackupKeep : null;
+
+
+    /// <summary>Displayed name, the same as the planner line (<see cref="BackupPlannerRules.Name" />), read on opening: it does not follow the
+    /// typed comment.</summary>
+    private string DisplayName { get; set; } = "";
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = Request;
+        (_Busy, _Error) = (true, null);
+        var saved = await _Runner.RunClientInFormAsync(() => _Api.SaveBackupJobAsync(Datacenter.Id, _Editing, request), T("Sauvegarde programmée"),
+            T("Sauvegarde {0} enregistrée", request.Id), error => _Error = error);
+        _Busy = false;
+        if (saved is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        _Open = false;
+        await OnSaved.InvokeAsync(saved);
+    }
+}

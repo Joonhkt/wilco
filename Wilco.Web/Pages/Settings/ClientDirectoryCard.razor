@@ -1,0 +1,148 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@*
+    "Client directory" card (Integrations › Identities): never created, one sentence and one button; created, the
+    values to copy (directory, authority, application identifier, secret kept in the vault and its expiry, portal state, the 4
+    addresses in English). The actions open the ClientDirectoryDialog window (a single window per action). The secret is never shown.
+*@
+<section class="sk-card cd-card" aria-label="@T("Annuaire des clients")">
+    <div class="sk-head">
+        <h3 class="sk-title">@T("Annuaire des clients")<span class="sk-dot">.</span></h3>
+        <span class="sk-sub">@(_State is { Ready: true } ? T("Microsoft Entra External ID, séparé de l'Entra de l'équipe") : T("qui peut se connecter au portail client"))</span>
+        @if (_State is { } head)
+        {
+            <span class="cd-badge @BadgeClass(head)">@BadgeText(head)</span>
+        }
+    </div>
+    @if (_State is not { } state)
+    {
+        @if (_Error is not null)
+        {
+            <ApiErrorAlert Error="_Error" OnRetry="ReadAsync"/>
+        }
+        else
+        {
+            <LoadingSpinner Inline/>
+        }
+    }
+    else if (!state.Ready)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Les clients se connectent au portail avec un annuaire Microsoft à eux, séparé de celui de l'équipe. {app} le crée et règle l'application du portail. Tant qu'il n'existe pas, le portail n'ouvre pas de vraie connexion.")" AdditionalClass="empty-state-compact"/>
+        <div>
+            <button type="button" class="btn btn-primary" @onclick="() => _Dialog.ShowAsync(false, _State)">
+                <i class="bi bi-microsoft" aria-hidden="true"></i> @(ClientDirectoryRules.NeverStarted(state) ? T("Connexion à Entra ID") : T("Reprendre la création"))
+            </button>
+        </div>
+    }
+    else
+    {
+        <dl class="cd-facts">
+            <dt>@T("Annuaire")</dt>
+            <dd>
+                <span class="font-mono">@state.Domain</span>
+                <span class="cd-muted">@RegionText</span>
+                @if (state.Domain is { Length: > 0 } domain)
+                {
+                    <a class="btn btn-outline-secondary btn-sm" href="@($"https://portal.azure.com/{domain}")" target="_blank" rel="noopener noreferrer">
+                        <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir chez Microsoft")
+                    </a>
+                }
+            </dd>
+            <dt>@T("Autorité")</dt>
+            <dd><span class="font-mono cd-wrap">@state.Authority</span><CopyButton Text="@state.Authority" CssClass="btn btn-outline-secondary btn-sm"/></dd>
+            <dt>@T("Identifiant de l'application")</dt>
+            <dd><span class="font-mono">@state.ClientId</span><span class="cd-muted">@T("{app} Portail")</span><CopyButton Text="@state.ClientId" CssClass="btn btn-outline-secondary btn-sm"/></dd>
+            <dt>@T("Secret")</dt>
+            <dd>
+                <span>@T("Rangé au coffre")</span>
+                @if (state.SecretExpiresAt is { } end)
+                {
+                    var months = ClientDirectoryRules.MonthsLeft(end, DateTimeOffset.UtcNow);
+                    <span class="cd-muted">@(months > 0 ? T("expire le {0}, dans {1} mois", DisplayFormat.Date(end), months) : T("expire le {0}", DisplayFormat.Date(end)))</span>
+                }
+                <button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="() => _Dialog.ShowAsync(true, _State)"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Renouveler le secret")</button>
+            </dd>
+            <dt>@T("Portail")</dt>
+            <dd>
+                @if (state.PortalConnected)
+                {
+                    <span>@T("Connexion réelle active")</span>
+                    @if (state.PortalLastExchange is { } at)
+                    {
+                        <span class="cd-muted">@T("prévenu il y a {0} s", Math.Max(0, (int)(DateTimeOffset.UtcNow - at).TotalSeconds))</span>
+                    }
+                }
+                else
+                {
+                    <span>@T("Connexion réelle en attente")</span>
+                    <span class="cd-muted">@(state.PortalConfigured && state.PortalSince is { } since ? T("le portail ne répond pas depuis {0}", DisplayFormat.Time(since)) : T("le portail ne répond pas"))</span>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="ReadAsync"><i class="bi bi-broadcast" aria-hidden="true"></i> @T("Relire l'état")</button>
+                }
+            </dd>
+        </dl>
+        @if (!state.PortalConnected)
+        {
+            <EmptyState Icon="bi-inbox" Title="@T("L'annuaire est prêt. {app} réessaie tout seul toutes les 2 s : la connexion réelle s'active dès que le portail répond. D'ici là, le portail garde sa connexion actuelle.")" AdditionalClass="empty-state-compact"/>
+        }
+        else if (Host.Length > 0)
+        {
+            <h4 class="cd-sub">@T("Adresses enregistrées chez Microsoft pour le portail")</h4>
+            <dl class="cd-facts">
+                @foreach (var (label, url) in ClientDirectoryRules.Addresses(Host))
+                {
+                    <dt>@T(label)</dt>
+                    <dd><span class="font-mono cd-wrap">@url</span><CopyButton Text="@url" CssClass="btn btn-outline-secondary btn-sm"/></dd>
+                }
+            </dl>
+        }
+    }
+</section>
+
+<ClientDirectoryDialog @ref="_Dialog" Settings="Settings" OnSettingChanged="OnSettingChanged" OnState="StateChanged"/>
+
+@code {
+    private ClientDirectoryDialog _Dialog = null!;
+    private ClientDirectoryStateDto? _State;
+    private ErrorDetail? _Error;
+
+    /// <summary>Subtitle of the list where the card is placed (at the top of "Client portal").</summary>
+    public static string Section => T("Portail client");
+
+    [Parameter]
+    public IReadOnlyList<SettingDto> Settings { get; set; } = [];
+
+    [Parameter]
+    public EventCallback<SettingDto> OnSettingChanged { get; set; }
+
+    private string Host => Settings.FirstOrDefault(s => s.Key == PortailSettings.DirectoryPortalHost.Key)?.Value ?? "";
+
+    private string RegionText
+    {
+        get
+        {
+            var region = Settings.FirstOrDefault(s => s.Key == PortailSettings.DirectoryLocation.Key);
+            var label = region?.Choices.FirstOrDefault(c => c.Value == region.Value)?.Label ?? region?.Value ?? "";
+            // Malformed country code: shown as is.
+            var country = ClientDirectoryDialog.CountryName(Settings.FirstOrDefault(s => s.Key == PortailSettings.DirectoryCountry.Key)?.Value ?? "");
+            return $"{T(label)}, {country}";
+        }
+    }
+
+    protected override Task OnInitializedAsync() => ReadAsync();
+
+    // Failed reading: the error shows with "Retry"; the state already read stays (never an endless spinner).
+    private async Task ReadAsync()
+    {
+        var response = await _Api.GetClientDirectoryAsync();
+        (_State, _Error) = response.Success ? (response.Data ?? _State, null) : (_State, response.Error);
+    }
+
+    private void StateChanged(ClientDirectoryStateDto state) => _State = state;
+
+    private static string BadgeClass(ClientDirectoryStateDto state) =>
+        state.Ready ? state.PortalConnected ? "cd-badge-ok" : "cd-badge-warn" : ClientDirectoryRules.NeverStarted(state) ? "cd-badge-off" : "cd-badge-warn";
+
+    private static string BadgeText(ClientDirectoryStateDto state) =>
+        state.Ready ? state.PortalConnected ? T("Connexion réelle active") : T("Portail pas prévenu")
+        : ClientDirectoryRules.NeverStarted(state) ? T("Non créé") : T("En cours");
+}

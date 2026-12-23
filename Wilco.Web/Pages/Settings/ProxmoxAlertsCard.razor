@@ -1,0 +1,111 @@
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    "Proxmox alerts" (Settings › Notifications): one line per datacenter, the state stated in plain words ("sent
+    to …" or "go to the host's root") and a switch that opens the enable or cut-off window. {app} keeps its own alerts;
+    this card only brings those of Proxmox to a mailbox that is read (the host's relay, no {app} secret in Proxmox).
+*@
+<section class="sk-card pac" id="alertes-proxmox" aria-label="@T("Alertes de Proxmox")">
+    <div class="sk-head">
+        <h3 class="sk-title"><i class="bi bi-envelope" aria-hidden="true"></i> <span>@T("Alertes de Proxmox")<span class="sk-dot">.</span></span></h3>
+    </div>
+    <p class="sk-empty">@T("Les alertes que Proxmox envoie lui-même (nœud isolé, mises à jour, sauvegarde, réplication) partent vers root de chaque hôte, où personne ne les lit. Les activer les envoie par le relais de mail de l'hôte.")</p>
+    @if (_Rows is null)
+    {
+        <LoadingSpinner Inline/>
+    }
+    else if (_Rows.Count == 0)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Aucun datacenter.")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        <ul class="pac-list">
+            @foreach (var row in _Rows)
+            {
+                <li class="pac-row">
+                    <span class="pac-icon" aria-hidden="true"><i class="bi bi-hdd-stack"></i></span>
+                    <span class="pac-name">
+                        <strong>@row.Datacenter.Name</strong>
+                        <small>@(row.State?.Error is { } unread ? Unreadable(row.Datacenter.Name, unread) : row.State?.Enabled == true ? T("Isolement, mises à jour, sauvegardes, réplication") : T("Personne ne les lit tant qu'une adresse n'est pas donnée"))</small>
+                    </span>
+                    @if (row.State is not { } state)
+                    {
+                        <LoadingSpinner Inline/>
+                    }
+                    else if (state.Error is { } error)
+                    {
+                        <span class="badge badge-secondary pac-badge" title="@error">@T("illisible")</span>
+                    }
+                    else
+                    {
+                        <span class="badge pac-badge @(state.Enabled ? "badge-success" : "badge-warning")">
+                            @(state.Enabled ? T("envoyées à {0}", state.MailTo ?? "") : T("vont à root de l'hôte"))
+                        </span>
+                        <label class="pac-switch" title="@(state.Enabled ? T("Désactiver") : T("Activer"))">
+                            <input type="checkbox" role="switch" checked="@state.Enabled" disabled="@(!Editable(row))" aria-label="@T("Alertes de Proxmox pour {0}", row.Datacenter.Name)"
+                                   @onclick:preventDefault @onclick="() => OpenAsync(row, state)"/>
+                            <span class="pac-knob" aria-hidden="true"></span>
+                        </label>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+<ProxmoxAlertsDialog @ref="_Dialog" OnChanged="Replace"/>
+
+@code {
+    private sealed class Row(DatacenterRef datacenter)
+    {
+        public DatacenterRef Datacenter { get; } = datacenter;
+        public ProxmoxAlertsDto? State { get; set; }
+    }
+
+    private List<Row>? _Rows;
+    private ProxmoxAlertsDialog? _Dialog;
+
+    /// <summary>False: read-only (monitoring).</summary>
+    [Parameter]
+    public bool CanEdit { get; set; } = true;
+
+    /// <summary>Same right as the API (node maintenance on this datacenter), never in "view as".</summary>
+    private bool Editable(Row row) => CanEdit && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, row.Datacenter.Id);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var all = (await _Api.GetDatacentersAsync()).Data ?? [];
+        _Rows = [.. all.Select(dc => new Row(new DatacenterRef(dc.Id, dc.Name, dc.Protection)))];
+        StateHasChanged();
+        await Task.WhenAll(_Rows.Select(LoadAsync));
+    }
+
+    /// <summary>"Reading refused: X's token does not have the Sys.Audit right on /."; Proxmox's message as is for any other error.</summary>
+    private string Unreadable(string datacenter, string error) => BackupCoverageRules.MissingPrivilege(error) is { } missing
+        ? T("Lecture refusée : le jeton de {0} n'a pas le droit {1} sur {2}.", datacenter, missing.Privilege, missing.Path)
+        : error;
+
+    private async Task LoadAsync(Row row)
+    {
+        var response = await _Api.GetProxmoxAlertsAsync(row.Datacenter.Id);
+        row.State = response.Data ?? new ProxmoxAlertsDto
+        {
+            DatacenterId = row.Datacenter.Id, DatacenterName = row.Datacenter.Name, Error = response.Error?.Message ?? T("Illisible")
+        };
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task OpenAsync(Row row, ProxmoxAlertsDto state)
+    {
+        if (_Dialog is not null && Editable(row))
+            await _Dialog.ShowAsync(state, row.Datacenter, disable: state.Enabled);
+    }
+
+    private void Replace(ProxmoxAlertsDto state)
+    {
+        if (_Rows?.FirstOrDefault(r => r.Datacenter.Id == state.DatacenterId) is { } row)
+            row.State = state;
+    }
+}

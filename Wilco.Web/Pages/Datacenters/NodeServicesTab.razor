@@ -1,0 +1,130 @@
+@inject IProxmoxApiClient _Api
+
+@* Services of a node (the Proxmox ones first) and local HA agent. Read-only: a service is restarted on the node (systemctl restart). *@
+@if (!Detail.Node.Summary.Online)
+{
+    <p class="text-muted">@T("Nœud hors ligne : ses services ne sont pas lisibles.")</p>
+}
+else if (_Error is not null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+else if (_Services is null)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    var down = _Services.Services.Where(s => s.Severity is not null).ToList();
+    <div class="vm-info-line mb-3">
+        <span class="vm-info-item">
+            <span class="vm-info-label">@T("Agent HA local (LRM)")</span>
+            @if (_Services.LrmState is { } lrm)
+            {
+                <span><i class="bi @NodesTable.LrmIcon(lrm)"></i> @NodesTable.LrmLabel(lrm)</span>
+            }
+            else
+            {
+                <span class="text-muted">@T("inconnu (HA absente ou illisible)")</span>
+            }
+        </span>
+        @if (_Services.HaMaster)
+        {
+            <span class="vm-info-item"><i class="bi bi-star-fill"></i> @T("maître du gestionnaire HA (CRM)")</span>
+        }
+        <span class="vm-info-item">
+            <span class="vm-info-label">@T("Services")</span>
+            @if (down.Count == 0)
+            {
+                <span class="text-success"><i class="bi bi-check-circle"></i> @T("tous ceux qui doivent tourner tournent")</span>
+            }
+            else
+            {
+                <span class="text-danger"><i class="bi bi-exclamation-triangle"></i> <ObjectLines Text="@T("{0} à regarder : {1}", down.Count, ObjectList.Below(down.Select(s => s.Name)))"/></span>
+            }
+        </span>
+    </div>
+
+    <SortableTable TItem="NodeServiceDto" ExportFileName="@($"services-{Detail.Node.Summary.Name}")" Items="_Services.Services" ColumnCount="4"
+                   ContainerCssClass="px-table-auto" RowCssClass="@(s => NodeSeverity.Row(s.Severity))">
+        <HeaderTemplate Context="sort">
+            @sort.Header("Service", s => s.Name)
+            @sort.Header("Description", s => s.Description)
+            @sort.Header("État", s => s.State)
+            @sort.Header("systemd", s => s.ActiveState, null, s => $"{s.ActiveState} / {s.UnitState}")
+        </HeaderTemplate>
+        <RowTemplate Context="service">
+            <td class="fw-semibold text-nowrap">
+                @service.Name
+                @if (service.Essential)
+                {
+                    <span class="badge badge-info" title="@T("Service de Proxmox : son arrêt est critique")">@T("Proxmox")</span>
+                }
+            </td>
+            <td class="text-muted">@(NodeServiceText.Description(service.Name) is { } known ? T(known) : service.Description)</td>
+            <td class="text-nowrap">
+                <span class="status-cell">
+                    <span class="status-dot status-@(service.State == "running" ? "running" : service.Severity is null ? "stopped" : "error")"></span>
+                    <span class="status-text @NodeSeverity.Text(service.Severity)">@StateLabel(service)</span>
+                </span>
+            </td>
+            <td class="text-muted small text-nowrap" title="@T("État systemd (active-state) / activation au démarrage (unit-state)")">
+                @T(NodeServiceText.State(service.ActiveState)) / @T(NodeServiceText.State(service.UnitState))
+            </td>
+        </RowTemplate>
+        <EmptyTemplate>@T("Aucun service.")</EmptyTemplate>
+    </SortableTable>
+    @if (down.Count > 0)
+    {
+        <div class="copy-block mt-3">
+            <pre>@Diagnose(down)</pre>
+            <CopyButton Text="@Diagnose(down)" Compact Title="@T("Copier les commandes")"/>
+        </div>
+    }
+}
+
+@code {
+    private NodeServicesDto? _Services;
+    private ErrorDetail? _Error;
+    private int? _LoadedKey;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Changes at each re-reading of the page: the services are read again.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == ReloadKey)
+            return;
+        _LoadedKey = ReloadKey;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (!Detail.Node.Summary.Online)
+            return;
+        var response = await _Api.GetNodeServicesAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        (_Services, _Error) = response.Success ? (response.Data, null) : (_Services, response.Error);
+    }
+
+    private static string StateLabel(NodeServiceDto service) => service switch
+    {
+        { ActiveState: "failed" } => T("en échec"),
+        { State: "running" } => T("en marche"),
+        { UnitState: "not-found" } => T("non installé"),
+        { UnitState: "disabled" or "masked" } => T("arrêté (désactivé)"),
+        { State: "stopped" } => T("arrêté"),
+        _ => service.State
+    };
+
+    /// <summary>Commands to run on the node (root shell) to see why a service is not running, then restart it.</summary>
+    private string Diagnose(IEnumerable<NodeServiceDto> services)
+    {
+        var names = string.Join(" ", services.Select(s => s.Name));
+        return $"# {T("Sur {0}, en root", Detail.Node.Summary.Name)}\nsystemctl status {names}\njournalctl -u {string.Join(" -u ", services.Select(s => s.Name))} --since \"-1h\"\nsystemctl restart {names}";
+    }
+}

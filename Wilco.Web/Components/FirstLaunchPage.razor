@@ -1,0 +1,572 @@
+@using Wilco.Services.Auth
+@using Entities.Localization
+@using Entities.Models
+@using Entities.Services
+@using Entities.Settings
+@*
+    First installation wizard: standalone page like the
+    login (classic form, without circuit). The log code first, then six screens: Branding (name, logo, theme, language), Sign-in
+    (local accounts, Entra ID, directory, OpenID), Account (the local break-glass account, always created), Address (HTTPS), Connectors,
+    Summary. No brand is applied yet: the page NEVER uses <ThemeStyle />, hence the base theme; the chosen theme only applies
+    after "Finish". Each screen goes back to the server (FirstLaunchEndpoints); a small script updates the preview while typing.
+*@
+<!DOCTYPE html>
+<html lang="@(Text.IsEnglish ? "en" : "fr")">
+<head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>@T("Premier lancement - {app}")</title>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg"/>
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png"/>
+    <link href="/css/theme.css" rel="stylesheet"/>
+    <link href="/css/proxmox.css" rel="stylesheet"/>
+    <link href="/Wilco.Web.styles.css" rel="stylesheet"/>
+    <link href="/css/skin.css" rel="stylesheet"/>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css" integrity="sha384-CK2SzKma4jA5H/MXDUU7i1TqZlCFaD4T01vtyDFvPlD97JQyS+IsSh1nI2EFbpyk" crossorigin="anonymous">
+</head>
+<body class="login-body login-split-body">
+<div class="login-split">
+    <main class="login-side">
+        <div class="login-brand">
+            <img src="/logo.svg" alt="" class="login-logo"/>
+            <span class="login-brand-name">@AppIdentity.Name</span>
+        </div>
+
+        <form method="post" action="/premier-lancement" enctype="multipart/form-data" class="login-content fl-form" novalidate autocomplete="off">
+            <input type="hidden" name="@AntiforgeryField" value="@AntiforgeryValue"/>
+            <input type="hidden" name="step" value="@Form.Step"/>
+            @foreach (var (name, value) in Carried)
+            {
+                <input type="hidden" name="@name" value="@value"/>
+            }
+
+            <div class="login-heading">
+                <span class="login-kicker">@T("Première installation")</span>
+                <h1 class="login-title">@Title<span class="login-dot">.</span></h1>
+                <span class="fl-sub">@Subtitle</span>
+            </div>
+
+            @if (Form.Step != InstallationStep.Code)
+            {
+                <ol class="fl-steps" aria-label="@T("Étapes")">
+                    @foreach (var (step, label) in Steps)
+                    {
+                        <li class="fl-step @(step == Form.Step ? "on" : step < Form.Step ? "done" : "")" aria-current="@(step == Form.Step ? "step" : null)">
+                            <span class="fl-step-n">@FirstLaunchRules.Number(step)</span>@label
+                        </li>
+                    }
+                </ol>
+            }
+
+            @switch (Form.Step)
+            {
+                case InstallationStep.Code:
+                    <div class="login-field">
+                        <label for="code">@T("Code d'installation")</label>
+                        <div class="login-input @Bad("code")">
+                            <i class="bi bi-key-fill" aria-hidden="true"></i>
+                            <input id="code" name="code" value="@Form.Code" placeholder="XXXX-XXXX" autofocus spellcheck="false" autocapitalize="characters" maxlength="24"/>
+                        </div>
+                        @Message("code", T("Écrit dans les journaux du conteneur à son démarrage."))
+                    </div>
+                    <div class="fl-foot">
+                        <button type="submit" class="btn btn-primary btn-lg fl-main"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Continuer")</button>
+                        <span class="fl-hint">@T("Seul qui lit les journaux peut l'installer.")</span>
+                    </div>
+                    break;
+
+                case InstallationStep.Brand:
+                    <div class="login-field">
+                        <label for="name">@T("Nom de l'application")</label>
+                        <div class="login-input @Bad("name")">
+                            <input id="name" name="name" value="@Form.Name" placeholder="@T("Nom de l'application")" maxlength="@AppIdentity.MaxLength" autofocus data-fl-name/>
+                        </div>
+                        @Message("name", T("Le nom vu de tous, dans l'outil et les mails."))
+                    </div>
+                    <div class="login-field">
+                        <span class="fl-label">@T("Logo")<span class="fl-opt">@T("facultatif")</span></span>
+                        <div class="fl-logo">
+                            @if (Form.Error("logo") is not null)
+                            {
+                                <span class="fl-logo-img fl-logo-none" aria-hidden="true" data-fl-logo-box><i class="bi bi-image"></i></span>
+                            }
+                            else
+                            {
+                                <img class="fl-logo-img" src="@LogoSource" alt="" data-fl-logo/>
+                            }
+                            <span class="fl-logo-text">
+                                <span data-fl-logo-name>@(Form.LogoName is { Length: > 0 } file ? file : T("Logo par défaut"))</span>
+                                @if (Form.Error("logo") is { } logoError)
+                                {
+                                    <span class="fl-error" role="alert" data-fl-logo-hint>@logoError</span>
+                                }
+                                else
+                                {
+                                    <span class="fl-hint" data-fl-logo-hint>@T("SVG ou PNG, carré, 1 Mo au plus")</span>
+                                }
+                            </span>
+                            <label class="btn btn-secondary fl-pick">
+                                <i class="bi bi-folder2-open" aria-hidden="true"></i> @T("Choisir un fichier")
+                                <input type="file" name="logoFile" accept=".svg,.png,image/svg+xml,image/png" class="visually-hidden" data-fl-file
+                                       data-max="@BrandRules.LogoMaxBytes" data-refused="@T("Refusé : SVG ou PNG, 1 Mo au plus.")"/>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="login-field">
+                        <span class="fl-label">@T("Thème")</span>
+                        <div class="fl-choices">
+                            @foreach (var skin in Form.Skins.Count > 0 ? Form.Skins : [new SkinChoiceDto(ThemeTokens.BaseId, ThemeTokens.BaseId)])
+                            {
+                                <label class="fl-choice">
+                                    <input type="radio" name="skin" value="@skin.Id" checked="@(Form.SkinZip.Length == 0 && Form.Skin == skin.Id)"/>
+                                    <i class="bi bi-palette2" aria-hidden="true"></i>
+                                    <span><strong>@(skin.Id == ThemeTokens.BaseId ? T("Thème de base") : skin.Name)</strong></span>
+                                </label>
+                            }
+                        </div>
+                        <div class="fl-logo fl-sub-row">
+                            <span class="fl-logo-text">
+                                <span>@(Form.SkinZipName is { Length: > 0 } zip ? zip : T("Importer un thème (.zip)"))</span>
+                                @if (Form.Error("skin") is { } skinError)
+                                {
+                                    <span class="fl-error" role="alert">@skinError</span>
+                                }
+                                else
+                                {
+                                    <span class="fl-hint">@(Form.SkinZip.Length > 0 ? T("Ce thème sera importé et choisi.") : T("Facultatif. Appliqué après « Terminer »."))</span>
+                                }
+                            </span>
+                            <label class="btn btn-secondary fl-pick">
+                                <i class="bi bi-folder2-open" aria-hidden="true"></i> @T("Choisir un fichier")
+                                <input type="file" name="skinFile" accept=".zip,application/zip" class="visually-hidden"/>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="login-field">
+                        <span class="fl-label">@T("Langue par défaut")</span>
+                        <div class="fl-choices fl-choices-s">
+                            <label class="fl-choice"><input type="radio" name="language" value="@Languages.French" checked="@(Form.Language == Languages.French)"/><span><strong>Français</strong></span></label>
+                            <label class="fl-choice"><input type="radio" name="language" value="@Languages.English" checked="@(Form.Language == Languages.English)"/><span><strong>English</strong></span></label>
+                        </div>
+                        @Message("language", T("Chacun peut choisir la sienne dans Mon compte."))
+                    </div>
+                    <div class="login-field">
+                        <span class="fl-label">@T("Préréglages")<span class="fl-opt">@T("facultatif")</span></span>
+                        <div class="fl-logo fl-sub-row">
+                            <span class="fl-logo-text">
+                                <span>@(Form.PresetName is { Length: > 0 } preset ? preset : T("Aucun fichier"))</span>
+                                @if (Form.Error("preset") is { } presetError)
+                                {
+                                    <span class="fl-error" role="alert">@presetError</span>
+                                }
+                                else
+                                {
+                                    <span class="fl-hint">@T("Un fichier .json de réglages, repris une seule fois.")</span>
+                                }
+                            </span>
+                            <label class="btn btn-secondary fl-pick">
+                                <i class="bi bi-folder2-open" aria-hidden="true"></i> @T("Choisir un fichier")
+                                <input type="file" name="presetFile" accept=".json,application/json" class="visually-hidden"/>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="fl-foot">
+                        <button type="submit" class="btn btn-primary btn-lg fl-main" data-fl-next><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Suivant")</button>
+                        <button type="submit" name="action" value="back" class="btn btn-secondary btn-lg fl-back" formnovalidate><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+                    </div>
+                    break;
+
+                case InstallationStep.SignIn:
+                    <div class="fl-choices">
+                        @Method(FirstLaunchSignIn.Local, "bi-person-badge", T("Comptes locaux"), T("Identifiant et mot de passe, sans rien d'autre."))
+                        @Method(FirstLaunchSignIn.Entra, "bi-microsoft", T("Microsoft Entra ID"), T("Les comptes Microsoft de l'équipe."))
+                        @Method(FirstLaunchSignIn.Directory, "bi-diagram-3", T("Annuaire (LDAP, AD)"), T("Active Directory ou un annuaire LDAP."))
+                        @Method(FirstLaunchSignIn.OpenId, "bi-box-arrow-in-right", T("Autre OpenID"), T("Keycloak, Authentik, Google ou un autre."))
+                    </div>
+                    <div class="fl-when" data-when="Entra">
+                        @Field("tenant", T("Locataire"), Form.Tenant, T("Domaine (contoso.onmicrosoft.com) ou identifiant du locataire."))
+                    </div>
+                    <div class="fl-when" data-when="OpenId">
+                        @Field("issuer", T("Adresse de l'émetteur"), Form.Issuer, T("https://sso.example.com/realms/equipe"))
+                    </div>
+                    <div class="fl-when" data-when="Entra OpenId">
+                        @Field("buttonName", T("Nom du bouton"), Form.ButtonName, T("« Se connecter avec … » sur la page de connexion."), maxlength: 40)
+                        @Field("clientId", T("Identifiant du client"), Form.ClientId, null)
+                        @Secret("secret", T("Secret du client"), Form.ProviderSecret)
+                    </div>
+                    <div class="fl-when" data-when="Directory">
+                        @Field("dirServer", T("Serveur"), Form.DirServer, T("ldaps://ad.example.com:636 (LDAPS ou StartTLS)."))
+                        @Field("bindUser", T("Compte de lecture"), Form.BindUser, T("Identifiant ou nom distinctif qui lit l'annuaire."))
+                        @Secret("dirPwd", T("Mot de passe du compte"), Form.DirPassword)
+                        @Field("baseDn", T("Base de recherche"), Form.BaseDn, T("dc=example,dc=com"))
+                        <div class="fl-choices fl-choices-s">
+                            <label class="fl-choice"><input type="radio" name="loginWith" value="@DirectoryLoginField.Username" checked="@(Form.LoginWith == DirectoryLoginField.Username)"/><span><strong>@T("Nom d'utilisateur")</strong></span></label>
+                            <label class="fl-choice"><input type="radio" name="loginWith" value="@DirectoryLoginField.Mail" checked="@(Form.LoginWith == DirectoryLoginField.Mail)"/><span><strong>@T("Adresse mail")</strong></span></label>
+                        </div>
+                        @Field("userFilter", T("Filtre"), Form.UserFilter, T("Facultatif, entre parenthèses : (memberOf=…)"))
+                    </div>
+                    @if (Form.Error("signIn") is { } signInError)
+                    {
+                        <span class="fl-error" role="alert">@signInError</span>
+                    }
+                    @if (Form.Test is { } test)
+                    {
+                        <div class="fl-test @(test.Ok ? "ok" : "bad")" role="status">
+                            <strong><i class="bi @(test.Ok ? "bi-check-circle-fill" : "bi-x-circle-fill")" aria-hidden="true"></i> @(test.Summary.Length > 0 ? test.Summary : T("Réglage accepté."))</strong>
+                            @foreach (var check in test.Checks)
+                            {
+                                <span class="fl-hint">@T("{0} : {1}", check.Label, check.Detail)</span>
+                            }
+                        </div>
+                    }
+                    <span class="fl-hint">@T("Le compte local de secours est créé à l'écran suivant, quelle que soit la méthode.")</span>
+                    <div class="fl-foot">
+                        <button type="submit" class="btn btn-primary btn-lg fl-main"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Suivant")</button>
+                        <button type="submit" name="action" value="back" class="btn btn-secondary btn-lg fl-back" formnovalidate><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+                        @if (Form.SignIn != FirstLaunchSignIn.Local)
+                        {
+                            <button type="submit" name="action" value="test" class="btn btn-secondary btn-lg btn-cmd fl-test-btn"><i class="bi bi-send-check" aria-hidden="true"></i> @T("Tester")</button>
+                        }
+                    </div>
+                    break;
+
+                case InstallationStep.Account:
+                    <div class="login-field">
+                        <label for="login">@T("Identifiant")</label>
+                        <div class="login-input @Bad("login")">
+                            <i class="bi bi-person-fill" aria-hidden="true"></i>
+                            <input id="login" name="login" value="@Form.Login" autocomplete="username" autofocus spellcheck="false" autocapitalize="none"/>
+                        </div>
+                        @Message("login", null)
+                    </div>
+                    <div class="login-field">
+                        <label for="pw">@T("Mot de passe")</label>
+                        <div class="login-input @Bad("pw")">
+                            <i class="bi bi-lock-fill" aria-hidden="true"></i>
+                            <input id="pw" name="pw" type="password" autocomplete="new-password" placeholder="@(Form.Password.Length > 0 ? T("Déjà saisi : laissez vide pour le garder") : "")"/>
+                            <button type="button" class="login-reveal" data-reveal="pw" aria-pressed="false" aria-label="@T("Afficher le mot de passe")" title="@T("Afficher")" data-label-show="@T("Afficher le mot de passe")" data-label-hide="@T("Masquer le mot de passe")" data-title-show="@T("Afficher")" data-title-hide="@T("Masquer")">
+                                <i class="bi bi-eye-fill" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                        @Message("pw", T("{0} caractères au moins.", Entities.Validation.PasswordPolicy.MinLength))
+                    </div>
+                    <div class="login-field">
+                        <label for="pwConfirm">@T("Confirmer")</label>
+                        <div class="login-input @Bad("pwConfirm")">
+                            <i class="bi bi-lock-fill" aria-hidden="true"></i>
+                            <input id="pwConfirm" name="pwConfirm" type="password" autocomplete="new-password"/>
+                        </div>
+                        @Message("pwConfirm", null)
+                    </div>
+                    <span class="fl-hint">@T("Compte de secours : il se connecte toujours, même si Microsoft ou l'annuaire est en panne. Tous les droits.")</span>
+                    <div class="fl-foot">
+                        <button type="submit" class="btn btn-primary btn-lg fl-main"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Suivant")</button>
+                        <button type="submit" name="action" value="back" class="btn btn-secondary btn-lg fl-back" formnovalidate><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+                    </div>
+                    break;
+
+                case InstallationStep.Address:
+                    @Field("address", T("Adresse de {app}"), Form.Address, T("Celle que l'équipe ouvre : liens des mails et retours de connexion."), "address", url: true)
+                    <div class="fl-choices">
+                        @Https(InstallationSettings.HttpsAuto, "bi-shield-lock", T("Certificat de {app}"), T("Créé et renouvelé tout seul."))
+                        @Https(InstallationSettings.HttpsFile, "bi-file-earmark-lock", T("Mon certificat"), T("Un .pfx, ou un .pem avec sa clé."))
+                        @Https(InstallationSettings.HttpsOff, "bi-hdd-network", T("Un proxy HTTPS est devant"), T("{app} reste en HTTP derrière lui."))
+                    </div>
+                    <div class="fl-when" data-when="auto">
+                        @Field("httpsNames", T("Noms du certificat"), Form.HttpsNames, T("Vide : l'hôte de l'adresse. Noms ou IP, séparés par des virgules."))
+                    </div>
+                    <div class="fl-when" data-when="file">
+                        <div class="fl-logo fl-sub-row">
+                            <span class="fl-logo-text">
+                                <span>@(Form.CertSubject.Length > 0 ? Form.CertSubject : T("Aucun certificat"))</span>
+                                @if (Form.Error("cert") is { } certError)
+                                {
+                                    <span class="fl-error" role="alert">@certError</span>
+                                }
+                                else
+                                {
+                                    <span class="fl-hint">@(Form.CertNotAfter.Length > 0 ? T("Valable jusqu'au {0}.", Form.CertNotAfter) : T(".pfx, ou .pem avec le fichier de la clé."))</span>
+                                }
+                            </span>
+                        </div>
+                        <div class="fl-files">
+                            <label class="btn btn-secondary fl-pick"><i class="bi bi-folder2-open" aria-hidden="true"></i> @T("Certificat")<input type="file" name="certFile" class="visually-hidden"/></label>
+                            <label class="btn btn-secondary fl-pick"><i class="bi bi-key" aria-hidden="true"></i> @T("Clé (.pem)")<input type="file" name="keyFile" class="visually-hidden"/></label>
+                        </div>
+                        <div class="login-field">
+                            <label for="certPassword">@T("Mot de passe du fichier")<span class="fl-opt">@T("facultatif")</span></label>
+                            <div class="login-input"><i class="bi bi-lock-fill" aria-hidden="true"></i><input id="certPassword" name="certPassword" type="password" autocomplete="off"/></div>
+                        </div>
+                    </div>
+                    <div class="fl-when" data-when="off">
+                        @Field("proxies", T("Adresses du proxy"), Form.Proxies, T("Adresses IP ou réseaux (10.0.0.5, 10.20.0.0/16) dont {app} croit l'adresse transmise."))
+                    </div>
+                    <div class="fl-foot">
+                        <button type="submit" class="btn btn-primary btn-lg fl-main"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Suivant")</button>
+                        <button type="submit" name="action" value="back" class="btn btn-secondary btn-lg fl-back" formnovalidate><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+                    </div>
+                    break;
+
+                case InstallationStep.Connectors:
+                    <span class="fl-label">@T("Où sont vos Proxmox ?")</span>
+                    <div class="fl-choices">
+                        <label class="fl-choice">
+                            <input type="radio" name="remote" value="false" checked="@(!Form.Remote)"/>
+                            <i class="bi bi-house-door" aria-hidden="true"></i>
+                            <span><strong>@T("Joignables d'ici")</strong><small>@T("Le connecteur intégré à {app} suffit.")</small></span>
+                        </label>
+                        <label class="fl-choice">
+                            <input type="radio" name="remote" value="true" checked="@Form.Remote"/>
+                            <i class="bi bi-diagram-2" aria-hidden="true"></i>
+                            <span><strong>@T("Aussi sur d'autres sites")</strong><small>@T("Ouvre l'écoute où se branchent les connecteurs distants.")</small></span>
+                        </label>
+                    </div>
+                    <div class="fl-when" data-when="true">
+                        @Field("tunnelAddress", T("Adresse du tunnel"), Form.TunnelAddress, T("Ce que les connecteurs distants joignent (port 7424)."))
+                    </div>
+                    <span class="fl-hint">@T("Les datacenters s'ajoutent ensuite, depuis « Pour commencer ».")</span>
+                    <div class="fl-foot">
+                        <button type="submit" class="btn btn-primary btn-lg fl-main"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Suivant")</button>
+                        <button type="submit" name="action" value="back" class="btn btn-secondary btn-lg fl-back" formnovalidate><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+                    </div>
+                    break;
+
+                default:
+                    <ul class="fl-recap">
+                        <li><i class="bi bi-brush" aria-hidden="true"></i><span><strong>@NameShown</strong><small>@(Form.Language == Languages.English ? T("anglais") : T("français")) - @SkinShown</small></span></li>
+                        <li><i class="bi bi-box-arrow-in-right" aria-hidden="true"></i><span><strong>@SignInShown</strong><small>@T("Compte de secours : {0}", Form.Login)</small></span></li>
+                        <li><i class="bi bi-lock" aria-hidden="true"></i><span><strong>@Form.Address</strong><small>@HttpsShown</small></span></li>
+                        <li><i class="bi bi-hdd-network" aria-hidden="true"></i><span><strong>@(Form.Remote ? T("Aussi sur d'autres sites") : T("Joignables d'ici"))</strong><small>@(Form.Remote ? Form.TunnelAddress : T("Connecteur intégré"))</small></span></li>
+                    </ul>
+                    @if (Form.Error("finish") is { } finishError)
+                    {
+                        <span class="fl-error" role="alert">@finishError</span>
+                    }
+                    <div class="fl-foot">
+                        <button type="submit" class="btn btn-primary btn-lg fl-main"><i class="bi bi-check2-all" aria-hidden="true"></i> @T("Terminer")</button>
+                        <button type="submit" name="action" value="back" class="btn btn-secondary btn-lg fl-back" formnovalidate><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+                    </div>
+                    break;
+            }
+        </form>
+    </main>
+
+    <aside class="login-hero fl-hero">
+        <span class="login-shape login-shape-1" aria-hidden="true"></span>
+        <span class="login-shape login-shape-3" aria-hidden="true"></span>
+        <span class="login-shape login-shape-4" aria-hidden="true"></span>
+        <div class="fl-pv">
+            @switch (Form.Step)
+            {
+                case InstallationStep.Code:
+                    <span class="fl-pv-k">@T("Où le trouver")</span>
+                    <div class="fl-pv-card">
+                        <code class="fl-pv-cmd">docker compose logs api | grep -i code</code>
+                        <span>@T("Premier lancement : saisissez le code d'installation")<strong> XXXX-XXXX</strong></span>
+                    </div>
+                    <span class="fl-pv-note">@T("Un code par démarrage, valable 1 h, qui ne sert qu'une fois.")</span>
+                    break;
+
+                case InstallationStep.Brand:
+                    <span class="fl-pv-k">@T("Aperçu")</span>
+                    <span class="fl-pv-tab"><img src="@LogoSource" alt="" data-fl-logo/>@T("Tableau de bord")&nbsp;-&nbsp;<span data-fl-name-text>@NameShown</span></span>
+                    <div class="fl-pv-app">
+                        <div class="fl-pv-side">
+                            <div class="fl-pv-brand">
+                                <img src="@LogoSource" alt="" data-fl-logo/>
+                                <span><span data-fl-name-text>@NameShown</span><small>@T("bêta {0}", _Version)</small></span>
+                            </div>
+                            <i class="on" style="width:80%"></i><i style="width:62%"></i><i style="width:70%"></i><i style="width:55%"></i><i style="width:66%"></i>
+                        </div>
+                        <div class="fl-pv-main">
+                            <i style="width:55%;height:12px"></i><i></i><i style="width:80%"></i><i style="width:70%"></i><span class="fl-pv-btn"></span>
+                        </div>
+                    </div>
+                    <span class="fl-pv-note">@T("Pendant l'installation, {app} garde son thème de base. Le vôtre s'applique après « Terminer ».")</span>
+                    break;
+
+                case InstallationStep.SignIn:
+                    <span class="fl-pv-k">@T("Aperçu de la connexion")</span>
+                    <div class="fl-pv-card fl-pv-login">
+                        <span class="fl-pv-brand dark"><img src="@LogoSource" alt=""/>@NameShown</span>
+                        <i></i><i></i><span class="fl-pv-btn wide"></span>
+                        @if (Form.SignIn != FirstLaunchSignIn.Local)
+                        {
+                            <span class="fl-pv-help">@SignInShown</span>
+                        }
+                    </div>
+                    <span class="fl-pv-note">@T("Les comptes locaux restent toujours possibles : c'est le filet de sécurité.")</span>
+                    break;
+
+                case InstallationStep.Address:
+                    <span class="fl-pv-k">@T("Ensuite")</span>
+                    <div class="fl-pv-card">
+                        <strong>@T("Votre équipe ouvre")</strong>
+                        <code class="fl-pv-cmd">@(Form.Address.Length > 0 ? Form.Address : "https://")</code>
+                        <span class="fl-pv-muted">@T("Un certificat qui n'est pas celui d'une autorité reconnue fait afficher un avertissement au navigateur.")</span>
+                    </div>
+                    break;
+
+                case InstallationStep.Connectors:
+                    <span class="fl-pv-k">@T("Les connecteurs")</span>
+                    <div class="fl-pv-card">
+                        <strong>@T("Un connecteur lit un site Proxmox.")</strong>
+                        <span>@T("Celui d'{app} lit ce qu'il joint. Un autre, installé sur un site distant, se branche par un tunnel.")</span>
+                    </div>
+                    break;
+
+                default:
+                    <span class="fl-pv-k">@T("Ensuite")</span>
+                    <div class="fl-pv-card">
+                        <strong>@T("Terminer ouvre le Tableau de bord")</strong>
+                        <span>@T("Déjà connecté avec le compte de secours.")</span>
+                        <span class="fl-pv-muted">@T("Premier pas proposé : ajouter un datacenter.")</span>
+                    </div>
+                    break;
+            }
+        </div>
+    </aside>
+</div>
+<script src="/js/login.js" defer></script>
+<script src="/js/first-launch.js" defer></script>
+</body>
+</html>
+
+@code {
+    [Parameter]
+    public FirstLaunchForm Form { get; set; } = new();
+
+    [Parameter]
+    public string AntiforgeryField { get; set; } = "";
+
+    [Parameter]
+    public string? AntiforgeryValue { get; set; }
+
+    // Version (Directory.Build.props, without the commit suffix), as under the name in the sidebar.
+    private static readonly string _Version =
+        (typeof(FirstLaunchPage).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "0.0.0").Split('+')[0];
+
+    private static IEnumerable<(InstallationStep Step, string Label)> Steps =>
+    [
+        (InstallationStep.Brand, T("Marque")), (InstallationStep.SignIn, T("Connexion")), (InstallationStep.Account, T("Compte")),
+        (InstallationStep.Address, T("Adresse")), (InstallationStep.Connectors, T("Connecteurs")), (InstallationStep.Summary, T("Terminer"))
+    ];
+
+    private string Title => Form.Step switch
+    {
+        InstallationStep.SignIn => T("Connexion"),
+        InstallationStep.Account => T("Premier compte"),
+        InstallationStep.Address => T("Adresse"),
+        InstallationStep.Connectors => T("Connecteurs"),
+        InstallationStep.Summary => T("Récapitulatif"),
+        _ => T("Bienvenue")
+    };
+
+    private string Subtitle => Form.Step switch
+    {
+        InstallationStep.Code => T("Saisissez le code d'installation pour commencer."),
+        InstallationStep.SignIn => T("Comment l'équipe se connecte."),
+        InstallationStep.Account => T("Le compte de secours, toujours créé."),
+        InstallationStep.Address => T("Où l'équipe ouvre {app}, et le HTTPS."),
+        InstallationStep.Connectors => T("D'où {app} lit vos Proxmox."),
+        InstallationStep.Summary => T("Tout est prêt : vérifiez, puis terminez."),
+        _ => T("Six écrans. Tout se change ensuite dans Paramètres.")
+    };
+
+    /// <summary>Preview name: the one typed, otherwise "No name".</summary>
+    private string NameShown => string.IsNullOrWhiteSpace(Form.Name) ? T("Sans nom") : Form.Name.Trim();
+
+    private string SkinShown => Form.SkinZip.Length > 0 ? Form.SkinZipName
+        : Form.Skin is "" or ThemeTokens.BaseId ? T("Thème de base")
+        : Form.Skins.FirstOrDefault(s => s.Id == Form.Skin)?.Name ?? Form.Skin;
+
+    private string SignInShown => Form.SignIn switch
+    {
+        FirstLaunchSignIn.Entra => T("Microsoft Entra ID"),
+        FirstLaunchSignIn.Directory => T("Annuaire (LDAP, AD)"),
+        FirstLaunchSignIn.OpenId => T("Autre OpenID"),
+        _ => T("Comptes locaux")
+    };
+
+    private string HttpsShown => Form.HttpsMode switch
+    {
+        InstallationSettings.HttpsFile => T("Mon certificat"),
+        InstallationSettings.HttpsOff => T("Un proxy HTTPS est devant"),
+        _ => T("Certificat de {app}")
+    };
+
+    /// <summary>Chosen logo (kept in base64 from one screen to the next), otherwise the one in use.</summary>
+    private string LogoSource => Form.Logo.Length > 0
+        ? $"data:{(Form.Logo.StartsWith("iVBOR", StringComparison.Ordinal) ? BrandRules.PngType : BrandRules.SvgType)};base64,{Form.Logo}"
+        : "/logo.svg";
+
+    /// <summary>
+    ///     What the other screens have entered, as hidden fields: everything except the fields entered on the displayed screen. Files and
+    ///     secrets are only random references into a server-side store there, never their content.
+    /// </summary>
+    private IEnumerable<(string Name, string Value)> Carried
+    {
+        get
+        {
+            var edited = FirstLaunchForm.Edited(Form.Step);
+            return Form.Values().Where(f => !edited.Contains(f.Name));
+        }
+    }
+
+    private string Bad(string field) => Form.Error(field) is null ? "" : "fl-bad";
+
+    /// <summary>The field error in red, otherwise its help.</summary>
+    private RenderFragment Message(string field, string? hint) => __builder =>
+    {
+        if (Form.Error(field) is { } error)
+        {
+            <span class="fl-error" role="alert">@error</span>
+        }
+        else if (hint is not null)
+        {
+            <span class="fl-hint">@hint</span>
+        }
+    };
+
+    private RenderFragment Field(string name, string label, string value, string? hint, string? id = null, int maxlength = 300, bool url = false) => __builder =>
+    {
+        <div class="login-field">
+            <label for="@(id ?? name)">@label</label>
+            <div class="login-input @Bad(name)">
+                <input id="@(id ?? name)" name="@name" value="@value" maxlength="@maxlength" spellcheck="false" autocapitalize="none" inputmode="@(url ? "url" : null)"/>
+            </div>
+            @Message(name, hint)
+        </div>
+    };
+
+    /// <summary>Entered secret: never displayed again, an empty field keeps the one already entered.</summary>
+    private RenderFragment Secret(string name, string label, string token) => __builder =>
+    {
+        <div class="login-field">
+            <label for="@name">@label</label>
+            <div class="login-input">
+                <i class="bi bi-lock-fill" aria-hidden="true"></i>
+                <input id="@name" name="@name" type="password" autocomplete="new-password" placeholder="@(token.Length > 0 ? T("Déjà saisi : laissez vide pour le garder") : "")"/>
+            </div>
+        </div>
+    };
+
+    private RenderFragment Method(FirstLaunchSignIn method, string icon, string title, string hint) => __builder =>
+    {
+        <label class="fl-choice">
+            <input type="radio" name="signIn" value="@method" checked="@(Form.SignIn == method)"/>
+            <i class="bi @icon" aria-hidden="true"></i>
+            <span><strong>@title</strong><small>@hint</small></span>
+        </label>
+    };
+
+    private RenderFragment Https(string mode, string icon, string title, string hint) => __builder =>
+    {
+        <label class="fl-choice">
+            <input type="radio" name="httpsMode" value="@mode" checked="@(Form.HttpsMode == mode)"/>
+            <i class="bi @icon" aria-hidden="true"></i>
+            <span><strong>@title</strong><small>@hint</small></span>
+        </label>
+    };
+}

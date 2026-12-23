@@ -1,0 +1,291 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject AccessState _Access
+
+@*
+    Notifications by channel: a family × channel (bell, mail, Teams, webhook) grid, one
+    switch per cell. Two uses: My account (null RoleId: my choices, each change saved right away, "profile" or "mine" mark
+    per family, "Back to my profile's values") and Permissions › Roles (RoleId: the default values of the role, saved with "Save").
+    A family my rights do not open stays greyed out "depending on your rights". Teams and webhook stay greyed out "to set up" without a
+    destination.
+*@
+@if (Title is not null)
+{
+    @* My account: "Back to my profile's values" to the right of the title. *@
+    <div class="ng-titlebar">
+        @Title
+        @if (Mine && _Choices is not null)
+        {
+            <button type="button" class="btn btn-secondary" disabled="@(_Busy || _Access.IsViewingAs || !_Choices.Any(c => c.Personal))" @onclick="ResetAsync">
+                <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Revenir aux valeurs de mon profil")
+            </button>
+        }
+    </div>
+}
+@if (_Choices is null)
+{
+    <p class="ng-loading"><LoadingSpinner Inline="true" /> @T("Chargement")</p>
+}
+else
+{
+    <div class="ng-head">
+        @if (Mine && Title is not null)
+        {
+        }
+        else if (Mine)
+        {
+            <button type="button" class="btn btn-secondary" disabled="@(_Busy || _Access.IsViewingAs || !_Choices.Any(c => c.Personal))" @onclick="ResetAsync">
+                <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Revenir aux valeurs de mon profil")
+            </button>
+        }
+        else
+        {
+            <p class="ng-info"><i class="bi bi-info-circle" aria-hidden="true"></i>@T("Une personne qui n'a rien choisi reçoit ces valeurs ; avec plusieurs profils, la plus ouverte compte.")</p>
+            <span class="ng-actions">
+                <button type="button" class="btn btn-secondary" disabled="@(_Busy || !Dirty)" @onclick="Cancel"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                <button type="button" class="btn btn-primary" disabled="@(_Busy || !Dirty)" @onclick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+            </span>
+        }
+    </div>
+    <div class="ng-grid" role="table" aria-label="@T("Notifications par canal")">
+        <div class="ng-row ng-cols" role="row">
+            <span></span>
+            @foreach (var route in _Routes)
+            {
+                <span class="ng-col" role="columnheader"><i class="bi @RouteIcon(route)" aria-hidden="true"></i> @RouteName(route)</span>
+            }
+        </div>
+        @foreach (var family in _Families)
+        {
+            var (title, sub, tone) = Describe(family);
+            @if (!Open(family))
+            {
+                <div class="ng-row ng-closed" role="row">
+                    <span class="ng-ico @tone" aria-hidden="true"><i class="bi @NotificationBell.FamilyIcon(family)"></i></span>
+                    <span class="ng-text"><strong>@title</strong><small>@sub</small></span>
+                    <span class="ng-lock"><i class="bi bi-lock" aria-hidden="true"></i> @(Mine ? T("selon vos droits") : T("le rôle n'ouvre pas cette famille"))</span>
+                </div>
+                continue;
+            }
+
+            var mark = Mark(family);
+            <div class="ng-row" role="row">
+                <span class="ng-ico @tone" aria-hidden="true"><i class="bi @NotificationBell.FamilyIcon(family)"></i></span>
+                <span class="ng-text">
+                    <strong>@title @if (mark is { } m) { <span class="ng-mark @m.Css">@m.Text</span> }</strong>
+                    <small>@sub</small>
+                </span>
+                @foreach (var route in _Routes)
+                {
+                    var cell = Cell(family, route);
+                    var on = Value(cell);
+                    var off = _Busy || _Access.IsViewingAs || !cell.Available;
+                    <span class="ng-cell" role="cell">
+                        <button type="button" class="ng-switch" role="switch" aria-checked="@(on ? "true" : "false")" disabled="@off"
+                                aria-label="@($"{title} : {RouteName(route)}")" title="@Why(cell)" @onclick="() => ToggleAsync(cell)">
+                            <span class="ng-switch-thumb"></span>
+                        </button>
+                        @if (!cell.Available)
+                        {
+                            <small class="ng-why">@WhyShort(cell)</small>
+                        }
+                    </span>
+                }
+            </div>
+        }
+    </div>
+    @if (!Mine)
+    {
+        <p class="ng-legend"><i class="bi bi-info-circle" aria-hidden="true"></i>@T("Teams et Webhook ne partent que si la personne a réglé sa destination dans Mon compte. Chaque changement est dans le journal d'audit.")</p>
+    }
+    else
+    {
+        <p class="ng-legend"><i class="bi bi-info-circle" aria-hidden="true"></i><span><span class="ng-mark ng-profile">@T("profil")</span> @(string.IsNullOrEmpty(ProfileName) ? T("la valeur vient de votre profil.") : T("la valeur vient de votre profil {0}.", ProfileName)) <span class="ng-mark ng-mine">@T("à moi")</span> @T("vous l'avez changée. Une famille que vos droits n'ouvrent pas reste grise.")</span></p>
+    }
+}
+
+@code {
+    private static readonly NotificationRoute[] _Routes = [NotificationRoute.Bell, NotificationRoute.Mail, NotificationRoute.Teams, NotificationRoute.Webhook];
+
+    private static readonly BellFamily[] _Order =
+    [
+        BellFamily.Clients, BellFamily.Tasks, BellFamily.Vulnerabilities, BellFamily.Nodes, BellFamily.Backups, BellFamily.Operations, BellFamily.Admin, BellFamily.Labo
+    ];
+
+    private IReadOnlyList<NotificationChoiceDto>? _Choices;
+    private IReadOnlySet<BellFamily> _Allowed = new HashSet<BellFamily>();
+    private readonly Dictionary<(BellFamily, NotificationRoute), bool> _Draft = [];
+    private IReadOnlyList<BellFamily> _Families = _Order;
+    private bool _Busy;
+
+    /// <summary>Role whose default values are being set; null: my own choices (My account).</summary>
+    [Parameter]
+    public string? RoleId { get; set; }
+
+    /// <summary>Name of the person's profile(s) (roles), named in the legend; empty: legend without a name.</summary>
+    [Parameter]
+    public string? ProfileName { get; set; }
+
+    /// <summary>Block title (My account): the "Back to my profile's values" button sits to its right.</summary>
+    [Parameter]
+    public RenderFragment? Title { get; set; }
+
+    private bool Mine => RoleId is null;
+
+    private bool Dirty => _Choices is not null && _Draft.Any(d => _Choices.FirstOrDefault(c => (c.Family, c.Route) == d.Key) is { } c && c.Enabled != d.Value);
+
+    private bool _Loaded;
+    private string? _LoadedRole;
+
+    // The parent redraws often (hovering themes, typing an address): the choices are only reread for another role; ReloadAsync rereads on
+    // demand.
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!NotificationGridRules.NeedsLoad(_Loaded, _LoadedRole, RoleId))
+            return;
+        (_Loaded, _LoadedRole) = (true, RoleId);
+        await LoadAsync();
+    }
+
+    /// <summary>Rereads the choices (a destination has just been set or removed: Teams and Webhook change state).</summary>
+    public async Task ReloadAsync()
+    {
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Choices = null;
+        _Draft.Clear();
+        if (Mine)
+        {
+            var families = await _Api.GetBellFamiliesAsync();
+            _Allowed = (families.Data ?? []).Where(f => f.Allowed).Select(f => f.Family).ToHashSet();
+        }
+
+        var response = Mine ? await _Api.GetNotificationChoicesAsync() : await _Api.GetRoleNotificationsAsync(RoleId!);
+        if (response is { Success: true, Data: { } data })
+        {
+            _Choices = data.Choices;
+            if (!Mine)
+                _Allowed = data.OpenFamilies?.ToHashSet() ?? _Order.ToHashSet();
+        }
+        else
+        {
+            _Toasts.ShowError(response.Error, T("Notifications illisibles"));
+            _Choices = [];
+        }
+    }
+
+    private bool Open(BellFamily family) => _Allowed.Contains(family);
+
+    private NotificationChoiceDto Cell(BellFamily family, NotificationRoute route) =>
+        _Choices!.FirstOrDefault(c => c.Family == family && c.Route == route) ?? new NotificationChoiceDto { Family = family, Route = route, Available = false };
+
+    private bool Value(NotificationChoiceDto cell) => _Draft.TryGetValue((cell.Family, cell.Route), out var on) ? on : cell.Enabled;
+
+    private (string Text, string Css)? Mark(BellFamily family)
+    {
+        if (!Mine)
+            return null;
+        var cells = _Routes.Select(r => Cell(family, r)).ToList();
+        return cells.Any(c => c.Personal) ? (T("à moi"), "ng-mine") : cells.Any(c => c.FromProfile) ? (T("profil"), "ng-profile") : null;
+    }
+
+    private async Task ToggleAsync(NotificationChoiceDto cell)
+    {
+        if (_Busy)
+            return;
+
+        var on = !Value(cell);
+        if (!Mine)
+        {
+            _Draft[(cell.Family, cell.Route)] = on;
+            return;
+        }
+
+        _Busy = true;
+        var response = await _Api.SetNotificationChoicesAsync(new NotificationChoicesRequest { Choices = [cell with { Enabled = on }] });
+        _Busy = false;
+        if (response is { Success: true, Data: { } data })
+            _Choices = data.Choices;
+        else
+            _Toasts.ShowError(response.Error, T("Notifications non enregistrées"));
+    }
+
+    private async Task ResetAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.ResetNotificationChoicesAsync();
+        _Busy = false;
+        if (response is { Success: true, Data: { } data })
+        {
+            _Choices = data.Choices;
+            _Toasts.ShowSuccess(T("Valeurs de votre profil rétablies"));
+        }
+        else
+            _Toasts.ShowError(response.Error, T("Notifications non enregistrées"));
+    }
+
+    private void Cancel() => _Draft.Clear();
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var changed = _Draft.Where(d => Cell(d.Key.Item1, d.Key.Item2).Enabled != d.Value).Select(d => new NotificationChoiceDto { Family = d.Key.Item1, Route = d.Key.Item2, Enabled = d.Value }).ToList();
+        var response = await _Api.SetRoleNotificationsAsync(RoleId!, new NotificationChoicesRequest { Choices = changed });
+        _Busy = false;
+        if (response is { Success: true, Data: { } data })
+        {
+            _Choices = data.Choices;
+            _Draft.Clear();
+            _Toasts.ShowSuccess(T("Notifications par défaut enregistrées"));
+        }
+        else
+            _Toasts.ShowError(response.Error, T("Notifications non enregistrées"));
+    }
+
+    private static string RouteName(NotificationRoute route) => route switch
+    {
+        NotificationRoute.Bell => T("Cloche"),
+        NotificationRoute.Mail => T("Mail"),
+        NotificationRoute.Teams => T("Teams"),
+        _ => T("Webhook")
+    };
+
+    private static string RouteIcon(NotificationRoute route) => route switch
+    {
+        NotificationRoute.Bell => "bi-bell",
+        NotificationRoute.Mail => "bi-envelope",
+        NotificationRoute.Teams => "bi-microsoft-teams",
+        _ => "bi-link-45deg"
+    };
+
+    private static string WhyShort(NotificationChoiceDto cell) => cell.Route == NotificationRoute.Mail ? T("adresse à vérifier") : T("à régler@@destination");
+
+    private static string Why(NotificationChoiceDto cell) => cell.Available ? "" : cell.Route switch
+    {
+        NotificationRoute.Mail => T("Votre compte n'a pas d'adresse mail valide."),
+        NotificationRoute.Teams => T("Reliez votre Teams dans « Mes destinations »."),
+        _ => T("Enregistrez votre webhook dans « Mes destinations ».")
+    };
+
+    private static (string Title, string Sub, string Tone) Describe(BellFamily family) => family switch
+    {
+        BellFamily.Clients => (T("Alertes des clients"), T("Sonde en panne, VPN coupé, certificat qui expire"), "t-danger"),
+        BellFamily.Tasks => (T("Mes tâches en échec"), T("Et le rappel des VM gardées après un déménagement"), "t-danger"),
+        BellFamily.Admin => (T("Demandes d'admin"), T("Retraits d'admin, demandes d'accès, clés API/MCP"), "t-primary"),
+        BellFamily.Vulnerabilities => (T("Failles critiques"), T("Critique ou exploitée ; une fois par faille"), "t-warning"),
+        BellFamily.Backups => (T("Sauvegardes"), T("Échec, sauvegarde manquée, PBS bientôt plein"), "t-warning"),
+        BellFamily.Operations => (T("Exploitation@@famille"), T("Maintenance, Docker, VM verrouillée, rapports"), "t-warning"),
+        BellFamily.Labo => (T("Labo"), T("Prolongations et fin de Labo"), "t-primary"),
+        _ => (T("Nœuds et stockage"), T("Nœud injoignable, stockage plein, quorum perdu, certificat"), "t-danger")
+    };
+}

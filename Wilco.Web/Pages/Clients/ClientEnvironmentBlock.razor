@@ -1,0 +1,148 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    At the top of the Network tab of a page, the VLANs of its zones read from Proxmox, the OpenTofu state
+    read from Terrakube, the discrepancies (shown, never corrected) and the origin of each machine. Nothing is written from this block. A
+    client whose pool carries no client VLAN shows nothing.
+*@
+@if (_Read?.Client is { } c)
+{
+    <section class="ce-block" aria-label="@T("Réseau déployé par OpenTofu")">
+        <p class="ce-origin">
+            @if (c.Workspace is { } workspace)
+            {
+                @(c.StateAt is { } at ? T("Réseau déployé par OpenTofu le {0}", DisplayFormat.DateAt(at)) : T("Réseau déployé par OpenTofu"))
+                @(" · ")
+                @T("état lu dans Terrakube, espace de travail « {0} »", workspace)
+                @if (c.LastRun is { } run)
+                {
+                    @(", ")
+                    @RunLabel(run)
+                }
+                @(".")
+            }
+            else
+            {
+                @(_Read.TerrakubeConfigured ? T("Réseau lu dans Proxmox : aucun état OpenTofu ne décrit ce client.") : T("Réseau lu dans Proxmox : Terrakube n'est pas réglé."))
+            }
+        </p>
+        @if (_Read.TerrakubeError is { } error)
+        {
+            <p class="ce-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Terrakube : {0}", error)</p>
+        }
+        <div class="ce-grid">
+            <div class="ce-part">
+                <h3>@T("Réseau") <span class="ce-count">@T("{0} VLAN", c.Vlans.Count(v => v.Vnet is not null))</span> <span class="ce-cc">@T("n° {0}", c.Cc.ToString("00", System.Globalization.CultureInfo.InvariantCulture))</span></h3>
+                <table class="table table-sm align-middle">
+                    <thead><tr><th>@T("VLAN")</th><th>@T("Zone")</th><th>@T("Plage")</th><th>@T("État")</th></tr></thead>
+                    <tbody>
+                    @foreach (var vlan in c.Vlans)
+                    {
+                        <tr>
+                            <td class="ce-mono">@vlan.Tag</td>
+                            <td>@vlan.Zone</td>
+                            <td class="ce-mono">@(vlan.Cidr ?? vlan.StateCidr ?? "—")</td>
+                            <td><span class="ce-pill @StateCss(vlan.State)">@StateLabel(vlan.State)</span></td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+            @if (c.Drifts.Count > 0)
+            {
+                <div class="ce-part ce-drifts">
+                    <h3>@T("Écarts") <span class="ce-sub">@T("Terrakube comparé à Proxmox")</span></h3>
+                    <ul>
+                        @foreach (var drift in c.Drifts)
+                        {
+                            <li>@DriftText(drift)</li>
+                        }
+                    </ul>
+                    <p class="ce-muted">@T("Les écarts sont montrés, jamais corrigés d'office. Le prochain plan les affichera.")</p>
+                </div>
+            }
+        </div>
+        @if (c.Machines.Count > 0)
+        {
+            <div class="ce-part">
+                <h3>@T("Machines")</h3>
+                <table class="table table-sm align-middle">
+                    <thead><tr><th>@T("Nom")</th><th>@T("Type")</th><th>@T("Système")</th><th>@T("Taille")</th><th>@T("Origine")</th></tr></thead>
+                    <tbody>
+                    @foreach (var m in c.Machines)
+                    {
+                        <tr>
+                            <td class="ce-mono">@m.Name</td>
+                            <td>@(m.Type == GuestType.Lxc ? "LXC" : "VM")</td>
+                            <td>@(m.Os ?? "—")</td>
+                            <td>@T("{0} cœurs · {1}", m.CpuCores, DisplayFormat.Bytes(m.MemTotal))</td>
+                            <td>
+                                @switch (m.Origin)
+                                {
+                                    case ClientMachineOrigin.OpenTofu:
+                                        <span class="ce-pill ce-pill-ok">@T("Créée par OpenTofu")</span>
+                                        break;
+                                    case ClientMachineOrigin.Outside:
+                                        <span class="ce-pill ce-pill-warning">@T("Hors OpenTofu")</span>
+                                        break;
+                                    default:
+                                        <span class="ce-muted">—</span>
+                                        break;
+                                }
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = "";
+
+    private ClientEnvironmentDto? _Read;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive)
+            return;
+        // Optional block: a failed read shows nothing (the rest of the Network tab keeps its own reads).
+        var response = await _Api.GetClientEnvironmentAsync(Code);
+        _Read = response.Success ? response.Data : null;
+    }
+
+    private static string RunLabel(OpenTofuRunState run) => run switch
+    {
+        OpenTofuRunState.Succeeded => T("dernier plan appliqué sans erreur"),
+        OpenTofuRunState.Failed => T("dernière exécution en échec"),
+        _ => T("exécution en cours")
+    };
+
+    private static string StateLabel(ClientVlanState state) => state switch
+    {
+        ClientVlanState.UpToDate => T("À jour"),
+        ClientVlanState.Drift => T("Écart@@dérive"),
+        ClientVlanState.MissingInProxmox => T("Absent de Proxmox"),
+        ClientVlanState.OutsideOpenTofu => T("Hors OpenTofu"),
+        ClientVlanState.ProxmoxOnly => T("Lu dans Proxmox"),
+        _ => T("Manquant")
+    };
+
+    private static string StateCss(ClientVlanState state) => state switch
+    {
+        ClientVlanState.UpToDate or ClientVlanState.ProxmoxOnly => "ce-pill-ok",
+        ClientVlanState.Drift or ClientVlanState.OutsideOpenTofu => "ce-pill-warning",
+        _ => "ce-pill-danger"
+    };
+
+    private static string DriftText(ClientDriftDto drift) => drift.Kind switch
+    {
+        ClientDriftKind.VlanRange => T("VLAN {0} : l'état dit {1}, Proxmox montre {2}. Quelqu'un l'a changé à la main.", drift.Subject, drift.Expected ?? "—", drift.Actual ?? "—"),
+        ClientDriftKind.VlanMissing => T("VLAN {0} : dans l'état OpenTofu, absent de Proxmox.", drift.Subject),
+        ClientDriftKind.MachineOutside => T("{0} existe dans Proxmox, pas dans l'état OpenTofu : créée hors de {app}.", drift.Subject),
+        _ => T("{0} est dans l'état OpenTofu, absente de Proxmox.", drift.Subject)
+    };
+}

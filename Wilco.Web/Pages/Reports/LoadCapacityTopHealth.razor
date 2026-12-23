@@ -1,0 +1,34 @@
+@*
+    Node health: one small card per node, one indicator light per resource (CPU, contention, RAM, disk, power supply, N-1; gray when
+    the measurement is missing) and "current CPU → target" when the target is set. Collapsible.
+*@
+@if (Health.Count > 0)
+{
+    <details class="lct-card" open>
+        <summary class="lct-card-head">
+            <h3>@T("Santé des nœuds")</h3>
+            <span class="lr-dim">@T("un voyant par ressource ; CPU actuel → cible")</span>
+        </summary>
+        <div class="lct-hcards">
+            @foreach (var node in Health)
+            {
+                var cpu = LoadCapacityTopDisplay.CpuLine(node);
+                <article class="lct-hcard">
+                    <b>@node.Node</b>
+                    <p class="lct-cpuline" title="@(node.CpuModel ?? T("Processeur non lu"))">@(cpu ?? "—")</p>
+                    <div class="lct-lamps">
+                        @foreach (var lamp in LoadCapacityTopDisplay.Lamps(node))
+                        {
+                            <span class="lct-lamp" title="@LoadCapacityTopDisplay.LampTip(lamp)"><i class="lct-dot lct-@LoadCapacityTopDisplay.Tone(lamp.Light)" aria-hidden="true"></i>@lamp.Label<span class="lct-sr">@LoadCapacityTopDisplay.LightLabel(lamp.Light)</span></span>
+                        }
+                    </div>
+                </article>
+            }
+        </div>
+    </details>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<LoadNodeHealthDto> Health { get; set; } = [];
+}

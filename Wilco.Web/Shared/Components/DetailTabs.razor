@@ -1,0 +1,69 @@
+@*
+    Tabs of a detail page (node, VM; to be plugged into the datacenter page too):
+    white pill bar, packed to the left (width of its content), a small icon before each label, counter in a badge,
+    the active tab on a light orange background with weight 600, never underlined or edged. Always on one line: if space is short, the tabs that do not fit go into "⋯", then icons only (tab-fit.js).
+
+    Usage:
+        <DetailTabs AriaLabel="Onglets du datacenter" Current="@CurrentTab" Items="Tabs"/>                  (link tabs: SheetTab.Href)
+        <DetailTabs AriaLabel="Onglets de la VM" Current="@CurrentTab" Items="Tabs" OnSelect="SelectTab"/>  (button tabs: Href null)
+    with Items = [new SheetTab("summary", "Résumé", "bi-grid"), new SheetTab("updates", "Mises à jour", "bi-arrow-down-circle", "5", "warning")].
+*@
+@* Full-width sticky band, of the page background: when scrolling, the content is no longer seen around the tabs.
+   The fitting ("⋯" then icons only) is set as classes by wwwroot/js/tab-fit.js, without a server call or "…" in a label. *@
+<div class="sheet-tabs-band">
+<nav class="sheet-tabs @CssClass" role="@(HasButtons ? "tablist" : null)" aria-label="@T(AriaLabel)" data-tab-fit>
+    @for (var i = 0; i < Items.Count; i++)
+    {
+        var tab = Items[i];
+        var active = tab.Key == Current;
+        if (tab.Href is { } href)
+        {
+            @* data-replace: the click replaces the address (theme.js), like the button tabs of the VM page. *@
+            <a class="sheet-tab @(active ? "active" : null)" href="@href" title="@T(tab.Label)" aria-label="@T(tab.Label)" aria-current="@(active ? "page" : null)" data-replace data-fit-item>
+                <i class="bi @tab.Icon" aria-hidden="true"></i><span class="tab-fit-label">@T(tab.Label)</span>
+                @if (tab.Badge is not null)
+                {
+                    <span class="sheet-tab-badge @BadgeCss(tab)" title="@tab.BadgeTitle">@tab.Badge</span>
+                }
+            </a>
+        }
+        else
+        {
+            <button type="button" class="sheet-tab @(active ? "active" : null)" title="@T(tab.Label)" aria-label="@T(tab.Label)" role="tab" aria-selected="@(active ? "true" : "false")"
+                    @onclick="() => OnSelect.InvokeAsync(tab.Key)" data-fit-item>
+                <i class="bi @tab.Icon" aria-hidden="true"></i><span class="tab-fit-label">@T(tab.Label)</span>
+                @if (tab.Badge is not null)
+                {
+                    <span class="sheet-tab-badge @BadgeCss(tab)" title="@tab.BadgeTitle">@tab.Badge</span>
+                }
+            </button>
+        }
+    }
+    @* The tabs that do not fit go into "⋯" (the open tab stays visible), then icons only (TabFitMore, tab-fit.js). *@
+    <TabFitMore Items="Items" Current="@Current" OnSelect="OnSelect" Replace="true"/>
+</nav>
+</div>
+
+@code {
+    /// <summary>Tabs, in display order.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<SheetTab> Items { get; set; } = [];
+
+    /// <summary>Key of the open tab.</summary>
+    [Parameter]
+    public string? Current { get; set; }
+
+    /// <summary>Click on a tab without an address (button): its key.</summary>
+    [Parameter]
+    public EventCallback<string> OnSelect { get; set; }
+
+    [Parameter]
+    public string AriaLabel { get; set; } = T("Onglets");
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    private bool HasButtons => Items.Any(t => t.Href is null);
+
+    private static string? BadgeCss(SheetTab tab) => tab.BadgeTone is { } tone ? $"sheet-tab-badge-{tone}" : null;
+}

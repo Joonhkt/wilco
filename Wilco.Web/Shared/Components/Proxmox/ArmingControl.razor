@@ -1,0 +1,231 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject HubService _Hub
+@inject IJSRuntime _Js
+@inject AccessState _Access
+
+@*
+    Arming state of a datacenter for the current user. Armed on a production datacenter:
+    solid red button (abnormal state, visible at a glance). Test: plain green outline.
+    Arming opens a small window with the 4-digit code to copy (ArmingCodePrompt); setting disabled: one click is enough,
+    as before. Disarming remains a single click. The button follows the scope the API checks: "Arm" somewhere in this datacenter (itself,
+    one of its pools or one of its VMs), "Operate the PBS servers" on everything for a PBS server; never in "view as".
+    Compact (datacenter card, Datacenters page): the padlock alone, and the end time when the datacenter is armed; the label
+    is still read by a screen reader.
+*@
+@if (Datacenter is not null)
+{
+    <span class="arming-control @(Compact ? "arming-compact" : null)">
+        <ProtectionBadge Protection="Datacenter.Protection"/>
+        @* Test datacenter: "Armed" only for those who can arm; a read-only account (or "view as") sees "Read-only", as in production. *@
+        @if (Datacenter.Protection == DatacenterProtection.Test && !_Access.IsViewingAs && _Access.CanArm(Datacenter))
+        {
+            <span class="arm-toggle armed env-test" title="@T("Datacenter de test : armé d'office")"><i class="bi bi-unlock"></i><span class="@LabelCss">@T("Armé")</span></span>
+        }
+        else if (_Access.IsViewingAs)
+        {
+            @* "View as": read-only, no code and no arming. *@
+            <button class="arm-toggle locked" disabled title="@T("« Voir comme » : lecture seule, rien ne s'arme")">
+                <i class="bi bi-lock-fill"></i><span class="@LabelCss">@T("Lecture seule")</span>
+            </button>
+        }
+        else
+        {
+            @if (_Access.CanArm(Datacenter))
+            {
+                <button class="arm-toggle @(_Status.IsArmed ? "armed" : "locked")" @onclick="ToggleAsync" disabled="@_Busy" title="@Tooltip"
+                        aria-label="@(Compact ? CompactLabel : null)">
+                    @if (_Status.IsArmed)
+                    {
+                        <i class="bi bi-unlock-fill"></i>
+                        <span>@(Compact ? ArmedUntil : T("Armé jusqu'à {0}", ArmedUntil))</span>
+                    }
+                    else
+                    {
+                        <i class="bi bi-lock-fill"></i>
+                        <span class="@LabelCss">@T("Lecture seule")</span>
+                    }
+                </button>
+                <dialog @ref="_DialogRef" class="form-dialog arming-dialog" aria-labelledby="@_TitleId" @onclose="OnDialogClosed">
+                    <header class="dialog-header">
+                        <h3 id="@_TitleId"><i class="bi bi-unlock"></i> @T("Armer {0}", Datacenter.Name)</h3>
+                        <button type="button" class="dialog-close-btn" @onclick="CloseDialogAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
+                    </header>
+                    <div class="dialog-content">
+                        @if (_Challenge is not null)
+                        {
+                            <ArmingCodePrompt @key="_Challenge" Id="@Datacenter.Id" Name="@Datacenter.Name" Kind="Datacenter.Kind" Challenge="_Challenge"
+                                              OnArmed="OnArmedAsync" OnCancel="CloseDialogAsync"/>
+                        }
+                    </div>
+                </dialog>
+            }
+            else
+            {
+                <span class="arm-toggle locked" title="@T("Lecture seule")"><i class="bi bi-lock-fill"></i><span class="@LabelCss">@T("Lecture seule")</span></span>
+            }
+        }
+    </span>
+}
+
+@code {
+    private readonly string _TitleId = "arming-title-" + Guid.NewGuid().ToString("N")[..8];
+    private ArmingStatusDto _Status = new();
+    private bool _Busy;
+    private Timer? _ExpiryTimer;
+    private ElementReference _DialogRef;
+    private ArmingChallengeDto? _Challenge;
+    private (string Id, DatacenterProtection Protection)? _ParamKey;
+
+    [Parameter, EditorRequired]
+    public DatacenterDto? Datacenter { get; set; }
+
+    [Parameter]
+    public EventCallback<ArmingStatusDto> OnChanged { get; set; }
+
+    /// <summary>Padlock alone (datacenter card): the end time when the datacenter is armed, the label for screen readers.</summary>
+    [Parameter]
+    public bool Compact { get; set; }
+
+    /// <summary>Label hidden on screen (but read) in compact mode.</summary>
+    private string? LabelCss => Compact ? "visually-hidden" : null;
+
+    private string? ArmedUntil => _Status.ArmedUntil?.ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture);
+
+    private string CompactLabel => _Status.IsArmed
+        ? T("Armé jusqu'à {0} : désarmer {1}", ArmedUntil, Datacenter?.Name)
+        : T("Lecture seule : armer {0}", Datacenter?.Name);
+
+    private string Tooltip => _Status.IsArmed
+        ? T("Modifications autorisées pour vous. Cliquer pour désarmer.")
+        : T("Datacenter de production en lecture seule. Cliquer pour l'armer (durée limitée, tracé dans l'audit ; un code à recopier peut être demandé).");
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.ArmingChanged += OnArmingChanged;
+        // Checked again every minute: arming expires server-side without warning.
+        _ExpiryTimer = new Timer(_ => _ = InvokeAsync(RefreshAsync), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+        await _Access.EnsureLoadedAsync();
+    }
+
+    // The parent's state is only taken again for another datacenter (or a changed protection): the Tools page and the PBS page keep a
+    // DTO read before arming and often redraw (ticked box, search); taking it again each time would show "Read-only"
+    // while writes are open. After that, the state follows the actions made here, the hub (ArmingChanged) and the timer.
+    protected override void OnParametersSet()
+    {
+        if (Datacenter is null)
+            return;
+        var key = (Datacenter.Id, Datacenter.Protection);
+        if (_ParamKey == key)
+            return;
+        _ParamKey = key;
+        _Status = Datacenter.Arming;
+        WatchExpiry();
+    }
+
+    /// <summary>Read again every minute, and as soon as the arming ends if it ends before that: the badge no longer says "armed" once the time has passed.</summary>
+    private void WatchExpiry()
+    {
+        var minute = TimeSpan.FromMinutes(1);
+        var due = ArmingPhases.ExpiryCheck(_Status.ArmedUntil, DateTimeOffset.UtcNow) is { } delay && delay < minute ? delay : minute;
+        _ExpiryTimer?.Change(due, minute);
+    }
+
+    private async Task ToggleAsync()
+    {
+        if (Datacenter is null || _Busy)
+            return;
+        var pbs = Datacenter.Kind == EndpointKind.Pbs;
+        _Busy = true;
+        if (_Status.IsArmed)
+        {
+            await ApplyAsync(pbs ? await _Api.DisarmPbsAsync(Datacenter.Id) : await _Api.DisarmAsync(Datacenter.Id));
+            _Busy = false;
+            return;
+        }
+
+        // Locked production: a code to copy, unless the setting is disabled (one click is then enough, as before). Under
+        // "Production arming by passkey", the window says so (ArmingCodePrompt): arming without a code would lead to the API refusing.
+        var challenge = pbs ? await _Api.GetPbsArmingChallengeAsync(Datacenter.Id) : await _Api.GetArmingChallengeAsync(Datacenter.Id);
+        if (!challenge.Success || challenge.Data is null)
+            _Toasts.ShowError(challenge.Error, Messages.Ui_ArmFailed);
+        else if (challenge.Data is { Required: false, Passkey: false })
+            await ApplyAsync(pbs ? await _Api.ArmPbsAsync(Datacenter.Id, null) : await _Api.ArmAsync(Datacenter.Id, null));
+        else
+        {
+            _Challenge = challenge.Data;
+            StateHasChanged();
+            await Task.Yield();
+            await _Js.TryVoidAsync("dialogHelper.showModal", _DialogRef);
+        }
+
+        _Busy = false;
+    }
+
+    private async Task OnArmedAsync(ArmingStatusDto status)
+    {
+        await CloseDialogAsync();
+        await ApplyAsync(ApiResponse<ArmingStatusDto>.Ok(status));
+    }
+
+    private async Task ApplyAsync(ApiResponse<ArmingStatusDto> response)
+    {
+        if (Datacenter is null)
+            return;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, Messages.Ui_ArmFailed);
+            return;
+        }
+
+        _Status = response.Data;
+        WatchExpiry();
+        if (_Status.ArmedUntil is { } until)
+            _Toasts.ShowInfo(string.Format(CultureInfo.CurrentCulture, Datacenter.Kind == EndpointKind.Pbs ? Messages.Ui_ArmedPbs : Messages.Ui_Armed, Datacenter.Name, DisplayFormat.Time(until)));
+        else
+            _Toasts.ShowInfo(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Disarmed, Datacenter.Name));
+        await OnChanged.InvokeAsync(_Status);
+    }
+
+    private async Task CloseDialogAsync()
+    {
+        _Challenge = null;
+        await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+    }
+
+    // Escape or closing: the displayed code is abandoned (it will expire by itself on the API side).
+    private void OnDialogClosed() => _Challenge = null;
+
+    private void OnArmingChanged(string datacenterId)
+    {
+        if (datacenterId == Datacenter?.Id)
+            _ = InvokeAsync(RefreshAsync);
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (Datacenter is null || Datacenter.Protection == DatacenterProtection.Test)
+            return;
+        var response = Datacenter.Kind == EndpointKind.Pbs ? await _Api.GetPbsServerAsync(Datacenter.Id) : await _Api.GetDatacenterAsync(Datacenter.Id);
+        if (response.Data is not { } dc || dc.Arming == _Status)
+        {
+            WatchExpiry();
+            return;
+        }
+        // Arming extended (running job, re-armed from another tab): the displayed end time follows; the parent is only notified of a
+        // state change.
+        var changed = dc.Arming.IsArmed != _Status.IsArmed;
+        _Status = dc.Arming;
+        WatchExpiry();
+        StateHasChanged();
+        if (changed)
+            await OnChanged.InvokeAsync(_Status);
+    }
+
+    public void Dispose()
+    {
+        _Hub.ArmingChanged -= OnArmingChanged;
+        _ExpiryTimer?.Dispose();
+    }
+}

@@ -1,0 +1,182 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Editor of an object group (Permissions › Objects): the name, what it contains (objects and other groups, as badges) and the object
+    picker. A group already given to someone goes through "What it changes" before being saved, in the same window (a single window
+    per action). A loop is refused with its reason, before sending as at saving (the API always checks again).
+*@
+<DetailDialog @ref="_Dialog" Form="true" TitleIcon="bi-folder2-open" CssClass="oge-dialog" CloseLabel="@T("Annuler")"
+              Title="@(_Id is null ? T("Nouveau groupe d'objets") : T("Groupe d'objets « {0} »", _OriginalName))">
+    <ChildContent>
+        @if (_Review is { } review)
+        {
+            <p class="oge-title">@T("Ce que ça change")</p>
+            @if (review.Added.Count + review.Removed.Count == 0)
+            {
+                <p class="oge-text">@T("Aucun objet de plus ni de moins : seul le nom change.")</p>
+            }
+            @if (review.Added.Count > 0)
+            {
+                <p class="oge-text"><i class="bi bi-plus-circle oge-gain" aria-hidden="true"></i> <ObjectLines Text="@T("Ajoutés : {0}", ObjectList.BelowCapped([.. review.Added.Select(ObjectGroupViewRules.MemberName)]))"/></p>
+            }
+            @if (review.Removed.Count > 0)
+            {
+                <p class="oge-text"><i class="bi bi-dash-circle oge-loss" aria-hidden="true"></i> <ObjectLines Text="@T("Retirés : {0}", ObjectList.BelowCapped([.. review.Removed.Select(ObjectGroupViewRules.MemberName)]))"/></p>
+            }
+            <p class="oge-text">@(review.Holders.Count == 0
+                ? T("Personne ne tient ce groupe : rien d'autre ne change.")
+                : T("Droits changés pour : {0}.", ObjectGroupViewRules.HoldersSentence(review.Holders)))</p>
+        }
+        else
+        {
+            <label class="form-label" for="oge-name">@T("Nom")</label>
+            <input id="oge-name" class="form-control" @bind="_Name" @bind:event="oninput" maxlength="60" placeholder="dev" autocomplete="off"/>
+            <p class="oge-title">@T("Dans le groupe") <span class="oge-count">@_Members.Count.ToString(System.Globalization.CultureInfo.CurrentCulture)</span></p>
+            @if (_Members.Count == 0)
+            {
+                <EmptyState Icon="bi-folder2-open" Title="@T("Rien pour le moment : ajoutez des objets ou d'autres groupes ci-dessous.")" AdditionalClass="empty-state-compact"/>
+            }
+            else
+            {
+                <div class="oge-chips">
+                    @foreach (var member in _Members)
+                    {
+                        var current = member;
+                        <span class="oge-chip @(current.NotFound ? "missing" : "")" title="@(current.NotFound ? T("Introuvable : supprimé dans Proxmox. Il ne donne plus rien ; retirez-le.") : ObjectGroupViewRules.TypeName(current.Type))">
+                            <button type="button" class="oge-chip-name" @onclick="() => OnOpenUsage.InvokeAsync((current.Type, current.Id, ObjectGroupViewRules.MemberName(current)))">
+                                <i class="bi @(current.NotFound ? "bi-exclamation-triangle" : ObjectGroupViewRules.Icon(current.Type))" aria-hidden="true"></i> @ObjectGroupViewRules.MemberName(current)
+                                @if (current.NotFound)
+                                {
+                                    <span class="oge-missing">@T("introuvable")</span>
+                                }
+                            </button>
+                            <button type="button" class="oge-chip-x" @onclick="() => Remove(current)" title="@T("Retirer du groupe")"
+                                    aria-label="@T("Retirer {0} du groupe", ObjectGroupViewRules.MemberName(current))"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                        </span>
+                    }
+                </div>
+            }
+            <p class="oge-title">@T("Ajouter des objets")</p>
+            <ObjectSearch Bounded="true" Members="_Members" Groups="Groups" EditedId="@_Id" EditedName="@_Name" OnAdd="Add"
+                          OnOpen="@(o => OnOpenUsage.InvokeAsync((o.Type, o.Id, o.Label)))"/>
+            <p class="oge-hint">@T("Les objets viennent de l'inventaire : rien à saisir. Un objet supprimé dans Proxmox reste listé « introuvable ».")</p>
+        }
+        <FormError Message="@_Error"/>
+    </ChildContent>
+    <FooterStart>
+        @if (_Review is not null)
+        {
+            <button type="button" class="btn btn-secondary me-auto" @onclick="() => _Review = null" disabled="@_Busy"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+        }
+    </FooterStart>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@(_Busy || _Name.Trim().Length == 0)"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog _Dialog = null!;
+    private string? _Id;
+    private string _OriginalName = "";
+    private string _Name = "";
+    private string _Description = "";
+    private List<ObjectGroupMemberDto> _Members = [];
+    private ObjectGroupChangeDto? _Review;
+    private string? _Error;
+    private bool _Busy;
+
+    /// <summary>All groups (for the loop check, and the choice of a group to add).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyDictionary<string, ObjectGroupDto> Groups { get; set; } = new Dictionary<string, ObjectGroupDto>();
+
+    /// <summary>Group saved: the list re-reads itself.</summary>
+    [Parameter]
+    public EventCallback<ObjectGroupDto> OnSaved { get; set; }
+
+    /// <summary>Click on a badge or a name: "Where is it used?" (kind, identifier, name).</summary>
+    [Parameter]
+    public EventCallback<(ObjectMemberType Type, string Id, string Name)> OnOpenUsage { get; set; }
+
+    /// <summary>Opens the group (re-read, with its "not found" objects), or a new group if <paramref name="id" /> is empty.</summary>
+    public async Task OpenAsync(string? id)
+    {
+        _Busy = false;
+        (_Id, _Name, _OriginalName, _Description, _Review, _Error, _Busy) = (id, "", "", "", null, null, false);
+        _Members = [];
+        if (id is not null)
+        {
+            var response = await _Api.GetObjectGroupAsync(id);
+            if (!response.Success || response.Data is not { } group)
+            {
+                _Toasts.ShowError(response.Error, T("Groupe d'objets introuvable."));
+                return;
+            }
+
+            (_Name, _OriginalName, _Description, _Members) = (group.Name, group.Name, group.Description, [.. group.Members]);
+        }
+
+        // Re-read group rendered before opening (same flaw as "Delete the group").
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+    }
+
+    private void Add(ObjectSearchResultDto found)
+    {
+        _Error = null;
+        _Members.Add(ObjectGroupViewRules.ToMember(found));
+    }
+
+    private void Remove(ObjectGroupMemberDto member) => _Members.Remove(member);
+
+    private ObjectGroupUpsertRequest Request() => new()
+    {
+        Name = _Name.Trim(), Description = _Description, Members = [.. _Members.Select(m => m with { NotFound = false })]
+    };
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+        _Error = null;
+        var request = Request();
+        if (RightsValidator.ObjectGroup(request) is { } invalid)
+        {
+            _Error = invalid;
+            return;
+        }
+
+        _Busy = true;
+        // An already saved group: "What it changes" first, if it affects objects or people; a second click saves.
+        if (_Id is not null && _Review is null)
+        {
+            var preview = await _Api.PreviewObjectGroupChangeAsync(_Id, request);
+            if (!preview.Success || preview.Data is not { } change)
+            {
+                _Busy = false;
+                _Error = preview.Error?.Message ?? T("Aperçu indisponible.");
+                return;
+            }
+
+            if (change.Added.Count + change.Removed.Count > 0 && change.Holders.Count > 0)
+            {
+                _Busy = false;
+                _Review = change;
+                return;
+            }
+        }
+
+        var response = _Id is null ? await _Api.CreateObjectGroupAsync(request) : await _Api.UpdateObjectGroupAsync(_Id, request);
+        _Busy = false;
+        if (!response.Success || response.Data is not { } saved)
+        {
+            _Error = response.Error?.Message ?? T("Groupe non enregistré.");
+            _Review = null;
+            return;
+        }
+
+        _Toasts.ShowSuccess(_Id is null ? T("Groupe d'objets {0} créé", saved.Name) : T("Groupe d'objets {0} enregistré", saved.Name));
+        await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync(saved);
+    }
+}

@@ -1,0 +1,729 @@
+@page "/logs"
+@attribute [Authorize(Roles = UserRoles.ReadLogs)]
+@using System.Security.Claims
+@using Entities.Settings
+@using Wilco.Pages.Reports
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+@inject AccessState _Access
+@inject IDialogService _Dialogs
+
+<PageTitle>@T("Journaux - {app}")</PageTitle>
+
+@*
+    Infrastructure › Logs (Wazuh style): what the nodes, VMs and containers say,
+    read on demand. Banner of 4 tiles, filters (Sources, Level, Period) and search (text, source:, niveau:, hôte:), histogram (click =
+    narrowed period), Top 5 of sources and patterns (click = filter), grouped lines (× 14) with Context and Alert; My alerts (number,
+    severity, triggerings). An unreadable source does not block the others.
+*@
+<div class="lg-page">
+    @* Like the other pages: title on the left with its orange dot, buttons on the right on the row that collapses (row-fit.js). *@
+    <div class="page-header lg-head" data-row-fit="actions">
+        <div data-rf-keep>
+            <h1>@T("Journaux")<span class="title-dot" aria-hidden="true">.</span></h1>
+            <span class="lg-sub">@T("Nœuds, VM et conteneurs, lus à la demande")</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-secondary lg-head-first @(_ShowAlerts ? "active" : "")" @onclick="ToggleAlerts">
+            <i class="bi bi-bell" aria-hidden="true"></i> @T("Mes alertes · {0}", _Alerts.Count)
+        </button>
+        <RefreshButton OnClick="RefreshAsync" Loading="_Loading"/>
+    </div>
+
+    @if (_ShowAlerts)
+    {
+        <div class="lg-card">
+            <div class="lg-card-head">
+                <b>@T("Mes alertes sur motif")</b>
+                <span class="lg-muted">@T("{0}, dont {1}", Words.N(_Alerts.Count, T("alerte"), T("alertes")), Words.N(_Alerts.Count(a => a.Enabled), T("active"), T("actives")))</span>
+            </div>
+            @if (_Alerts.Count == 0)
+            {
+                <p class="lg-muted lg-pad">@T("Aucune alerte : cherchez un motif, puis « Alerter sur ce motif ».")</p>
+            }
+            @foreach (var alert in _Alerts)
+            {
+                <div class="lg-rule @(alert.Enabled ? "" : "off")">
+                    <span class="lg-rule-icon @SeverityClass(alert.Severity)"><i class="bi bi-bell" aria-hidden="true"></i></span>
+                    <button type="button" class="lg-rule-text" @onclick="() => ToggleFirings(alert.Number)">
+                        <b>@T("N° {0}", alert.Number) <span class="lg-mono">@alert.Pattern</span></b>
+                        <span>@RuleDetail(alert)</span>
+                    </button>
+                    <span class="lg-chips">
+                        @foreach (var system in alert.Systems)
+                        {
+                            <span class="lg-chip">@(system == IntegrationType.Smtp ? T("Mail") : system.ToString())</span>
+                        }
+                    </span>
+                    @if (_CanManage)
+                    {
+                        <label class="form-check form-switch lg-switch" title="@(alert.Enabled ? T("Mettre en pause") : T("Reprendre"))">
+                            <input class="form-check-input" type="checkbox" role="switch" checked="@alert.Enabled" @key="(alert.Number, _SwitchEpoch)" @onchange="() => SwitchAsync(alert)"/>
+                        </label>
+                        <span class="lg-rule-actions">
+                            <button type="button" class="btn btn-sm btn-link btn-icon" title="@T("Modifier")" aria-label="@T("Modifier")" @onclick="() => _Dialog!.ShowEditAsync(alert, Sources)"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+                            <button type="button" class="btn btn-sm btn-link btn-icon" title="@T("Retirer")" aria-label="@T("Retirer")" @onclick="() => DeleteAsync(alert)"><i class="bi bi-trash" aria-hidden="true"></i></button>
+                        </span>
+                    }
+                </div>
+                @if (_OpenFirings.Contains(alert.Number))
+                {
+                    <div class="lg-firings">
+                        @if (alert.Firings.Count == 0)
+                        {
+                            <span class="lg-muted">@T("Aucun déclenchement.")</span>
+                        }
+                        @foreach (var firing in alert.Firings)
+                        {
+                            <div class="lg-firing"><span class="lg-mono">@firing.At.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.CurrentCulture)</span>
+                                <span>@Words.N(firing.Count, T("ligne"), T("lignes"))</span><span class="lg-muted">@firing.Sources</span></div>
+                        }
+                    </div>
+                }
+            }
+            <div class="lg-foot lg-muted">@T("Une alerte déclenchée apparaît dans la cloche et la Santé, avec le bouton « Voir les lignes ».")</div>
+        </div>
+    }
+
+    @if (_Read is { } head)
+    {
+        <div class="lg-tiles">
+            <button type="button" class="lg-tile" title="@T("Tous les niveaux, sans recherche")" @onclick="AllLinesAsync">
+                <span class="lg-tile-n"><i class="bi bi-list-ul" aria-hidden="true"></i> @head.Total</span><span class="lg-muted">@(head.Total == 1 ? T("ligne sur la période") : T("lignes sur la période"))</span>
+                @ReadingNote(head.Total)
+            </button>
+            <button type="button" class="lg-tile @(head.Fired > 0 ? "warn" : "")" title="@T("Mes alertes")" @onclick="() => _ShowAlerts = true">
+                <span class="lg-tile-n"><i class="bi bi-bell" aria-hidden="true"></i> @head.Fired</span><span class="lg-muted">@T("alertes déclenchées")</span>
+                @ReadingNote(null)
+            </button>
+            <button type="button" class="lg-tile @(head.Errors.Count > 0 ? "bad" : "")" title="@T("Réessayer")" @onclick="RefreshAsync">
+                <span class="lg-tile-n"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @head.Errors.Count</span><span class="lg-muted">@T("sources en erreur")</span>
+                @ReadingNote(null)
+            </button>
+            @* Most frequent pattern: its line count on one line like the other tiles, never its truncated text;
+               the full text is in the tooltip and at the head of the Top 5 patterns, a click searches for it. *@
+            @{ var topPattern = head.TopPatterns.Count > 0 ? head.TopPatterns[0] : null; }
+            <button type="button" class="lg-tile" title="@topPattern?.Label" disabled="@(topPattern is null)" @onclick="() => PickPatternAsync(topPattern!.Key)">
+                <span class="lg-tile-n"><i class="bi bi-fire" aria-hidden="true"></i> @(topPattern?.Count ?? 0)</span>
+                <span class="lg-muted">@(topPattern?.Count == 1 ? T("ligne du motif le plus fréquent") : T("lignes du motif le plus fréquent"))</span>
+            </button>
+        </div>
+    }
+
+    <div class="lg-toolbar" data-row-fit="filters">
+        <MultiSelect TValue="string" Label="Sources" AllLabel="Toutes les sources" Icon="bi-collection" Options="SourceOptions" Selected="_Sources" SelectedChanged="SourcesChangedAsync"
+                     Searchable="true" Disabled="_Completing"/>
+        <MultiSelect TValue="LogLineLevel" Label="Niveau" AllLabel="Tous les niveaux" Icon="bi-flag" Options="LogLabels.LevelOptions" Selected="_Levels" SelectedChanged="LevelsChangedAsync"/>
+        <SingleSelect TValue="int" Filter="true" Label="@T("Période")" Icon="bi-clock" Options="PeriodOptions" Value="_Hours" ValueChanged="PeriodChangedAsync"/>
+        <div class="lg-search" data-rf-keep title="@T("Chercher un motif, ou source:, niveau:, hôte:")">
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input type="search" class="lg-search-input" placeholder="@T("Chercher, par exemple niveau:erreur")" aria-label="@T("Chercher")" @bind="_Search"
+                   @bind:event="oninput" data-own-enter @onkeydown="SearchKeyAsync"/>
+            @if (_Read is { } found && !string.IsNullOrWhiteSpace(_Search))
+            {
+                <span class="lg-muted lg-count">@T("{0} · {1}", Words.N(LiveLines.Count, T("groupe"), T("groupes")), Words.N(LiveTotal(found), T("ligne"), T("lignes")))</span>
+            }
+        </div>
+        <CsvExportButton FileName="journaux" Build="CsvBuilder"/>
+        @if (_CanManage && !string.IsNullOrWhiteSpace(_Search))
+        {
+            @* Alerts only read the nodes: a pattern seen only in VMs or containers would never ring. *@
+            @if (_Read is { } shown && LogRules.CanAlert(SearchPattern, LiveLines))
+            {
+                <button type="button" class="btn btn-sm btn-primary" @onclick="AlertOnSearchAsync"><i class="bi bi-bell" aria-hidden="true"></i> @T("Alerter sur ce motif")</button>
+            }
+            else if (_Read is not null)
+            {
+                <span class="lg-muted" title="@T("Les alertes lisent le journal des nœuds ; ce motif n'y est pas vu.")">@T("Alertes : nœuds seulement")</span>
+            }
+        }
+    </div>
+
+    @* Loading (like the usage analysis): the same two-ring component, with the actual steps of the reading (sources,
+       reading of each one, analysis, counting); during a new reading, the one already displayed stays dimmed behind. *@
+    <div class="lg-stack" aria-busy="@(_Loading ? "true" : "false")">
+        @if (_Loading)
+        {
+            <div class="lg-loading @(_Read is not null ? "lg-over" : "")">
+                <LoadingRings Active="true" ReadId="@_ReadId" ExpectedSeconds="15" Fetch="@(id => _Api.GetLogsProgressAsync(id))" StepName="StepName" FailNote="FailNote" OnRetry="RefreshAsync"
+                              Title="@T("Lecture des journaux")" IdleName="@T("Lecture des journaux")" Caption="@T("de la lecture")" WholeLegend="@T("Lecture entière")" FailLabel="@T("Source illisible")"/>
+            </div>
+        }
+        <div class="lg-body @(_Loading && _Read is not null ? "lg-faded" : "")">
+    @if (_Loading && _Read is null)
+    {
+        @* First reading: the ring card serves as the indicator. *@
+    }
+    else if (_Error is not null)
+    {
+        <ApiErrorAlert Error="_Error"/>
+    }
+    else if (_Read is { } read)
+    {
+        @if (_Completing)
+        {
+            <div class="lg-note lg-muted"><i class="bi bi-hourglass-split" aria-hidden="true"></i> @T("Lecture des VM et des conteneurs en cours")</div>
+        }
+
+        @if (read.Errors.Count > 0 && read.ReadSources.Count > 0)
+        {
+            <div class="lg-banner">
+                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                <div class="lg-banner-body">
+                    <b>@(read.Errors.Count == 1 ? T("1 source n'a pas pu être lue : les autres s'affichent.") : T("{0} sources n'ont pas pu être lues : les autres s'affichent.", read.Errors.Count))</b>
+                    @foreach (var group in LogRules.GroupErrors(read.Errors))
+                    {
+                        @if (group.SourceIds.Count == 1)
+                        {
+                            <div class="lg-banner-line"><SourcePill Source="@SourceOf(group.SourceIds[0])"/><span>@LogRules.ReasonBesideSource(group.Reason, SourceOf(group.SourceIds[0])?.Name)</span></div>
+                        }
+                        else
+                        {
+                            <div class="lg-banner-line" title="@ObjectList.Lines(group.SourceIds.Select(id => SourceOf(id)?.Name ?? id))"><span>@GroupText(group)</span></div>
+                        }
+                    }
+                    @* Read-only datacenters are armed from a single window, then the reading is run again. *@
+                    <div><LogsArmButton Errors="read.Errors" NameOf="DatacenterName" OnOpen="OpenArmAsync"/>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="RefreshAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_Completing" @onclick="() => SkipAsync(read.Errors)"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("Ne plus lire ces sources")</button></div>
+                </div>
+            </div>
+        }
+
+        @if (read.Total > 0)
+        {
+            <div class="lg-card lg-histo-card">
+                <div class="lg-histo" role="group" aria-label="@T("Lignes dans le temps")">
+                    @{ var max = Math.Max(1, read.Histogram.Count == 0 ? 1 : read.Histogram.Max(b => b.Count)); }
+                    @foreach (var bucket in read.Histogram)
+                    {
+                        <button type="button" class="lg-bar" title="@T("{0} : {1}", bucket.From.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.CurrentCulture), bucket.Count)"
+                                style="--h:@((bucket.Count * 100 / max).ToString(CultureInfo.InvariantCulture))%" @onclick="() => NarrowAsync(bucket)"></button>
+                    }
+                </div>
+                <div class="lg-histo-foot lg-muted">
+                    <span>@read.From.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.CurrentCulture)</span>
+                    @if (_From is not null)
+                    {
+                        <button type="button" class="btn btn-sm btn-link" @onclick="WholePeriodAsync">@T("Toute la période")</button>
+                    }
+                    <span>@read.To.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.CurrentCulture)</span>
+                </div>
+            </div>
+            <div class="lg-tops">
+                <div class="lg-top"><span class="lg-top-title">@T("Top 5 des sources")</span>
+                    @foreach (var top in read.TopSources)
+                    {
+                        <button type="button" class="lg-top-item" @onclick="() => PickSourceAsync(top.Key)"><span class="lg-wrap">@top.Label</span><span class="lg-muted">@top.Count</span></button>
+                    }
+                </div>
+                <div class="lg-top"><span class="lg-top-title">@T("Top 5 des motifs")</span>
+                    @foreach (var top in read.TopPatterns)
+                    {
+                        <button type="button" class="lg-top-item" @onclick="() => PickPatternAsync(top.Key)"><span class="lg-mono lg-wrap">@top.Label</span><span class="lg-muted">@top.Count</span></button>
+                    }
+                </div>
+            </div>
+        }
+
+        @* Quick reading with no source read at all: "No source could be read" would wait for the full reading, only the "in progress" note is shown. *@
+        @if (!(_Completing && read.ReadSources.Count == 0))
+        {
+        <div class="lg-card">
+            @if (read.ReadSources.Count == 0 && read.Errors.Count > 0)
+            {
+                <div class="lg-empty bad"><span class="lg-empty-icon"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i></span><b>@T("Aucune source n'a pu être lue")</b>
+                    <p>@(LogRules.GroupErrors(read.Errors) is [var first, ..] && first.SourceIds.Count > 1 ? GroupText(first) : read.Errors[0].Reason)</p>
+                    <div><LogsArmButton Errors="read.Errors" NameOf="DatacenterName" OnOpen="OpenArmAsync"/>
+                        <button type="button" class="btn btn-sm btn-primary" @onclick="RefreshAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")</button></div></div>
+            }
+            else if (LiveLines.Count == 0 && !string.IsNullOrWhiteSpace(_Search))
+            {
+                <div class="lg-empty"><span class="lg-empty-icon"><i class="bi bi-search" aria-hidden="true"></i></span><b>@(SearchLevelsOnly() is { } levelsOnly ? T("Aucune ligne de niveau {0}", levelsOnly) : T("Aucune ligne ne contient « {0} »", _Search))</b>
+                    @if (read.CutFrom is { } searchCut)
+                    {
+                        @* The source is cut at its last lines, a longer period would change nothing. *@
+                        <p>@T("Sources les plus bavardes lues depuis {0} seulement.", CutText(searchCut, read))</p>
+                    }
+                    else if (_Hours < LongestPeriod)
+                    {
+                        <p>@T("Une période plus longue en trouvera peut-être.")</p>
+                    }
+                    @if (_Hours < LongestPeriod && read.CutFrom is null)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => PeriodChangedAsync(LongestPeriod)"><i class="bi bi-search" aria-hidden="true"></i> @T("Chercher sur 7 jours")</button>
+                    }
+                </div>
+            }
+            else if (LiveLines.Count == 0)
+            {
+                <div class="lg-empty ok"><span class="lg-empty-icon"><i class="bi bi-check-lg" aria-hidden="true"></i></span><b>@T("Rien à signaler")</b>
+                    @if (_Levels.Count is > 0 and < 3)
+                    {
+                        @* Reduced level (Error and Warning by default): say what is missing, not "no line" when other levels have some. *@
+                        <p>@T("Aucune ligne de niveau {0} sur la période, {1} lues à {2}.", LevelNames(_Levels), Words.N(read.ReadSources.Count, T("source"), T("sources")), read.ReadAt.ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture))</p>
+                    }
+                    else
+                    {
+                        <p>@T("Aucune ligne sur la période, {0} lues à {1}.", Words.N(read.ReadSources.Count, T("source"), T("sources")), read.ReadAt.ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture))</p>
+                    }</div>
+            }
+            else
+            {
+                <div class="lg-note lg-muted">@T("Lu à {0} sur {1}, les plus récentes en haut.", read.ReadAt.ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture),
+                                             Words.N(read.ReadSources.Count, T("source"), T("sources")))
+                    @if (read.CutFrom is { } cut)
+                    {
+                        @* A chatty source is only read on its last lines, the chosen period does not tell everything. *@
+                        @(" ")<span>@T("Sources les plus bavardes lues depuis {0} seulement.", CutText(cut, read))</span>
+                    }
+                </div>
+                DateOnly? day = null;
+                foreach (var line in LiveLines.Take(_Shown))
+                {
+                    var local = line.At.ToLocalTime();
+                    var lineDay = DateOnly.FromDateTime(local.DateTime);
+                    if (day != lineDay)
+                    {
+                        day = lineDay;
+                        <div class="lg-day">@OperationCatalog.Capitalized(local.ToString("dddd d MMMM", CultureInfo.CurrentCulture))</div>
+                    }
+                    <div class="lg-line">
+                        <span class="lg-time lg-mono">@local.ToString("HH:mm:ss", CultureInfo.CurrentCulture)</span>
+                        <SourcePill Source="@SourceOf(line.SourceId)"/>
+                        <span class="lg-level @LevelClass(line.Level)">@LogLabels.Level(line.Level)</span>
+                        <span class="lg-msg lg-mono" title="@line.Message">@Highlight(line.Message)</span>
+                        <span class="lg-actions">
+                            @if (line.Count > 1)
+                            {
+                                <span class="lg-repeat">@T("× {0}", line.Count)</span>
+                            }
+                            <button type="button" class="btn btn-sm btn-link lg-hover" @onclick="() => ContextAsync(line)">@T("Contexte")</button>
+                            @if (_CanManage && SourceOf(line.SourceId)?.Kind == LogSourceKind.Node)
+                            {
+                                <button type="button" class="btn btn-sm btn-link lg-hover" @onclick="() => AlertOnLineAsync(line)"><i class="bi bi-bell" aria-hidden="true"></i> @T("Alerter")</button>
+                            }
+                        </span>
+                    </div>
+                    @if (_Context is { } context && context.Line == line)
+                    {
+                        <div class="lg-context">
+                            @foreach (var around in context.Lines)
+                            {
+                                <div class="lg-context-line @(around.At == line.At && around.Message == line.Message ? "on" : "")">
+                                    <span class="lg-mono lg-muted">@around.At.ToLocalTime().ToString("HH:mm:ss", CultureInfo.CurrentCulture)</span>
+                                    <span class="lg-mono">@around.Message</span>
+                                </div>
+                            }
+                        </div>
+                    }
+                }
+                <div class="lg-foot">
+                    <span class="lg-muted">@T("{0} sur la période", Words.N(read.Total, T("ligne"), T("lignes")))</span>
+                    @if (LiveLines.Count > _Shown)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _Shown += PageSize"><i class="bi bi-chevron-down" aria-hidden="true"></i> @T("Lignes plus anciennes")</button>
+                    }
+                </div>
+            }
+        </div>
+        }
+    }
+        </div>
+    </div>
+</div>
+
+<LogAlertDialog @ref="_Dialog" OnChanged="LoadAlertsAsync"/>
+<LogsArmDialog @ref="_ArmDialog" Datacenters="_ToArm" NameOf="DatacenterName" OnArmed="RefreshAsync"/>
+
+@code {
+    private const int PageSize = 200;
+    private const int LongestPeriod = 168;
+
+    private LogsReadDto? _Read;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private bool _Completing;
+    private int _ReadNumber;
+    private string _ReadId = "";
+    private IReadOnlySet<string> _Sources = new HashSet<string>();
+    private IReadOnlySet<LogLineLevel> _Levels = new HashSet<LogLineLevel> { LogLineLevel.Error, LogLineLevel.Warning };
+
+    private static string LevelNames(IEnumerable<LogLineLevel> levels) => ObjectList.Values(levels.OrderBy(l => l).Select(l => LogLabels.Level(l).ToLower(CultureInfo.CurrentCulture)));
+
+    /// <summary>The search only states levels ("niveau:warn"): their names, to say that rather than "no line contains"; null otherwise.</summary>
+    private string? SearchLevelsOnly() =>
+        LogRules.ParseSearch(_Search) is { Terms.Count: 0, Sources.Count: 0, Hosts.Count: 0, Levels.Count: > 0 } search ? LevelNames(search.Levels) : null;
+    private int _Hours = 24;
+    private DateTimeOffset? _From;
+    private DateTimeOffset? _To;
+    private string _Search = "";
+    private int _Shown = PageSize;
+    private IReadOnlyList<LogAlertDto> _Alerts = [];
+    private bool _ShowAlerts;
+    private readonly HashSet<int> _OpenFirings = [];
+    private int _SwitchEpoch;
+    private (LogLineDto Line, IReadOnlyList<LogLineDto> Lines)? _Context;
+    private LogAlertDialog? _Dialog;
+    private bool _CanManage;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    [SupplyParameterFromQuery(Name = "alert")]
+    public int? AlertNumber { get; set; }
+
+    private IReadOnlyList<LogSourceDto> Sources => _Read?.Sources ?? [];
+
+    private IReadOnlyList<SelectOption<string>> SourceOptions =>
+        [.. Sources.Select(s => new SelectOption<string>(s.Id, T("{0} · {1}", KindLabel(s.Kind), s.Name)))];
+
+    private static IReadOnlyList<SelectOption<int>> PeriodOptions =>
+        [new(1, T("1 heure")), new(6, T("6 heures")), new(24, T("24 heures")), new(72, T("3 jours")), new(LongestPeriod, T("7 jours"))];
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = _AuthenticationState is null ? new ClaimsPrincipal() : (await _AuthenticationState).User;
+        await _Access.EnsureLoadedAsync();
+        _CanManage = _Access.Ui(user).InAny(UserRoles.ManageSettings) && !_Access.IsViewingAs;
+        // Prior server rendering (prerender): no reading, the interactive page that replaces it reads alone. Otherwise each source (VM, Docker) was
+        // read twice on opening, and recorded twice in the audit log.
+        if (!RendererInfo.IsInteractive)
+        {
+            _Loading = true;
+            return;
+        }
+
+        _Hours = (int)await _Settings.GetIntegerAsync(JournauxSettings.DefaultHours);
+        // Without an alert requested by the address, reading the alerts does not hold back reading the logs: both start together (U1).
+        var alertsLoading = LoadAlertsAsync();
+        if (AlertNumber is null)
+        {
+            await Task.WhenAll(alertsLoading, ReadAsync());
+            return;
+        }
+
+        await alertsLoading;
+        if (AlertNumber is { } number && _Alerts.FirstOrDefault(a => a.Number == number) is { } alert)
+        {
+            // "See the lines" of a triggered alert: its nodes, its pattern (text), all levels.
+            _Sources = alert.Sources.ToHashSet();
+            _Levels = alert.Levels.ToHashSet();
+            if (!alert.IsRegex)
+                _Search = LogRules.LiteralOf(alert.Pattern);
+        }
+
+        await ReadAsync();
+    }
+
+    private async Task LoadAlertsAsync()
+    {
+        var response = await _Api.GetLogAlertsAsync();
+        if (response.Success && response.Data is { } alerts)
+            _Alerts = alerts;
+    }
+
+    /// <summary>"3 nodes: Sys.Syslog right missing from the token": a single line for sources in error for the same reason.</summary>
+    private string GroupText(LogErrorGroup group) =>
+        T("{0} : {1}", Words.N(group.SourceIds.Count, group.SourceIds.All(id => SourceOf(id)?.Kind == LogSourceKind.Node) ? T("nœud") : T("source"),
+            group.SourceIds.All(id => SourceOf(id)?.Kind == LogSourceKind.Node) ? T("nœuds") : T("sources")), group.Reason);
+
+    /// <summary>Time of the cut: "07:01", or "04/11 23:10" if it is not the day of the reading.</summary>
+    private static string CutText(DateTimeOffset cut, LogsReadDto read) =>
+        cut.ToLocalTime().ToString(cut.ToLocalTime().Date == read.ReadAt.ToLocalTime().Date ? "HH:mm" : "dd/MM HH:mm", CultureInfo.CurrentCulture);
+
+    // Total shown before the reading in progress: a total that drops is said, never changed silently.
+    private int? _PreviousTotal;
+
+    /// <summary>
+    ///     Below a figure of the tiles: "reading" while not all sources are read (the figure is not final), then
+    ///     "before: N" when the full reading finds fewer lines than the quick reading.
+    /// </summary>
+    private RenderFragment? ReadingNote(int? total)
+    {
+        if (_Loading || _Completing)
+            return @<span class="lg-muted lg-reading">@T("lecture en cours")</span>;
+        return LogRules.LoweredFrom(_PreviousTotal, total) is { } before
+            ? @<span class="lg-muted lg-reading" title="@T("La lecture entière a trouvé moins de lignes que la lecture rapide : les sources très bavardes ne sont lues que sur leurs dernières lignes.")">@T("avant : {0}", before)</span>
+            : null;
+    }
+
+    /// <summary>Name of a step of the reading, in the ring card.</summary>
+    private static string StepName(string key, string? datacenter) => key switch
+    {
+        LogReadStepRules.Sources => T("Recherche des nœuds, VM et conteneurs"),
+        LogReadStepRules.Read => T("Lecture des journaux de chaque source"),
+        LogReadStepRules.Parse => T("Analyse des lignes"),
+        LogReadStepRules.Count => T("Comptage et regroupement"),
+        _ => T("Lecture des journaux")
+    };
+
+    /// <summary>Below the failed step: the reading continues without the source, "Retry" reads it again.</summary>
+    private static string FailNote(LoadReportProgressDto progress) => T("{0} : la lecture continue sans cette source.", StepName(progress.FailedKey ?? "", null));
+
+    private Task ReadAsync() => ReadAsync(false);
+
+    /// <summary>"Refresh" and "Retry": full new reading, without reusing the recent reading of the VMs.</summary>
+    private Task RefreshAsync() => ReadAsync(true);
+
+    private async Task ReadAsync(bool fresh)
+    {
+        // Only the last reading started applies: an older one (quick or full) that finishes afterwards is ignored.
+        var number = ++_ReadNumber;
+        _Loading = true;
+        _Error = null;
+        _Context = null;
+        StateHasChanged();
+        var query = new LogsQuery { Sources = [.. _Sources], Levels = [.. _Levels], Hours = _Hours, Search = _Search, From = _From, To = _To, Fresh = fresh };
+        // First reading: the nodes (fast) are displayed right away, then the VMs and containers come to complete them.
+        // The full reading starts at the same time as the quick one (U1): it no longer waits for it.
+        // Actual steps of the full reading, read again by the ring card under this identifier; the quick reading of the nodes has none.
+        var readId = _ReadId = Guid.NewGuid().ToString("N");
+        var full = _Api.ReadLogsAsync(query with { ReadId = readId });
+        if (_Read is null)
+        {
+            var quick = await _Api.ReadLogsAsync(query with { NodesOnly = true });
+            if (number != _ReadNumber)
+                return;
+            if (quick.Success && !full.IsCompleted)
+            {
+                _Read = quick.Data;
+                _Loading = false;
+                _Completing = true;
+                StateHasChanged();
+            }
+        }
+
+        var response = await full;
+        if (number != _ReadNumber)
+            return;
+        _Loading = false;
+        _Completing = false;
+        _Shown = PageSize;
+        _PreviousTotal = _Read?.Total;
+        if (response.Success)
+        {
+            _Read = response.Data;
+            _ReadSearch = query.Search ?? "";
+        }
+        else if (_Read is null)
+            _Error = response.Error;
+        else
+            // Lines of a previous reading kept on screen (other filters, or nodes only): the failure is said, never passed over in silence.
+            _Toasts.ShowError(response.Error?.Message ?? T("Lecture impossible"), T("Journaux"));
+    }
+
+    private async Task AllLinesAsync()
+    {
+        (_Levels, _Search, _From, _To) = (new HashSet<LogLineLevel>(), "", null, null);
+        await ReadAsync();
+    }
+
+    private async Task SourcesChangedAsync(IReadOnlySet<string> sources)
+    {
+        _Sources = sources;
+        await ReadAsync();
+    }
+
+    private async Task LevelsChangedAsync(IReadOnlySet<LogLineLevel> levels)
+    {
+        _Levels = levels;
+        await ReadAsync();
+    }
+
+    private async Task PeriodChangedAsync(int hours)
+    {
+        (_Hours, _From, _To) = (hours, null, null);
+        await ReadAsync();
+    }
+
+    private async Task SearchKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            await ReadAsync();
+    }
+
+    private async Task NarrowAsync(LogBucketDto bucket)
+    {
+        (_From, _To) = (bucket.From, bucket.To);
+        await ReadAsync();
+    }
+
+    private async Task WholePeriodAsync()
+    {
+        (_From, _To) = (null, null);
+        await ReadAsync();
+    }
+
+    private async Task PickSourceAsync(string id)
+    {
+        _Sources = new HashSet<string> { id };
+        await ReadAsync();
+    }
+
+    private async Task PickPatternAsync(string pattern)
+    {
+        _Search = LogRules.LiteralOf(pattern);
+        await ReadAsync();
+    }
+
+    private async Task SkipAsync(IReadOnlyList<LogSourceErrorDto> errors)
+    {
+        // Quick reading displayed: its list does not have the containers, it must not become the selection.
+        if (_Completing)
+            return;
+        var skipped = errors.Select(e => e.SourceId).ToHashSet();
+        _Sources = Sources.Select(s => s.Id).Where(id => !skipped.Contains(id) && (_Sources.Count == 0 || _Sources.Contains(id))).ToHashSet();
+        await ReadAsync();
+    }
+
+    private async Task ContextAsync(LogLineDto line)
+    {
+        if (_Context?.Line == line)
+        {
+            _Context = null;
+            return;
+        }
+
+        var response = await _Api.GetLogContextAsync(new LogContextRequest { SourceId = line.SourceId, At = line.At, Message = line.Message, Hours = _Hours });
+        if (response.Success && response.Data is { } lines)
+            _Context = (line, lines);
+        else
+            _Toasts.ShowError(response.Error?.Message ?? T("Lecture impossible"), T("Contexte"));
+    }
+
+    private void ToggleAlerts() => _ShowAlerts = !_ShowAlerts;
+
+    private void ToggleFirings(int number)
+    {
+        if (!_OpenFirings.Remove(number))
+            _OpenFirings.Add(number);
+    }
+
+    // Search as you type: the lines already read are filtered right away by the typed text; Enter reads the sources again
+    // with this text (a search broader than the current reading adds nothing before that).
+    private string _ReadSearch = "";
+
+    private IReadOnlyList<LogLineDto> LiveLines =>
+        _Read is null ? [] : _Search.Trim() == _ReadSearch.Trim()
+            ? _Read.Lines
+            : LogRules.FilterLines(_Read.Lines, LogRules.ParseSearch(_Search), id => SourceOf(id)?.Name ?? id);
+
+    private int LiveTotal(LogsReadDto read) => _Search.Trim() == _ReadSearch.Trim() ? read.Total : LiveLines.Sum(l => l.Count);
+
+    private string SearchPattern => LogRules.ParseSearch(_Search).Terms.FirstOrDefault() ?? _Search.Trim();
+
+    private Task AlertOnSearchAsync() => _Dialog!.ShowNewAsync(SearchPattern, null, Sources, _Sources, _Levels);
+
+    private Task AlertOnLineAsync(LogLineDto line) =>
+        _Dialog!.ShowNewAsync(LogRules.PatternOf(line.Message),
+            T("Pris de la ligne de {0} de {1} : les valeurs variables sont remplacées par *, qui remplace n'importe quel texte.", SourceOf(line.SourceId)?.Name ?? "",
+                line.At.ToLocalTime().ToString("HH:mm:ss", CultureInfo.CurrentCulture)),
+            Sources, [line.SourceId], [line.Level]);
+
+    private async Task SwitchAsync(LogAlertDto alert)
+    {
+        var response = await _Api.UpdateLogAlertAsync(alert.Number, new LogAlertRequest
+        {
+            Pattern = alert.Pattern, IsRegex = alert.IsRegex, Sources = alert.Sources, Levels = alert.Levels, Threshold = alert.Threshold, Minutes = alert.Minutes,
+            Severity = alert.Severity, Systems = alert.Systems, Enabled = !alert.Enabled
+        });
+        if (!response.Success)
+        {
+            // The alert keeps its state: the switch is rendered anew, it does not stay in the clicked position.
+            _SwitchEpoch++;
+            _Toasts.ShowError(response.Error?.Message ?? "", T("Journaux"));
+        }
+
+        await LoadAlertsAsync();
+    }
+
+    private async Task DeleteAsync(LogAlertDto alert)
+    {
+        if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Retirer l'alerte n° {0} ?", alert.Number), alert.Pattern, T("Retirer"), Danger: true)))
+            return;
+        var response = await _Api.DeleteLogAlertAsync(alert.Number);
+        if (!response.Success)
+            _Toasts.ShowError(response.Error?.Message ?? "", T("Journaux"));
+        await LoadAlertsAsync();
+    }
+
+    /// <summary>CSV export of the lines read (filtered by the search on the server side), newest on top; null while nothing is read.</summary>
+    private Func<string>? CsvBuilder => _Read is null ? null : BuildCsv;
+
+    private string BuildCsv() => CsvExport.Build(LiveLines,
+    [
+        new CsvColumn<LogLineDto>(T("Date"), l => l.At.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
+        new(T("Heure"), l => l.At.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)),
+        new(T("Source"), l => SourceOf(l.SourceId)?.Name ?? l.SourceId),
+        new(T("Hôte"), l => l.Host),
+        new(T("Niveau"), l => LogLabels.Level(l.Level)),
+        new(T("Message"), l => l.Message),
+        new(T("Répétitions"), l => l.Count)
+    ]);
+
+    private LogSourceDto? SourceOf(string id) => Sources.FirstOrDefault(s => s.Id == id);
+
+    private LogsArmDialog? _ArmDialog;
+    private IReadOnlyList<LogReadOnlyDatacenter> _ToArm = [];
+
+    private string DatacenterName(string id) => Sources.FirstOrDefault(s => s.DatacenterId == id)?.DatacenterName ?? id;
+
+    private async Task OpenArmAsync(IReadOnlyList<LogReadOnlyDatacenter> datacenters)
+    {
+        _ToArm = datacenters;
+        StateHasChanged();
+        await Task.Yield();
+        if (_ArmDialog is not null)
+            await _ArmDialog.OpenAsync();
+    }
+
+    private static string KindLabel(LogSourceKind kind) => kind switch
+    {
+        LogSourceKind.Node => T("Nœud"),
+        LogSourceKind.Vm => T("VM"),
+        _ => T("Conteneur")
+    };
+
+    private static string LevelClass(LogLineLevel level) => level switch
+    {
+        LogLineLevel.Error => "bad",
+        LogLineLevel.Warning => "warn",
+        _ => ""
+    };
+
+    private static string SeverityClass(LogAlertSeverity severity) => severity switch
+    {
+        LogAlertSeverity.Critical => "bad",
+        LogAlertSeverity.Warning => "warn",
+        _ => ""
+    };
+
+    private string RuleDetail(LogAlertDto alert)
+    {
+        var where = alert.Sources.Count == 0 ? T("tous les nœuds") : Words.N(alert.Sources.Count, T("nœud"), T("nœuds"));
+        var state = !alert.Enabled ? T("en pause") : alert.Firings.Count == 0 ? T("n'a rien déclenché") : Words.N(alert.Firings.Count, T("déclenchement"), T("déclenchements"));
+        return T("{0} · {1} · {2} en {3} min · {4}", where, LogLabels.Severity(alert.Severity), Words.N(alert.Threshold, T("ligne"), T("lignes")), alert.Minutes, state);
+    }
+
+    /// <summary>The searched text highlighted in the message.</summary>
+    private RenderFragment Highlight(string message) => builder =>
+    {
+        var terms = LogRules.ParseSearch(_Search).Terms.Where(t => t.Length > 0).ToList();
+        var at = 0;
+        while (terms.Count > 0 && at < message.Length)
+        {
+            var hits = terms.Select(t => (Term: t, Index: message.IndexOf(t, at, StringComparison.OrdinalIgnoreCase))).Where(h => h.Index >= 0).ToList();
+            if (hits.Count == 0)
+                break;
+            var (term, index) = hits.MinBy(h => h.Index);
+            builder.AddContent(0, message[at..index]);
+            builder.OpenElement(1, "mark");
+            builder.AddContent(2, message.Substring(index, term.Length));
+            builder.CloseElement();
+            at = index + term.Length;
+        }
+
+        builder.AddContent(3, message[at..]);
+    };
+}

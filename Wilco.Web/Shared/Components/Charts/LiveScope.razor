@@ -1,0 +1,94 @@
+@implements IAsyncDisposable
+@inject LiveStore _Store
+@inject LiveDetailService _Detail
+
+@*
+    Live area: subscribes to what it shows (Targets) as long as it is displayed, and only redraws its content at each
+    reading of its datacenters (not the page around it). The content gets the readings through Samples, the end of the window through End,
+    the outage through
+    DownSince, and opens the detail through OpenAsync.
+*@
+@ChildContent(this)
+
+@code {
+    private LiveWatch? _Watch;
+    private bool _Disposed;
+    private string _Key = "";
+    private string? _Applied;
+    private readonly SemaphoreSlim _Gate = new(1, 1);
+    private HashSet<string> _Datacenters = new(StringComparer.Ordinal);
+
+    /// <summary>What the area shows; an empty list subscribes to nothing.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<LiveTarget> Targets { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public RenderFragment<LiveScope> ChildContent { get; set; } = default!;
+
+    /// <summary>Rate of the readings, in seconds.</summary>
+    public int Rhythm => _Store.RhythmSeconds;
+
+    /// <summary>Actual delay of the live data displayed, in seconds.</summary>
+    public int DisplaySeconds => _Store.DisplaySeconds;
+
+    /// <summary>Tooltip of the live chart of the tiles (displayed duration in minutes): what it is, with the actual live delay (the person's setting, otherwise the server's).</summary>
+    public string HintFor(int minutes) => LiveAverage.Hint(_Store.DisplaySeconds, minutes);
+
+    /// <summary>Kept readings of the datacenter (at least the last 5 minutes).</summary>
+    public IReadOnlyList<LiveSampleDto> Samples(string datacenterId) => _Store.Samples(datacenterId);
+
+    /// <summary>End of the datacenter's charts: last reading, or time of the outage.</summary>
+    public DateTimeOffset End(string datacenterId) => LivePlot.End(_Store.Samples(datacenterId), DateTimeOffset.UtcNow);
+
+    /// <summary>Since when the datacenter has not been answering; null if it answers.</summary>
+    public DateTimeOffset? DownSince(string datacenterId) => LivePlot.DownSince(_Store.Samples(datacenterId));
+
+    public Task OpenAsync(LiveDetailRequest request) => _Detail.OpenAsync(request);
+
+    protected override void OnInitialized() => _Store.Changed += OnChanged;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = string.Join(';', Targets.Select(t => $"{t.Kind}:{t.DatacenterId}:{t.Node}:{t.VmId}").Order(StringComparer.Ordinal));
+        if (key == _Key)
+            return;
+        _Key = key;
+        _Datacenters = Targets.Select(t => t.DatacenterId).ToHashSet(StringComparer.Ordinal);
+        // One subscription at a time (the list can change while subscribing, when scrolling the inventory): the last one wins.
+        await _Gate.WaitAsync();
+        try
+        {
+            if (_Disposed || _Applied == _Key)
+                return;
+            _Applied = _Key;
+            var watch = await _Store.WatchAsync(Targets);
+            var previous = _Watch;
+            _Watch = watch;
+            if (previous is not null)
+                await previous.DisposeAsync();
+            if (_Disposed)
+                await watch.DisposeAsync();
+        }
+        finally
+        {
+            _Gate.Release();
+        }
+    }
+
+    private void OnChanged(string datacenterId)
+    {
+        if (_Datacenters.Contains(datacenterId))
+            _ = InvokeAsync(StateHasChanged);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _Disposed = true;
+        _Store.Changed -= OnChanged;
+        if (_Watch is { } watch)
+        {
+            _Watch = null;
+            await watch.DisposeAsync();
+        }
+    }
+}

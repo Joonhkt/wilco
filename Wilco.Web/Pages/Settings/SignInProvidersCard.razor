@@ -1,0 +1,341 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject IJSRuntime _Js
+@inject IDialogService _Dialogs
+@inject NavigationManager _Navigation
+
+@*
+    Integrations › Identities (moved from Settings › Security › Connection): "Connect to Entra ID" in one button (wilco creates
+    the application after a sign-in by code), OpenID Connect providers ("Add a provider" wizard, "Enter manually"
+    for an existing application) and Active Directory, the latter two in Beta. The secrets are encrypted by the API, never shown again.
+*@
+<section class="sk-card si-card" id="@Anchor" aria-labelledby="sip-title">
+    <div class="sk-head">
+        <h3 class="sk-title" id="sip-title">@T("Fournisseurs de connexion")<span class="sk-dot">.</span></h3>
+        <span class="sk-sub">@T("Entra ID, OpenID Connect et Active Directory pour l'équipe. Les secrets sont chiffrés et jamais réaffichés.")</span>
+    </div>
+    @if (_Methods is null)
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Error is null)
+        {
+            <LoadingSpinner Inline/>
+        }
+    }
+    else
+    {
+        <div class="si-sec">Entra ID</div>
+        <div class="si-row">
+            <div class="si-rt">
+                <strong><i class="bi bi-microsoft" aria-hidden="true"></i>@T("Connexion à Entra ID")</strong>
+                <span>@(_Entra is { Ready: true } e ? T("Application « {0} » créée par {1} dans {2}", e.AzureName ?? e.ExpectedName ?? AppIdentity.Name, Product, e.Tenant ?? "") : T("Vous vous connectez à Microsoft, {app} crée l'application tout seul"))</span>
+                @if (EntraProvider is { } made)
+                {
+                    <span>@T("Bouton « Se connecter avec {0} »", made.ButtonName)</span>
+                }
+                @foreach (var uri in _Entra?.MissingRedirectUris ?? [])
+                {
+                    <span class="si-chip warn"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>@T("Adresse de retour manquante : {0}", uri)</span>
+                }
+                @if (_Entra?.InstallationTag is { } tag)
+                {
+                    <span>@T("Étiquette de l'installation : {0}", tag)</span>
+                }
+                @foreach (var other in _Entra?.OtherInstallations ?? [])
+                {
+                    <span class="si-chip warn"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>@T("Application partagée avec {0}", other)</span>
+                }
+                @foreach (var uri in _Entra?.ExtraRedirectUris ?? [])
+                {
+                    <span class="si-chip warn" title="@T("Inconnue de {app} : à retirer chez Microsoft si elle ne sert plus")"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>@T("Adresse de retour en trop : {0}", uri)</span>
+                }
+                @if (_Entra?.NameToFix is { } oldName)
+                {
+                    <span class="si-chip warn"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>@T("Nom dans Azure : « {0} » → « {1} »", oldName, _Entra.ExpectedName ?? AppIdentity.Name)</span>
+                }
+            </div>
+            @if (_Entra is { Ready: true })
+            {
+                <span class="si-st ok"><i class="bi bi-circle-fill" aria-hidden="true"></i>@T("Connecté")</span>
+            }
+            else if (_Entra is { Started: true })
+            {
+                <span class="si-st warn"><i class="bi bi-circle-fill" aria-hidden="true"></i>@T("À reprendre")</span>
+            }
+            else
+            {
+                <span class="si-st"><i class="bi bi-circle" aria-hidden="true"></i>@T("Pas connecté")</span>
+            }
+            <span class="si-act">
+                <button type="button" class="btn btn-link btn-sm" @onclick="() => _ProviderDialog!.AddAsync()">@T("Saisir à la main")</button>
+                @if (_Entra is { Started: true } || EntraProvider is not null)
+                {
+                    <button disabled="@_Sending" type="button" class="btn btn-link btn-sm btn-cmd act-red" @onclick="() => DisconnectAsync(false)"><i class="bi bi-x-circle" aria-hidden="true"></i> @T("Déconnecter")</button>
+                    <button disabled="@_Sending" type="button" class="btn btn-link btn-sm btn-cmd act-red" @onclick="() => DisconnectAsync(true)"><i class="bi bi-x-circle" aria-hidden="true"></i> @T("Déconnecter et retirer les utilisateurs")</button>
+                }
+                @if (_Entra is { Ready: true })
+                {
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="DownloadTeamsAppAsync"><i class="bi bi-download" aria-hidden="true"></i> @T("Télécharger l'appli Teams")</button>
+                }
+                @if (_Entra is { Ready: true } ready && (ready.MissingRedirectUris.Count > 0 || ready.NameToFix is not null))
+                {
+                    <button type="button" class="btn btn-primary btn-sm" @onclick="() => _EntraDialog!.ShowAsync(_Entra, again: true)"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Corriger")</button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-primary btn-sm" @onclick="() => _EntraDialog!.ShowAsync(_Entra, again: _Entra is { Ready: true })"><i class="bi bi-microsoft" aria-hidden="true"></i> @(_Entra is { Ready: true } ? T("Relancer") : T("Connexion à Entra ID"))</button>
+                }
+            </span>
+        </div>
+
+        <div class="si-sec">OpenID Connect<span class="channel-pill channel-pill-beta">@T("Bêta")</span></div>
+        @if (_Methods.Providers.Count == 0)
+        {
+            <div class="si-row">
+                <div class="si-rt"><strong>@T("Fournisseurs")</strong><span>@T("Entra ID, Google, Keycloak, Authentik ou un autre")</span></div>
+                <span class="si-st"><i class="bi bi-circle" aria-hidden="true"></i>@T("Aucun")</span>
+                <span class="si-act"><button type="button" class="btn btn-secondary btn-sm" @onclick="() => _ProviderDialog!.AddAsync()"><i class="bi bi-person-badge" aria-hidden="true"></i> @T("Ajouter un fournisseur")</button></span>
+            </div>
+        }
+        @foreach (var provider in _Methods.Providers)
+        {
+            <div class="si-row">
+                <div class="si-rt">
+                    <strong><i class="bi @ProviderIcon(provider.Kind)" aria-hidden="true"></i>@provider.ButtonName<span class="fw-normal">@ProviderTitle(provider)</span>@SecretChip(provider)</strong>
+                    <span>@T("Bouton « Se connecter avec {0} »", provider.ButtonName)@(provider.Id == _Entra?.ProviderId ? T(" ; créé par Connexion à Entra ID") : "")@(provider.PeopleCount > 0 ? T(Words.Of(provider.PeopleCount, " ; {0} personne", " ; {0} personnes"), provider.PeopleCount) : "")</span>
+                    @if (provider.SecretExpiresOn is { } expires)
+                    {
+                        <span>@T("Secret : expiration le {0}", DisplayFormat.Date(expires))</span>
+                    }
+                </div>
+                @StatusOf(provider)
+                <span class="si-act">
+                    @if (!provider.FromConfiguration)
+                    {
+                        @if (provider.Kind == SignInProviderKind.Entra)
+                        {
+                            <button type="button" class="btn btn-link btn-sm" @onclick="() => _SecretDialog!.OpenAsync(provider)"><i class="bi bi-key" aria-hidden="true"></i> @T("Remplacer le secret")</button>
+                        }
+                        <button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="() => _ProviderDialog!.EditAsync(provider)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                        <button type="button" class="btn btn-link btn-sm btn-icon act-red" title="@T("Retirer")" aria-label="@T("Retirer {0}", provider.ButtonName)"
+                                @onclick="() => DeleteProviderAsync(provider)"><i class="bi bi-trash3" aria-hidden="true"></i></button>
+                    }
+                </span>
+            </div>
+        }
+        @if (_Methods.Providers.Count > 0)
+        {
+            <div class="si-row si-add">
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _ProviderDialog!.AddAsync()"><i class="bi bi-person-badge" aria-hidden="true"></i> @T("Ajouter un fournisseur")</button>
+            </div>
+        }
+
+        <div class="si-sec">@T("Active Directory (LDAP)")<span class="channel-pill channel-pill-beta">@T("Bêta")</span></div>
+        @if (_Methods.Directory is { Configured: true } directory)
+        {
+            <div class="si-row">
+                <div class="si-rt">
+                    <strong>@directory.DomainLabel</strong>
+                    <span>@DirectoryHint(directory)</span>
+                </div>
+                @if (!directory.Enabled)
+                {
+                    <span class="si-st"><i class="bi bi-circle" aria-hidden="true"></i>@T("Désactivé")</span>
+                }
+                else
+                {
+                    @Status(directory.LastTestOk)
+                }
+                <span class="si-act"><button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="() => _DirectoryDialog!.OpenAsync(directory)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button></span>
+            </div>
+        }
+        else
+        {
+            <div class="si-row">
+                <div class="si-rt"><strong>@T("Annuaire")</strong><span>@T("Connexion avec un compte Active Directory")</span></div>
+                <span class="si-st"><i class="bi bi-circle" aria-hidden="true"></i>@T("Pas réglé")</span>
+                <span class="si-act"><button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="() => _DirectoryDialog!.OpenAsync(null)"><i class="bi bi-gear" aria-hidden="true"></i> @T("Régler")</button></span>
+            </div>
+        }
+    }
+</section>
+
+<EntraAppDialog @ref="_EntraDialog" OnDone="LoadAsync"/>
+<SignInProviderDialog @ref="_ProviderDialog" RedirectUri="@_Methods?.RedirectUri" OnSaved="LoadAsync"/>
+<EntraSecretDialog @ref="_SecretDialog" OnSaved="LoadAsync"/>
+<DirectoryDialog @ref="_DirectoryDialog" OnSaved="LoadAsync"/>
+
+@code {
+    /// <summary>Anchor of the card: the link in Settings › Security › Connection leads there.</summary>
+    public const string Anchor = "int-connexion";
+
+    private SignInMethodsDto? _Methods;
+    private EntraAppStateDto? _Entra;
+    private ErrorDetail? _Error;
+    private EntraAppDialog? _EntraDialog;
+    private SignInProviderDialog? _ProviderDialog;
+    private EntraSecretDialog? _SecretDialog;
+    private DirectoryDialog? _DirectoryDialog;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    // "Set up" from Health (shared application): /integrations?entra=tag opens the window on the label field, once.
+    private bool _QueryHandled;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_QueryHandled || _Methods is null || _EntraDialog is null)
+            return;
+        _QueryHandled = true;
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(_Navigation.Uri).Query);
+        if (query.TryGetValue("entra", out var open) && open == "tag")
+            await _EntraDialog.ShowAsync(_Entra, again: _Entra is { Started: true }, focusTag: true);
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetSignInMethodsAsync();
+        (_Methods, _Error) = (response.Data, response.Error);
+        _Entra = (await _Api.GetEntraAppAsync()).Data;
+    }
+
+    // Product name in lowercase ("wilco"), never the configured brand.
+    private static string Product => AppIdentity.DefaultName.ToLowerInvariant();
+
+    /// <summary>Provider created by "Connect to Entra ID" (the same button on the sign-in page).</summary>
+    private SignInProviderDto? EntraProvider => _Entra?.ProviderId is { } id ? _Methods?.Providers.FirstOrDefault(p => p.Id == id) : null;
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    /// <summary>
+    ///     "Disconnect": wilco forgets the connection, the application stays in Azure; with the users, the Entra accounts
+    ///     that came through it are removed. A single window: confirmation by name, target and arming.
+    /// </summary>
+    private async Task DisconnectAsync(bool people)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var name = _Entra?.AzureName ?? _Entra?.ExpectedName ?? AppIdentity.Name;
+            var count = EntraProvider?.PeopleCount ?? 0;
+            var all = (await _Api.GetDatacentersAsync()).Data ?? [];
+            var dc = ProductionArmingRules.ToArm(all, d => d.Protection).FirstOrDefault();
+            var target = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("connexion à Entra ID"));
+            var button = EntraProvider?.ButtonName is { Length: > 0 } named ? named : SignInRules.DefaultButtonName(SignInProviderKind.Entra);
+            var message = T("{0} oublie la connexion et retire le bouton « Se connecter avec {2} ». L'application « {1} » reste dans Azure, à supprimer là-bas si besoin.", Product, name, button)
+                          + (people ? " " + T(Words.Of(count, "{0} compte Entra sera retiré.", "{0} comptes Entra seront retirés."), count) : "");
+            if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(people ? T("Déconnecter et retirer les utilisateurs ?") : T("Déconnecter Entra ID ?"), message,
+                    T("Déconnecter"), Danger: true, HeavyTargetName: name, Target: target)))
+                return;
+            var response = await _Api.EntraAppDisconnectAsync(people);
+            if (response is { Success: true, Data: { } done })
+            {
+                _Toasts.ShowSuccess(people && done.Pending > 0
+                    ? T("Entra ID déconnecté ; {0} comptes retirés, {1} en attente d'un autre admin.", done.Removed, done.Pending)
+                    : people ? T("Entra ID déconnecté ; {0} comptes retirés.", done.Removed) : T("Entra ID déconnecté."));
+                await LoadAsync();
+            }
+            else
+                _Toasts.ShowError(response.Error, T("Entra ID pas déconnecté."));
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>"Download the Teams app": the zip is produced by the API (name, address and Entra identifier taken from the settings).</summary>
+    private async Task DownloadTeamsAppAsync()
+    {
+        var response = await _Api.GetTeamsAppAsync();
+        if (response is { Success: true, Data: { } file })
+            await _Js.InvokeVoidAsync("downloadFileFromBytes", file.FileName, "application/zip", Convert.ToBase64String(file.Content));
+        else
+            _Toasts.ShowError(response.Error, T("Appli Teams non téléchargée."));
+    }
+
+    private async Task DeleteProviderAsync(SignInProviderDto provider)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Retirer {0} ?", provider.ButtonName),
+                T("Le bouton « Se connecter avec {0} » disparaît de la page de connexion. Les personnes venues par lui gardent leurs droits, sans pouvoir se connecter.", provider.ButtonName),
+                T("Retirer"), true))
+            return;
+        var response = await _Api.DeleteSignInProviderAsync(provider.Id);
+        if (response.Success)
+        {
+            await LoadAsync();
+        }
+        else
+            _Toasts.ShowError(response.Error, T("{0} non retiré.", provider.ButtonName));
+    }
+
+    internal static string ProviderIcon(SignInProviderKind kind) => kind switch
+    {
+        SignInProviderKind.Entra => "bi-microsoft",
+        SignInProviderKind.Google => "bi-google",
+        SignInProviderKind.Keycloak => "bi-key-fill",
+        SignInProviderKind.Authentik => "bi-shield-lock-fill",
+        _ => "bi-box-arrow-in-right"
+    };
+
+    internal static string KindLabel(SignInProviderKind kind) => kind switch
+    {
+        SignInProviderKind.Entra => "Entra ID",
+        SignInProviderKind.Google => "Google",
+        SignInProviderKind.Keycloak => "Keycloak",
+        SignInProviderKind.Authentik => "Authentik",
+        _ => T("Autre")
+    };
+
+    /// <summary>In grey after the chosen name: the type (unless it is already the name) and the host or tenant ("Other · 127.0.0.1").</summary>
+    private static string ProviderTitle(SignInProviderDto provider)
+    {
+        var detail = provider.Kind == SignInProviderKind.Entra ? provider.Tenant : Uri.TryCreate(provider.Issuer, UriKind.Absolute, out var uri) ? uri.Host : null;
+        var kind = KindLabel(provider.Kind);
+        var parts = new[] { string.Equals(kind, provider.ButtonName, StringComparison.CurrentCultureIgnoreCase) ? null : kind, detail }.Where(p => !string.IsNullOrEmpty(p));
+        return string.Concat(parts.Select(p => " · " + p));
+    }
+
+    private RenderFragment StatusOf(SignInProviderDto provider) => provider switch
+    {
+        { FromConfiguration: true } => Pill("", T("Réglé sur le serveur")),
+        { Enabled: false } => Pill("", T("Désactivé")),
+        // Secret past its date: an earlier successful test no longer says anything (and not "Works" next to "Secret expired").
+        { SecretExpiry: SecretExpiryState.Expired } => Pill("bad", T("Expiré")),
+        _ => Status(provider.LastTestOk)
+    };
+
+    /// <summary>Badge next to the name: orange as the secret's expiry approaches (adjustable delay), red once past the date.</summary>
+    private static RenderFragment SecretChip(SignInProviderDto provider) => __builder =>
+    {
+        if (provider.SecretExpiry is not (SecretExpiryState.Soon or SecretExpiryState.Expired) || provider.SecretDaysLeft is not { } days)
+            return;
+        var expired = provider.SecretExpiry == SecretExpiryState.Expired;
+        var text = expired ? T("Secret expiré") : days == 0 ? T("Secret : expire aujourd'hui") : T(Words.Of(days, "Secret : expire dans {0} jour", "Secret : expire dans {0} jours"), days);
+        <span class="si-chip @(expired ? "bad" : "warn")" title="@T("Remplacez le secret avant cette date, sinon la connexion par ce fournisseur cesse de marcher.")"><i class="bi bi-key-fill" aria-hidden="true"></i>@text</span>
+    };
+
+    private RenderFragment Status(bool? ok) => ok switch
+    {
+        true => Pill("ok", T("Marche")),
+        false => Pill("bad", T("Test raté")),
+        _ => Pill("warn", T("Pas testé"))
+    };
+
+    private static RenderFragment Pill(string tone, string text) => __builder =>
+    {
+        <span class="si-st @tone"><i class="bi @(tone.Length == 0 ? "bi-circle" : "bi-circle-fill")" aria-hidden="true"></i>@text</span>
+    };
+
+    private static string DirectoryHint(DirectorySettingsDto directory)
+    {
+        var server = SignInRules.ParseServer(directory.Server);
+        var mode = server is { Ldaps: true } ? T("en LDAPS") : T("en StartTLS");
+        var people = directory.PeopleCount is { } count ? T(" ; {0} personnes", count) : "";
+        return $"{server?.Host ?? directory.Server}, {mode}{people}";
+    }
+}

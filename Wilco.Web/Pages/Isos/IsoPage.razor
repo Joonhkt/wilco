@@ -1,0 +1,1081 @@
+@page "/isos"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@implements IDisposable
+@inject RouteResolver _Routes
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@inject IToastService _Toasts
+@inject IJSRuntime _Js
+
+<PageTitle>@T("ISO et images - {app}")</PageTitle>
+
+@*
+    ISO page of a datacenter: the storage they go to (setting "ISO: storage", otherwise the one holding the most of them)
+    and its space, "Upload an ISO…" from the workstation (progress bar), "From a URL…" (Proxmox downloads itself), "VirtIO
+    drivers" in one click; each ISO under a readable name, its size, its age, the VMs that have it in their drive; "Insert…" into a
+    VM, and the menu: eject, copy the name, delete (refused while a VM has it in its drive). "Templates" tab ("?view=templates"):
+    CloudModelsPanel, all datacenters, the only place for templates (the old "?view=templates" leads there).
+*@
+<div class="iso-page">
+    <section class="iso-head">
+        <h1 class="iso-title">@T("ISO et images")<span class="iso-title-dot" aria-hidden="true">.</span></h1>
+        <div class="iso-head-actions">
+            <DatacenterPicker Pills Value="@Dc" ValueChanged="SelectDatacenter" SelectedChanged="d => _Datacenter = d"/>
+            @if (_Datacenter is not null)
+            {
+                <ArmingControl Datacenter="_Datacenter"/>
+            }
+            @if (_Library is { Files.Count: > 0 } && !ShowModels)
+            {
+                <CsvExportButton FileName="@("iso-" + Dc)" Build="BuildCsv"/>
+            }
+        </div>
+    </section>
+
+    <ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync()"/>
+
+    @if (_DcResolved && (string.IsNullOrEmpty(Dc) || !_Access.ReadsWholeDatacenter(Dc)))
+    {
+        @* Without a datacenter seen in full, only the note about choosing a datacenter (no error, no endless spinner). *@
+        @if (_Datacenters.Any(d => _Access.ReadsWholeDatacenter(d.Id)))
+        {
+            <p class="text-muted">@T("Choisissez un datacenter.")</p>
+        }
+    }
+    else if (_Restricted)
+    {
+        @* Library of the whole datacenter: a restricted account has no access to it; the header sentence says so, no refused call. *@
+    }
+    else if (_Library is null)
+    {
+        @* Error displayed above: no logo spinning endlessly below. *@
+        if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else
+    {
+        var lib = _Library;
+        <nav class="iso-tabs" aria-label="@T("Vue")">
+            <a class="dash-reading @(ShowModels ? "" : "active")" href="@Url(null)">@T("ISO") <span class="iso-tab-count">@lib.Files.Select(f => f.VolId).Distinct().Count()</span></a>
+            <a class="dash-reading @(ShowModels ? "active" : "")" href="@Url("templates")">@T("Modèles")</a>
+        </nav>
+        @if (ShowModels)
+        {
+            <CloudModelsPanel Datacenters="_Datacenters"/>
+        }
+        else
+        {
+            <section class="iso-bar" aria-label="@T("Envoi")">
+                <span class="iso-target">
+                    @if (lib.Storage is { } storage)
+                    {
+                        <i class="bi bi-hdd-network" aria-hidden="true"></i>
+                        <span>@T("Stockage") <b>@storage</b></span>
+                        <span class="text-muted small" title="@T("Paramètres › ISO : stockage")">
+                            @(lib.Source == IsoStorageSource.Configured ? T("réglé dans les Paramètres") : T("celui qui en contient le plus"))
+                        </span>
+                        @if (!lib.Shared && lib.Nodes.Count > 1)
+                        {
+                            <SingleSelect TValue="string" Options="NodeOptions" @bind-Value="_Node" AriaLabel="@T("Nœud")" Placeholder="@T("Nœud")" CssClass="iso-node"/>
+                        }
+                        else if (lib.Nodes.Count == 0)
+                        {
+                            <span class="text-danger small">@T("sur aucun nœud en ligne")</span>
+                        }
+                    }
+                    else
+                    {
+                        <span class="text-muted">@T("Aucun stockage n'accepte d'ISO.")</span>
+                    }
+                </span>
+                @if (CanWrite && lib.Storage is not null && lib.Nodes.Count > 0)
+                {
+                    <span class="iso-actions">
+                        @if (lib.DriversUrl is { } drivers)
+                        {
+                            var driversName = IsoRules.FileNameFromUrl(drivers);
+                            var driversThere = lib.Files.Any(f => string.Equals(f.Name, driversName, StringComparison.OrdinalIgnoreCase));
+                            @if (driversThere)
+                            {
+                                @* Present = green badge, nothing to run again; replacing with the latest version is done through the ⋯ menu. *@
+                                <span class="iso-pill iso-pill-ok" title="@(T("{0} est déjà sur le stockage", driversName))"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Pilotes présents")</span>
+                                <span class="iso-menu-wrap">
+                                    <button type="button" class="btn btn-icon btn-sm iso-more" title="@T("Autres actions")" aria-label="@T("Plus d'actions pour les pilotes VirtIO")" aria-haspopup="menu"
+                                            aria-expanded="@(_Menu == DriversMenu ? "true" : "false")" @onclick="() => _Menu = _Menu == DriversMenu ? null : DriversMenu">
+                                        <i class="bi bi-three-dots" aria-hidden="true"></i>
+                                    </button>
+                                    @if (_Menu == DriversMenu)
+                                    {
+                                        <span class="vm-more-backdrop" @onclick="() => _Menu = null"></span>
+                                        <span class="vm-more-menu iso-menu" role="menu">
+                                            <button type="button" class="vm-more-item" role="menuitem" @onclick="() => OpenDownloadAsync(drivers)"><i class="bi bi-download" aria-hidden="true"></i> @T("Remplacer par la dernière version")</button>
+                                            <button type="button" class="vm-more-item" role="menuitem" @onclick="() => CopyAsync(driversName)"><i class="bi bi-clipboard" aria-hidden="true"></i> @T("Copier le nom")</button>
+                                        </span>
+                                    }
+                                </span>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-secondary" disabled="@_Busy" title="@T("Dernière version stable, téléchargée par Proxmox")" @onclick="() => OpenDownloadAsync(drivers)">
+                                    <i class="bi bi-download" aria-hidden="true"></i> @T("Pilotes VirtIO") <span class="iso-pill">@T("Créer")</span>
+                                </button>
+                            }
+                        }
+                        <button type="button" class="btn btn-secondary" disabled="@_Busy" @onclick="() => OpenDownloadAsync(null)"><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Depuis une URL")</button>
+                        <label class="btn btn-primary iso-upload @(_Busy ? "disabled" : "")" title="@(T("{0} au plus", DisplayFormat.Bytes(lib.MaxUploadBytes)))">
+                            <i class="bi bi-upload" aria-hidden="true"></i> @T("Envoyer une ISO")
+                            <InputFile accept=".iso,.img" OnChange="UploadAsync" disabled="@_Busy" class="iso-file"/>
+                        </label>
+                    </span>
+                }
+            </section>
+
+            <section class="iso-tiles tile-grid-s" aria-label="@T("En bref")">
+                @if (lib.StorageTotal > 0)
+                {
+                    <div class="iso-tile">
+                        <span class="iso-tile-line"><strong>@DisplayFormat.Bytes(lib.StorageUsed)</strong>
+                            <span><i class="bi bi-device-hdd" aria-hidden="true"></i> @T("utilisés sur {0} · {1} libres", lib.Storage, DisplayFormat.Bytes(Math.Max(0, lib.StorageTotal - lib.StorageUsed)))</span></span>
+                        <span class="iso-track" aria-hidden="true"><span class="iso-fill" style="width:@CssLength.Percent((double)lib.StorageUsed / lib.StorageTotal)"></span></span>
+                        <span class="iso-tile-note">@(lib.Shared ? T("Stockage partagé : chaque nœud voit les mêmes ISO.") : T("Stockage propre à chaque nœud."))</span>
+                    </div>
+                }
+                <div class="iso-tile"><strong>@lib.Files.Select(f => f.VolId).Distinct().Count()</strong><span><i class="bi bi-disc" aria-hidden="true"></i> @T("ISO")</span></div>
+                @{ var loadedVms = lib.Files.SelectMany(f => f.UsedBy).Select(v => v.VmId).Distinct().Count(); }
+                <div class="iso-tile">
+                    <strong>@lib.Files.Where(f => f.UsedBy.Count > 0).Select(f => f.VolId).Distinct().Count()</strong><span><i class="bi bi-pc-display" aria-hidden="true"></i> @T("dans le lecteur d'une VM")</span>
+                    @if (CanEject && loadedVms > 0)
+                    {
+                        <button type="button" class="btn btn-link btn-sm iso-eject-all" disabled="@_Busy" @onclick="() => EjectEverywhereAsync(null, loadedVms)"
+                                title="@(loadedVms == 1 ? T("Éjecter l'ISO de la VM qui en a une") : T("Éjecter toutes les ISO des {0} VM qui en ont une", loadedVms))">@T("Tout éjecter")</button>
+                    }
+                </div>
+            </section>
+
+            @if (_Upload is { } upload)
+            {
+                <section class="iso-progress" aria-live="polite" aria-label="@T("Envoi en cours")">
+                    <span class="iso-progress-text"><strong>@IsoNames.Describe(upload.Name).Label</strong><span>@T("{0} · envoi depuis ce poste", upload.Name)</span></span>
+                    <span class="iso-progress-bar">
+                        <span class="iso-track"><span class="iso-fill" style="width:@CssLength.Percent(upload.Fraction)"></span></span>
+                        <span class="iso-progress-sub">
+                            @T("{0} sur {1} · {2}", DisplayFormat.Bytes(upload.Sent), DisplayFormat.Bytes(upload.Size), DisplayFormat.CompactPercent(upload.Fraction))
+                            @if (TransferRate.Estimate(upload.Sent, upload.Size, DateTimeOffset.UtcNow - upload.Started) is { } estimate)
+                            {
+                                @(" " + T("· {0}/s · reste {1}", DisplayFormat.Bytes((long)estimate.BytesPerSecond), TransferRate.Duration(estimate.Remaining)))
+                            }
+                        </span>
+                    </span>
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _UploadCts.Cancel()"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                </section>
+            }
+
+            @if (lib.Files.Count == 0)
+            {
+                <div class="empty-state"><i class="bi bi-disc"></i><p>@T("Aucune ISO sur ce datacenter.")</p></div>
+            }
+            else
+            {
+                @if (CanWrite)
+                {
+                    @* Checkboxes, "Select all", selection bar with "Move to". *@
+                    var total = lib.Files.Select(f => f.VolId).Distinct().Count();
+                    <section class="iso-select @(_Selected.Count > 0 ? "iso-select-on" : "")" aria-label="@T("Sélection")">
+                        @if (_Selected.Count > 0)
+                        {
+                            <strong>@Words.N(_Selected.Count, T("ISO sélectionnée"), T("ISO sélectionnées"))</strong>
+                            <span>· @DisplayFormat.Bytes(lib.Files.Where(f => _Selected.Contains(f.VolId)).Sum(f => f.Size))</span>
+                        }
+                        <button type="button" class="btn btn-link btn-sm" disabled="@(_Selected.Count == total)" @onclick="() => SelectAll(lib)">@T("Tout sélectionner ({0})", total)</button>
+                        @if (_Selected.Count > 0)
+                        {
+                            <button type="button" class="btn btn-link btn-sm" @onclick="() => _Selected.Clear()">@T("Tout désélectionner")</button>
+                            <button type="button" class="btn btn-primary btn-sm iso-select-go" disabled="@_Busy" @onclick="() => OpenMoveAsync([.. lib.Files.Where(f => _Selected.Contains(f.VolId))])">
+                                <i class="bi bi-arrow-right-square" aria-hidden="true"></i> @T("Déplacer vers")
+                            </button>
+                        }
+                    </section>
+                }
+                <section class="iso-list" aria-label="@T("ISO")">
+                    @* An ISO copied on each node (local storage) fits on one row, its nodes below. *@
+                    @{ var spansStorages = IsoRules.SpansStorages(lib.Files); }
+                    @foreach (var group in Ordered(lib.Files).GroupBy(f => f.VolId))
+                    {
+                        var file = group.First();
+                        var copies = group.ToList();
+                        var usedBy = copies.SelectMany(f => f.UsedBy).DistinctBy(v => v.VmId).ToList();
+                        var label = IsoNames.Describe(file.Name);
+                        var key = file.VolId;
+                        <div class="iso-row @(_Selected.Contains(key) ? "iso-row-on" : "")" @key="key">
+                            @if (CanWrite)
+                            {
+                                <input type="checkbox" class="form-check-input iso-check" checked="@_Selected.Contains(key)" aria-label="@(T("Choisir {0}", file.Name))"
+                                       @onchange="() => Toggle(key)"/>
+                            }
+                            <span class="iso-badge iso-kind-@label.Kind.ToString().ToLowerInvariant()" aria-hidden="true">
+                                @if (label.Kind == IsoKind.Windows)
+                                {
+                                    <i class="bi bi-windows"></i>
+                                }
+                                else if (label.Kind == IsoKind.Answers)
+                                {
+                                    <i class="bi bi-file-earmark-text"></i>
+                                }
+                                else if (label.Badge is { } badge)
+                                {
+                                    @badge
+                                }
+                                else
+                                {
+                                    <i class="bi bi-disc"></i>
+                                }
+                            </span>
+                            <span class="iso-text">
+                                <strong>@label.Label</strong>
+                                <span class="iso-filename" title="@file.Name">@file.Name@(file.Shared ? "" : $" · {ObjectList.Values(copies.Select(f => f.Node))}")@(spansStorages ? $" · {file.Storage}" : "")</span>
+                            </span>
+                            <span class="iso-meta">@DisplayFormat.Bytes(file.Size)@(file.CTime > 0 ? " · " + IsoNames.Age(DateTimeOffset.FromUnixTimeSeconds(file.CTime), DateTimeOffset.Now) : "")</span>
+                            <span class="iso-used">
+                                @if (usedBy.Count == 0)
+                                {
+                                    <span class="text-muted">@T("aucune VM")</span>
+                                }
+                                @foreach (var vm in usedBy)
+                                {
+                                    <a class="iso-vm" href="@AppLinks.Guest(Dc!, vm.VmId)" title="@(T("Dans le lecteur de {0}", vm.Name))">@vm.Name</a>
+                                }
+                            </span>
+                            @if (CanWrite || CanEject)
+                            {
+                                <span class="iso-row-actions">
+                                    @if (CanEject)
+                                    {
+                                        <button type="button" class="btn btn-secondary btn-sm" disabled="@_Busy" @onclick="() => OpenInsertAsync(file)"><i class="bi bi-disc" aria-hidden="true"></i> @T("Insérer")</button>
+                                    }
+                                    <span class="iso-menu-wrap">
+                                        <button type="button" class="btn btn-icon btn-sm iso-more" title="@T("Autres actions")" aria-label="@(T("Plus d'actions pour {0}", file.Name))" aria-haspopup="menu"
+                                                aria-expanded="@(_Menu == key ? "true" : "false")" @onclick="() => _Menu = _Menu == key ? null : key">
+                                            <i class="bi bi-three-dots" aria-hidden="true"></i>
+                                        </button>
+                                        @if (_Menu == key)
+                                        {
+                                            <span class="vm-more-backdrop" @onclick="() => _Menu = null"></span>
+                                            <span class="vm-more-menu iso-menu" role="menu">
+                                                @if (CanEject && usedBy.Count > 1)
+                                                {
+                                                    <button type="button" class="vm-more-item iso-menu-main" role="menuitem" @onclick="() => EjectEverywhereAsync(file, usedBy.Count)">
+                                                        <i class="bi bi-eject" aria-hidden="true"></i> @T("Éjecter partout ({0} VM)", usedBy.Count)
+                                                    </button>
+                                                }
+                                                @foreach (var vm in CanEject ? usedBy : [])
+                                                {
+                                                    <button type="button" class="vm-more-item @(usedBy.Count == 1 ? "iso-menu-main" : "")" role="menuitem" @onclick="() => EjectAsync(vm, file)"><i class="bi bi-eject" aria-hidden="true"></i> @T("Éjecter de {0}", vm.Name)</button>
+                                                }
+                                                @if (CanWrite)
+                                                {
+                                                    <button type="button" class="vm-more-item act-blue" role="menuitem" disabled="@_Busy" @onclick="() => OpenRenameAsync(copies)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Renommer")</button>
+                                                    <button type="button" class="vm-more-item" role="menuitem" disabled="@_Busy" @onclick="() => OpenMoveAsync(copies)"><i class="bi bi-arrow-right-square" aria-hidden="true"></i> @T("Déplacer vers")</button>
+                                                }
+                                                <button type="button" class="vm-more-item" role="menuitem" @onclick="() => CopyAsync(file.Name)"><i class="bi bi-clipboard" aria-hidden="true"></i> @T("Copier le nom")</button>
+                                                @if (file.SourceUrl is { } source && OtherDatacenters.Count > 0)
+                                                {
+                                                    @* The "From a URL" window reopened, filled in, with the datacenter to choose. *@
+                                                    <button type="button" class="vm-more-item" role="menuitem" title="@source"
+                                                            @onclick="() => OpenDownloadAsync(source, file.Name, file.SourceChecksum, choose: true)">
+                                                        <i class="bi bi-cloud-download" aria-hidden="true"></i> @T("Télécharger sur un autre datacenter")
+                                                    </button>
+                                                }
+                                                @foreach (var copy in CanWrite ? copies : [])
+                                                {
+                                                    var denied = lib.DeletableStorages is { } deletable && !deletable.Contains(copy.Storage);
+                                                    <button type="button" class="vm-more-item act-red" role="menuitem" disabled="@(copy.UsedBy.Count > 0 || denied || _Busy)"
+                                                            title="@(denied ? T("Le jeton n'a pas Datastore.Allocate sur {0} : Proxmox refuserait", copy.Storage) : copy.UsedBy.Count > 0 ? T("Dans le lecteur de {0} : à éjecter d'abord", ObjectList.Values(copy.UsedBy.Select(v => v.Name))) : null)"
+                                                            @onclick="() => DeleteAsync(copy)">
+                                                        <i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer{0}{1}", (copies.Count > 1 ? T(" de {0}@@copie sur un nœud", copy.Node) : ""), (copy.UsedBy.Count > 0 ? T(" · dans le lecteur de {0}", copy.UsedBy[0].Name) : ""))
+                                                    </button>
+                                                }
+                                            </span>
+                                        }
+                                    </span>
+                                </span>
+                            }
+                        </div>
+                    }
+                </section>
+            }
+        }
+    }
+</div>
+
+<DetailDialog @ref="_InsertDialog" Title="@(T("Insérer {0}", (_InsertFile is null ? T("une ISO") : IsoNames.Describe(_InsertFile.Name).Label)))" CssClass="vm-dialog"
+              CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Vms is null)
+        {
+            <LoadingSpinner Inline/>
+        }
+        else
+        {
+            <div class="vmx-section">
+                <label class="vmx-label" for="iso-vm">@T("VM")</label>
+                <SingleSelect TValue="int" Id="iso-vm" Options="_VmOptions" Value="_InsertVm" ValueChanged="SelectVm" Searchable="true" Placeholder="@T("Choisir une VM")"/>
+                <span class="text-muted small">@T("Dans le premier lecteur CD vide, sinon un lecteur SCSI ajouté à chaud.")</span>
+                <label class="gdd-check"><input type="checkbox" class="form-check-input" @bind="_InsertBoot"/> @T("Démarrer dessus au prochain démarrage")</label>
+                @if (_InsertBoot && _Vms.FirstOrDefault(v => v.VmId == _InsertVm) is { IsRunning: true })
+                {
+                    <span class="text-muted small">@T("VM en marche : elle démarre sur le CD au prochain démarrage à froid (arrêt puis démarrage) ; « Réinitialiser » ou un redémarrage depuis la VM ne suffit pas.")</span>
+                }
+            </div>
+        }
+        <OperationTargetCard @ref="_InsertCard" Target="InsertTarget()" ReadyChanged="@(ready => _InsertReady = ready)"/>
+    </ChildContent>
+    <Footer>
+        @* The reason for the grayed-out button, in a tooltip on hover. *@
+        <DisabledReason Reason="@InsertBlocker" Above="true">
+            <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_InsertVm == 0 || _Busy || !_InsertReady)" @onclick="InsertAsync"><i class="bi bi-disc" aria-hidden="true"></i> @T("Insérer")</button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@* "Rename" an ISO, a single window: name, preview, target and arming; in a drive, refused with "Eject";
+   partial failure on a local storage, reported node by node with "Retry". *@
+<DetailDialog @ref="_RenameDialog" Title="@RenameTitle" CssClass="vm-dialog" CloseLabel="@(_RenameInUse.Count > 0 || _RenameResult is not null ? T("Fermer") : T("Annuler"))">
+    <ChildContent>
+        @if (_RenameFile is { } rfile)
+        {
+            <div class="vmx-section">
+                <label class="vmx-label" for="iso-old">@T("Nom actuel")</label>
+                <input id="iso-old" class="form-control iso-mono" value="@rfile.Name" readonly/>
+            </div>
+            @if (_RenameInUse.Count > 0)
+            {
+                <div class="iso-note iso-note-danger" role="alert">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <span><strong>@T("Pas maintenant :")</strong> @T("cette ISO est dans le lecteur de {0}. La renommer casserait son lecteur. Éjectez-la d'abord.", ObjectList.Values(_RenameInUse.Select(v => v.Name)))</span>
+                </div>
+                @foreach (var vm in _RenameInUse)
+                {
+                    <div class="iso-node-row">
+                        <i class="bi bi-pc-display" aria-hidden="true"></i>
+                        <strong>@vm.Name</strong><span class="text-muted small">@T("VM {0}", vm.VmId)</span>
+                        @if (CanEject)
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm iso-node-end" @onclick="() => EjectFromRenameAsync(vm, rfile)"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Éjecter")</button>
+                        }
+                    </div>
+                }
+            }
+            else if (_RenameResult is { } result)
+            {
+                @foreach (var row in result.Nodes)
+                {
+                    <div class="iso-node-row">
+                        <i class="bi bi-hdd-rack" aria-hidden="true"></i><strong>@row.Node</strong>
+                        <span class="iso-pill iso-node-end @(row.Renamed ? "iso-pill-ok" : "iso-pill-bad")">@(row.Renamed ? T("renommée") : T("échec"))</span>
+                    </div>
+                }
+                @foreach (var failed in result.Nodes.Where(n => !n.Renamed))
+                {
+                    <div class="iso-note iso-note-warn" role="alert">
+                        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                        <span><strong>@T("{0} n'a pas suivi :", failed.Node)</strong> @failed.Error
+                            @T("Les autres copies ont déjà le nouveau nom : l'ISO apparaît sous deux noms tant que {0} n'est pas réglé.", failed.Node)</span>
+                    </div>
+                }
+                @* A retry that fails (right, node offline, failure again): its own error, below the outcome already shown. *@
+                <ApiErrorAlert Error="_RenameFailure"/>
+            }
+            else
+            {
+                <div class="vmx-section">
+                    @if (OldNameError is { } oldError)
+                    {
+                        <span class="text-danger small"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @oldError</span>
+                    }
+                    <label class="vmx-label" for="iso-new">@T("Nouveau nom")</label>
+                    <div class="iso-name-line">
+                        <input id="iso-new" class="form-control iso-mono @(ShownRenameError is not null ? "is-invalid" : "")" @bind="RenameBase" @bind:event="oninput" autocomplete="off"/>
+                        <span class="iso-ext">@_RenameExt</span>
+                    </div>
+                    @if (ShownRenameError is { } renameError)
+                    {
+                        <span class="text-danger small"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @renameError</span>
+                    }
+                    else if (RenameError is null)
+                    {
+                        <span class="text-muted small">@T("Affichée comme") <strong>@IsoNames.Describe(RenameFull).Label</strong> · <i class="bi bi-check2-circle" aria-hidden="true"></i> @T("libre")</span>
+                    }
+                </div>
+                @if (_RenameCopies.Count > 1)
+                {
+                    <span class="text-muted small">@T("Stockage local : une copie par nœud, les {0} sont renommées.", _RenameCopies.Count)</span>
+                    @foreach (var copy in _RenameCopies)
+                    {
+                        <div class="iso-node-row"><i class="bi bi-hdd-rack" aria-hidden="true"></i><strong>@copy.Node</strong><span class="iso-pill iso-node-end">@T("à renommer")</span></div>
+                    }
+                }
+                <OperationTargetCard @ref="_RenameCard" Target="RenameTarget()" ReadyChanged="@(ready => _RenameReady = ready)"/>
+                <span class="text-muted small">@T("Fait par SSH sur le nœud (mv), avec la clé de maintenance. Le contenu ne bouge pas.")</span>
+                @if (_RenameFailure is { } failure)
+                {
+                    <ApiErrorAlert Error="failure"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_RenameResult is { } done && done.Nodes.Any(n => !n.Renamed))
+        {
+            var failedNode = done.Nodes.First(n => !n.Renamed).Node;
+            <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@_Busy" @onclick="() => RetryRenameAsync(failedNode)"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Réessayer sur {0}", failedNode)</button>
+        }
+        else if (_RenameInUse.Count == 0 && _RenameResult is null)
+        {
+            <ArmedSubmit Ready="_RenameReady" Busy="_Busy" Blocked="@(OldNameError is not null || RenameError is not null || _RenameBase.Length == 0)" CssClass="vm-dialog-primary" OnClick="RenameAsync"
+                         OnBlocked="() => _RenameTouched = true"><i class="bi bi-pencil" aria-hidden="true"></i> @(_RenameCopies.Count > 1 ? T("Renommer sur {0} nœuds", _RenameCopies.Count) : T("Renommer"))</ArmedSubmit>
+        }
+    </Footer>
+</DetailDialog>
+
+<IsoMoveDialog @ref="_MoveDialog" Library="_Library" Datacenter="_Datacenter" OnStarted="MoveStartedAsync"/>
+
+<DetailDialog @ref="_DownloadDialog" Title="@T("Télécharger une ISO")" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_ChooseDc)
+        {
+            <div class="vmx-section">
+                <label class="vmx-label" for="iso-dc">@T("Datacenter")</label>
+                <SingleSelect TValue="string" Id="iso-dc" Options="DatacenterOptions" Value="@Dc" ValueChanged="ChooseDatacenterAsync" Placeholder="@T("Choisir un datacenter")"/>
+            </div>
+        }
+        <div class="vmx-section">
+            <label class="vmx-label" for="iso-url">@T("Adresse")</label>
+            <input id="iso-url" class="form-control" value="@_Url" @oninput="OnUrl" placeholder="@T("https://example.org/debian-13.iso")"/>
+        </div>
+        <div class="vmx-section">
+            <label class="vmx-label" for="iso-name">@T("Nom du fichier")</label>
+            <input id="iso-name" class="form-control" @bind="_FileName" @bind:event="oninput"/>
+        </div>
+        <div class="vmx-section">
+            <label class="vmx-label" for="iso-sum">@T("Somme SHA-256 (facultatif)")</label>
+            <input id="iso-sum" class="form-control" @bind="_Checksum" @bind:event="oninput" placeholder="@T("64 caractères hexadécimaux")"/>
+            @if (DownloadError is { } error && (_Url.Length > 0 || _FileName.Length > 0 || _Checksum.Length > 0))
+            {
+                <span class="text-danger small">@error</span>
+            }
+        </div>
+        <span class="text-muted small">@T("Proxmox télécharge lui-même le fichier vers {0}.", _Library?.Storage)</span>
+        <OperationTargetCard @ref="_TargetCard" Target="Target()" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(DownloadError is not null)" CssClass="vm-dialog-primary" OnClick="DownloadAsync"><i class="bi bi-download" aria-hidden="true"></i> @T("Télécharger")</ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private OperationTargetCard? _TargetCard;
+    private bool _Ready;
+    private IsoLibraryDto? _Library;
+    private DatacenterDto? _Datacenter;
+    private ErrorDetail? _Error;
+    private string? _LoadedDc;
+    private string _Node = "";
+    private bool _Busy;
+    private UploadState? _Upload;
+    private readonly CtsSlot _UploadCts = new();
+    private DateTimeOffset _LastPaint;
+    private DetailDialog? _DownloadDialog;
+    private string _Url = "";
+    private string _FileName = "";
+    private string _Checksum = "";
+
+    // "⋯" menu open (node/volume of the ISO) and "Insert…" window.
+    private string? _Menu;
+    private DetailDialog? _InsertDialog;
+    private OperationTargetCard? _InsertCard;
+    private bool _InsertReady;
+
+    /// <summary>Why "Insert" is grayed out; null when everything is ready.</summary>
+    private string? InsertBlocker => _InsertVm == 0 ? T("Choisissez une VM")
+        : !_InsertReady ? T("Armez le datacenter en bas de la fenêtre")
+        : null;
+    private IsoFileDto? _InsertFile;
+    private IReadOnlyList<GuestSummary>? _Vms;
+    private IReadOnlyList<SelectOption<int>> _VmOptions = [];
+    private int _InsertVm;
+    private bool _InsertBoot;
+
+    [SupplyParameterFromQuery(Name = "dc")]
+    public string? Dc { get; set; }
+
+    /// <summary>"?dc=" by name ("?dc=labo") or id: the datacenter is found before any loading.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        Dc = await _Routes.DatacenterQueryAsync(Dc);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    [SupplyParameterFromQuery(Name = "view")]
+    public string? View { get; set; }
+
+    /// <summary>"Download to another datacenter": address, name and checksum that reopen the "From a URL" window filled in.</summary>
+    [SupplyParameterFromQuery(Name = "url")]
+    public string? PrefillUrl { get; set; }
+
+    [SupplyParameterFromQuery(Name = "name")]
+    public string? PrefillName { get; set; }
+
+    [SupplyParameterFromQuery(Name = "checksum")]
+    public string? PrefillChecksum { get; set; }
+
+    // Window opened from "Download to another datacenter": the datacenter is chosen in it; filling already done for this datacenter.
+    private bool _ChooseDc;
+    private string? _PrefillDone;
+
+    private IReadOnlyList<DatacenterDto> OtherDatacenters => [.. _Datacenters.Where(d => d.Id != Dc && _Access.CanOnDatacenter(Capabilities.VmCreate, d.Id))];
+
+    private IReadOnlyList<SelectOption<string>> DatacenterOptions =>
+        [.. _Datacenters.Where(d => d.Id == Dc || _Access.CanOnDatacenter(Capabilities.VmCreate, d.Id)).Select(d => new SelectOption<string>(d.Id, d.Name))];
+
+    /// <summary>"Templates"; the old "Cloud-init templates" tab ("templates") leads there: a single place for templates.</summary>
+    private bool ShowModels => View is "templates";
+
+    /// <summary>Readable datacenters: the columns of the Templates tab.</summary>
+    private IReadOnlyList<DatacenterDto> _Datacenters = [];
+
+    /// <summary>True once the search for the first datacenter is done: before that, the spinner (not "Choose a datacenter").</summary>
+    private bool _DcResolved;
+
+    private string ViewQuery => ShowModels ? "&view=templates" : "";
+
+    private string Url(string? view) => $"/isos?dc={AppLinks.Dc(Dc ?? "")}{(view is null ? "" : $"&view={view}")}";
+
+    private bool CanWrite => !string.IsNullOrEmpty(Dc) && _Access.CanOnDatacenter(Capabilities.VmCreate, Dc) && !_Access.IsViewingAs;
+
+    /// <summary>Insert or eject a CD: "Configuration" on VMs of the datacenter, as on the VM page (the API filters each VM).</summary>
+    private bool CanEject => !string.IsNullOrEmpty(Dc) && _Access.CanInDatacenter(Capabilities.VmConfig, Dc);
+
+    private IReadOnlyList<SelectOption<string>> NodeOptions => [.. (_Library?.Nodes ?? []).Select(n => new SelectOption<string>(n, n))];
+
+    /// <summary>Write node: the chosen one for a storage local to each node, otherwise none (the API takes the only possible one).</summary>
+    private string? Node => _Library is { Shared: false, Nodes.Count: > 1 } && _Node.Length > 0 ? _Node : null;
+
+    private string? DownloadError => ProxmoxValidator.IsoUrl(_Url) ?? ProxmoxValidator.IsoFileName(_FileName) ?? ProxmoxValidator.IsoChecksum(_Checksum);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.TaskUpdated += OnTaskUpdated;
+        _Hub.JobUpdated += OnJobUpdated;
+        await _Access.EnsureLoadedAsync();
+        // Prerendering (F5, typed address): the page and the spinner right away, the readings once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        _Datacenters = (await _Api.GetDatacentersAsync()).Data ?? [];
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive)
+            return;
+        // Without a chosen datacenter, the first one (rather than "Choose a datacenter").
+        // Only a datacenter seen in full (one where only one VM is visible: API refusal and denied access recorded at each visit).
+        if (string.IsNullOrEmpty(Dc) && ((await _Api.GetDatacentersAsync()).Data ?? []).FirstOrDefault(d => _Access.ReadsWholeDatacenter(d.Id)) is { } first)
+        {
+            _Navigation.NavigateTo($"/isos?dc={AppLinks.Dc(first.Id)}{ViewQuery}", replace: true);
+            return;
+        }
+
+        _DcResolved = true;
+
+        if (Dc != _LoadedDc)
+        {
+            (_LoadedDc, _Library, _Node, _Menu) = (Dc, null, "", null);
+            // An ISO checked on the other datacenter does not stay checked here, even under an identical volid.
+            _Selected.Clear();
+            // Opening takes the recent content of the storages; after an action, a finished task or "Refresh", it is read again.
+            await LoadAsync(fresh: false);
+        }
+    }
+
+    public void Dispose()
+    {
+        _Hub.TaskUpdated -= OnTaskUpdated;
+        _Hub.JobUpdated -= OnJobUpdated;
+        _UploadCts.Dispose();
+    }
+
+    private void SelectDatacenter(string id) => _Navigation.NavigateTo($"/isos?dc={AppLinks.Dc(id)}{ViewQuery}");
+
+    /// <summary>The datacenter is not read in full: the library is not requested (the API would refuse it).</summary>
+    private bool _Restricted;
+
+    private async Task LoadAsync(bool fresh = true)
+    {
+        if (string.IsNullOrEmpty(Dc) || !_Access.ReadsWholeDatacenter(Dc))
+            return;
+        await _Access.EnsureLoadedAsync();
+        _Restricted = !_Access.ReadsWholeDatacenter(Dc);
+        if (_Restricted)
+        {
+            (_Error, _Library) = (null, null);
+            return;
+        }
+
+        var response = await _Api.GetIsosAsync(Dc, fresh: fresh);
+        _Error = response.Error;
+        if (response.Data is { } library)
+        {
+            _Library = library;
+            _Selected.IntersectWith(library.Files.Select(f => f.VolId));
+            if (!library.Nodes.Contains(_Node))
+                _Node = library.Nodes.FirstOrDefault() ?? "";
+        }
+    }
+
+    /// <summary>End of an ISO task of the datacenter (upload, download, deletion): the list is read again.</summary>
+    private void OnTaskUpdated(TaskDto task)
+    {
+        if (task.DatacenterId == Dc && task.State != TaskState.Running && task.Type is "imgcopy" or "download" or "imgdel" or "qmtemplate")
+            _ = InvokeAsync(async () =>
+            {
+                await LoadAsync();
+                StateHasChanged();
+            });
+    }
+
+    /// <summary>End of an "Eject everywhere" or "Eject all" of this datacenter (job, one step per VM): the list is read again.</summary>
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.Tool is ToolIds.IsoEject or ToolIds.IsoMove && job.DatacenterId == Dc && job.IsFinished)
+            _ = InvokeAsync(async () =>
+            {
+                await LoadAsync();
+                StateHasChanged();
+            });
+    }
+
+    private async Task UploadAsync(InputFileChangeEventArgs e)
+    {
+        if (_Library is not { } lib || string.IsNullOrEmpty(Dc))
+            return;
+        var file = e.File;
+        var name = IsoRules.SafeFileName(file.Name);
+        if (ProxmoxValidator.IsoFileName(name) is { } invalid)
+        {
+            _Toasts.ShowError(invalid);
+            return;
+        }
+
+        if (file.Size > lib.MaxUploadBytes)
+        {
+            _Toasts.ShowError(string.Format(CultureInfo.CurrentCulture, Messages.Iso_TooLarge, DisplayFormat.Bytes(lib.MaxUploadBytes)));
+            return;
+        }
+
+        var dc = Dc;
+        // Refusals known before sending the file (space, token right): otherwise Proxmox would cut the connection without saying why.
+        var check = await _Api.CheckIsoUploadAsync(dc, name, Node, file.Size);
+        if (!check.Success)
+        {
+            _Toasts.ShowError(check.Error, T("Envoi impossible"));
+            return;
+        }
+
+        var target = lib.Shared || Node is null ? lib.Storage : $"{lib.Storage} ({Node})";
+        _Busy = true;
+        var token = _UploadCts.Renew();
+        try
+        {
+            await _Runner.RunAsync(
+                new ConfirmDialogRequest(Messages.Ui_Iso_UploadTitle,
+                    string.Format(CultureInfo.CurrentCulture, Messages.Ui_Iso_UploadMessage, name, DisplayFormat.Bytes(file.Size), target),
+                    Messages.Ui_Iso_Upload, Target: Target()),
+                async () =>
+                {
+                    _Upload = new UploadState(name, file.Size, 0, DateTimeOffset.UtcNow);
+                    StateHasChanged();
+                    await using var stream = new ProgressStream(file.OpenReadStream(lib.MaxUploadBytes, token), sent => Progress(sent));
+                    return await _Api.UploadIsoAsync(dc, name, Node, stream, file.Size, TimeSpan.FromMinutes(lib.UploadMinutes), token);
+                }, T("ISO — {0}", name));
+        }
+        catch (OperationCanceledException)
+        {
+            _Toasts.ShowInfo(T("Envoi de {0} annulé.", name));
+        }
+        finally
+        {
+            (_Busy, _Upload) = (false, null);
+            _UploadCts.Cancel();
+        }
+
+        await LoadAsync();
+    }
+
+    /// <summary>Upload progress, displayed four times per second at most.</summary>
+    private void Progress(long sent)
+    {
+        if (_Upload is null)
+            return;
+        _Upload = _Upload with { Sent = sent };
+        var now = DateTimeOffset.UtcNow;
+        if (now - _LastPaint < TimeSpan.FromMilliseconds(250) && sent < _Upload.Size)
+            return;
+        _LastPaint = now;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private async Task OpenDownloadAsync(string? url, string? fileName = null, string? checksum = null, bool choose = false)
+    {
+        _Menu = null;
+        _ChooseDc = choose;
+        _Url = url ?? "";
+        _FileName = string.IsNullOrWhiteSpace(fileName) ? IsoRules.FileNameFromUrl(_Url) : fileName.Trim();
+        _Checksum = checksum?.Trim() ?? "";
+        if (_DownloadDialog is not null)
+            await _DownloadDialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    /// <summary>Another datacenter chosen: its ISO page, where the same window reopens filled in, with its target and arming.</summary>
+    private async Task ChooseDatacenterAsync(string id)
+    {
+        if (string.IsNullOrEmpty(id) || id == Dc)
+            return;
+        if (_DownloadDialog is not null)
+            await _DownloadDialog.CloseAsync();
+        _Navigation.NavigateTo($"/isos?dc={AppLinks.Dc(id)}&url={Uri.EscapeDataString(_Url)}&name={Uri.EscapeDataString(_FileName)}"
+                               + (_Checksum.Length > 0 ? $"&checksum={Uri.EscapeDataString(_Checksum)}" : ""));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Arrival through "Download to another datacenter": the window reopens once, after the library of this datacenter has been read.
+        if (PrefillUrl is not { Length: > 0 } url || _Library is null || _DownloadDialog is null || _PrefillDone == $"{Dc}|{url}")
+            return;
+        _PrefillDone = $"{Dc}|{url}";
+        await OpenDownloadAsync(url, PrefillName, PrefillChecksum, choose: true);
+        StateHasChanged();
+    }
+
+    private void OnUrl(ChangeEventArgs e)
+    {
+        var before = IsoRules.FileNameFromUrl(_Url);
+        _Url = e.Value?.ToString()?.Trim() ?? "";
+        // The name follows the address as long as the user has not changed it.
+        if (_FileName.Length == 0 || _FileName == before)
+            _FileName = IsoRules.FileNameFromUrl(_Url);
+    }
+
+    private async Task DownloadAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Library is not { } lib || string.IsNullOrEmpty(Dc))
+            return;
+        _Busy = true;
+        var result = await _Runner.RunInFormAsync(
+            () => _Api.DownloadIsoAsync(Dc, new IsoDownloadRequest { Url = _Url, FileName = _FileName, Node = Node, Checksum = _Checksum.Trim().Length == 0 ? null : _Checksum.Trim() }), T("ISO — {0}", _FileName));
+        _Busy = false;
+        if (result is not null && _DownloadDialog is not null)
+            await _DownloadDialog.CloseAsync();
+    }
+
+    private async Task DeleteAsync(IsoFileDto file)
+    {
+        _Menu = null;
+        if (string.IsNullOrEmpty(Dc))
+            return;
+        _Busy = true;
+        var result = await _Runner.RunAsync(
+            new ConfirmDialogRequest(Messages.Ui_Iso_DeleteTitle,
+                string.Format(CultureInfo.CurrentCulture, Messages.Ui_Iso_DeleteMessage, file.Name, file.Shared ? file.Storage : $"{file.Storage} ({file.Node})"),
+                Messages.Ui_Iso_Delete, Danger: true, Target: Target(), Icon: CommandIcons.Delete),
+            () => _Api.DeleteIsoAsync(Dc, file.VolId, file.Shared ? null : file.Node), T("ISO — {0}", file.Name));
+        _Busy = false;
+        if (result is not null)
+            await LoadAsync();
+    }
+
+    /// <summary>Windows and drivers first, then Linux and the rest; newest first within each kind.</summary>
+    /// <summary>CSV export: the ISOs as on screen (one row per file, its nodes and its VMs), in the displayed order.</summary>
+    private string BuildCsv()
+    {
+        var rows = Ordered(_Library?.Files ?? []).GroupBy(f => f.VolId).Select(g => g.ToList()).ToList();
+        return CsvExport.Build(rows,
+        [
+            new CsvColumn<List<IsoFileDto>>(T("Nom"), r => IsoNames.Describe(r[0].Name).Label),
+            new(T("Fichier"), r => r[0].Name),
+            new(T("Stockage"), r => r[0].Storage),
+            new(T("Nœuds"), r => r[0].Shared ? "" : ObjectList.Values(r.Select(f => f.Node))),
+            new(T("Taille (octets)"), r => r[0].Size),
+            new(T("Créée le"), r => r[0].CTime > 0 ? DateTimeOffset.FromUnixTimeSeconds(r[0].CTime) : null),
+            new(T("VM"), r => ObjectList.Values(r.SelectMany(f => f.UsedBy).DistinctBy(v => v.VmId).Select(v => v.Name)))
+        ]);
+    }
+
+    private static IEnumerable<IsoFileDto> Ordered(IEnumerable<IsoFileDto> files) =>
+        files.OrderBy(f => IsoNames.Rank(IsoNames.Describe(f.Name).Kind)).ThenByDescending(f => f.CTime).ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     "Insert…": the QEMU VMs of the datacenter (excluding templates), except those that already have this ISO (IsoRules.InsertCandidates); target and
+    ///     arming in the window.
+    /// </summary>
+    private async Task OpenInsertAsync(IsoFileDto file)
+    {
+        (_InsertFile, _InsertVm, _Vms, _Menu, _InsertBoot) = (file, 0, null, null, false);
+        if (_InsertDialog is not null)
+            await _InsertDialog.ShowAsync();
+        if (_InsertCard is not null)
+            await _InsertCard.ResetAsync();
+        var guests = (await _Api.GetDashboardAsync(Dc)).Data?.Guests ?? [];
+        _Vms = IsoRules.InsertCandidates(guests, file);
+        _VmOptions = [.. _Vms.Select(g => new SelectOption<int>(g.VmId, g.Name) { Hint = $"{g.VmId} · {g.Node}{(g.IsRunning ? "" : T(" · arrêtée"))}" })];
+        StateHasChanged();
+    }
+
+    private void SelectVm(int vmId) => _InsertVm = vmId;
+
+    private OperationTarget? InsertTarget() =>
+        _Datacenter is { } d && _Vms?.FirstOrDefault(g => g.VmId == _InsertVm) is { } vm
+            ? new OperationTarget(new DatacenterRef(d.Id, d.Name, d.Protection), Wilco.Pages.Vms.VmDetail.Scope(vm), Passkey: PasskeyPlan.ForAudits([AuditActions.Cdrom], count: 1))
+            : Target();
+
+    private async Task InsertAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_InsertFile is not { } file || string.IsNullOrEmpty(Dc) || _InsertVm == 0)
+            return;
+        var name = _Vms?.FirstOrDefault(g => g.VmId == _InsertVm)?.Name ?? _InsertVm.ToString(CultureInfo.CurrentCulture);
+        _Busy = true;
+        var result = await _Runner.RunInFormAsync(() => _Api.SetCdromAsync(Dc, _InsertVm, new GuestCdromRequest { Iso = file.VolId, Boot = _InsertBoot }), T("CD — {0}", name));
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_InsertDialog is not null)
+            await _InsertDialog.CloseAsync();
+        await LoadAsync();
+    }
+
+    /// <summary>Ejects this ISO from a VM ("⋯" menu): its other drives keep their disc; one confirmation, VM and datacenter restated.</summary>
+    private async Task EjectAsync(IsoUseDto vm, IsoFileDto file) => await EjectedAsync(vm, file);
+
+    /// <summary><see cref="EjectAsync" />: true if the ISO is ejected (list read again).</summary>
+    private async Task<bool> EjectedAsync(IsoUseDto vm, IsoFileDto file)
+    {
+        _Menu = null;
+        if (string.IsNullOrEmpty(Dc) || _Datacenter is not { } d)
+            return false;
+        _Busy = true;
+        var result = await _Runner.RunAsync(
+            new ConfirmDialogRequest(Messages.Ui_Cd_EjectTitle, string.Format(CultureInfo.CurrentCulture, Messages.Ui_Cd_EjectMessage, vm.Name, IsoNames.Describe(file.Name).Label),
+                Messages.Ui_Cd_Eject, Target: new OperationTarget(new DatacenterRef(d.Id, d.Name, d.Protection), T("VM {0} « {1} »", vm.VmId, vm.Name), Passkey: PasskeyPlan.ForAudits([AuditActions.Cdrom], count: 1))),
+            () => _Api.SetCdromAsync(Dc, vm.VmId, new GuestCdromRequest { Only = file.VolId }), T("CD — {0}", vm.Name));
+        _Busy = false;
+        if (result is null)
+            return false;
+        await LoadAsync();
+        return true;
+    }
+
+    /// <summary>
+    ///     "Eject everywhere" (one ISO, from all its VMs) or "Eject all" (<paramref name="file" /> null: all ISOs, from all VMs):
+    ///     one confirmation, datacenter restated, then a job (one step per VM) followed in the banner.
+    /// </summary>
+    private async Task EjectEverywhereAsync(IsoFileDto? file, int vms)
+    {
+        _Menu = null;
+        if (string.IsNullOrEmpty(Dc) || _Datacenter is not { } d)
+            return;
+        var what = file is null ? T("toutes les ISO") : IsoNames.Describe(file.Name).Label;
+        _Busy = true;
+        var job = await _Runner.RunClientAsync(
+            new ConfirmDialogRequest(file is null ? T("Tout éjecter ?") : T("Éjecter {0} partout ?", what),
+                T("Les lecteurs CD de {0} sont vidés ({1}) ; les lecteurs restent, les VM continuent de tourner.", Words.N(vms, "VM", T("VM@@pluriel")), what), T("Éjecter"),
+                Target: new OperationTarget(new DatacenterRef(d.Id, d.Name, d.Protection), file is null ? Words.N(vms, "VM", T("VM@@pluriel")) : $"{Words.N(vms, "VM", T("VM@@pluriel"))} · {file.Name}", Passkey: PasskeyPlan.ForTool(ToolIds.IsoEject))),
+            () => _Api.EjectIsosAsync(Dc, new IsoEjectRequest { VolId = file?.VolId }), file is null ? T("Tout éjecter") : T("Éjecter {0}", what));
+        _Busy = false;
+        if (job is not null)
+            await LoadAsync();
+    }
+
+    private async Task CopyAsync(string text)
+    {
+        _Menu = null;
+        bool copied;
+        try
+        {
+            copied = await _Js.InvokeAsync<bool>("clipboardHelper.copy", text);
+        }
+        catch (JSException)
+        {
+            copied = false;
+        }
+
+        if (copied)
+            _Toasts.ShowSuccess(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Copy_Done, text));
+        else
+            _Toasts.ShowWarning(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Copy_AddressFailed, text));
+    }
+
+    private const string DriversMenu = "@drivers";
+
+    // Checked ISOs (volumes; all the copies on a local storage follow) and "Move to" window.
+    private readonly HashSet<string> _Selected = new(StringComparer.Ordinal);
+    private IsoMoveDialog? _MoveDialog;
+
+    private void Toggle(string volId)
+    {
+        if (!_Selected.Remove(volId))
+            _Selected.Add(volId);
+    }
+
+    private void SelectAll(IsoLibraryDto lib) => _Selected.UnionWith(lib.Files.Select(f => f.VolId));
+
+    private async Task OpenMoveAsync(IReadOnlyList<IsoFileDto> files)
+    {
+        _Menu = null;
+        if (_MoveDialog is not null && files.Count > 0)
+            await _MoveDialog.OpenAsync(files);
+    }
+
+    private async Task MoveStartedAsync()
+    {
+        _Selected.Clear();
+        await LoadAsync();
+    }
+
+    // "Rename" window (copies of the volume, name without extension, outcome).
+    private DetailDialog? _RenameDialog;
+    private OperationTargetCard? _RenameCard;
+    private bool _RenameReady;
+    private IsoFileDto? _RenameFile;
+    private IReadOnlyList<IsoFileDto> _RenameCopies = [];
+    private IReadOnlyList<IsoUseDto> _RenameInUse = [];
+    private string _RenameBase = "";
+    private string _RenameExt = ".iso";
+    private IsoRenameResultDto? _RenameResult;
+    private ErrorDetail? _RenameFailure;
+
+    private string RenameFull => IsoNames.RenameTarget(_RenameBase, _RenameExt);
+
+    private string RenameTitle => _RenameInUse.Count == 0 && _RenameResult is { } r
+        ? T("Renommée sur {0} sur {1}", Words.N(r.Nodes.Count(n => n.Renamed), T("nœud"), T("nœuds")), Words.N(r.Nodes.Count, T("nœud"), T("nœuds")))
+        : _RenameCopies.Count > 1 ? T("Renommer l'ISO sur {0} nœuds", _RenameCopies.Count) : T("Renommer l'ISO");
+
+    /// <summary>Name refused before sending (characters, identical, already taken on the storage); null if free.</summary>
+    // Current name outside the rule (space, "+", accent: uploaded through the Proxmox interface): the renaming script does not accept it; said as is,
+    // otherwise the window said "free" and the API refused as if the new name were at fault.
+    private string? OldNameError => _RenameFile is { } current && ProxmoxValidator.IsoFileName(current.Name) is not null
+        ? T("Le nom actuel « {0} » a des caractères que {app} ne renomme pas (espace, accent, signe) : renommez-la depuis Proxmox.", current.Name)
+        : null;
+
+    // The error only appears after a keystroke (the prefilled name is "same" by default); the button stays blocked.
+    private bool _RenameTouched;
+
+    private string? ShownRenameError => _RenameTouched ? RenameError : null;
+
+    private string RenameBase
+    {
+        get => _RenameBase;
+        set
+        {
+            _RenameBase = value ?? "";
+            _RenameTouched = true;
+        }
+    }
+
+    private string? RenameError
+    {
+        get
+        {
+            if (_RenameFile is not { } file || _Library is not { } lib)
+                return null;
+            if (ProxmoxValidator.IsoFileName(RenameFull) is not null)
+                return T("Lettres, chiffres, point, tiret et soulignement seulement. Pas d'espace ni de barre.");
+            if (string.Equals(RenameFull, file.Name, StringComparison.Ordinal))
+                return Messages.Iso_RenameSame;
+            return lib.Files.Any(f => f.Storage == file.Storage && f.Name.Equals(RenameFull, StringComparison.OrdinalIgnoreCase) && (f.Shared || _RenameCopies.Any(c => c.Node == f.Node)))
+                ? T("Ce nom existe déjà sur {0}.", file.Storage)
+                : null;
+        }
+    }
+
+    private OperationTarget? RenameTarget() =>
+        _Datacenter is { } d
+            ? new OperationTarget(new DatacenterRef(d.Id, d.Name, d.Protection), _RenameCopies.Count > 1 ? Words.N(_RenameCopies.Count, T("copie"), T("copies")) : T("1 fichier"),
+                Passkey: PasskeyPlan.ForAudits([AuditActions.IsoRename], count: _RenameCopies.Count))
+            : null;
+
+    private async Task OpenRenameAsync(IReadOnlyList<IsoFileDto> copies)
+    {
+        _Menu = null;
+        var file = copies[0];
+        var dot = file.Name.LastIndexOf('.');
+        (_RenameFile, _RenameCopies, _RenameResult, _RenameFailure) = (file, copies, null, null);
+        _RenameTouched = false;
+        _RenameBase = dot > 0 ? file.Name[..dot] : file.Name;
+        _RenameExt = dot > 0 ? file.Name[dot..] : ".iso";
+        _RenameInUse = [.. copies.SelectMany(c => c.UsedBy).DistinctBy(v => v.VmId)];
+        if (_RenameDialog is not null)
+            await _RenameDialog.ShowAsync();
+        if (_RenameCard is not null)
+            await _RenameCard.ResetAsync();
+    }
+
+    private async Task RenameAsync() => await SendRenameAsync(null);
+
+    private async Task RetryRenameAsync(string node) => await SendRenameAsync(node);
+
+    private async Task SendRenameAsync(string? node)
+    {
+        if (_RenameFile is not { } file || string.IsNullOrEmpty(Dc))
+            return;
+        _Busy = true;
+        _RenameFailure = null;
+        // The green toast only if every copy followed; otherwise the node-by-node outcome, shown in the window, is authoritative.
+        var result = await _Runner.RunClientInFormWithResultAsync(
+            () => _Api.RenameIsoAsync(Dc, new IsoRenameRequest { VolId = file.VolId, NewName = _RenameResult?.NewName ?? RenameFull, Node = node }),
+            T("ISO — {0}", file.Name), renamed => renamed.Nodes.All(n => n.Renamed) ? T("ISO renommée") : null, error => _RenameFailure = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        await LoadAsync();
+        if (result.Nodes.All(n => n.Renamed))
+        {
+            if (_RenameDialog is not null)
+                await _RenameDialog.CloseAsync();
+            return;
+        }
+
+        // A copy did not follow: the node-by-node outcome stays displayed, "Retry" targets that node only.
+        _RenameResult = result;
+    }
+
+    /// <summary>"Eject" of the refused window: it closes (only one window at a time), then the ejection is confirmed as from the menu.</summary>
+    private async Task EjectFromRenameAsync(IsoUseDto vm, IsoFileDto file)
+    {
+        if (_RenameDialog is not null)
+            await _RenameDialog.CloseAsync();
+        // Once the ISO is ejected, the renaming window comes back on the list read again.
+        if (await EjectedAsync(vm, file) && _Library?.Files.Where(f => f.VolId == file.VolId).ToList() is { Count: > 0 } copies)
+            await OpenRenameAsync(copies);
+    }
+
+    private OperationTarget? Target() =>
+        _Datacenter is { } d ? new OperationTarget(new DatacenterRef(d.Id, d.Name, d.Protection), T("Images ISO"), Passkey: PasskeyPlan.ForAudits([AuditActions.IsoUpload, AuditActions.IsoDelete, AuditActions.CloudImageDownload], count: 1)) : null;
+
+    private sealed record UploadState(string Name, long Size, long Sent, DateTimeOffset Started)
+    {
+        public double Fraction => Size > 0 ? (double)Sent / Size : 0;
+    }
+}

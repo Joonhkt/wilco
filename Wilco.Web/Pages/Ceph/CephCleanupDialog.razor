@@ -1,0 +1,324 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Make room" (Ceph page; opened by Health "Clean up", Tools › Ceph and the Ceph menu of a node), a single window with three
+    states: 1. read-only diagnosis (space alerts, who takes the space, each pool expandable in one click); 2. proposed actions,
+    nothing checked by default, one risk per line, the target and the arming at the bottom (OperationTargetCard), red header as soon as a
+    definitive action is checked; 3. result: the job followed, one line per action, Ceph reread. Snapshots are only listed (link to the
+    VM). Rules: CephCleanupRules (the API revalidates).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="ccl" HeaderClass="@(Definitive ? "dialog-header-danger" : "")" Title="@Title" TitleIcon="@(Definitive ? "bi-exclamation-triangle" : "bi-trash3")" CloseLabel="@(_Gestures && _Job is null ? T("Annuler") : T("Fermer"))" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Open)
+        {
+            @if (_Job is { } job)
+            {
+                <ul class="ccl-results">
+                    @foreach (var step in job.Steps)
+                    {
+                        <li class="ccl-result">
+                            <i class="bi @StepIcon(step.State)" aria-hidden="true"></i>
+                            <span><strong>@step.Label</strong>@if (!string.IsNullOrEmpty(step.Message))
+                                {
+                                    <small>@step.Message</small>
+                                }</span>
+                        </li>
+                    }
+                </ul>
+            }
+            else if (_State is not { } state)
+            {
+                @if (_Error is null)
+                {
+                    <LoadingSpinner/>
+                }
+            }
+            else if (!_Gestures)
+            {
+                @if (state.Signals.Count == 0)
+                {
+                    <p class="ccl-calm"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("Aucune alerte de place.")</p>
+                }
+                else
+                {
+                    <ul class="ccl-signals">
+                        @foreach (var signal in state.Signals)
+                        {
+                            <li class="@(signal.Danger ? "ccl-danger" : "ccl-warning")"><i class="bi bi-circle-fill" aria-hidden="true"></i> @signal.Text</li>
+                        }
+                    </ul>
+                }
+                <h3 class="ccl-title">@T("Qui prend la place")</h3>
+                <div class="ccl-pools">
+                    @foreach (var pool in state.Pools)
+                    {
+                        var open = _OpenPools.Contains(pool.Name);
+                        <button type="button" class="ccl-pool" aria-expanded="@(open ? "true" : "false")" @onclick="() => TogglePool(pool.Name)">
+                            <i class="bi @(open ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
+                            <span class="ccl-pool-name">@pool.Name</span>
+                            <span class="text-end">@DisplayFormat.Bytes(pool.BytesUsed)</span>
+                            <div class="usage-bar-mini" title="@DisplayFormat.Percent(pool.PercentUsed)">
+                                <div class="usage-bar-fill @BarCss(pool)" style="width:@CssLength.Percent(pool.PercentUsed)"></div>
+                            </div>
+                        </button>
+                        @if (open)
+                        {
+                            <dl class="ccl-pool-detail">
+                                <dt>@T("Images RBD")</dt>
+                                <dd>@(pool.ImageCount is { } n ? T("{0} · {1}", n, DisplayFormat.Bytes(pool.ImageBytes)) : T("aucun stockage de Proxmox"))</dd>
+                                <dt>@T("Corbeille RBD")</dt>
+                                <dd>@(pool.TrashImages is { } t ? T("{0} images", t) : T("non lue"))</dd>
+                                @if (pool.QuotaBytes is { } quota)
+                                {
+                                    <dt>@T("Quota")</dt>
+                                    <dd>@DisplayFormat.Bytes(quota)</dd>
+                                }
+                                <dt>@T("Vieux snapshots")</dt>
+                                <dd>@pool.OldSnapshots</dd>
+                            </dl>
+                        }
+                    }
+                </div>
+                @if (state.Monitors.Count > 0)
+                {
+                    <h3 class="ccl-title">@T("Moniteurs")</h3>
+                    <ul class="ccl-mons">
+                        @foreach (var mon in state.Monitors)
+                        {
+                            <li>
+                                <i class="bi bi-eye" aria-hidden="true"></i> <strong>@mon.Name</strong>
+                                @if (mon.Error is { } error)
+                                {
+                                    <span class="text-muted ms-1">· @error</span>
+                                    @if (mon.ScriptOld)
+                                    {
+                                        <a href="@AppLinks.Datacenter(Datacenter.Id, "nodes")"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Mettre à jour le script")</a>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="ms-1" title="@(mon.DiskUsedPercent is null || mon.StoreBytes is null ? T("Le nœud n'a pas rendu cette mesure : lecture de /var/lib/ceph/mon impossible (dossier absent ou illisible pour le compte de maintenance).") : null)">
+                                        @(mon.DiskUsedPercent is { } p ? T("disque {0} plein", DisplayFormat.WholePercentOf100(p)) : T("disque non lu"))
+                                        · @(mon.StoreBytes is { } b ? T("base de moniteur {0}", DisplayFormat.Bytes(b)) : T("base non lue"))
+                                    </span>
+                                }
+                            </li>
+                        }
+                    </ul>
+                }
+                @foreach (var unread in state.Unread)
+                {
+                    <div class="alert alert-warning"><i class="bi bi-eye-slash" aria-hidden="true"></i><div>@unread</div></div>
+                }
+            }
+            else
+            {
+                @if (state.Gestures.Count == 0)
+                {
+                    <p class="ccl-calm"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Aucun geste à proposer : rien dans la corbeille, balancer déjà en upmap, moniteurs non lus.")</p>
+                }
+                <ul class="ccl-gestures">
+                    @foreach (var gesture in state.Gestures)
+                    {
+                        <li class="ccl-gesture">
+                            <label>
+                                <input type="checkbox" checked="@_Chosen.Contains(gesture.Id)" disabled="@(gesture.DisabledReason is not null)"
+                                       @onchange="e => Choose(gesture.Id, e.Value is true)"/>
+                                <span class="ccl-gesture-text">
+                                    <strong>@gesture.Label</strong>
+                                    @if (gesture.Gain is { } gain)
+                                    {
+                                        <span class="text-muted">@gain</span>
+                                    }
+                                    @if (gesture.DisabledReason is { } reason)
+                                    {
+                                        <small class="text-muted">@reason</small>
+                                    }
+                                </span>
+                                <span class="ccl-risk @(gesture.Definitive ? "ccl-danger" : "")">@T("risque : {0}", gesture.Risk)</span>
+                            </label>
+                        </li>
+                    }
+                </ul>
+                @if (state.Snapshots.Count > 0)
+                {
+                    <details class="ccl-snaps">
+                        <summary>@T("{0} snapshots de plus de {1} jours (supprimés depuis la fiche de la VM)", state.Snapshots.Count, state.SnapshotDays)</summary>
+                        <ul>
+                            @foreach (var snap in state.Snapshots)
+                            {
+                                <li><a href="@snap.Link">@snap.Guest (@snap.VmId)</a> <span class="text-muted">@snap.Snapshot · @T("{0} j", snap.Days)</span></li>
+                            }
+                        </ul>
+                    </details>
+                }
+                @if (_Chosen.Count > 0)
+                {
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("Ceph"), Passkey: PasskeyPlan.ForAudits([AuditActions.CephCleanup], count: _Chosen.Count)))"
+                                         ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Job is not null)
+        {
+            <a class="btn btn-secondary" href="@AppLinks.JobsOfTool(ToolIds.CephCleanup)"><i class="bi bi-list-task" aria-hidden="true"></i> @T("Tâches")</a>
+        }
+        else if (!_Gestures)
+        {
+            <button type="button" class="btn btn-primary" disabled="@(_State is null || _Access.IsViewingAs)" @onclick="() => _Gestures = true">
+                @T("Voir les gestes") <i class="bi bi-arrow-right" aria-hidden="true"></i>
+            </button>
+        }
+        else
+        {
+            <button type="button" class="btn btn-secondary" @onclick="BackToDiagnosis"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Diagnostic")</button>
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Tone="ActionTone.Green" Blocked="@(_Chosen.Count == 0 || _State?.RunningJobId is not null)" OnClick="RunAsync">
+                <i class="bi bi-trash3" aria-hidden="true"></i> @T("Nettoyer")
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CephCleanupDto? _State;
+    private JobDto? _Job;
+    private ErrorDetail? _Error;
+    private string? _Node;
+    private bool _Open;
+    private bool _Gestures;
+    private bool _Ready;
+    private bool _Busy;
+    private readonly HashSet<string> _Chosen = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _OpenPools = new(StringComparer.Ordinal);
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Job launched: the page follows it and rereads Ceph when it ends.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnLaunched { get; set; }
+
+    private string Title => T("Faire de la place · Ceph · {0}", Datacenter.Name);
+
+    /// <summary>A definitive action is checked (trash emptied): red header.</summary>
+    private bool Definitive => _Job is null && _Gestures && _State is { } state && state.Gestures.Any(g => g.Definitive && _Chosen.Contains(g.Id));
+
+    /// <summary>Opens the window on the diagnosis; <paramref name="node" />: the monitor of this node first.</summary>
+    public async Task ShowAsync(string? node = null)
+    {
+        var ct = _Reads.Renew();
+        (_Open, _Node, _Gestures, _Ready, _Busy, _State, _Job, _Error) = (true, node, false, false, false, null, null, null);
+        _Chosen.Clear();
+        _OpenPools.Clear();
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await ReadAsync(ct);
+    }
+
+    private Task LoadAsync() => ReadAsync(_Reads.Renew());
+
+    private async Task ReadAsync(CancellationToken ct)
+    {
+        _Error = null;
+        var response = await _Api.GetCephCleanupAsync(Datacenter.Id, _Node, ct);
+        if (ct.IsCancellationRequested)
+            return;
+        (_State, _Error) = (response.Data, response.Error);
+        _Chosen.IntersectWith(_State?.Gestures.Where(g => g.DisabledReason is null).Select(g => g.Id) ?? []);
+        StateHasChanged();
+    }
+
+    private void TogglePool(string pool)
+    {
+        if (!_OpenPools.Remove(pool))
+            _OpenPools.Add(pool);
+    }
+
+    private async Task Choose(string id, bool on)
+    {
+        if (on)
+            _Chosen.Add(id);
+        else
+            _Chosen.Remove(id);
+        _Ready = false;
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void BackToDiagnosis() => (_Gestures, _Ready) = (false, false);
+
+    private async Task RunAsync()
+    {
+        if (_Busy || _State is null)
+            return;
+        _Busy = true;
+        var request = new CephCleanupRequest { Gestures = [.. _State.Gestures.Where(g => _Chosen.Contains(g.Id)).Select(g => g.Id)] };
+        var job = await _Runner.RunClientInFormAsync(() => _Api.StartCephCleanupAsync(Datacenter.Id, request), Title);
+        _Busy = false;
+        if (job is null)
+        {
+            // Refusal (Ceph has changed, arming): the window rereads Ceph, the actions still offered stay checked.
+            await LoadAsync();
+            return;
+        }
+
+        _Job = job;
+        StateHasChanged();
+        await OnLaunched.InvokeAsync(job);
+        await FollowAsync(job.Id, _Reads.Renew());
+    }
+
+    /// <summary>Result: the job reread every two seconds until it ends (one line per action, then Ceph reread).</summary>
+    private async Task FollowAsync(string id, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && _Job is { IsFinished: false })
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), ct);
+                if ((await _Api.GetJobAsync(id, ct)).Data is { } fresh && !ct.IsCancellationRequested)
+                {
+                    _Job = fresh;
+                    await InvokeAsync(StateHasChanged);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Window closed: the job carries on, followed in Tasks.
+        }
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed()
+    {
+        _Reads.Cancel();
+        (_Open, _State, _Job) = (false, null, null);
+    }
+
+    /// <summary>Colour of the bar at the Ceph thresholds (nearfull, full), read by the API.</summary>
+    private static string BarCss(CephCleanupPoolDto pool) => pool.Full ? "usage-critical" : pool.Nearfull ? "usage-warning" : "usage-ok";
+
+    private static string StepIcon(JobState state) => state switch
+    {
+        JobState.Ok => "bi-check-circle ccl-ok",
+        JobState.Warning => "bi-exclamation-triangle ccl-warning",
+        JobState.Error or JobState.Cancelled => "bi-x-circle ccl-danger",
+        JobState.Running => "bi-hourglass-split",
+        _ => "bi-circle text-muted"
+    };
+}

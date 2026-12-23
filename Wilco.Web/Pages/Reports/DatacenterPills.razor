@@ -1,0 +1,36 @@
+@*
+    "All" pills then one datacenter each, at the top of a report (Installed software, Vulnerabilities): the chosen pill is pressed,
+    a click gives the chosen identifier (empty: all). Pill that slides under the choice (slide-seg, proxmox.css).
+*@
+@{
+    var ids = Datacenters.Select(d => d.Id).ToList();
+    var index = ShowAll && Selected.Length == 0 ? 0 : ids.IndexOf(Selected) is var at && at < 0 ? -1 : at + (ShowAll ? 1 : 0);
+}
+<div class="slide-seg" style="--n:@(ids.Count + (ShowAll ? 1 : 0));--i:@index" role="group" aria-label="@T("Datacenter")">
+    @if (ShowAll)
+    {
+        <button type="button" class="report-pill @(Selected.Length == 0 ? "active" : "")" aria-pressed="@(Selected.Length == 0 ? "true" : "false")" @onclick="@(() => OnSelect.InvokeAsync(""))">@T("Tous")</button>
+    }
+    @foreach (var (id, name) in Datacenters)
+    {
+        var active = Selected == id;
+        <button type="button" class="report-pill @(active ? "active" : "")" aria-pressed="@(active ? "true" : "false")" @onclick="() => OnSelect.InvokeAsync(id)">@name</button>
+    }
+</div>
+
+@code {
+    /// <summary>Datacenters read by the report: identifier and displayed name.</summary>
+    [Parameter, EditorRequired]
+    public IEnumerable<(string Id, string Name)> Datacenters { get; set; } = [];
+
+    /// <summary>Chosen datacenter; empty: all.</summary>
+    [Parameter]
+    public string Selected { get; set; } = "";
+
+    [Parameter]
+    public EventCallback<string> OnSelect { get; set; }
+
+    /// <summary>"All" pill at the start (reports); false: a single datacenter is chosen (ISO and images page).</summary>
+    [Parameter]
+    public bool ShowAll { get; set; } = true;
+}

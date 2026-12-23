@@ -1,0 +1,43 @@
+/* Permissions › Linked groups: same cards and table as a person's page. */
+.rt-card { display: flex; flex-direction: column; gap: 0.875rem; margin-bottom: 1rem; padding: 1.375rem 1.5rem; border-radius: var(--radius-14); background: var(--bg-card); box-shadow: var(--shadow-card); }
+.rt-card-title { margin: 0; font-size: 1.2rem; font-weight: 600; }
+.rt-dot { color: var(--primary); }
+.rt-empty { margin: 0; color: var(--text-muted); font-size: 0.8rem; }
+.rt-table-wrap { position: relative; overflow-x: auto; }
+.rt-table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 0.85rem; }
+.rt-table th { padding: 0.5rem 0.625rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; text-align: left; }
+.rt-table td { padding: 0.5rem 0.625rem; border-top: 1px solid var(--border-light); vertical-align: middle; }
+.rt-table .rt-col-actions { width: 44px; text-align: right; }
+.rt-role { font-weight: 600; }
+.rt-by { color: var(--text-muted); }
+.lg-layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; align-items: start; }
+.lg-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.lg-hint { margin: 0; color: var(--text-muted); font-size: 0.75rem; }
+.lg-results { display: flex; flex-direction: column; border-radius: var(--radius-10); background: var(--bg-secondary); overflow: hidden; }
+.lg-result { display: grid; grid-template-columns: 1fr auto auto; gap: 0.75rem; align-items: center; padding: 0.5rem 0.75rem; border: 0; background: transparent; color: var(--text-primary); text-align: left; font-size: 0.85rem; }
+.lg-result span { color: var(--text-muted); font-size: 0.75rem; }
+.lg-result.on { background: var(--info-bg); color: var(--info-text); }
+.lg-result:disabled { opacity: 0.6; }
+.lg-pickers { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.lg-members { display: flex; flex-direction: column; gap: 0.35rem; margin: 0; padding: 0; list-style: none; font-size: 0.85rem; }
+.lg-members li { display: flex; justify-content: space-between; gap: 0.75rem; }
+.lg-members span { color: var(--text-muted); font-size: 0.8rem; }
+.lg-more { margin-left: 0.4rem; color: var(--text-muted); font-size: 0.75rem; }
+.lg-state { margin: 0; color: var(--warning-text); font-size: 0.85rem; }
+
+/* Group with an unknown name (clients' directory not connected): its identifier and this badge. */
+.lg-unknown { display: inline-block; margin-left: 0.35rem; padding: 0.05rem 0.5rem; border-radius: var(--radius-pill); background: var(--bg-secondary); color: var(--text-muted); font-size: 0.75rem; font-weight: 500; }
+.lg-head-actions { display: flex; align-items: center; gap: 0.5rem; }
+
+/* People column: members in Entra and already came; missing permission: say so, with the button that fixes it. */
+.lg-people { white-space: nowrap; }
+.lg-perm { display: inline-flex; flex-wrap: nowrap; white-space: nowrap; align-items: center; gap: 0.5rem; }
+.lg-state-inline { color: var(--warning-text); font-size: 0.8rem; }
+.lg-row-actions { width: 88px; white-space: nowrap; }
+.lg-row-actions .on { color: var(--pill-active-text, var(--primary)); }
+
+/* Line after "Refresh": green if there is something new, blue otherwise, red if Entra ID cannot be read. */
+.lg-note { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0; padding: 0.625rem 0.875rem; border-radius: var(--radius-10); font-size: 0.85rem; }
+.lg-note-ok { background: var(--success-bg); color: var(--success-text); }
+.lg-note-info { background: var(--info-bg); color: var(--info-text); }
+.lg-note-danger { background: var(--danger-bg); color: var(--danger-text); }

@@ -1,0 +1,36 @@
+/* History of a client: same look as the other tables (compact text, headers on the left), one line per operation. */
+.client-history { font-size: 0.85rem; }
+.client-history th { text-align: left; white-space: nowrap; }
+.client-history td { vertical-align: middle; }
+.ch-when, .ch-what, .ch-who, .ch-status { white-space: nowrap; }
+.ch-source { width: 1.75rem; color: var(--text-muted); text-align: center; }
+.ch-what { font-weight: 600; }
+.ch-detail { color: var(--text-secondary); }
+.ch-detail { white-space: nowrap; }
+
+/* Narrow window: the detail stays on one line, the source and the author (secondary columns) disappear. */
+@media (min-width: 601px) and (max-width: 1200px) {
+    .client-history th.ch-source, .client-history td.ch-source,
+    .client-history th.ch-who, .client-history td.ch-who { display: none; }
+}
+
+/* Phone: one card per line (what and status, then date and person, then detail), without sideways scrolling. */
+@media (max-width: 600px) {
+    .client-history thead { display: none; }
+    .client-history,
+    .client-history tbody { display: block; width: 100%; }
+    .client-history tr {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 0.125rem 0.5rem;
+        padding: 0.5rem 0;
+        border-bottom: 1px solid var(--border-color);
+    }
+    .client-history td { display: block; padding: 0; border: 0; }
+    .ch-source { display: none !important; }
+    .ch-what { grid-column: 1; grid-row: 1; white-space: normal; }
+    .ch-status { grid-column: 2; grid-row: 1; }
+    .ch-when { grid-column: 1; grid-row: 2; color: var(--text-muted); font-size: 0.75rem; }
+    .ch-who { grid-column: 2; grid-row: 2; color: var(--text-muted); font-size: 0.75rem; text-align: right; }
+    .ch-detail { grid-column: 1 / 3; grid-row: 3; overflow-wrap: anywhere; }
+}

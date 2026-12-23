@@ -1,0 +1,130 @@
+@using Entities.Settings
+@inject PublicSettingsState _Settings
+@*
+    A curve of the PBS page (Last 24 h, Usage over 30 days), like the Load block of a node: current value in large, one
+    or two series (read and write, inbound and outbound), light area under the first one, value of each point on hover.
+*@
+<figure class="pc-figure" title="@Summary">
+    <figcaption>
+        <span>@Title</span>
+        <b>@Current</b>
+    </figcaption>
+    <div class="sparkline-plot pc-plot">
+        <svg viewBox="0 0 @Width @Height" preserveAspectRatio="none" role="img" aria-label="@Title">
+            @foreach (var grid in _Grid)
+            {
+                <line class="pc-grid" x1="0" y1="@grid" x2="@Width" y2="@grid"></line>
+            }
+            @if (Series.Count > 0)
+            {
+                <path class="pc-area" d="@LoadChart.Area(Series[0].Values, Top, Width, Height)"></path>
+            }
+            @for (var i = 0; i < Series.Count; i++)
+            {
+                <path class="pc-line @(i == 0 ? "" : "pc-line-2")" d="@LoadChart.Line(Series[i].Values, Top, Width, Height)"></path>
+            }
+        </svg>
+        @if (Times.Count > 1)
+        {
+            @* One band per zone, a SINGLE tooltip, rendered for the hovered zone. *@
+            <div class="sparkline-hits" @onpointerleave="OnLeave">
+                @{ var hits = LoadChart.HitIndexes(Times.Count, _HitMax); }
+                @for (var k = 0; k < hits.Length; k++)
+                {
+                    var at = k;
+                    <div class="sparkline-hit @(_Hovered == at ? "on" : null)" style="@LoadChart.HitStyle(hits, k, Times.Count)" @onpointerenter="() => _Hovered = at">
+                        @if (_Hovered == at)
+                        {
+                            var index = hits[k];
+                            <span class="sparkline-cursor"></span>
+                            <span class="sparkline-tip @(index > Times.Count / 2 ? "left" : "")">@Tip(index)</span>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </div>
+    <span class="pc-axis" aria-hidden="true">
+        @foreach (var tick in Ticks)
+        {
+            <span>@tick</span>
+        }
+    </span>
+    @if (Foot is not null)
+    {
+        <span class="pc-foot">@Foot</span>
+    }
+    @if (Nights is not null)
+    {
+        <span class="pc-foot @(NightsWarn ? "pc-warn" : "")">@Nights</span>
+    }
+</figure>
+
+@code {
+    private int? _Hovered;
+
+    // Finger: the touched tooltip stays until the next touch.
+    private void OnLeave(PointerEventArgs e)
+    {
+        if (e.PointerType != "touch")
+            _Hovered = null;
+    }
+
+    private int _HitMax = int.Parse(InterfaceSettings.ChartHitZones.Default, CultureInfo.InvariantCulture);
+
+    protected override async Task OnInitializedAsync() =>
+        _HitMax = (int)await _Settings.GetIntegerAsync(InterfaceSettings.ChartHitZones);
+
+    private const double Width = 200;
+    private const double Height = 64;
+    private static readonly string[] _Grid = ["16", "32", "48"];
+
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    [Parameter]
+    public string Current { get; set; } = "—";
+
+    [Parameter]
+    public string? Foot { get; set; }
+
+    /// <summary>"Full in about N days" line below the curve of a datastore.</summary>
+    [Parameter]
+    public string? Nights { get; set; }
+
+    /// <summary>The remaining space goes below the threshold: the line turns orange.</summary>
+    [Parameter]
+    public bool NightsWarn { get; set; }
+
+    [Parameter]
+    public string? Summary { get; set; }
+
+    /// <summary>Series (label, values aligned on <see cref="Times" />); the first one carries the area.</summary>
+    [Parameter]
+    public IReadOnlyList<(string Label, IReadOnlyList<double?> Values)> Series { get; set; } = [];
+
+    /// <summary>Top of the scale, in the unit of the values.</summary>
+    [Parameter]
+    public double Top { get; set; } = 1;
+
+    [Parameter]
+    public IReadOnlyList<DateTimeOffset> Times { get; set; } = [];
+
+    /// <summary>Format of a value on hover.</summary>
+    [Parameter]
+    public Func<double, string> Format { get; set; } = v => v.ToString("0.##", CultureInfo.CurrentCulture);
+
+    [Parameter]
+    public string TimeFormat { get; set; } = "HH:mm";
+
+    [Parameter]
+    public string[] Ticks { get; set; } = ["−24 h", "−12 h", T("maintenant")];
+
+    private string Tip(int index)
+    {
+        var parts = Series.Where(s => index < s.Values.Count && s.Values[index] is not null).Select(s => $"{s.Label} {Format(s.Values[index]!.Value)}");
+        return $"{Times[index].ToLocalTime().ToString(TimeFormat, CultureInfo.CurrentCulture)}\n{string.Join("\n", parts)}";
+    }
+
+    // Band centered on the point: width of one interval, half band at the ends (like the Load block of a node).
+}

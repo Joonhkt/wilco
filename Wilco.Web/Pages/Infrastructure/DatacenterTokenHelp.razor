@@ -1,0 +1,122 @@
+@* Help for the "Token" screen of the datacenter wizard: user, token name and access of your choice, commands to paste into a node's shell.
+   The form's token identifier is filled in if it is empty (or was filled in by this help), never overwritten if it was typed by hand. *@
+<details class="alert alert-info dth">
+    <summary><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Aide pour créer le jeton Proxmox")</summary>
+    <ol class="dth-steps">
+        <li>
+            <div class="dth-step-title">@T("Connectez-vous en SSH sur un nœud")</div>
+            <div class="form-text">@T("En root, puis collez le script de l'étape 4.")</div>
+            <div class="copy-block mt-1">
+                <pre class="detail-content">ssh root@@&lt;@T("nœud")&gt;</pre>
+            </div>
+        </li>
+        <li>
+            <div class="dth-step-title">@T("Choisissez votre nom d'utilisateur")</div>
+            <div class="dth-fields">
+                <div>
+                    <label class="form-label" for="dth-user">@T("Utilisateur")</label>
+                    <input id="dth-user" class="form-control form-control-sm font-mono" value="@_User" @oninput="OnUser" placeholder="@DefaultUser" autocomplete="off"/>
+                </div>
+                <div>
+                    <label class="form-label" for="dth-name">@T("Nom du jeton")</label>
+                    <input id="dth-name" class="form-control form-control-sm font-mono" value="@_Name" @oninput="OnName" placeholder="@DefaultName" autocomplete="off"/>
+                </div>
+            </div>
+            @if (Error is { } error)
+            {
+                <div class="form-text text-danger">@error</div>
+            }
+        </li>
+        <li>
+            <div class="dth-step-title">@T("Choisissez l'accès voulu")</div>
+            <div class="dth-segmented" role="radiogroup" aria-label="@T("Accès")">
+                <button type="button" role="radio" aria-checked="@(_Access == PveTokenAccess.ReadOnly ? "true" : "false")" class="@(_Access == PveTokenAccess.ReadOnly ? "active" : "")"
+                        @onclick="() => _Access = PveTokenAccess.ReadOnly">@T("Lecture seule")</button>
+                <button type="button" role="radio" aria-checked="@(_Access == PveTokenAccess.Manage ? "true" : "false")" class="@(_Access == PveTokenAccess.Manage ? "active" : "")"
+                        @onclick="() => _Access = PveTokenAccess.Manage">@T("Gestion par {app}")</button>
+                <button type="button" role="radio" aria-checked="@(_Access == PveTokenAccess.ManageAndLabo ? "true" : "false")" class="@(_Access == PveTokenAccess.ManageAndLabo ? "active" : "")"
+                        title="@LaboHint" @onclick="() => _Access = PveTokenAccess.ManageAndLabo">@T("Gestion + Labo {app}")</button>
+            </div>
+            <div class="form-text">@AccessHint</div>
+        </li>
+        <li>
+            <div class="dth-step-title">@T("Copiez-collez le script")</div>
+            @if (Error is null)
+            {
+                @* Step-by-step script, the same text displayed and copied (TokenCommands.PveScript). *@
+                <div class="dk-command dk-command-script mt-1">
+                    <pre class="dk-command-text">@Script</pre>
+                    <CopyButton Text="@Script" Title="@T("Copier le script")"/>
+                </div>
+                <div class="form-text">@T("Le secret n'est affiché qu'une fois : collez-le ci-dessous avec l'identifiant {0}.", TokenId)</div>
+                <div class="form-text">@T("Valable sur PVE 8 et 9. Jeton déjà existant : supprimez-le, puis relancez.")</div>
+            }
+        </li>
+    </ol>
+</details>
+
+@code {
+    private static string DefaultTokenId => AppIdentity.ProposedTokenId(pbs: false);
+    private static string DefaultUser => TokenCommands.UserOf(DefaultTokenId);
+    private static string DefaultName => TokenCommands.TokenNameOf(DefaultTokenId);
+
+    private string _User = DefaultUser;
+    private string _Name = DefaultName;
+    private PveTokenAccess _Access = PveTokenAccess.Manage;
+    private string _Filled = "";
+
+    /// <summary>Token identifier of the form ("utilisateur@realm!nom").</summary>
+    [Parameter]
+    public string TokenId { get; set; } = "";
+
+    [Parameter]
+    public EventCallback<string> TokenIdChanged { get; set; }
+
+    /// <summary>On display: the form's identifier is filled in if empty; otherwise the user and name are taken from it (coming back to the step).</summary>
+    protected override async Task OnInitializedAsync()
+    {
+        if (TokenId.Length == 0)
+        {
+            await Fill();
+            return;
+        }
+
+        var name = TokenCommands.TokenNameOf(TokenId);
+        if (name.Length > 0)
+            (_User, _Name, _Filled) = (TokenCommands.UserOf(TokenId), name, TokenId);
+    }
+
+    private string? Error => TokenCommands.PveTokenError(_User, _Name);
+
+    private string Script => TokenCommands.PveScript(_User, _Name, _Access);
+
+    private string AccessHint => _Access switch
+    {
+        PveTokenAccess.ReadOnly => T("Voir l'inventaire, l'état et les sauvegardes ; aucune action possible."),
+        PveTokenAccess.Manage => T("Voir et agir : VM, stockage, réseau, mises à jour des nœuds, selon les droits des opérateurs dans {app}."),
+        _ => LaboHint
+    };
+
+    private string LaboHint => T("Comme la gestion, et l'espace Labo de {app} : cloner des modèles dans le pool « labo » de ce cluster.");
+
+    private Task OnUser(ChangeEventArgs e)
+    {
+        _User = e.Value?.ToString() ?? "";
+        return Fill();
+    }
+
+    private Task OnName(ChangeEventArgs e)
+    {
+        _Name = e.Value?.ToString() ?? "";
+        return Fill();
+    }
+
+    /// <summary>Fills in the form's identifier if it is empty or if this help had filled it in; a manual entry stays.</summary>
+    private async Task Fill()
+    {
+        if (Error is not null || (TokenId.Length > 0 && TokenId != _Filled))
+            return;
+        _Filled = TokenCommands.PveTokenIdOf(_User, _Name);
+        await TokenIdChanged.InvokeAsync(_Filled);
+    }
+}

@@ -1,0 +1,37 @@
+@* Lab trend over 30 or 90 days: reserved RAM (and ceiling), active environments, people; creations and deletions. *@
+<WidgetLoad Response="Board.Data.Pilotage" Context="pilotage">
+    @{
+        var days = WidgetContext.Integer(Widget, DashboardCatalog.PeriodKey, 30);
+        var from = DateOnly.FromDateTime(DateTime.Today).AddDays(-days);
+        var history = pilotage.History.Where(d => d.Day > from).ToList();
+        var ceiling = history.Select(d => d.LaboCeilingGb).ToList();
+    }
+    @if (history.Count < 2)
+    {
+        <div class="chart-empty">@T("Pas encore assez d'historique : un instantané est pris chaque jour ({0} pour l'instant).", history.Count)</div>
+    }
+    else
+    {
+        <div class="dash-trends">
+            <Sparkline Title="@T("RAM réservée")" Values="history.Select(d => d.LaboRamGb).ToList()"
+                       SecondaryValues="@(ceiling.All(c => c is not null) ? ceiling.Select(c => c!.Value).ToList() : null)"
+                       PrimaryLabel="@T("réservée")" SecondaryLabel="@T("plafond")"
+                       Current="@Format.Gb(pilotage.Labo.ReservedGb)" Tooltip="@(i => T("{0} : {1}", Format.ShortDate(history[i].Day), Format.Gb(history[i].LaboRamGb)) + (history[i].LaboCeilingGb is { } c ? T(" / plafond {0}", Format.Gb(c)) : ""))"/>
+            <Sparkline Title="@T("Environnements actifs")" Values="history.Select(d => (double)d.LaboEnvironments).ToList()" Current="@pilotage.Labo.Environments.ToString(CultureInfo.CurrentCulture)"
+                       Tooltip="@(i => T("{0} : {1}", Format.ShortDate(history[i].Day), $"{Words.N(history[i].LaboEnvironments, T("environnement"), T("environnements"))}, +{history[i].Created} / −{history[i].Deleted}"))"/>
+            <Sparkline Title="@T("Personnes")" Values="history.Select(d => (double)d.LaboPeople).ToList()" Current="@pilotage.Labo.People.ToString(CultureInfo.CurrentCulture)"
+                       Tooltip="@(i => T("{0} : {1}", Format.ShortDate(history[i].Day), Words.N(history[i].LaboPeople, T("personne"), T("personnes"))))"/>
+        </div>
+        <p class="dash-foot">
+            @Strong(T("Sur {0} : **{1}** {2}, **{3}** {4} ; RAM réservée de {5} à {6}.", Words.N(days, T("jour"), T("jours")), history.Sum(d => d.Created), Words.Of(history.Sum(d => d.Created), T("environnement créé"), T("environnements créés")), history.Sum(d => d.Deleted), Words.Of(history.Sum(d => d.Deleted), T("supprimé"), T("supprimés")), Format.Gb(history[0].LaboRamGb), Format.Gb(history[^1].LaboRamGb)))
+        </p>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

@@ -1,0 +1,16 @@
+/* My account › Passkeys. Tokens only, neither edge stripe nor underline. */
+
+.mpk-pending > .bi { color: var(--warning-text); }
+.mpk-name { flex: 1; min-width: 8rem; }
+/* Sub-line of a passkey: wrapped rather than cut by "…" (narrow, 390 px). */
+.acct-row-text small { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: normal; }
+.mpk-more { align-self: flex-start; margin: -0.25rem 0 0.5rem; }
+
+.mpk-note { display: flex; align-items: flex-start; gap: 0.35rem; margin: 0 0 0.6rem; color: var(--text-muted); font-size: 0.75rem; }
+.mpk-actions { display: flex; }
+.mpk-add { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.mpk-add-label { color: var(--text-secondary); font-size: 0.875rem; }
+.mpk-steps { flex-basis: 100%; margin: 0; color: var(--text-muted); font-size: 0.75rem; }
+.mpk-sub { margin: 1rem 0 0.4rem; color: var(--text-secondary); font-size: 0.8125rem; font-weight: 600; }
+.mpk-err { margin: 0.35rem 0 0; color: var(--danger-text); font-size: 0.75rem; }
+.mpk-err:empty { display: none; }

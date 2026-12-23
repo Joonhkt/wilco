@@ -1,0 +1,37 @@
+@inject IProxmoxApiClient _Api
+@inject MyPreferencesState _Prefs
+@inject ThemeCatalog _Catalog
+@inject IJSRuntime _Js
+@inject PublicSettingsState _Settings
+
+@*
+    Theme of the person: on opening, the one remembered by the API (their choice in My account, otherwise the default theme from
+    Settings); if the page shows another one (other device, missing cookie), its stylesheet is replaced without reloading the page.
+*@
+
+@code {
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        var wanted = (await _Prefs.GetAsync())?.Theme.Effective;
+        if (wanted is null)
+            return;
+        try
+        {
+            var shown = await _Js.InvokeAsync<string?>("wilcoTheme.current");
+            if (shown == wanted)
+            {
+                await _Js.InvokeVoidAsync("wilcoTheme.remember", wanted);
+                return;
+            }
+
+            var (id, css) = await _Catalog.StyleAsync(wanted, _Api, await _Settings.GetTextAsync(Entities.Settings.InterfaceSettings.SpinnerMotion));
+            await _Js.InvokeVoidAsync("wilcoTheme.apply", id, css);
+        }
+        catch (Exception ex) when (SafeJs.Ignorable(ex))
+        {
+            // Page left: the theme will be reread at the next one.
+        }
+    }
+}

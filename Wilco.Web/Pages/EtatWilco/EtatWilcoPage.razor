@@ -1,0 +1,617 @@
+@page "/wilco-state"
+@attribute [Authorize(Roles = UserRoles.ReadWilcoState)]
+@using System.Globalization
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject NavigationManager _Navigation
+@implements IDisposable
+
+@*
+    Administration › wilco status: a flow diagram (core in the center, database on the right, portal in the DMZ above,
+    admins on the left, connectors at the bottom), dots moving in the direction of the connection (blue normal, orange slow, dashed red
+    cut), version, ping and uptime on each part, a panel on click, and at the top the alerts with their action. Read-only; reads itself
+    again at the interval set in Settings.
+*@
+<PageTitle>@T("État de {app} - {app}")</PageTitle>
+
+<div class="page-header" data-row-fit="actions">
+    <div class="etw-title" data-rf-keep>
+        <h1>@T("État de {app}")<span class="title-dot" aria-hidden="true">.</span></h1>
+        @if (_State is { } shown)
+        {
+            <span class="page-subtitle">@T("Mis à jour il y a {0}", Durations.Format(Math.Max(0, (long)(_Now - shown.At).TotalSeconds)))</span>
+        }
+        @* Application address: read here, changed in Settings › Security (its window opens). *@
+        @if (_State is { } addressed)
+        {
+            <span class="page-subtitle etw-address">
+                @T("Adresse :") <code>@(addressed.PublicUrl ?? T("non réglée"))</code>
+                <AuthorizeView Roles="@UserRoles.ManageSettings"><a class="btn btn-sm @ActionTones.Css(ActionTone.Neutral)" href="@PublicAddressRules.SettingsLink"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Changer")</a></AuthorizeView>
+            </span>
+        }
+    </div>
+</div>
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@if (_State is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    var state = _State;
+    var geo = Layout.Of(state);
+    @if (state.Alerts.Count > 0)
+    {
+        <section class="etw-alerts" aria-label="@T("Alertes")">
+            @foreach (var alert in state.Alerts)
+            {
+                <div class="etw-alert @(alert.Severity == HealthSeverity.Critical ? "etw-alert-bad" : "etw-alert-warn")" role="status">
+                    <i class="bi @AlertIcon(alert)" aria-hidden="true"></i>
+                    <span class="etw-alert-text">
+                        <strong>@AlertTitle(alert)</strong>
+                        <span>@AlertDetail(alert)</span>
+                    </span>
+                    @if (AlertAction(alert) is { } action)
+                    {
+                        <button type="button" class="btn btn-sm btn-secondary" @onclick="action.Do"><i class="bi @action.Icon" aria-hidden="true"></i> @action.Label</button>
+                    }
+                </div>
+            }
+        </section>
+    }
+
+    @if (state.ChainBreaks.Count > 0)
+    {
+        <section class="etw-breaks" aria-label="@T("Ruptures de la chaîne d'audit")">
+            <strong>@T("Ruptures de la chaîne d'audit : {0}", state.ChainBreakCount.ToString("N0", CultureInfo.CurrentCulture))</strong>
+            <ul class="etw-breaks-list">
+                @foreach (var rupture in state.ChainBreaks)
+                {
+                    <li data-testid="audit-chain-break">@BreakText(rupture)</li>
+                }
+            </ul>
+            @if (state.ChainBreakCount > state.ChainBreaks.Count)
+            {
+                <span class="etw-breaks-more">@T("Et {0} autres.", (state.ChainBreakCount - state.ChainBreaks.Count).ToString("N0", CultureInfo.CurrentCulture))</span>
+            }
+        </section>
+    }
+
+    @* Vault recovery code: infra admin only (the API checks again). *@
+    <AuthorizeView Roles="@UserRoles.ManageVaultRescue"><CoffreSecoursCard/></AuthorizeView>
+
+    <div class="etw-row">
+        <div class="etw-card">
+            <svg class="etw-svg" viewBox="0 @geo.Top @geo.Width @(EtatWilcoSchema.RowY + EtatWilcoSchema.ConnectorHeight + 10 - geo.Top)" role="img" aria-label="@T("Schéma de flux entre les pièces de {app}")">
+                @if (state.PortalConfigured)
+                {
+                    <rect class="etw-dmz" x="@(geo.Ox + 318)" y="40" width="332" height="132" rx="14"/>
+                    <g><text class="etw-zone" x="@(geo.Ox + 332)" y="60">DMZ</text></g>
+                    <path class="etw-lk etw-ok" d="M@(geo.Ox + 430) 30 L@(geo.Ox + 430) 83"/>
+                    <path class="etw-dots etw-ok" d="M@(geo.Ox + 430) 30 L@(geo.Ox + 430) 83"/>
+                    <rect class="etw-pill" x="@(geo.Ox + 355)" y="6" width="150" height="24" rx="12"/>
+                    <g><text class="etw-pill-text" x="@(geo.Ox + 430)" y="22" text-anchor="middle">@T("Clients") · HTTPS</text></g>
+                    @Link(Portal, $"M{geo.Ox + 430} 217 L{geo.Ox + 430} 153", geo.Ox + 430, 185, PortalLabel(Portal))
+                }
+                @Link(Admins, $"M{geo.Ox + 191} 252 L{geo.Ox + 335} 252", geo.Ox + 263, 242, AdminsLabel())
+                @if (Admins is { Sessions: { } sessions })
+                {
+                    @Pill(geo.Ox + 263, 270, Words.N(sessions, T("session"), T("sessions")), EtatNiveau.Ok)
+                }
+                @Link(Database, $"M{geo.Ox + 525} 252 L{geo.Ox + 660} 252", geo.Ox + 593, 252, Database?.PingMs is { } dbPing ? $"{dbPing} ms" : "SQL")
+                @for (var i = 0; i < geo.Connectors.Count; i++)
+                {
+                    var c = geo.Connectors[i];
+                    var cx = geo.Boxes[i].X + geo.Boxes[i].W / 2;
+                    var ax = geo.Ox + 335 + 190 * (i + 1) / (geo.Connectors.Count + 1);
+                    @Link(c, $"M{cx} 390 C{cx} 310 {ax} 347 {ax} 287", cx, 364, ConnectorLabel(c))
+                }
+
+                @if (state.PortalConfigured)
+                {
+                    @PieceBox(Portal!, geo.Ox + 335, 83, 190, 70)
+                    @if (state.Alerts.FirstOrDefault(a => a.Kind == EtatAlerteKind.CertificateExpiring && a.PieceId == Portal!.Id) is { } portalCert)
+                    {
+                        <rect class="etw-cert" x="@(geo.Ox + 537)" y="108" width="92" height="20" rx="10"/>
+                        <g><text class="etw-cert-text" x="@(geo.Ox + 583)" y="122" text-anchor="middle">@T("certificat {0} j", portalCert.Value ?? 0)</text></g>
+                    }
+                }
+                @PieceBox(Core, geo.Ox + 335, 217, 190, 70)
+                @PieceBox(Admins, geo.Ox + 20, 224, 171, 56)
+                @Cylinder(geo.Ox + 660, 216)
+                @for (var i = 0; i < geo.Connectors.Count; i++)
+                {
+                    var box = geo.Boxes[i];
+                    @PieceBox(geo.Connectors[i], box.X, box.Y, box.W, box.H)
+                }
+            </svg>
+            <div class="etw-legend">
+                <span><i class="etw-leg-ok"></i>@T("normal")</span>
+                <span><i class="etw-leg-warn"></i>@T("lent")</span>
+                <span><i class="etw-leg-bad"></i>@T("coupé")</span>
+                <span>@T("Les connecteurs ouvrent la connexion vers le cœur (7424, mTLS).")</span>
+            </div>
+        </div>
+
+        @if (_Selected is { } piece)
+        {
+            <aside class="etw-panel" aria-label="@T("Détail de la pièce")">
+                <div class="etw-panel-head">
+                    <i class="bi @KindIcon(piece)" aria-hidden="true"></i>
+                    <strong>@PieceName(piece)</strong>
+                    <button type="button" class="btn btn-sm btn-icon etw-close" title="@T("Fermer")" aria-label="@T("Fermer")" @onclick="() => _SelectedId = null"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                </div>
+                <dl class="etw-facts">
+                    <dt>@T("État")</dt>
+                    <dd class="@LevelClass(piece.Level)">@StateText(piece)</dd>
+                    @if (piece.Version is { } version)
+                    {
+                        <dt>@T("Version")</dt>
+                        <dd>@version</dd>
+                    }
+                    @if (piece.Datacenters.Count > 0)
+                    {
+                        <dt>@T("Datacenters")</dt>
+                        <dd>@ObjectList.Values(piece.Datacenters)</dd>
+                    }
+                    @if (piece.Kind is EtatPieceKind.Database or EtatPieceKind.Portal)
+                    {
+                        <dt>@T("Ping")</dt>
+                        <dd>@(piece.PingMs is { } ping ? $"{ping} ms" : "—")</dd>
+                    }
+                    @if (piece.UptimeSeconds is { } uptime)
+                    {
+                        <dt>@(piece.Kind is EtatPieceKind.Portal or EtatPieceKind.Connector && !piece.Local ? T("Connecté depuis") : T("En marche depuis"))</dt>
+                        <dd>@Durations.Format(uptime)</dd>
+                    }
+                    @if (piece.Sessions is { } open)
+                    {
+                        <dt>@T("Sessions")</dt>
+                        <dd>@open</dd>
+                    }
+                    @if (piece.LastContact is { } last && piece.Kind is EtatPieceKind.Portal or EtatPieceKind.Connector && !piece.Local)
+                    {
+                        <dt>@T("Dernier contact")</dt>
+                        <dd>@last.ToLocalTime().ToString("T", CultureInfo.CurrentCulture)</dd>
+                    }
+                    @if (piece.CertificateExpires is { } expiry)
+                    {
+                        <dt>@T("Certificat")</dt>
+                        <dd class="@(_State!.Alerts.Any(a => a.Kind == EtatAlerteKind.CertificateExpiring && a.PieceId == piece.Id) ? "etw-warn" : null)">@T("{0} j", Math.Max(0, EtatWilcoRules.DaysLeft(expiry, _State!.At) ?? 0))</dd>
+                        <dt>@T("Expire le")</dt>
+                        <dd>@expiry.ToLocalTime().ToString("d", CultureInfo.CurrentCulture)</dd>
+                    }
+                    @if (piece.Address is { } address)
+                    {
+                        <dt>@T("Adresse")</dt>
+                        <dd class="etw-mono">@address</dd>
+                    }
+                    @if (piece.Local)
+                    {
+                        <dt>@T("Lieu")</dt>
+                        <dd>@T("Dans la stack du cœur")</dd>
+                    }
+                    @if (piece.Update is { } update)
+                    {
+                        <dt>@T("Fenêtre")</dt>
+                        <dd class="etw-mono">@(update.Window ?? T("aucune"))</dd>
+                        @if (update.Pending is { } pending)
+                        {
+                            <dt>@T("Mise à jour")</dt>
+                            <dd>@T("{0} à la prochaine fenêtre", pending)</dd>
+                        }
+                        @if (update.LastIssue is { } issue)
+                        {
+                            <dt>@T("Dernière mise à jour")</dt>
+                            <dd class="@(issue == "ok" ? null : "etw-warn")" title="@update.LastCode">@UpdateText(update)</dd>
+                        }
+                    }
+                </dl>
+                @if (piece.Kind == EtatPieceKind.Core)
+                {
+                    @* Key that signs the orders and its rotation signed by an admin passkey: security settings only. *@
+                    <AuthorizeView Roles="@UserRoles.ManageSettings"><ChangerCleCoeurDialog/></AuthorizeView>
+                }
+                @if (CanRequestUpdate(piece) is { } target)
+                {
+                    <button type="button" class="btn btn-sm @ActionTones.Css(ActionTone.Blue)" disabled="@_Loading" @onclick="() => RequestUpdateAsync(piece, target)"><i class="bi bi-cloud-arrow-down" aria-hidden="true"></i> @T("Mettre à jour dans la prochaine fenêtre")</button>
+                }
+                @if (piece is { Kind: EtatPieceKind.Connector, Local: false, Level: EtatNiveau.Down } or { Level: EtatNiveau.Down, Kind: EtatPieceKind.Database or EtatPieceKind.Portal })
+                {
+                    <button type="button" class="btn btn-warning etw-retry" disabled="@_Loading" @onclick="LoadAsync"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Réessayer")</button>
+                }
+            </aside>
+        }
+    </div>
+    @if (state.SlowRoutes.Count > 0)
+    {
+        <section class="etw-slow" aria-label="@T("Routes les plus lentes")">
+            <div class="etw-slow-head">
+                <h2>@T("Routes les plus lentes")</h2>
+                <CsvExportButton FileName="routes-lentes" Build="BuildSlowRoutesCsv"/>
+            </div>
+            <table class="data-table">
+                <thead>
+                    <tr><th scope="col">@T("Route")</th><th scope="col" class="etw-num">@T("Requêtes lues")</th><th scope="col" class="etw-num">p50</th><th scope="col" class="etw-num">p95</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var route in state.SlowRoutes)
+                    {
+                        <tr>
+                            <td><code>@route.Route</code></td>
+                            <td class="etw-num">@route.Count.ToString("N0", CultureInfo.CurrentCulture)</td>
+                            <td class="etw-num">@route.P50.ToString("N0", CultureInfo.CurrentCulture) ms</td>
+                            <td class="etw-num">@route.P95.ToString("N0", CultureInfo.CurrentCulture) ms</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </section>
+    }
+}
+
+@code {
+    private EtatWilcoDto? _State;
+    private ErrorDetail? _Error;
+    private string? _SelectedId = "core";
+    private bool _Loading;
+    private DateTimeOffset _Now = DateTimeOffset.UtcNow;
+    private readonly CtsSlot _Stop = new();
+
+    private EtatPieceDto? Core => Find("core");
+    private EtatPieceDto? Admins => Find("admins");
+    private EtatPieceDto? Database => Find("database");
+    private EtatPieceDto? Portal => Find("portal");
+    private EtatPieceDto? _Selected => _State?.Pieces.FirstOrDefault(p => p.Id == _SelectedId);
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Prerender (F5, typed address): the page and its spinner right away, the read once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+        _Stop.Renew();
+        _ = RunAsync(_Stop.Token);
+    }
+
+    /// <summary>CSV of the displayed slow routes.</summary>
+    private string BuildSlowRoutesCsv() => CsvExport.Build(_State?.SlowRoutes ?? [],
+    [
+        new CsvColumn<EtatRouteLenteDto>(T("Route"), r => r.Route),
+        new(T("Requêtes lues"), r => r.Count),
+        new("p50 (ms)", r => r.P50),
+        new("p95 (ms)", r => r.P95)
+    ]);
+
+    private EtatPieceDto? Find(string id) => _State?.Pieces.FirstOrDefault(p => p.Id == id);
+
+    private async Task LoadAsync()
+    {
+        _Loading = true;
+        var response = await _Api.GetEtatWilcoAsync();
+        (_State, _Error) = (response.Data ?? _State, response.Success ? null : response.Error);
+        _Now = DateTimeOffset.UtcNow;
+        _Loading = false;
+    }
+
+    /// <summary>Reads again at the interval set in Settings; the displayed time ("6 s ago") advances every second.</summary>
+    private async Task RunAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            var since = 0;
+            while (await tick.WaitForNextTickAsync(ct))
+            {
+                since++;
+                if (since >= (_State?.RefreshSeconds ?? 10))
+                {
+                    since = 0;
+                    await LoadAsync();
+                }
+                else
+                {
+                    _Now = DateTimeOffset.UtcNow;
+                }
+
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Page left.
+        }
+    }
+
+    public void Dispose()
+    {
+        _Stop.Dispose();
+    }
+
+    private void Select(EtatPieceDto piece) => _SelectedId = piece.Id;
+
+    private void OnKey(KeyboardEventArgs e, EtatPieceDto piece)
+    {
+        if (e.Key is "Enter" or " ")
+            Select(piece);
+    }
+
+    // ------------------------------------------------------------------ textes
+
+    private string PieceName(EtatPieceDto piece) => piece.Kind switch
+    {
+        EtatPieceKind.Admins => T("Admins"),
+        EtatPieceKind.Core => T("Cœur"),
+        EtatPieceKind.Database => T("Base"),
+        EtatPieceKind.Portal => T("Portail"),
+        _ => piece.Local ? T("Connecteur local") : T("Connecteur {0}", piece.Name)
+    };
+
+    private static string KindIcon(EtatPieceDto piece) => piece.Kind switch
+    {
+        EtatPieceKind.Admins => "bi-person-workspace",
+        EtatPieceKind.Core => "bi-cpu",
+        EtatPieceKind.Database => "bi-database",
+        EtatPieceKind.Portal => "bi-globe2",
+        _ => "bi-plug"
+    };
+
+    private string StateText(EtatPieceDto piece)
+    {
+        var silent = piece is { Kind: EtatPieceKind.Connector, Local: false, Level: EtatNiveau.Down };
+        return piece.Level switch
+        {
+            EtatNiveau.Slow => T("Lent"),
+            EtatNiveau.Down when silent && piece.LastContact is { } last => T("Muet depuis {0}", Durations.Format(Math.Max(0, (long)(_Now - last).TotalSeconds))),
+            EtatNiveau.Down when silent => T("Jamais vu"),
+            EtatNiveau.Down => T("Coupé"),
+            _ => T("En ligne")
+        };
+    }
+
+    private static string LevelClass(EtatNiveau level) => level switch
+    {
+        EtatNiveau.Down => "etw-bad",
+        EtatNiveau.Slow => "etw-warn",
+        _ => ""
+    };
+
+    /// <summary>"1.0.0 · ping 3 ms · 41 d 2 h": version, ping and uptime when they are known.</summary>
+    private string Facts(EtatPieceDto piece)
+    {
+        var parts = new List<string>();
+        if (piece.Version is { } version)
+            parts.Add(version);
+        if (piece.PingMs is { } ping)
+            parts.Add(T("ping {0} ms", ping));
+        if (piece.UptimeSeconds is { } uptime)
+            parts.Add(Durations.Format(uptime));
+        return string.Join(" · ", parts);
+    }
+
+    // Real port of the open address (the Lab listens on 8082, not 443); the portal has no public address known to the Status: "HTTPS" alone.
+    private string AdminsLabel()
+    {
+        var uri = new Uri(_Navigation.BaseUri);
+        return $"{uri.Scheme.ToUpperInvariant()} {uri.Port.ToString(CultureInfo.InvariantCulture)}";
+    }
+
+    private string PortalLabel(EtatPieceDto? piece) =>
+        piece is null ? "" : piece.Level == EtatNiveau.Down ? T("coupé") + " · 7424 · mTLS" : (piece.PingMs is { } ping ? $"{ping} ms · " : "") + "7424 · mTLS";
+
+    /// <summary>Targeted core version if this remote connector, reachable and tooled, is not on it and has no request already; null
+    /// otherwise.</summary>
+    private string? CanRequestUpdate(EtatPieceDto piece)
+    {
+        if (piece is not { Kind: EtatPieceKind.Connector, Local: false, Update: { Pending: null } } || piece.Level == EtatNiveau.Down)
+            return null;
+        var core = _State?.Pieces.FirstOrDefault(p => p.Kind == EtatPieceKind.Core)?.Version;
+        return core is null || Short(core) == Short(piece.Version) ? null : Short(core);
+    }
+
+    private static string? Short(string? version) => version is null ? null : version.EndsWith(".0", StringComparison.Ordinal) && version.Count(c => c == '.') == 3
+        ? version[..^2]
+        : version;
+
+    private string UpdateText(EtatMiseAJourDto update) => (update.LastIssue switch
+    {
+        "ok" => T("{0} installée", update.LastVersion ?? ""),
+        "retour-arriere" => T("{0} muette, retour à la précédente", update.LastVersion ?? ""),
+        "attente" => T("{0} en attente de la fenêtre", update.LastVersion ?? ""),
+        _ => T("{0} refusée", update.LastVersion ?? "")
+    }) + (update.LastAt is { } at ? " · " + DisplayFormat.DateTimeMinutes(at) : "");
+
+    private async Task RequestUpdateAsync(EtatPieceDto piece, string version)
+    {
+        var id = piece.Id["connector:".Length..];
+        var confirm = new ConfirmDialogRequest(T("Mettre à jour {0}", PieceName(piece)),
+            T("Le connecteur passera en {0} dans sa prochaine fenêtre ({1}), seulement vers une image signée ; sans nouvelles après la bascule, il revient à la version d'avant.",
+                version, piece.Update?.Window ?? T("aucune")),
+            T("Mettre à jour"), Icon: "bi-cloud-arrow-down", Tone: ActionTone.Blue);
+        if (await _Runner.RunAsync(confirm, () => _Api.RequestConnectorUpdateAsync(id), T("Mise à jour de {0}", PieceName(piece)),
+                T("Mise à jour demandée pour la prochaine fenêtre."), T("Mise à jour demandée")) is not null)
+            await LoadAsync();
+    }
+
+    private string ConnectorLabel(EtatPieceDto piece) => piece.Local ? T("en mémoire")
+        : piece.Level == EtatNiveau.Down ? T("muet") + " · 7424 · mTLS" : "7424 · mTLS";
+
+    private string AlertIcon(EtatAlerteDto alert) => alert.Kind switch
+    {
+        EtatAlerteKind.ProdWithoutIsolation => "bi-shield-exclamation",
+        EtatAlerteKind.ConnectorSilent => "bi-plug",
+        EtatAlerteKind.PortalSilent => "bi-globe2",
+        EtatAlerteKind.CertificateExpiring => "bi-patch-exclamation",
+        EtatAlerteKind.AuditKeyChanged => "bi-key",
+        EtatAlerteKind.OutboundLoopbackAllowed => "bi-arrow-repeat",
+        _ => "bi-link-45deg"
+    };
+
+    private string AlertSubject(EtatAlerteDto alert) => alert.PieceId == "portal" ? T("Portail") : T("Connecteur {0}", alert.Subject ?? "");
+
+    private string AlertTitle(EtatAlerteDto alert) => alert.Kind switch
+    {
+        EtatAlerteKind.ProdWithoutIsolation => T("Prod sans isolement : {0}", alert.Subject ?? ""),
+        EtatAlerteKind.ConnectorSilent when alert.Value is { } minutes => T("Connecteur muet depuis {0} min : {1}", minutes, alert.Subject ?? ""),
+        EtatAlerteKind.ConnectorSilent => T("Connecteur jamais connecté : {0}", alert.Subject ?? ""),
+        EtatAlerteKind.PortalSilent => T("Portail muet depuis {0} min", alert.Value ?? 0),
+        EtatAlerteKind.CertificateExpiring when alert.Severity == HealthSeverity.Critical => T("Certificat expiré : {0}", AlertSubject(alert)),
+        EtatAlerteKind.CertificateExpiring => T("Certificat dans {0} j : {1}", alert.Value ?? 0, AlertSubject(alert)),
+        EtatAlerteKind.PortalPushTooBig when alert.Severity == HealthSeverity.Critical => T("Vue du portail trop grosse : {0}", alert.Subject ?? ""),
+        EtatAlerteKind.PortalPushTooBig => T("Vue du portail allégée : {0}", alert.Subject ?? ""),
+        EtatAlerteKind.AuditKeyChanged => T("Clé de l'audit changée ou lignes modifiées"),
+        EtatAlerteKind.OutboundLoopbackAllowed => T("Boucle locale permise aux sorties"),
+        _ => T("Chaîne d'audit rompue")
+    };
+
+    private string AlertDetail(EtatAlerteDto alert) => alert.Kind switch
+    {
+        EtatAlerteKind.ProdWithoutIsolation => T("Le connecteur tourne dans la même VM que le cœur."),
+        EtatAlerteKind.ConnectorSilent when alert.At is { } at => T("Dernier contact à {0}.", at.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)),
+        EtatAlerteKind.ConnectorSilent => T("Aucun contact depuis le démarrage."),
+        EtatAlerteKind.PortalSilent when alert.At is { } last => T("Dernier échange à {0}.", last.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)),
+        EtatAlerteKind.PortalSilent => T("Aucun échange depuis le démarrage."),
+        EtatAlerteKind.CertificateExpiring when alert.At is { } at => alert.Severity == HealthSeverity.Critical
+            ? T("Il a expiré le {0}.", at.ToLocalTime().ToString("d", CultureInfo.CurrentCulture))
+            : T("Il expire le {0}.", at.ToLocalTime().ToString("d", CultureInfo.CurrentCulture)),
+        EtatAlerteKind.AuditChainBroken when alert.Value is { } line => T("Un enregistrement ne correspond plus à son empreinte, ligne {0}.", line.ToString("N0", CultureInfo.CurrentCulture)),
+        EtatAlerteKind.AuditChainBroken => T("Un enregistrement ne correspond plus à son empreinte."),
+        EtatAlerteKind.AuditKeyChanged => T("Les lignes d'avant ne se vérifient plus avec la clé actuelle : clé changée (coffre perdu ou refait) ou lignes modifiées."),
+        EtatAlerteKind.PortalPushTooBig when alert.Severity == HealthSeverity.Critical => T("Ces clients ne reçoivent plus leur vue."),
+        EtatAlerteKind.PortalPushTooBig => T("Courbes ou sauvegardes anciennes retirées pour tenir dans un message."),
+        EtatAlerteKind.OutboundLoopbackAllowed => T("Option de démarrage Wilco__Sortant__BouclageAutorise : pile de test seulement."),
+        _ => ""
+    };
+
+    /// <summary>A break in the audit chain on one line: table, line, date, kind.</summary>
+    private string BreakText(EtatRuptureDto rupture)
+    {
+        var count = rupture.Count.ToString("N0", CultureInfo.CurrentCulture);
+        var what = rupture.Kind switch
+        {
+            AuditChainBreak.Link => T("ne suit pas la précédente (ligne supprimée ou insérée)"),
+            AuditChainBreak.Unchained => rupture.Count > 1 ? T("{0} lignes sans empreinte", count) : T("ligne sans empreinte"),
+            AuditChainBreak.KnownHeadMissing => T("fin du journal supprimée ou refaite"),
+            AuditChainBreak.KeyChanged => T("{0} lignes à vérifier : clé changée ou lignes modifiées", count),
+            _ => rupture.Count > 1 ? T("{0} lignes modifiées ou signées par une autre clé", count) : T("contenu modifié")
+        };
+        var where = rupture.Line is { } line ? T("Ligne {0}", line.ToString("N0", CultureInfo.CurrentCulture)) : T("Fin du journal");
+        if (rupture.Outcomes)
+            where = T("Issues des tâches, {0}", where);
+        return rupture.At is { } at
+            ? T("{0} du {1} : {2}", where, DisplayFormat.DateTimeMinutes(at), what)
+            : T("{0} : {1}", where, what);
+    }
+
+    /// <summary>The alert's action: read again, open the log or the help that says what to do.</summary>
+    private (string Label, string Icon, Func<Task> Do)? AlertAction(EtatAlerteDto alert) => alert.Kind switch
+    {
+        EtatAlerteKind.ConnectorSilent or EtatAlerteKind.PortalSilent => (T("Réessayer"), "bi-arrow-repeat", LoadAsync),
+        EtatAlerteKind.AuditChainBroken => (T("Voir le journal"), "bi-journal-text", () => Go("/audit")),
+        EtatAlerteKind.ProdWithoutIsolation => (T("Comment le sortir"), "bi-question-circle", () => Go("/help/etat-wilco#prod-sans-isolement")),
+        EtatAlerteKind.CertificateExpiring => (T("Que faire"), "bi-question-circle", () => Go("/help/etat-wilco#certificats-des-liens")),
+        EtatAlerteKind.PortalPushTooBig => (T("Régler la taille"), "bi-sliders", () => Go("/settings")),
+        _ => null
+    };
+
+    private Task Go(string href)
+    {
+        _Navigation.NavigateTo(href);
+        return Task.CompletedTask;
+    }
+
+    // ------------------------------------------------------------------ diagram
+
+    private RenderFragment Pill(int cx, int y, string text, EtatNiveau level) => __builder =>
+    {
+        var w = text.Length * 7.1 + 24 + (level == EtatNiveau.Down ? 14 : 0);
+        var cls = level switch { EtatNiveau.Down => "etw-bad", EtatNiveau.Slow => "etw-warn", _ => "etw-ok" };
+        <rect class="etw-lb @cls" x="@InvariantNumber.Tenths(cx - w / 2)" y="@(y - 11)" width="@InvariantNumber.Tenths(w)" height="22" rx="11"/>
+        @if (level == EtatNiveau.Down)
+        {
+            <path class="etw-cross" d="@($"M{InvariantNumber.Tenths(cx - w / 2 + 9)} {y - 4}l8 8M{InvariantNumber.Tenths(cx - w / 2 + 17)} {y - 4}l-8 8")"/>
+        }
+        <g><text class="etw-lt @cls" x="@InvariantNumber.Tenths(cx + (level == EtatNiveau.Down ? 8 : 0))" y="@(y + 4)" text-anchor="middle">@text</text></g>
+    };
+
+    /// <summary>Line from the part to the core (or from the core to it), dots animated in the direction of the path, label in the middle.</summary>
+    private RenderFragment Link(EtatPieceDto? piece, string path, int labelX, int labelY, string label) => __builder =>
+    {
+        if (piece is null)
+            return;
+        var cls = piece.Level switch { EtatNiveau.Down => "etw-bad", EtatNiveau.Slow => "etw-warn", _ => "etw-ok" };
+        <path class="etw-lk @cls" d="@path"/>
+        @if (piece.Level != EtatNiveau.Down)
+        {
+            <path class="etw-dots @cls" d="@path"/>
+        }
+        @Pill(labelX, labelY, label, piece.Level)
+    };
+
+    private RenderFragment PieceBox(EtatPieceDto? piece, int x, int y, int w, int h) => __builder =>
+    {
+        if (piece is null)
+            return;
+        var selected = piece.Id == _SelectedId;
+        <g class="etw-piece" role="button" tabindex="0" aria-label="@PieceName(piece)" @onclick="() => Select(piece)" data-own-enter @onkeydown="e => OnKey(e, piece)">
+            <rect class="etw-node @(selected ? "etw-cur" : null)" x="@x" y="@y" width="@w" height="@h" rx="12"/>
+            <text class="etw-name" x="@(x + 14)" y="@(y + 24)">@PieceName(piece)</text>
+            @if (piece.Kind == EtatPieceKind.Admins)
+            {
+                <g><text class="etw-sub" x="@(x + 14)" y="@(y + 42)">@T("navigateur")</text></g>
+            }
+            else
+            {
+                @* Version, ping and uptime on one line; if it exceeds the part, on two (never text outside the frame). *@
+                var lines = EtatWilcoSchema.FactLines(Facts(piece), w);
+                var step = lines.Count > 1 ? 14 : 16;
+                var top = lines.Count > 1 ? 40 : 44;
+                @for (var i = 0; i < lines.Count; i++)
+                {
+                    <g><text class="etw-sub" x="@(x + 14)" y="@(y + top + i * step)">@lines[i]</text></g>
+                }
+                @if (piece.Datacenters.Count > 0)
+                {
+                    <g><text class="etw-sub" x="@(x + 14)" y="@(y + top + lines.Count * step)">@EtatWilcoSchema.DatacentersText(piece.Datacenters)</text></g>
+                }
+                @if (piece.Level == EtatNiveau.Down && piece is { Kind: EtatPieceKind.Connector, Local: false } && piece.LastContact is { } last)
+                {
+                    <g><text class="etw-sub-bad" x="@(x + 14)" y="@(y + top + (lines.Count + (piece.Datacenters.Count > 0 ? 1 : 0)) * step)">@T("vu il y a {0}", Durations.Format(Math.Max(0, (long)(_Now - last).TotalSeconds)))</text></g>
+                }
+                <circle class="@("etw-dot " + (piece.Level switch { EtatNiveau.Down => "etw-dot-bad", EtatNiveau.Slow => "etw-dot-warn", _ => "etw-dot-ok" }))" cx="@(x + w - 14)" cy="@(y + 16)" r="5.5"/>
+            }
+        </g>
+    };
+
+    /// <summary>The database: a cylinder.</summary>
+    private RenderFragment Cylinder(int x, int y) => __builder =>
+    {
+        if (Database is not { } db)
+            return;
+        var selected = db.Id == _SelectedId;
+        <g class="etw-piece" role="button" tabindex="0" aria-label="@PieceName(db)" @onclick="() => Select(db)" data-own-enter @onkeydown="e => OnKey(e, db)">
+            <path class="etw-node @(selected ? "etw-cur" : null)" d="@($"M{x} {y} v52 a95 12 0 0 0 190 0 v-52")"/>
+            <ellipse class="etw-node @(selected ? "etw-cur" : null)" cx="@(x + 95)" cy="@y" rx="95" ry="12"/>
+            <text class="etw-name" x="@(x + 95)" y="@(y + 26)" text-anchor="middle">@PieceName(db)</text>
+            <text class="etw-sub" x="@(x + 95)" y="@(y + 42)" text-anchor="middle">@(db.Version is { } v ? "PostgreSQL " + v : "PostgreSQL")</text>
+            <text class="etw-sub" x="@(x + 95)" y="@(y + 57)" text-anchor="middle">@Facts(db with { Version = null })</text>
+            <circle class="@("etw-dot " + (db.Level switch { EtatNiveau.Down => "etw-dot-bad", EtatNiveau.Slow => "etw-dot-warn", _ => "etw-dot-ok" }))" cx="@(x + 173)" cy="@(y + 16)" r="5.5"/>
+        </g>
+    };
+
+    /// <summary>Diagram dimensions: the row of connectors sets the width (<see cref="EtatWilcoSchema" />), the top (DMZ) fits in 860 for the
+    /// rest.</summary>
+    private sealed record Layout(int Width, int Ox, int Top, IReadOnlyList<EtatPieceDto> Connectors, IReadOnlyList<(int X, int Y, int W, int H)> Boxes)
+    {
+        public static Layout Of(EtatWilcoDto state)
+        {
+            var connectors = state.Pieces.Where(p => p.Kind == EtatPieceKind.Connector).ToList();
+            var (width, ox, _) = EtatWilcoSchema.Of(connectors.Count);
+            return new Layout(width, ox, state.PortalConfigured ? 0 : 196, connectors, EtatWilcoSchema.ConnectorBoxes(connectors.Count));
+        }
+    }
+}

@@ -1,0 +1,276 @@
+@inject IProxmoxApiClient _Api
+@implements IDisposable
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Cap I/O" (Health, "I/O delay" point): a single window. First the VMs that read and write
+    the most on the node (last hour); then, for the chosen VM, one cap per disk: throughput (MB/s) and operations (IOPS), for read
+    and write, applied live. The suggested cap is a share of the average throughput of the hour (setting); an emptied field removes the cap.
+    A container has no I/O cap in Proxmox: we say so, without a button.
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" TitleIcon="bi-speedometer2" CssClass="vm-dialog hio-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Vm is null)
+        {
+            @if (_Load is null && _Error is null)
+            {
+                <LoadingSpinner/>
+            }
+            else if (_Load is { } load)
+            {
+                <p class="hio-lead">@T("Les VM qui lisent et écrivent le plus, sur la dernière heure")</p>
+                @if (load.Items.Count == 0)
+                {
+                    <p class="text-muted">@T("Aucune VM ne lit ni n'écrit en ce moment sur {0}.", load.Node)</p>
+                }
+
+                <ul class="hio-list">
+                    @foreach (var item in load.Items)
+                    {
+                        <li>
+                            <div>
+                                <strong>@item.Name</strong>
+                                <span class="text-muted small">@(item.IsContainer ? T("CT") : T("VM")) @item.VmId @(item.IsContainer ? " · " + T("conteneur") : "")</span>
+                                <br/>
+                                <span>@T("{0} Mo/s lus · {1} Mo/s écrits", Mega(item.ReadBps), Mega(item.WriteBps))</span>
+                                <span class="text-muted small">· @T("{0} % des E/S du nœud", item.SharePercent)</span>
+                            </div>
+                            <DisabledReason Reason="@(item.IsContainer ? T("Un conteneur n'a pas de plafond d'E/S dans Proxmox. Migrer ou déplacer ses disques reste possible.") : null)">
+                                <button type="button" class="btn btn-cmd @ActionTones.Css(ActionTone.Yellow)" disabled="@item.IsContainer" @onclick="() => ChooseAsync(item.VmId)">
+                                    <i class="bi bi-speedometer2" aria-hidden="true"></i> @T("Plafonner les E/S")
+                                </button>
+                            </DisabledReason>
+                        </li>
+                    }
+                </ul>
+            }
+        }
+        else if (_Limits is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Limits is { } limits)
+        {
+            <p class="hio-lead"><strong>@limits.Name</strong> <span class="text-muted">@T("VM {0} · {1} Mo/s lus et {2} Mo/s écrits sur la dernière heure", limits.VmId, Mega(limits.AverageReadBps), Mega(limits.AverageWriteBps))</span></p>
+            @if (limits.IsContainer)
+            {
+                <p class="text-muted">@T("Un conteneur n'a pas de plafond d'E/S dans Proxmox. Migrer ou déplacer ses disques reste possible.")</p>
+            }
+            else if (limits.Disks.Count == 0)
+            {
+                <p class="text-muted">@T("Cette VM n'a aucun disque qu'un plafond peut viser.")</p>
+            }
+
+            @foreach (var disk in limits.Disks)
+            {
+                <section class="hio-disk">
+                    <header>
+                        <code>@disk.Key</code> <span class="text-muted small">@disk.Storage @(disk.Size is null ? "" : "· " + disk.Size)</span>
+                        <span class="small @(disk.Current.HasAny ? "" : "text-muted")">@(disk.Current.HasAny ? T("Actuel : {0}", CurrentText(disk.Current)) : T("Actuel : pas de plafond"))</span>
+                    </header>
+                    <table class="hio-grid">
+                        <thead>
+                        <tr><th></th><th>@T("Lecture")</th><th>@T("Écriture")</th></tr>
+                        </thead>
+                        <tbody>
+                        <tr>
+                            <th>@T("Débit")</th>
+                            <td>@Field(disk.Key, "mbps_rd", T("Mo/s"))</td>
+                            <td>@Field(disk.Key, "mbps_wr", T("Mo/s"))</td>
+                        </tr>
+                        <tr>
+                            <th>@T("Opérations")</th>
+                            <td>@Field(disk.Key, "iops_rd", T("IOPS"))</td>
+                            <td>@Field(disk.Key, "iops_wr", T("IOPS"))</td>
+                        </tr>
+                        </tbody>
+                    </table>
+                    @if (FieldError(disk.Key) is { } fieldError)
+                    {
+                        <p class="text-danger small">@fieldError</p>
+                    }
+                </section>
+            }
+
+            @if (limits.Disks.Count > 0)
+            {
+                <p class="text-muted small">@T("Proposé : environ {0} % du débit moyen de l'heure. Appliqué tout de suite, sans redémarrage. Un champ vidé retire le plafond.", limits.ProposedPercent)</p>
+            }
+        }
+        @if (_Datacenter is not null && _Vm is not null && _Limits is { Disks.Count: > 0 })
+        {
+            <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(_Datacenter, _Limits.Name, Passkey: PasskeyPlan.ForGuest(GuestType.Qemu, _Vm.Value, [AuditActions.GuestIoLimit]))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Limits is { Disks.Count: > 0 } form)
+        {
+            @if (form.Disks.Any(d => d.Current.HasAny))
+            {
+                <button type="button" class="btn btn-outline-secondary" disabled="@(_Busy || !_Ready || _Access.IsViewingAs)" @onclick="RemoveAllAsync">
+                    <i class="bi bi-x-circle" aria-hidden="true"></i> @T("Retirer le plafond")
+                </button>
+            }
+
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Access.IsViewingAs || HasFieldError)" Tone="ActionTone.Yellow" CssClass="btn-cmd vm-dialog-primary" OnClick="() => SaveAsync(false)">
+                <i class="bi bi-speedometer2" aria-hidden="true"></i> @(form.Disks.Any(d => d.Current.HasAny) ? T("Enregistrer") : T("Plafonner les E/S"))
+            </ArmedSubmit>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    /// <summary>Reading of the current opening: a window reopened on another target abandons the earlier reading.</summary>
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private DatacenterRef? _Datacenter;
+    private NodeIoLoadDto? _Load;
+    private GuestIoLimitsDto? _Limits;
+    private ErrorDetail? _Error;
+    private int? _Vm;
+    private string _Node = "";
+    private bool _Ready;
+    private bool _Busy;
+    private readonly Dictionary<(string Disk, string Field), string> _Values = [];
+
+    /// <summary>Cap set or removed: the Health point is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private string Title => _Limits is { } limits ? T("Plafonner les E/S de {0}", limits.Name) : T("Plafonner les E/S");
+
+    private static string Mega(long bytesPerSecond) => (bytesPerSecond / 1_048_576.0).ToString(bytesPerSecond >= 10 * 1_048_576L ? "0" : "0.0", CultureInfo.CurrentCulture);
+
+    private string CurrentText(IoLimitsDto limits)
+    {
+        var parts = new List<string>();
+        if (limits.MbpsRead is { } r)
+            parts.Add(T("{0} Mo/s lus", r));
+        if (limits.MbpsWrite is { } w)
+            parts.Add(T("{0} Mo/s écrits", w));
+        if (limits.IopsRead is { } ir)
+            parts.Add(T("{0} IOPS lus", ir));
+        if (limits.IopsWrite is { } iw)
+            parts.Add(T("{0} IOPS écrits", iw));
+        return string.Join(" · ", parts);
+    }
+
+    private RenderFragment Field(string disk, string field, string unit) => __builder =>
+    {
+        <input type="text" inputmode="numeric" class="form-control hio-input" placeholder="@T("Sans plafond")" value="@_Values.GetValueOrDefault((disk, field))"
+               @onchange="e => SetField(disk, field, e.Value?.ToString())" aria-label="@T("{0} : {1}", disk, field)"/>
+        <span class="text-muted small">@unit</span>
+    };
+
+    /// <summary>Opens the window on a node (the busiest VMs), or directly on a VM.</summary>
+    public async Task ShowAsync(DatacenterRef datacenter, string node, int? vmId = null)
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_Datacenter, _Node, _Load, _Limits, _Error, _Vm, _Busy, _Ready) = (datacenter, node, null, null, null, null, false, false);
+        _Values.Clear();
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (vmId is { } id)
+        {
+            await ChooseAsync(id);
+            return;
+        }
+
+        var read = await _Api.GetNodeIoLoadAsync(datacenter.Id, node);
+        if (ct.IsCancellationRequested)
+            return;
+        (_Load, _Error) = (read.Data, read.Error);
+        StateHasChanged();
+    }
+
+    private async Task ChooseAsync(int vmId)
+    {
+        var ct = _Reads.Renew();
+        (_Vm, _Limits, _Error) = (vmId, null, null);
+        _Values.Clear();
+        StateHasChanged();
+        var read = await _Api.GetIoLimitsAsync(_Datacenter!.Id, vmId);
+        if (ct.IsCancellationRequested)
+            return;
+        (_Limits, _Error) = (read.Data, read.Error);
+        if (_Limits is not null)
+        {
+            foreach (var disk in _Limits.Disks)
+            {
+                // The caps set are shown as is; a disk without a cap receives the suggested throughput (editable, nothing is written before "Cap").
+                var shown = disk.Current.HasAny ? disk.Current : disk.Proposed ?? new IoLimitsDto();
+                Set(disk.Key, "mbps_rd", shown.MbpsRead);
+                Set(disk.Key, "mbps_wr", shown.MbpsWrite);
+                Set(disk.Key, "iops_rd", shown.IopsRead);
+                Set(disk.Key, "iops_wr", shown.IopsWrite);
+            }
+        }
+
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void SetField(string disk, string field, string? text) => _Values[(disk, field)] = text ?? "";
+
+    private void Set(string disk, string field, long? value) => _Values[(disk, field)] = value?.ToString(CultureInfo.InvariantCulture) ?? "";
+
+    private long? Read(string disk, string field) => DiskIoLimitRules.TryReadField(_Values.GetValueOrDefault((disk, field)), out var value) ? value : null;
+
+    private IoLimitsDto Typed(string disk) =>
+        new() { MbpsRead = Read(disk, "mbps_rd"), MbpsWrite = Read(disk, "mbps_wr"), IopsRead = Read(disk, "iops_rd"), IopsWrite = Read(disk, "iops_wr") };
+
+    /// <summary>Refused input of a disk: a text that is not an integer, or a value out of limits (empty: no cap).</summary>
+    private string? FieldError(string disk) =>
+        new[] { "mbps_rd", "mbps_wr", "iops_rd", "iops_wr" }.Any(f => !DiskIoLimitRules.TryReadField(_Values.GetValueOrDefault((disk, f)), out _))
+            ? T("Un nombre entier, ou vide pour aucun plafond.")
+            : DiskIoLimitRules.Invalid(Typed(disk)) switch
+            {
+                "mbps" => T("Le débit doit aller de 1 à {0} Mo/s.", DiskIoLimitRules.MaxMbps),
+                "iops" => T("Les opérations doivent aller de {0} à {1} par seconde.", DiskIoLimitRules.MinIops, DiskIoLimitRules.MaxIops),
+                _ => null
+            };
+
+    private bool HasFieldError => _Limits?.Disks.Any(d => FieldError(d.Key) is not null) == true;
+
+    private Task RemoveAllAsync() => SaveAsync(true);
+
+    private async Task SaveAsync(bool remove)
+    {
+        if (_Busy)
+            return;
+
+        if (_Limits is null || _Vm is not { } vmId || _Datacenter is null || (!remove && HasFieldError))
+            return;
+        _Busy = true;
+        _Error = null;
+        var request = new GuestIoLimitsRequest
+        {
+            Disks =
+            [
+                .. _Limits.Disks.Select(d => new GuestDiskIoLimit
+                {
+                    Disk = d.Key,
+                    Limits = remove ? new IoLimitsDto() : Typed(d.Key)
+                })
+            ]
+        };
+        var done = remove ? T("Plafond retiré sur {0}", _Limits.Name) : T("Plafond posé sur {0}", _Limits.Name);
+        var result = await _Runner.RunInFormAsync(() => _Api.SetIoLimitsAsync(_Datacenter.Id, vmId, request), T("Plafonner les E/S — {0}", _Limits.Name), done, error => _Error = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

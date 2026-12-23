@@ -1,0 +1,51 @@
+/* "High availability" window: current state as a banner, numbered steps, choices as squares. Tokens only. */
+
+.ha-status {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+    padding: 1rem 1.25rem;
+    border-radius: var(--radius-14);
+}
+
+.ha-status.on { background: var(--success-bg); }
+.ha-status.off { background: var(--badge-neutral-bg); }
+.ha-status-icon { font-size: 2.25rem; }
+.ha-status.on .ha-status-icon { color: var(--success-text); }
+.ha-status.off .ha-status-icon { color: var(--badge-neutral-text); }
+.ha-status-text { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.ha-status-text strong { font-size: 1.05rem; font-weight: 600; color: var(--text-primary); }
+.ha-status-text span { font-size: 0.8125rem; color: var(--text-secondary); }
+
+.ha-step { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1.1rem; }
+.ha-step-title { margin: 0; font-size: 0.8125rem; font-weight: 600; color: var(--text-primary); }
+.ha-step-sub { font-weight: 400; color: var(--text-muted); }
+
+.ha-squares { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.6rem; }
+.ha-squares-wide { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+
+.ha-square {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0.7rem 0.85rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+    background: var(--bg-card);
+    cursor: pointer;
+}
+
+.ha-square:hover { border-color: var(--primary); }
+.ha-square.chosen { border: 2px solid var(--primary); background: var(--selected-bg); }
+.ha-square-head { display: flex; align-items: center; gap: 0.5rem; }
+.ha-square-head input { accent-color: var(--primary); }
+.ha-square-head strong { font-weight: 600; color: var(--text-primary); }
+.ha-square-hint { font-size: 0.75rem; color: var(--text-muted); }
+
+/* Restarts and relocations (max_restart, max_relocate): two small numbers side by side. */
+.ha-tries { display: flex; flex-wrap: wrap; gap: 0.75rem 1.5rem; }
+.ha-tries .ha-step-title { display: flex; align-items: center; gap: 0.5rem; font-weight: 600; }
+.ha-tries .form-control { width: 4.5rem; }
+.ha-tries small { font-weight: 400; color: var(--text-muted); }

@@ -1,0 +1,1140 @@
+@page "/datacenters/{Id}/ceph"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject UiState _Ui
+@inject PublicSettingsState _Settings
+@inject HubService _Hub
+@inject GuestActionRunner _Runner
+@inject NavigationManager _Navigation
+@inject RouteResolver _Routes
+@inject CephOverviewState _Kept
+@inject ViewAsState _ViewAs
+@inject IJSRuntime _Js
+@implements IDisposable
+@using Entities.Settings
+
+@*
+    Ceph page of a datacenter: sub-part of its page (the datacenter comes from the address, no more choice at the top of the page). The
+    old address "/ceph?dc=…" leads there (CephRedirect). As a "key figures" slide: status, large ring of the raw capacity (mark at the
+    threshold), OSDs, monitors and PGs as rings; alerts as cards; the detail (OSDs, pools and PGs to adjust, monitors and managers,
+    placement groups and rebuild, capacity, flags, detail lines of the checks) in the tabs at the bottom. The overview has no Pools or
+    OSD cards: they would duplicate the tabs. In the dark theme, the navy panel.
+*@
+@* A single access: the Ceph tab of the datacenter page (Embedded); the old address redirects to it. *@
+
+@{
+    var available = _Overview is { Available: true };
+}
+<div class="ceph">
+    <section class="ceph-hero @(available ? "" : "ceph-hero-short")">
+        <div class="ceph-hero-id">
+            @* Tab of the datacenter page: a single header (that of the page); here, the state and the actions only. *@
+            @if (!Embedded)
+            {
+                <h1 class="ceph-title">@T("Ceph")<span class="ceph-title-dot">.</span></h1>
+            }
+            @if (_Overview is { Available: true } header)
+            {
+                var level = CephHealthLevel.Of(header);
+                <span class="ceph-pill ceph-pill-@CephHealthLevel.Tone(level)" title="@($"{CephHealthLevel.Text(level)} ({header.Health})")">
+                    <i class="bi @CephHealthLevel.Icon(level)" aria-hidden="true"></i>
+                    <span>@CephHealthLevel.Word(level)</span>
+                </span>
+                <span class="ceph-meta">
+                    @if (header.Versions.Count > 0)
+                    {
+                        <span class="@(header.Versions.Count > 1 ? "ceph-meta-warn" : "")"
+                              title="@(header.Versions.Count > 1 ? T("Versions différentes selon les nœuds : mise à jour en cours ou incomplète") : T("Version de Ceph"))">
+                            @($"{(header.Release is null ? "" : $"{header.Release} ")}{CephPageRules.VersionsText(header.Versions)}")
+                        </span>
+                    }
+                    @if (header.Network is { } network)
+                    {
+                        @* Network encryption (msgr2): one click opens "Encrypt the Ceph network" (modes read, commands to run). *@
+                        <span aria-hidden="true">·</span>
+                        <button type="button" class="ceph-meta-net @(network.State != CephNetworkState.Secure && CephNetworkRules.NeedsHealthInfo(header) ? "ceph-meta-warn" : "")"
+                                title="@T("Modes du réseau de Ceph (msgr2) : entre démons, services, clients")" @onclick="() => OpenNetworkAsync(network)">
+                            <i class="bi @CephNetworkDialog.Icon(network.State)" aria-hidden="true"></i>
+                            @CephNetworkDialog.StateText(network.State)
+                        </button>
+                    }
+                    @if (header.Node is not null)
+                    {
+                        <span aria-hidden="true">·</span>
+                        <span title="@T("Nœud interrogé")">@header.Node</span>
+                    }
+                    <span aria-hidden="true">·</span>
+                    @* Last known view served right away (slow or failed reread, stopped node): its age is said. *@
+                    @{ var age = DateTimeOffset.UtcNow - header.CheckedAt; }
+                    <span title="@T("Heure de la dernière lecture de Ceph") @header.CheckedAt.ToLocalTime().ToString("HH:mm:ss", CultureInfo.CurrentCulture)">@(!CephPageRules.RereadsOnOpen(header.CheckedAt, DateTimeOffset.UtcNow)
+                        ? header.CheckedAt.ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture)
+                        : age < TimeSpan.FromMinutes(1) ? T("relu il y a {0} s", (int)age.TotalSeconds)
+                        : T("relu {0}", Entities.Services.OperationCatalog.Ago(header.CheckedAt, DateTimeOffset.UtcNow, TimeZoneInfo.Local)))</span>
+                </span>
+            }
+            <div class="ceph-actions">
+                @if (_Overview is { Available: true } paused && CanManageCeph && !IsPaused(paused))
+                {
+                    <button type="button" class="btn btn-cmd ceph-pause-btn @ActionTones.Css(ActionTone.Navy)" @onclick="() => OpenPauseAsync(false)" title="@T("noout et norebalance pendant une intervention")">
+                        <i class="bi bi-wrench-adjustable-circle" aria-hidden="true"></i> @T("Maintenance Ceph")
+                    </button>
+                }
+                @if (_Overview is { Available: true, Node: { } node } && _Datacenter is not null && WebLinks.HasUi(_Datacenter))
+                {
+                    <a class="btn btn-secondary btn-icon" href="@WebLinks.Node(_Datacenter, node)" target="_blank" rel="noopener"
+                       title="@(T("Nœud {0} dans l'interface Proxmox (menu Ceph du nœud)", node))" aria-label="@(T("{0} dans Proxmox (menu Ceph)", node))">
+                        <i class="bi bi-box-arrow-up-right"></i>
+                    </a>
+                }
+                @if (_Overview is { Installed: true } && CanManageCeph)
+                {
+                    <PageMoreMenu Commands="_Commands">
+                        <a class="vm-more-item" href="@($"/tools?dc={AppLinks.Dc(Id)}&tool={ToolIds.CephSetup}")"
+                           title="@T("Moniteurs, managers, OSD sur les disques libres")">
+                            <i class="bi bi-gear" aria-hidden="true"></i> @T("Configurer Ceph")
+                        </a>
+                    </PageMoreMenu>
+                }
+                else
+                {
+                    <PageMoreMenu Commands="_Commands"/>
+                }
+                <RefreshButton OnClick="RefreshAsync" Loading="@(_Loading)" />
+            </div>
+        </div>
+
+        @if (_Overview is { Available: true } hero)
+        {
+            @if (hero.Capacity is { } capacity)
+            {
+                var used = capacity.UsedRatio;
+                <div class="ceph-hero-ring"
+                     title="@(T("Capacité brute : {0} ({1}, {2} libres). Trait : repère à {3} (paramètre « Repère de la capacité Ceph »). Orange à {4}, rouge à {5} (seuils de la Santé).", DisplayFormat.Percent(used), DatacenterPlanRules.UsedOfTotal(capacity.Used, capacity.Total), DisplayFormat.Bytes(capacity.Available), DisplayFormat.WholePercent(_Thresholds.Marker), DisplayFormat.WholePercent(_Thresholds.Warning), DisplayFormat.WholePercent(_Thresholds.Critical)))">
+                    <svg class="ceph-big-ring" viewBox="0 0 36 36" role="img" aria-label="@(T("Capacité brute {0}, repère {1}", DisplayFormat.Percent(used), DisplayFormat.WholePercent(_Thresholds.Marker)))">
+                        <circle cx="18" cy="18" r="15.9155" class="ceph-big-track"/>
+                        @if (used > 0)
+                        {
+                            <circle cx="18" cy="18" r="15.9155" class="ceph-big-fill ceph-stroke-@CapacityTone(used)" transform="rotate(-90 18 18)"
+                                    stroke-dasharray="@string.Create(CultureInfo.InvariantCulture, $"{used * 100:0.##} 100")"/>
+                        }
+                        <line x1="18" y1="0.8" x2="18" y2="4.4" class="ceph-big-marker"
+                              transform="@string.Create(CultureInfo.InvariantCulture, $"rotate({_Thresholds.Marker * 360:0.#} 18 18)")"/>
+                        <text x="18" y="18.6" class="ceph-big-value">@string.Create(CultureInfo.CurrentCulture, $"{used * 100:0.0}")</text>
+                        <text x="18" y="22.8" class="ceph-big-unit">@T("% brut utilisé")</text>
+                    </svg>
+                    @* The used capacity in TB, replication deducted, under the raw ring. *@
+                    @if (DatacenterSheetRules.CephNet(capacity) is { } heroNet)
+                    {
+                        <div class="ceph-hero-net small text-muted">@T("utilisé {0} sur {1} utiles", DisplayFormat.Bytes(heroNet.Used), DisplayFormat.Bytes(heroNet.Total))</div>
+                    }
+                </div>
+            }
+            else
+            {
+                <p class="ceph-hero-ring ceph-muted">@T("Ceph ne donne pas sa capacité dans son statut.")</p>
+            }
+
+            var monitorsInQuorum = hero.Monitors.Count(m => m.InQuorum);
+            var osdTone = CephPageRules.Tone(TileLevels.Osds(hero.Osds));
+            var monTone = CephPageRules.Tone(TileLevels.Shortfall(monitorsInQuorum, hero.Monitors.Count, HealthSeverity.Critical));
+            var pgTone = CephPageRules.Tone(TileLevels.Shortfall(hero.Pgs.Clean, hero.Pgs.Total, HealthSeverity.Warning));
+            <div class="ceph-keyfigs">
+                <a class="ceph-figure ceph-figure-link" href="@($"{AppLinks.Ceph(Id)}#ceph-detail")" @onclick="() => _Detail = DetailOsds" title="@(T("OSD démarrés (up) {0} / {1}, dans le cluster (in) {2} / {3}", hero.Osds.Up, hero.Osds.Total, hero.Osds.In, hero.Osds.Total))">
+                    <span class="ceph-ring"><svg class="ceph-mini-ring" viewBox="0 0 56 56" role="img" aria-label="@(T("{0} OSD up sur {1}, {2} in", hero.Osds.Up, hero.Osds.Total, hero.Osds.In))">
+                        <circle cx="28" cy="28" r="22" class="ceph-mini-track"/>
+                        @foreach (var (arc, tone) in CephPageRules.OsdArcs(hero))
+                        {
+                            <circle cx="28" cy="28" r="22" class="ceph-mini-arc ceph-stroke-@tone" transform="rotate(-90 28 28)"
+                                    stroke-dasharray="@arc.DashArray" stroke-dashoffset="@arc.DashOffset"/>
+                        }
+                    </svg><i class="bi bi-device-hdd ceph-ring-icon ceph-text-@osdTone" aria-hidden="true"></i></span>
+                    <span class="ceph-figure-text">
+                        <span class="ceph-figure-value ceph-text-@osdTone">@($"{CephPageRules.UpAndIn(hero)} / {hero.Osds.Total}")</span>
+                        <span class="ceph-figure-label">@T("OSD up et in")</span>
+                    </span>
+                </a>
+                <a class="ceph-figure ceph-figure-link" href="@($"{AppLinks.Ceph(Id)}#ceph-detail")" @onclick="() => _Detail = DetailMonitors" title="@MonitorsTitle(hero)">
+                    <span class="ceph-ring"><svg class="ceph-mini-ring" viewBox="0 0 56 56" role="img" aria-label="@(T("{0} moniteurs sur {1} en quorum", monitorsInQuorum, hero.Monitors.Count))">
+                        <circle cx="28" cy="28" r="22" class="ceph-mini-track"/>
+                        @{
+                            var monArcs = CephPageRules.Segments(hero.Monitors.Count, CephPageRules.MiniCircumference, CephPageRules.MiniGap);
+                        }
+                        @for (var i = 0; i < monArcs.Count; i++)
+                        {
+                            <circle cx="28" cy="28" r="22" class="ceph-mini-arc ceph-stroke-@(hero.Monitors[i].InQuorum ? "ok" : "bad")" transform="rotate(-90 28 28)"
+                                    stroke-dasharray="@monArcs[i].DashArray" stroke-dashoffset="@monArcs[i].DashOffset"/>
+                        }
+                    </svg><i class="bi bi-eye ceph-ring-icon ceph-text-@monTone" aria-hidden="true"></i></span>
+                    <span class="ceph-figure-text">
+                        <span class="ceph-figure-value ceph-text-@monTone">@($"{monitorsInQuorum} / {hero.Monitors.Count}")</span>
+                        <span class="ceph-figure-label">@T("Moniteurs en quorum")</span>
+                    </span>
+                </a>
+                <a class="ceph-figure ceph-figure-link" href="@($"{AppLinks.Ceph(Id)}#ceph-detail")" @onclick="() => _Detail = DetailPgs" title="@PgTitle(hero)">
+                    <span class="ceph-ring"><svg class="ceph-mini-ring" viewBox="0 0 56 56" role="img" aria-label="@(T("{0} PG sains sur {1}", hero.Pgs.Clean, hero.Pgs.Total))">
+                        <circle cx="28" cy="28" r="22" class="ceph-mini-track"/>
+                        @{
+                            var clean = DisplayFormat.Ratio(hero.Pgs.Clean, hero.Pgs.Total);
+                            var cleanArc = CephPageRules.Arc(0, clean, CephPageRules.MiniCircumference, clean < 1 ? CephPageRules.MiniGap : 0);
+                            var restArc = CephPageRules.Arc(clean, hero.Pgs.Total > 0 ? 1 : 0, CephPageRules.MiniCircumference, CephPageRules.MiniGap);
+                        }
+                        @if (cleanArc is not null)
+                        {
+                            <circle cx="28" cy="28" r="22" class="ceph-mini-arc ceph-stroke-ok" transform="rotate(-90 28 28)"
+                                    stroke-dasharray="@cleanArc.DashArray" stroke-dashoffset="@cleanArc.DashOffset"/>
+                        }
+                        @if (restArc is not null)
+                        {
+                            <circle cx="28" cy="28" r="22" class="ceph-mini-arc ceph-stroke-warn" transform="rotate(-90 28 28)"
+                                    stroke-dasharray="@restArc.DashArray" stroke-dashoffset="@restArc.DashOffset"/>
+                        }
+                    </svg><i class="bi bi-grid-3x3-gap ceph-ring-icon ceph-text-@pgTone" aria-hidden="true"></i></span>
+                    <span class="ceph-figure-text">
+                        <span class="ceph-figure-value ceph-text-@pgTone">@($"{hero.Pgs.Clean} / {hero.Pgs.Total}")</span>
+                        <span class="ceph-figure-label" title="@T("Placement groups active+clean")">@T("PG sains")</span>
+                    </span>
+                </a>
+            </div>
+        }
+    </section>
+
+    @* Mixed versions: a banner under the rings, the nodes behind; "Align" (CephAlignDialog) is the complete action: packages, then
+       services one by one. *@
+    @if (_Overview is { Available: true } mixedNow && CephPageRules.Mixed(mixedNow.Hosts) is { } mixed)
+    {
+        <div class="ceph-mixed" role="status">
+            <i class="bi bi-layers-half" aria-hidden="true"></i>
+            <span class="ceph-mixed-text">
+                <strong>@T("Versions de Ceph mêlées")</strong>
+                <span>@(ObjectList.Values(mixed.Behind.Select(b => T("{0} tourne en {1}", b.Host, b.Version))) + T(" ; {0} en {1}.", ObjectList.Values(mixed.UpToDate), mixed.Newest))</span>
+            </span>
+            @if (CanManageCeph)
+            {
+                @foreach (var behind in mixed.Behind)
+                {
+                    <button type="button" class="btn btn-cmd btn-sm act-yellow" @onclick="() => AlignAsync(behind.Host)"><i class="bi bi-arrow-up-circle" aria-hidden="true"></i> @T("Aligner {0}", behind.Host)</button>
+                }
+            }
+            else
+            {
+                <a class="btn btn-secondary btn-sm" href="/help/ceph"><i class="bi bi-question-circle" aria-hidden="true"></i> @T("Comment faire")</a>
+            }
+        </div>
+    }
+
+    @* Stopped services (first-level troubleshooting): the cause in plain words and the button that fixes it, under the rings. *@
+    @if (CanManageCeph && _Overview is { Available: true } failingNow && CephRescueRules.Failing(failingNow) is { Count: > 0 } failing)
+    {
+        <CephFailuresPanel DatacenterId="@Id" Signature="@string.Join(',', failing.Select(f => f.Service))" OnLaunched="OnOsdJobLaunchedAsync"/>
+    }
+
+    @if (_Overview is { Available: true } pausedNow && IsPaused(pausedNow))
+    {
+        @* Banner as long as the Ceph maintenance is set: the flags set, "End the maintenance" through the same window. *@
+        <div class="ceph-paused" role="status">
+            <i class="bi bi-wrench-adjustable-circle-fill" aria-hidden="true"></i>
+            <span class="ceph-paused-text"><strong>@T("Ceph en maintenance")</strong> · @ObjectList.Values(PauseFlags(pausedNow))</span>
+            @if (CanManageCeph)
+            {
+                <button type="button" class="btn btn-cmd btn-sm act-green" @onclick="() => OpenPauseAsync(true)"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Terminer la maintenance")</button>
+            }
+        </div>
+    }
+
+    <ApiErrorAlert Error="_Error" OnRetry="RefreshAsync"/>
+
+    @if (_PartialOnly)
+    {
+        <div class="alert alert-info">
+            <span>
+                @T("Vous ne voyez qu'un pool, des VM ou des nœuds de ce datacenter (page Droits) : Ceph porte sur le datacenter entier.")
+                <a href="@AppLinks.Datacenter(Id)">@T("Retour au datacenter")</a>
+            </span>
+        </div>
+    }
+    else if (_Overview is null)
+    {
+        @if (_Loading)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else if (_Overview.Error is not null)
+    {
+        <div class="alert alert-danger">
+            <span><strong>@T("Ceph illisible sur « {0} »", _Overview.Datacenter.Name)</strong>@T(" : ")@_Overview.Error</span>
+            <button class="btn btn-link btn-sm" @onclick="RefreshAsync">@T("Réessayer")</button>
+        </div>
+    }
+    else if (!_Overview.Installed)
+    {
+        <div class="empty-state" title="@T("Ceph absent, ou externe et seulement monté comme stockage.")">
+            <i class="bi bi-diagram-3"></i>
+            <p>@T("Pas de Ceph sur ce datacenter.")</p>
+            @if (CanManageCeph)
+            {
+                <a class="btn btn-outline-secondary btn-sm" href="@($"/tools?dc={AppLinks.Dc(Id)}&tool={ToolIds.CephSetup}")"><i class="bi bi-gear" aria-hidden="true"></i> @T("Configurer Ceph")</a>
+            }
+        </div>
+    }
+    else
+    {
+        var o = _Overview;
+        // An alert muted (Ceph) or ignored by a Health rule (wilco) is not "active": it is counted separately.
+        var ignoredChecks = o.Checks.Count(c => !c.Muted && HealthAlertRules.IsCephCheckIgnored(_IgnoredRules, c.Code));
+        var activeChecks = o.Checks.Count(c => !c.Muted) - ignoredChecks;
+        var mutedChecks = o.Checks.Count - o.Checks.Count(c => !c.Muted);
+        var flagsCovered = o.Checks.Any(c => CephPageRules.AlertKind(c.Code) == CephAlertKind.Flags);
+
+        @if (o.Unread.Count > 0)
+        {
+            <div class="alert alert-warning">
+                <div>
+                    <strong>@T("Lecture partielle")</strong> @T(": les blocs concernés sont vides.")
+                    <ul class="mb-0">
+                        @foreach (var unread in o.Unread)
+                        {
+                            <li>@unread</li>
+                        }
+                    </ul>
+                </div>
+            </div>
+        }
+
+        @* ------------------------------------------------------------------ Performance: throughput, IOPS and access time, as curves
+           The same readings as the Ceph tile of the datacenter page (LiveScope); click: the detail, with its window of 5, 15 or 60 minutes. *@
+        <LiveScope Targets="[LiveTarget.ForDatacenter(Id)]" Context="live">
+        @{
+            var samples = live.Samples(Id);
+            var end = live.End(Id);
+            var frozen = live.DownSince(Id) is not null;
+            var now = frozen ? null : samples.LastOrDefault(x => x.Ceph is not null)?.Ceph;
+            var request = new LiveDetailRequest(LiveTarget.ForDatacenter(Id), o.Datacenter.Name);
+            var readBytes = LivePlot.Ceph(samples, c => c.ReadBytes);
+            var writeBytes = LivePlot.Ceph(samples, c => c.WriteBytes);
+            var readOps = LivePlot.Ceph(samples, c => c.ReadOps);
+            var writeOps = LivePlot.Ceph(samples, c => c.WriteOps);
+            var access = LivePlot.Ceph(samples, c => c.LatencyMs);
+        }
+        <section class="ceph-section" aria-labelledby="ceph-perf-title">
+            <div class="ceph-section-head">
+                <h2 id="ceph-perf-title" class="ceph-h2">@T("Performances")<span class="ceph-accent">.</span></h2>
+                <span class="ceph-muted">@T("{0} dernières minutes, en direct", _SparkMinutes)</span>
+            </div>
+            <div class="ceph-perf">
+                <StatCard Icon="bi-speedometer2" Value="@(frozen ? "—" : LiveFormat.Or(now is null ? null : LivePlot.Sum(now.ReadBytes, now.WriteBytes), LiveFormat.Rate))"
+                          Label="@T("Débit")" OnClick="() => live.OpenAsync(request)" Title="@T("Débit des clients Ceph, en lecture et en écriture")"
+                          ChartNote="@(now is null ? null : T("lecture {0} · écriture {1}", LiveFormat.Or(now.ReadBytes, LiveFormat.Rate), LiveFormat.Or(now.WriteBytes, LiveFormat.Rate)))">
+                    <Chart>
+                        <LiveSpark Points="readBytes" Minutes="_SparkMinutes" Hint="@live.HintFor(_SparkMinutes)" Second="writeBytes" End="end" Format="LiveFormat.Rate" Label="@T("lecture@@débit")" SecondLabel="@T("écriture")"
+                                   Frozen="frozen" OnOpen="() => live.OpenAsync(request)"/>
+                    </Chart>
+                </StatCard>
+                <StatCard Icon="bi-activity" Value="@(frozen ? "—" : LiveFormat.Or(now is null ? null : LivePlot.Sum(now.ReadOps, now.WriteOps), LiveFormat.Iops))"
+                          Label="@T("IOPS")" OnClick="() => live.OpenAsync(request)" Title="@T("Opérations par seconde des clients Ceph, en lecture et en écriture")"
+                          ChartNote="@(now is null ? null : T("lecture {0} · écriture {1}", LiveFormat.Or(now.ReadOps, LiveFormat.Iops), LiveFormat.Or(now.WriteOps, LiveFormat.Iops)))">
+                    <Chart>
+                        <LiveSpark Points="readOps" Minutes="_SparkMinutes" Hint="@live.HintFor(_SparkMinutes)" Second="writeOps" End="end" Format="LiveFormat.Iops" Label="@T("lecture@@débit")" SecondLabel="@T("écriture")"
+                                   Frozen="frozen" OnOpen="() => live.OpenAsync(request)"/>
+                    </Chart>
+                </StatCard>
+                <StatCard Icon="bi-stopwatch" Value="@(frozen ? "—" : LiveFormat.Or(now?.LatencyMs, LiveFormat.Milliseconds))"
+                          Label="@T("Temps d'accès moyen")" OnClick="() => live.OpenAsync(request)" Title="@T("Latence de commit et d'application des OSD en service, en moyenne")">
+                    <Chart>
+                        <LiveSpark Points="access" Minutes="_SparkMinutes" Hint="@live.HintFor(_SparkMinutes)" End="end" Format="LiveFormat.Milliseconds" Label="@T("temps d'accès")" Frozen="frozen" OnOpen="() => live.OpenAsync(request)"/>
+                    </Chart>
+                </StatCard>
+            </div>
+        </section>
+        </LiveScope>
+
+        @* ------------------------------------------------------------------ Alerts: one card per active check *@
+        <section class="ceph-section" aria-labelledby="ceph-alerts-title">
+            <div class="ceph-section-head">
+                <h2 id="ceph-alerts-title" class="ceph-h2">@T("Alertes")<span class="ceph-accent">.</span></h2>
+                <span class="ceph-muted" title="@CephHealthLevel.Text(CephHealthLevel.Of(o))">
+                    @(Words.N(activeChecks, T("active@@alerte"), T("actives@@alertes")) + (mutedChecks > 0 ? T(" · {0} en sourdine", mutedChecks) : "") + (ignoredChecks > 0 ? (ignoredChecks == 1 ? T(" · {0} ignorée", ignoredChecks) : T(" · {0} ignorées", ignoredChecks)) : ""))
+                </span>
+                @* Past alerts (RECENT_CRASH crashes, BlueStore slowdowns without a slowdown in progress): "Clear past events" lists them, then
+                   cleans them up; still active alerts remain.
+                   Always visible to whoever manages Ceph; greyed out with its reason when there is nothing to clean up. *@
+                @if (CanManageCeph)
+                {
+                    var past = CephPastAlertRules.AnyToClean(o.Checks);
+                    var cleanWhy = _Access.IsViewingAs ? T("Lecture seule (voir comme)")
+                        : past ? null
+                        : T("Rien à effacer : aucun plantage ni alerte passagère. Les alertes actives ne s'effacent pas, elles se règlent (voir chaque alerte).");
+                    <DisabledReason Reason="@cleanWhy">
+                        <button type="button" class="btn btn-outline-secondary btn-sm ceph-clean-btn" @onclick="OpenAlertsAsync" disabled="@(cleanWhy is not null)"
+                                title="@(cleanWhy ?? T("Archiver les plantages passés et masquer les alertes passagères (disque lent, réseau lent) : rien n'est supprimé, les alertes encore actives restent"))"><i class="bi bi-bandaid" aria-hidden="true"></i> @T("Effacer les événements passés")</button>
+                    </DisabledReason>
+                }
+                <a class="ceph-head-link" href="/help/ceph#messages-frequents">@T("Que faire ?")</a>
+            </div>
+            @* Health "Ignore" rule on Ceph: without this reminder, "To watch" here and nothing in Health seem to contradict each other. *@
+            @foreach (var rule in _IgnoredRules)
+            {
+                <p class="ceph-ignored" role="status">
+                    <i class="bi bi-bell-slash" aria-hidden="true"></i>
+                    <span>@HealthAlertRules.IgnoredOnCeph(rule, HealthAlertRules.CephReports(rule.Check, [.. o.Checks.Where(c => !c.Muted).Select(c => c.Code)], o.Flags.Count)) · @HealthAlertRules.Until(rule.ExpiresAt)</span>
+                    <a href="@HealthAlertRules.RuleLink(rule.Id)">@T("Voir la règle")</a>
+                </p>
+            }
+            @if (o.Checks.Count == 0 && o.Flags.Count == 0)
+            {
+                <p class="cph-card ceph-muted ceph-none">@T("Aucune vérification active : Ceph ne signale rien.")</p>
+            }
+            else
+            {
+                <div class="ceph-alerts" role="list">
+                    @foreach (var check in o.Checks)
+                    {
+                        var kind = CephPageRules.AlertKind(check.Code);
+                        var err = check.Severity == "HEALTH_ERR";
+                        <article role="listitem" class="ceph-alert @(check.Muted ? "ceph-alert-muted" : err ? "ceph-alert-err" : "ceph-alert-warn")"
+                                 title="@CheckTitle(check)">
+                            <div class="ceph-alert-head">
+                                <i class="bi @CephPageRules.AlertIcon(check, kind)" aria-hidden="true"></i>
+                                <span class="ceph-alert-count">@CephPageRules.AlertCount(check, CephPageRules.SlowOsds(o.Hosts, _SlowOsdMs, o.Checks).Count, o.Flags.Count)</span>
+                            </div>
+                            <span class="ceph-alert-code" title="@check.Code">@T(CephWords.Check(check.Code))</span>
+                            @if (kind == CephAlertKind.Flags && o.Flags.Count > 0)
+                            {
+                                <span class="ceph-alert-text">@(Words.Of(o.Flags.Count, T("flag {0} posé", ObjectList.Values(o.Flags.Select(f => f.Name))), T("flags {0} posés", ObjectList.Values(o.Flags.Select(f => f.Name)))))</span>
+                                <span class="ceph-alert-actions">
+                                    @foreach (var flag in o.Flags)
+                                    {
+                                        @if (CanManageCeph)
+                                        {
+                                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenFlagAsync(flag.Name, false)">
+                                                <i class="bi bi-flag" aria-hidden="true"></i> @T("Retirer {0}", flag.Name)
+                                            </button>
+                                        }
+                                        <CopyButton Text="@($"ceph osd unset {flag.Name}")" Label="@T("Copier la commande")" CssClass="btn-sm ceph-copy"
+                                                    Title="@(T("Copier « ceph osd unset {0} » : à lancer sur un nœud, dans un shell root. {1}", flag.Name, FlagText(flag)))"/>
+                                    }
+                                </span>
+                            }
+                            else if (kind == CephAlertKind.PoolPgs)
+                            {
+                                <span class="ceph-alert-text">@CephPageRules.PoolPgsText(o, check)</span>
+                                <a class="ceph-alert-link" href="@($"{AppLinks.Ceph(Id)}#ceph-detail")" @onclick="() => _Detail = DetailPools"
+                                   title="@T("Onglet Pools : PG recommandés et « Appliquer »")">@T("PG recommandés")</a>
+                            }
+                            else
+                            {
+                                @if (check.Muted)
+                                {
+                                    <span class="ceph-alert-text">@T("en sourdine")</span>
+                                }
+                                @if (CephPageRules.IsSlowCheck(check.Code) && CephPageRules.SlowOsdLabels(o.Hosts, _SlowOsdMs, o.Checks) is { Count: > 0 } slow)
+                                {
+                                    @* Slow OSDs named and advice on the spot. *@
+                                    <span class="ceph-alert-text ceph-slow-osds">@string.Join(" · ", slow)</span>
+                                    <span class="ceph-alert-text ceph-advice"><i class="bi bi-lightbulb" aria-hidden="true"></i> @Messages.Ceph_SlowOsd_Advice</span>
+                                }
+                                <details class="ceph-alert-detail">
+                                    <summary>@T("détail")</summary>
+                                    <span class="ceph-alert-text" lang="en">@check.Message</span>
+                                </details>
+                                @if (check.Details.Count > 0)
+                                {
+                                    <span class="ceph-alert-actions">
+                                        <CopyButton GetText="() => ClipboardText.CephCheck(check)" Label="@Words.N(check.Details.Count, T("ligne"), T("lignes"))"
+                                                    CssClass="btn-sm ceph-copy" Title="@T("Copier la vérification et ses lignes de détail (comme ceph health detail)")"/>
+                                    </span>
+                                }
+                            }
+                        </article>
+                    }
+                    @if (o.Flags.Count > 0 && !flagsCovered)
+                    {
+                        <article role="listitem" class="ceph-alert ceph-alert-warn" title="@T("Flags posés sur le cluster (ceph osd set noout)")">
+                            <div class="ceph-alert-head">
+                                <i class="bi bi-flag-fill" aria-hidden="true"></i>
+                                <span class="ceph-alert-count">@o.Flags.Count</span>
+                            </div>
+                            <code class="ceph-alert-code">flags</code>
+                            <span class="ceph-alert-text">@ObjectList.Values(o.Flags.Select(f => f.Name))</span>
+                            <span class="ceph-alert-actions">
+                                @foreach (var flag in o.Flags)
+                                {
+                                    @if (CanManageCeph)
+                                    {
+                                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenFlagAsync(flag.Name, false)">
+                                            <i class="bi bi-flag" aria-hidden="true"></i> @T("Retirer {0}", flag.Name)
+                                        </button>
+                                    }
+                                    <CopyButton Text="@($"ceph osd unset {flag.Name}")" Label="@T("Copier la commande")" CssClass="btn-sm ceph-copy"
+                                                Title="@(T("Copier « ceph osd unset {0} » : à lancer sur un nœud, dans un shell root. {1}", flag.Name, FlagText(flag)))"/>
+                                }
+                            </span>
+                        </article>
+                    }
+                </div>
+            }
+        </section>
+
+        @* ------------------------------------------------------------------ Detail: everything the page already read, by tab *@
+        <section class="cph-card ceph-detail" id="ceph-detail" aria-label="@T("Détail de Ceph")">
+            <div class="dc-tabs ceph-tabs" role="tablist" aria-label="@T("Détail de Ceph")" data-tab-fit>
+                @foreach (var (key, label, icon) in DetailTabs(o))
+                {
+                    <button type="button" role="tab" class="dc-tab ceph-tab @(_Detail == key ? "active" : "")" aria-selected="@(_Detail == key ? "true" : "false")"
+                            title="@label" aria-label="@label" @onclick="() => _Detail = key" data-fit-item><i class="bi @icon" aria-hidden="true"></i> <span class="tab-fit-label">@label</span></button>
+                }
+                @* Never on two lines: "⋯" then icons alone. *@
+                <TabFitMore Items="@([.. DetailTabs(o).Select(t => new SheetTab(t.Key, t.Label, t.Icon))])" Current="@_Detail" OnSelect="@((string k) => _Detail = k)"/>
+                @if (_Detail is DetailOsds or DetailMonitors or DetailPools or DetailRules)
+                {
+                    <CsvExportButton FileName="@DetailFileName()" Build="() => DetailCsv(o)"/>
+                }
+            </div>
+
+            @switch (_Detail)
+            {
+                case DetailMonitors:
+                    @if (o.Monitors.Count == 0)
+                    {
+                        <p class="text-muted">@T("Moniteurs non détaillés par cette version de Ceph.")</p>
+                    }
+                    else
+                    {
+                        <div class="table-responsive">
+                            <table class="table table-sm">
+                                <thead><tr><th>@T("Moniteur")</th><th>@T("Rang")</th><th>@T("Adresse")</th><th>@T("Quorum")</th></tr></thead>
+                                <tbody>
+                                @foreach (var mon in o.Monitors)
+                                {
+                                    <tr>
+                                        <td class="fw-semibold">@mon.Name</td>
+                                        <td>@mon.Rank</td>
+                                        <td class="text-muted small">@mon.Address</td>
+                                        <td>
+                                            @if (mon.InQuorum)
+                                            {
+                                                <span class="badge badge-success">@T("dans le quorum")</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="badge badge-danger">@T("hors quorum")</span>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                    <dl class="ceph-facts">
+                        <dt>@T("Manager actif")</dt>
+                        <dd>
+                            <span class="ceph-badges">
+                                <span>@(o.Managers.Active is { Length: > 0 } active ? active : T("aucun"))</span>
+                                @if (!o.Managers.Available)
+                                {
+                                    <span class="badge badge-danger">@T("indisponible")</span>
+                                }
+                            </span>
+                        </dd>
+                        <dt>@T("En attente")</dt>
+                        <dd>
+                            @if (o.Managers.Standbys.Count > 0)
+                            {
+                                @ObjectList.Values(o.Managers.Standbys)
+                            }
+                            else if (o.Managers.StandbyCount > 0)
+                            {
+                                @($"{Words.N(o.Managers.StandbyCount, T("manager"), T("managers"))}")
+                            }
+                            else
+                            {
+                                <span class="text-warning">@T("aucun : si le manager actif tombe, plus de métriques ni d'autoscaler")</span>
+                            }
+                        </dd>
+                    </dl>
+                    break;
+
+                case DetailPgs:
+                    @if (CanManageCeph)
+                    {
+                        @* Configuration consistency (monmap, ceph.conf, services) with its repair, above the PGs to repair or check. *@
+                        <CephConsistencyBlock DatacenterId="@Id" Gesture="CephGesture.Setup" Standalone="true" OnLaunched="OnOsdJobLaunchedAsync"/>
+                    }
+                    <div class="ceph-pg-states">
+                        @foreach (var line in CephWords.PgLines(o.Pgs.States))
+                        {
+                            <div class="ceph-pg-state">
+                                <span title="@line.States">@T(line.Label)</span>
+                                <div class="usage-bar-mini">
+                                    <div class="usage-bar-fill @(line.Clean ? "usage-ok" : "usage-warning")" style="width:@CssLength.Percent(DisplayFormat.Ratio(line.Count, o.Pgs.Total))"></div>
+                                </div>
+                                <span class="text-end">@line.Count</span>
+                            </div>
+                        }
+                    </div>
+                    <h3 class="ceph-subtitle">@T("Opérations en cours")</h3>
+                    @if (o.Pgs.DegradedObjects == 0 && o.Pgs.MisplacedObjects == 0 && o.Pgs.UnfoundObjects == 0 && o.Pgs.RecoveringBytesPerSecond == 0
+                         && o.Pgs.Progress.Count == 0)
+                    {
+                        <p class="text-muted small mb-0">@T("Aucune reconstruction ni rééquilibrage en cours.")</p>
+                    }
+                    else
+                    {
+                        <ul class="ceph-ops">
+                            @if (o.Pgs.UnfoundObjects > 0)
+                            {
+                                <li>
+                                    @T("Objets introuvables : {0} : aucune copie à jour n'est joignable, leurs écritures sont bloquées (un OSD arrêté doit revenir).", o.Pgs.UnfoundObjects.ToString("N0", CultureInfo.CurrentCulture))
+                                </li>
+                            }
+                            @if (o.Pgs.DegradedObjects > 0)
+                            {
+                                <li>
+                                    @T("Objets dégradés : {0} : il leur manque une copie.", ($"{o.Pgs.DegradedObjects.ToString("N0", CultureInfo.CurrentCulture)} / {o.Pgs.DegradedTotal.ToString("N0", CultureInfo.CurrentCulture)} ({CephPageRules.RatioText(o.Pgs.DegradedObjects, o.Pgs.DegradedTotal)})"))
+                                </li>
+                            }
+                            @if (o.Pgs.MisplacedObjects > 0)
+                            {
+                                <li>
+                                    @T("Objets mal placés : {0} : toutes leurs copies existent, Ceph les déplace (backfill).", ($"{o.Pgs.MisplacedObjects.ToString("N0", CultureInfo.CurrentCulture)} / {o.Pgs.MisplacedTotal.ToString("N0", CultureInfo.CurrentCulture)} ({CephPageRules.RatioText(o.Pgs.MisplacedObjects, o.Pgs.MisplacedTotal)})"))
+                                </li>
+                            }
+                            @if (o.Pgs.RecoveringBytesPerSecond > 0)
+                            {
+                                <li>
+                                    @(T("Reconstruction : {0}/s, {1} objets/s", DisplayFormat.Bytes(o.Pgs.RecoveringBytesPerSecond), o.Pgs.RecoveringObjectsPerSecond.ToString(CultureInfo.CurrentCulture)))
+                                </li>
+                            }
+                            @foreach (var item in o.Pgs.Progress)
+                            {
+                                <li>
+                                    <div class="ceph-progress">
+                                        <span>@item.Message</span>
+                                        <UsageBar Fraction="item.Progress" Label="@DisplayFormat.Percent(item.Progress)"/>
+                                    </div>
+                                </li>
+                            }
+                        </ul>
+                    }
+                    var damaged = CephPoolRules.DamagedPgs(o.Checks);
+                    var late = CephPoolRules.LatePgs(o.Checks);
+                    @if (damaged.Count > 0 || late.Count > 0)
+                    {
+                        <ul class="mt-2 mb-0">
+                            @foreach (var pg in damaged)
+                            {
+                                <li>
+                                    <strong>@T("PG {0} endommagé", pg)</strong>
+                                    @if (CanManageCeph)
+                                    {
+                                        <button type="button" class="btn btn-outline-primary btn-sm ms-2" title="@(T("Lance ceph pg repair {0} (confirmation, armement)", pg))"
+                                                @onclick="() => RepairPgAsync(o, pg)"><i class="bi bi-wrench-adjustable" aria-hidden="true"></i> @T("Réparer")</button>
+                                    }
+                                </li>
+                            }
+                            @foreach (var pg in late)
+                            {
+                                <li>
+                                    @T("PG {0} pas vérifié à temps", pg)
+                                    @if (CanManageCeph)
+                                    {
+                                        <button type="button" class="btn btn-outline-primary btn-sm ms-2" title="@(T("Lance un deep scrub du PG {0} (confirmation, armement)", pg))"
+                                                @onclick="() => ScrubAsync(o, pg, null)"><i class="bi bi-search" aria-hidden="true"></i> @T("Vérifier")</button>
+                                    }
+                                </li>
+                            }
+                        </ul>
+                    }
+                    <p class="text-muted small mb-0 mt-2">
+                        @(T("E/S clientes : lecture {0}/s ({1} op/s), écriture {2}/s ({3} op/s).", DisplayFormat.Bytes(o.Pgs.ReadBytesPerSecond), o.Pgs.ReadOpsPerSecond.ToString(CultureInfo.CurrentCulture), DisplayFormat.Bytes(o.Pgs.WriteBytesPerSecond), o.Pgs.WriteOpsPerSecond.ToString(CultureInfo.CurrentCulture)))
+                    </p>
+                    break;
+
+                case DetailRules:
+                    @* CRUSH rules: list, create, modify, delete. *@
+                    <CephCrushRulesTab Overview="o" CanManage="CanManageCeph" Blocked="_Access.IsViewingAs"
+                                       OnCreate="@(() => _CrushRuleDialog?.ShowCreateAsync() ?? Task.CompletedTask)"
+                                       OnEdit="@((CephCrushRuleDto r) => _CrushRuleDialog?.ShowEditAsync(r) ?? Task.CompletedTask)"
+                                       OnDelete="@((CephCrushRuleDto r) => _CrushRuleDialog?.ShowDeleteAsync(r) ?? Task.CompletedTask)"/>
+                    break;
+
+                case DetailPools:
+                    @* "New pool" and "New CephFS": at the top of the tab, with the right only. *@
+                    @if (CanManageCeph)
+                    {
+                        <div class="ceph-osd-counts ceph-pool-actions">
+                            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="OpenPoolCreateAsync" disabled="@_Access.IsViewingAs"
+                                    title="@T("Créer un pool : nom, usage, copies")"><i class="bi bi-database-add" aria-hidden="true"></i> @T("Nouveau pool")</button>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="OpenFsCreateAsync" disabled="@_Access.IsViewingAs"
+                                    title="@T("Créer un CephFS et, s'il manque, ses serveurs de métadonnées")"><i class="bi bi-folder-plus" aria-hidden="true"></i> @T("Nouveau CephFS")</button>
+                        </div>
+                    }
+                    @if (o.Pools.Count == 0)
+                    {
+                        <p class="text-muted mb-0">@T("Aucun pool lu.")</p>
+                    }
+                    else
+                    {
+                        <div class="table-responsive">
+                            <table class="table table-sm mb-0 ceph-pools">
+                                <thead>
+                                <tr>
+                                    <th>@T("Pool")</th><th>@T("Type")</th><th title="@T("size / min_size")">@T("Réplicas")</th><th>@T("PG")</th><th>@T("Autoscaler")</th><th>@T("Quota")</th><th title="@T("Données du pool, sans la réplication (la valeur brute est au survol de chaque ligne).")">@T("Utilisé")</th>
+                                    <th style="min-width:150px">@T("% utilisé")</th><th title="@T("MAX AVAIL de ceph df : données encore inscriptibles, avant réplication")">@T("Disponible max")</th>
+                                    <th>@T("Règle CRUSH")</th>
+                                </tr>
+                                </thead>
+                                <tbody>
+                                @{ var sites = CephSiteRules.SiteCount(o.Hosts); }
+                                @foreach (var pool in o.Pools)
+                                {
+                                    <tr class="@(pool.System ? "text-muted" : "") @(_NewPools.Contains(pool.Name) ? "ceph-pool-new" : "")">
+                                        <td>
+                                            <span class="ceph-badges ceph-pool-cell">
+                                                <span class="fw-semibold">@pool.Name</span>
+                                                @if (pool.System)
+                                                {
+                                                    <span class="badge badge-secondary" title="@T("Pool interne de Ceph : sa taille est gérée par Ceph")">@T("interne")</span>
+                                                }
+                                                @foreach (var application in pool.Applications)
+                                                {
+                                                    <span class="badge badge-info">@application</span>
+                                                }
+                                                @if (CanManageCeph && !pool.System)
+                                                {
+                                                    @* Actions aligned to the right of the cell: aligned from one line to the next, whatever the width of the name and badge. *@
+                                                    <span class="ceph-pool-tools">
+                                                    <button type="button" class="btn btn-outline-primary btn-sm" title="@T("Vérifier les données du pool (deep scrub)")"
+                                                            @onclick="() => ScrubAsync(o, null, pool.Name)"><i class="bi bi-search" aria-hidden="true"></i> @T("Vérifier")</button>
+                                                    @* Pencil (modify) and trash (destroy the pool, or the CephFS of its pools). *@
+                                                    <button type="button" class="btn btn-icon btn-sm @ActionTones.Css(ActionTone.Blue)" title="@T("Modifier le pool")" aria-label="@T("Modifier le pool")" disabled="@_Access.IsViewingAs"
+                                                            @onclick="() => _PoolEditDialog?.ShowAsync(pool) ?? Task.CompletedTask"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+                                                    @* Quota: the column hides on a narrow screen, this button then takes over. *@
+                                                    <button type="button" class="btn btn-icon btn-sm ceph-pool-quota-narrow @ActionTones.Css(ActionTone.Blue)" title="@T("Définir ou retirer le quota de taille du pool")"
+                                                            aria-label="@T("Quota")" @onclick="() => ShowQuotaAsync(pool)"><i class="bi bi-speedometer" aria-hidden="true"></i></button>
+                                                    @{ var fs = CephFsOf(pool); }
+                                                    <button type="button" class="btn btn-icon btn-sm @ActionTones.Css(ActionTone.Red)" title="@(fs is null ? T("Détruire le pool") : T("Détruire le CephFS {0}", fs))"
+                                                            aria-label="@(fs is null ? T("Détruire le pool") : T("Détruire le CephFS {0}", fs))" disabled="@_Access.IsViewingAs"
+                                                            @onclick="() => _DestroyDialog?.ShowAsync(fs ?? pool.Name, fs is not null) ?? Task.CompletedTask"><i class="bi bi-trash" aria-hidden="true"></i></button>
+                                                    </span>
+                                                }
+                                            </span>
+                                        </td>
+                                        <td>@(pool.Type ?? "—")</td>
+                                        <td>@($"{pool.Size} / {pool.MinSize}")</td>
+                                        <td>
+                                            @if (CephReportView.PgTarget(pool) is { } pg)
+                                            {
+                                                @* PGs to adjust (no Pools card in the overview: duplicate of this tab): in steps if the increase is large. *@
+                                                var stepwise = pg != pool.RecommendedPg;
+                                                <span class="ceph-pool-pg">
+                                                    <span class="ceph-pg-warn" title="@(T("Recommandé : {0} PG (puissance de 2){1}", pool.RecommendedPg, (stepwise ? T(" ; hausse forte : par paliers ({0})", string.Join(" → ", pool.PgSteps)) : "")))">@pool.PgNum → @pg@(stepwise ? T(" · cible {0}", pool.RecommendedPg) : "")</span>
+                                                    @if (CanManageCeph)
+                                                    {
+                                                        @* Ceph not healthy: the API refuses, the button says so in advance. *@
+                                                        var refusals = CephReportView.ApplyRefusals(o);
+                                                        <button type="button" class="btn btn-outline-primary btn-sm ceph-apply" disabled="@(refusals.Count > 0)"
+                                                                title="@(refusals.Count > 0 ? T("Ceph pas sain : {0}", string.Join(Words.Semicolon, refusals)) : T("Passer {0} à {1} PG (confirmation, armement)", pool.Name, pg))"
+                                                                @onclick="() => ApplyPgAsync(o.Datacenter, pool, pg)"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Appliquer")</button>
+                                                    }
+                                                </span>
+                                                @* Three figures that no longer contradict each other: today's step, the following ones; a decrease said as such. *@
+                                                @if (stepwise && pool.PgSteps.Count > 1)
+                                                {
+                                                    <div class="small text-muted">@T("Par paliers : {0} maintenant, puis {1}.", pool.PgSteps[0], string.Join(T(", puis "), pool.PgSteps.Skip(1)))</div>
+                                                }
+                                                else if (pg < pool.PgNum)
+                                                {
+                                                    <div class="small text-muted">@T("Baisse conseillée : trop de PG pour ce que le pool contient.")</div>
+                                                }
+                                            }
+                                            else if (pool.PgNumFinal is { } final && final != pool.PgNum)
+                                            {
+                                                <span title="@T("pg_num_final : ce que vise l'autoscaler de Ceph")">@(T("{0} → Ceph vise {1}", pool.PgNum, final))</span>
+                                            }
+                                            else
+                                            {
+                                                @pool.PgNum
+                                            }
+                                        </td>
+                                        <td>
+                                            @if (CanManageCeph && !pool.System && pool.Autoscale is not null)
+                                            {
+                                                <SingleSelect TValue="string" Icon="bi-speedometer2" AriaLabel="@T("Autoscaler du pool {0}", pool.Name)" Options="AutoscaleOptions" Value="@pool.Autoscale"
+                                                              ValueChanged="mode => SetAutoscaleAsync(o.Datacenter, pool, mode)"/>
+                                            }
+                                            else
+                                            {
+                                                @AutoscaleLabel(pool.Autoscale)
+                                            }
+                                            @if (pool.TargetRatio is { } ratio)
+                                            {
+                                                <div class="small text-muted">@(T("ratio cible {0}", ratio.ToString("0.##", CultureInfo.CurrentCulture)))</div>
+                                            }
+                                            @if (pool.TargetSize is { } target)
+                                            {
+                                                <div class="small text-muted">@(T("taille cible {0}", DisplayFormat.Bytes(target)))</div>
+                                            }
+                                        </td>
+                                        <td>
+                                            @* Value and button spaced like the PG cell ("none" was stuck to the button). *@
+                                            <div class="ceph-pool-pg">
+                                            @if (pool.QuotaBytes is { } quota)
+                                            {
+                                                var quotaUsed = CephPoolRules.QuotaFraction(pool) ?? 0;
+                                                var quotaLevel = CephPoolRules.QuotaLevel(pool, _QuotaWarning);
+                                                <span class="@(quotaLevel == CephQuotaLevel.Full ? "text-danger" : quotaLevel == CephQuotaLevel.Warning ? "text-warning" : "")"
+                                                      title="@T("Orange à {0} du quota (paramètre « Quota d'un pool Ceph »), rouge à 100 % : les écritures sont refusées.", DisplayFormat.WholePercent(_QuotaWarning))">
+                                                    @DisplayFormat.Bytes(quota) · @DisplayFormat.Percent(Math.Min(quotaUsed, 1))
+                                                </span>
+                                            }
+                                            else if (pool.QuotaUnknown)
+                                            {
+                                                <span class="text-muted" title="@T("Quota illisible : le script de la clé SSH est à mettre à jour sur les nœuds, ou le nœud ne répond pas.")">@T("inconnu")</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="text-muted">@T("aucun")</span>
+                                            }
+                                            @if (CanManageCeph && !pool.System)
+                                            {
+                                                <button type="button" class="btn btn-outline-primary btn-sm" title="@T("Définir ou retirer le quota de taille du pool")"
+                                                        @onclick="() => ShowQuotaAsync(pool)"><i class="bi bi-speedometer" aria-hidden="true"></i> @T("Quota")</button>
+                                            }
+                                            </div>
+                                        </td>
+                                        <td>
+                                            <span title="@T("Occupation brute, réplication comprise : {0}. Après réplication et compression : l'onglet Stockage de Proxmox compte les données avant compression.", DisplayFormat.Bytes(pool.BytesUsed))">@DisplayFormat.Bytes(CephPoolRules.NetUsed(pool))</span>
+                                            @if (CephPoolRules.NetTotal(pool) is { } poolTotal)
+                                            {
+                                                <div class="small text-muted">@T("sur {0} utiles", DisplayFormat.Bytes(poolTotal))</div>
+                                            }
+                                        </td>
+                                        <td><UsageBar Fraction="pool.PercentUsed" Label="@DisplayFormat.Percent(pool.PercentUsed)"/></td>
+                                        <td>@(pool.MaxAvailable is { } maxAvailable ? DisplayFormat.Bytes(maxAvailable) : "—")</td>
+                                        <td>
+                                            <span class="ceph-badges">
+                                                <span>@(pool.CrushRule ?? "—")</span>
+                                                @if (sites >= 2 && pool.SpreadsSites == true)
+                                                {
+                                                    <span class="badge badge-success" title="@T("Copies réparties entre les sites")">@($"{sites} sites")</span>
+                                                }
+                                                else if (CephSiteRules.NeedsSpread(pool, sites))
+                                                {
+                                                    <span class="badge badge-warning" title="@T("La règle ne répartit pas les copies entre sites : onglet OSD, « Sites »")">@T("un seul site possible")</span>
+                                                }
+                                                @if (pool.DeviceClass is not null)
+                                                {
+                                                    <span class="badge badge-secondary">@pool.DeviceClass</span>
+                                                }
+                                            </span>
+                                        </td>
+                                    </tr>
+                                }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                    break;
+
+                case DetailChecks:
+                    <ul class="ceph-checks">
+                        @foreach (var check in o.Checks)
+                        {
+                            <li class="ceph-check @(check.Muted ? "ceph-check-muted" : check.Severity == "HEALTH_ERR" ? "ceph-check-err" : "ceph-check-warn")">
+                                <div class="ceph-check-head">
+                                    <strong title="@check.Code">@T(CephWords.Check(check.Code))</strong>
+                                    @if (CephWords.CheckMessage(check.Code, check.Message) is { } french)
+                                    {
+                                        <span title="@T("Message de Ceph, en anglais") : @check.Message">@french</span>
+                                    }
+                                    else
+                                    {
+                                        <span lang="en" title="@T("Message de Ceph, en anglais")">@check.Message</span>
+                                    }
+                                    @if (check.Muted)
+                                    {
+                                        <span class="badge badge-secondary" title="@T("Mise en sourdine (ceph health mute) : Ceph l'ignore dans son statut global")">@T("en sourdine")</span>
+                                    }
+                                </div>
+                                @if (check.Details.Count > 0 || CephWords.CheckMessage(check.Code, check.Message) is not null)
+                                {
+                                    <div class="ceph-check-details">
+                                        <ul>
+                                            @if (CephWords.CheckMessage(check.Code, check.Message) is not null)
+                                            {
+                                                <li><code lang="en">@check.Message</code></li>
+                                            }
+                                            @foreach (var line in check.Details)
+                                            {
+                                                <li><code>@line</code></li>
+                                            }
+                                        </ul>
+                                    </div>
+                                }
+                            </li>
+                        }
+                    </ul>
+                    break;
+
+                case DetailCapacity:
+                    @if (o.Capacity is { } cap)
+                    {
+                        <div class="ceph-capacity-value">
+                            <span class="ceph-capacity-percent">@DisplayFormat.Percent(cap.UsedRatio)</span>
+                            <span class="text-muted">@T("utilisés, réplication comprise")</span>
+                        </div>
+                        <div class="ceph-threshold-bar" title="@T("Seuils par défaut de Ceph : nearfull 85 %, backfillfull 90 %, full 95 %")">
+                            <div class="usage-bar-fill @_Thresholds.UsageLevel(cap.UsedRatio)" style="width:@CssLength.Percent(cap.UsedRatio)"></div>
+                            <span class="ceph-threshold" style="left:@CssLength.Percent(cap.NearfullRatio)" title="@T("nearfull")"></span>
+                            <span class="ceph-threshold" style="left:@CssLength.Percent(cap.BackfillfullRatio)" title="@T("backfillfull")"></span>
+                            <span class="ceph-threshold ceph-threshold-full" style="left:@CssLength.Percent(cap.FullRatio)" title="@T("full")"></span>
+                        </div>
+                        <div class="ceph-threshold-legend">
+                            <span>0 %</span>
+                            <span>@(T("nearfull {0} · backfillfull {1} · full {2}", DisplayFormat.WholePercent(cap.NearfullRatio), DisplayFormat.WholePercent(cap.BackfillfullRatio), DisplayFormat.WholePercent(cap.FullRatio)))</span>
+                        </div>
+                        <dl class="ceph-facts">
+                            <dt>@T("Total brut")</dt>
+                            <dd>@DisplayFormat.Bytes(cap.Total)</dd>
+                            <dt>@T("Utilisé")</dt>
+                            <dd>@DisplayFormat.Bytes(cap.Used)</dd>
+                            <dt>@T("Disponible")</dt>
+                            <dd>@DisplayFormat.Bytes(cap.Available)</dd>
+                            @if (cap.Stored > 0)
+                            {
+                                <dt>@T("Données stockées")</dt>
+                                <dd>
+                                    @(T("{0} ({1} bruts consommés, × {2})", DisplayFormat.Bytes(cap.Stored), DisplayFormat.Bytes(cap.Used), (cap.Used / (double)cap.Stored).ToString("0.0", CultureInfo.CurrentCulture)))
+                                </dd>
+                            }
+                            @if (DatacenterSheetRules.CephNet(cap) is { } capNet)
+                            {
+                                <dt>@T("Utilisé (utile)")</dt>
+                                <dd>@T("{0} sur {1} utiles", DisplayFormat.Bytes(capNet.Used), DisplayFormat.Bytes(capNet.Total))</dd>
+                            }
+                        </dl>
+                        <p class="text-muted small mb-0">
+                            @T("Seuils de Ceph par défaut (l'API Proxmox ne donne pas ceux du cluster). La page Santé avertit à {0} et passe en critique à {1} (page Paramètres, groupe Santé).", DisplayFormat.WholePercent(_Thresholds.Warning), DisplayFormat.WholePercent(_Thresholds.Critical))
+                        </p>
+                    }
+                    else
+                    {
+                        <p class="text-muted mb-0">@T("Ceph ne donne pas sa capacité dans son statut.")</p>
+                    }
+                    break;
+
+                case DetailLog:
+                    <CephLogBlock DatacenterId="@o.Datacenter.Id"/>
+                    break;
+
+                case DetailFlags:
+                    @if (o.Flags.Count == 0)
+                    {
+                        <p class="text-muted mb-0">
+                            @T("Aucun flag posé : Ceph fonctionne normalement (OSD en panne sortis automatiquement, reconstruction, rééquilibrage, scrub).")
+                        </p>
+                        <p class="text-muted small mb-2">
+                            @T("Un flag se pose pour une intervention et se retire juste après.")
+                        </p>
+                    }
+                    else
+                    {
+                        <div class="ceph-flags">
+                            @foreach (var flag in o.Flags)
+                            {
+                                <div class="ceph-flag" title="@flag.Description">
+                                    <code class="ceph-flag-name">@flag.Name</code>
+                                    <span>@FlagText(flag)</span>
+                                    <span class="ceph-flag-actions">
+                                        @if (CanManageCeph)
+                                        {
+                                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenFlagAsync(flag.Name, false)">
+                                                <i class="bi bi-flag" aria-hidden="true"></i> @T("Retirer")
+                                            </button>
+                                        }
+                                        <CopyButton Text="@($"ceph osd unset {flag.Name}")" Label="@T("Copier la commande")" CssClass="btn-sm ceph-copy"
+                                                    Title="@(T("Copier « ceph osd unset {0} » : à lancer sur un nœud, dans un shell root. {1}", flag.Name, FlagText(flag)))"/>
+                                    </span>
+                                </div>
+                            }
+                        </div>
+                    }
+                    @if (CanManageCeph)
+                    {
+                        <div class="ceph-flag-add mt-2">
+                            <SingleSelect TValue="string" Icon="bi-flag" AriaLabel="@T("Flag à poser")" Placeholder="@T("Flag à poser")" Options="FlagOptions(o)" CssClass="w-auto" @bind-Value="_FlagToSet"/>
+                            <button type="button" class="btn btn-secondary btn-sm" disabled="@(string.IsNullOrEmpty(_FlagToSet))" @onclick="() => OpenFlagAsync(_FlagToSet, true)">
+                                <i class="bi bi-flag-fill" aria-hidden="true"></i> @T("Poser le flag")
+                            </button>
+                            @if (!IsPaused(o))
+                            {
+                                <button type="button" class="btn btn-sm btn-cmd @ActionTones.Css(ActionTone.Navy)" @onclick="() => OpenPauseAsync(false)" title="@T("noout et norebalance pendant une intervention")">
+                                    <i class="bi bi-wrench-adjustable-circle" aria-hidden="true"></i> @T("Maintenance Ceph")
+                                </button>
+                            }
+                        </div>
+                    }
+                    break;
+
+                default:
+                    <div class="ceph-osd-counts">
+                        <span class="badge badge-secondary">@T("{0} OSD", o.Osds.Total)</span>
+                        <span class="badge @(o.Osds.Down > 0 ? "badge-danger" : "badge-success")">@($"{o.Osds.Up} up{(o.Osds.Down > 0 ? T(", {0} down", o.Osds.Down) : "")}")</span>
+                        <span class="badge @(o.Osds.Out > 0 ? "badge-danger" : "badge-success")">@($"{o.Osds.In} in{(o.Osds.Out > 0 ? T(", {0} out", o.Osds.Out) : "")}")</span>
+                        @* Nothing to do: button greyed out, the reason in the tooltip, no window that only says "nothing to do". *@
+                        @if (CanManageCeph)
+                        {
+                            var noDisk = AddDisksReason(o);
+                            <DisabledReason Reason="@noDisk">
+                                <button type="button" class="btn btn-outline-secondary btn-sm ceph-sites-btn" @onclick="OpenOsdBatchAsync"
+                                        disabled="@(_Access.IsViewingAs || noDisk is not null)" title="@(noDisk is null ? T("Un OSD par disque libre, sur un ou plusieurs nœuds") : null)"><i class="bi bi-device-hdd" aria-hidden="true"></i> @T("Ajouter des disques")</button>
+                            </DisabledReason>
+                        }
+                        @if (CanManageCeph && o.Hosts.Count > 0)
+                        {
+                            var unhealthy = CephSiteRules.HealthReasons(o) is { Count: > 0 } reasons ? T("Ceph pas sain : {0}", string.Join(Words.Semicolon, reasons)) : null;
+                            <DisabledReason Reason="@unhealthy">
+                                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="OpenSitesAsync" disabled="@(_Access.IsViewingAs || unhealthy is not null)"
+                                        title="@(unhealthy is null ? T("Ranger les nœuds par site et répartir les copies des pools entre sites") : null)"><i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Sites")</button>
+                            </DisabledReason>
+                        }
+                    </div>
+                    @if (o.Hosts.Count == 0)
+                    {
+                        <p class="text-muted mb-0">@T("Arbre des OSD non lu : seuls les compteurs sont disponibles.")</p>
+                    }
+                    @if (UnreadEncryptionNote is { } unreadNote)
+                    {
+                        <p class="text-muted small mb-2" role="note"><i class="bi bi-info-circle" aria-hidden="true"></i> @unreadNote</p>
+                    }
+                    @* Site → zone (room, rack) → node → disks; a header only when there is something to tell apart. *@
+                    @foreach (var group in CephPageRules.Groups(o.Hosts, h => h.Site))
+                    {
+                    @if (group.Key is not null || group.Hosts.Count < o.Hosts.Count)
+                    {
+                        <h3 class="ceph-site-head">
+                            <i class="bi @(group.Key is null ? "bi-question-circle" : "bi-geo-alt-fill")" aria-hidden="true"></i>
+                            @(group.Key ?? T("Hors site"))
+                            <span>@($"· {Words.N(group.Hosts.Count, T("nœud"), T("nœuds"))} · {group.Hosts.Sum(h => h.Osds.Count)} OSD")</span>
+                        </h3>
+                    }
+                    @foreach (var zone in CephPageRules.Groups(group.Hosts, h => h.Zone))
+                    {
+                    @if (zone.Key is not null || (group.Key is not null && zone.Hosts.Count < group.Hosts.Count))
+                    {
+                        <h4 class="ceph-zone-head">
+                            <i class="bi @(zone.Key is null ? "bi-dash-circle" : "bi-grid-3x2-gap")" aria-hidden="true"></i>
+                            @(zone.Key ?? T("Sans zone"))
+                            <span>@($"· {Words.N(zone.Hosts.Count, T("nœud"), T("nœuds"))}")</span>
+                        </h4>
+                    }
+                    @foreach (var host in zone.Hosts)
+                    {
+                        <div class="ceph-host @(zone.Key is null ? "" : "ceph-host-in-zone")">
+                            <div class="ceph-host-head">
+                                <span><i class="bi bi-hdd-rack" aria-hidden="true"></i> @host.Name</span>
+                                @if (_Datacenter is not null && WebLinks.HasUi(_Datacenter))
+                                {
+                                    <a class="px-weblink" href="@WebLinks.Node(_Datacenter, host.Name)" target="_blank" rel="noopener" title="@T("Nœud dans l'interface Proxmox")">
+                                        <i class="bi bi-box-arrow-up-right"></i>
+                                    </a>
+                                }
+                                <span class="text-muted small fw-normal">@($"{host.Osds.Count} OSD{(host.Version is null ? "" : T(" · Ceph {0}", host.Version))}")</span>
+                            </div>
+                            <div class="table-responsive">
+                                <table class="table table-sm mb-0">
+                                    <thead>
+                                    <tr>
+                                        <th class="ceph-osd-name">@T("OSD")</th><th>@T("Classe")</th><th>@T("État")</th><th style="min-width:150px">@T("Occupation")</th><th>@T("Taille")</th><th>@T("Chiffrement")</th><th>@T("PG")</th>
+                                        <th title="@T("Latences apply / commit lues à l'instant (ceph osd perf) ; entre parenthèses, la médiane des derniers relevés : c'est elle qui fait un OSD lent (rouge, alerte de la Santé)")">@T("Latence")</th><th title="@T("Poids CRUSH / reweight")">@T("Poids")</th>
+                                        @if (CanManageCeph)
+                                        {
+                                            <th><span class="visually-hidden">@T("Actions")</span></th>
+                                        }
+                                    </tr>
+                                    </thead>
+                                    <tbody>
+                                    @foreach (var osd in host.Osds)
+                                    {
+                                        <tr class="@(osd.Up && osd.In ? "" : "ceph-row-alert")">
+                                            <td class="fw-semibold ceph-osd-name"><i class="bi bi-device-hdd" aria-hidden="true"></i> @osd.Name</td>
+                                            <td>@(osd.DeviceClass ?? "—")</td>
+                                            <td>
+                                                <span class="ceph-badges">
+                                                    <span class="badge @(osd.Up ? "badge-success" : "badge-danger")">@(osd.Status == "unknown" ? "?" : osd.Status)</span>
+                                                    <span class="badge @(osd.In ? "badge-success" : "badge-danger")">@(osd.In ? "in" : "out")</span>
+                                                </span>
+                                            </td>
+                                            <td>
+                                                @if (osd.UsedRatio is { } used)
+                                                {
+                                                    <UsageBar Fraction="used" Label="@DisplayFormat.Percent(used)" Tooltip="@(osd.Used is { } bytes ? DisplayFormat.Bytes(bytes) : null)"/>
+                                                }
+                                                else
+                                                {
+                                                    <span class="text-muted">—</span>
+                                                }
+                                            </td>
+                                            <td>@(osd.Total is { } size ? DisplayFormat.Bytes(size) : "—")</td>
+                                            <td>
+                                                @{ var encryption = EncryptionOf(osd); }
+                                                <DiskEncryptionBadge Sed="encryption?.Sed" DmCrypt="encryption?.DmCrypt" Loading="_Encryption is null"
+                                                                     Error="@(encryption?.Sed is null && _Encryption is { Errors.Count: > 0 } read ? string.Join(Words.Semicolon, read.Errors) : null)"/>
+                                            </td>
+                                            <td>@(osd.Pgs?.ToString(CultureInfo.CurrentCulture) ?? "—")</td>
+                                            <td class="small @(CephPageRules.IsSlow(osd, _SlowOsdMs) ? "ceph-text-bad" : "")">@Latency(osd)</td>
+                                            <td class="small text-muted">@CephPageRules.Weight(osd)</td>
+                                            @if (CanManageCeph)
+                                            {
+                                                @* Icons on the right: one window per action (CephOsdActionDialog); "Remove" (disk erased) asks for the OSD name. *@
+                                                <td class="text-end text-nowrap">
+                                                    <span class="ceph-osd-actions">
+                                                        @foreach (var action in CephPageRules.OsdRowActions(osd))
+                                                        {
+                                                            var label = OsdActionLabel(action);
+                                                            if (action == CephOsdAction.Recreate)
+                                                            {
+                                                                <span class="ceph-osd-sep" aria-hidden="true"></span>
+                                                            }
+                                                            <button type="button" class="btn btn-icon btn-sm @OsdActionCss(action)" title="@label" aria-label="@($"{label} {osd.Name}")"
+                                                                    @onclick="() => OsdActionAsync(osd, action)">
+                                                                <i class="bi @OsdActionIcon(action)" aria-hidden="true"></i>
+                                                            </button>
+                                                        }
+                                                    </span>
+                                                </td>
+                                            }
+                                        </tr>
+                                    }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    }
+                    }
+                    }
+                    break;
+            }
+        </section>
+    }
+    @if (_Overview is { } current && CanManageCeph)
+    {
+        <CephOsdActionDialog @ref="_OsdDialog" Datacenter="current.Datacenter" OnLaunched="OnOsdJobLaunchedAsync"/>
+        <CephSitesDialog @ref="_SitesDialog" Datacenter="current.Datacenter" Hosts="current.Hosts" Pools="current.Pools" Overview="current" OnLaunched="OnOsdJobLaunchedAsync"/>
+        <CephPauseDialog @ref="_PauseDialog" Datacenter="current.Datacenter" OnDone="RefreshAsync" OnTaskLaunched="OnFlagsTaskLaunched"/>
+        <CephCleanupDialog @ref="_CleanupDialog" Datacenter="current.Datacenter" OnLaunched="OnOsdJobLaunchedAsync"/>
+        <CephOsdBatchDialog @ref="_OsdBatchDialog" Datacenter="current.Datacenter" Overview="current" OnLaunched="OnOsdJobLaunchedAsync"/>
+        <CephAlignDialog @ref="_AlignDialog" Datacenter="current.Datacenter" Overview="current" OnLaunched="OnOsdJobLaunchedAsync"/>
+        <CephAlertsDialog @ref="_AlertsDialog" Datacenter="current.Datacenter" OnDone="RefreshAsync"/>
+        <CephQuotaDialog @ref="_QuotaDialog" Datacenter="current.Datacenter" OnDone="RefreshAsync"/>
+        <CephPoolCreateDialog @ref="_PoolCreateDialog" Datacenter="current.Datacenter" Rules="current.CrushRules" OnLaunched="OnCreateLaunchedAsync"/>
+        <CephFsCreateDialog @ref="_FsCreateDialog" Datacenter="current.Datacenter" OnLaunched="OnCreateLaunchedAsync"/>
+        <CephPoolEditDialog @ref="_PoolEditDialog" Datacenter="current.Datacenter" Rules="current.CrushRules" OnLaunched="OnOsdJobLaunchedAsync"/>
+        <CephCrushRuleDialog @ref="_CrushRuleDialog" Datacenter="current.Datacenter" Overview="current" OnLaunched="OnOsdJobLaunchedAsync"/>
+        <CephDestroyDialog @ref="_DestroyDialog" Datacenter="current.Datacenter" OnLaunched="OnOsdJobLaunchedAsync"/>
+    }
+    <CephNetworkDialog @ref="_NetworkDialog"/>
+</div>

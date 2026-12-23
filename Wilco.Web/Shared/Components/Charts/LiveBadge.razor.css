@@ -1,0 +1,56 @@
+/* "Live" badge: light green background, steady green dot (nothing blinks); grey when the datacenter no longer answers. */
+.live-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.15rem 0.55rem;
+    border-radius: var(--radius-pill);
+    background: var(--success-bg);
+    color: var(--success-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.live-badge small { font-weight: 400; }
+.live-badge-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+.live-badge-down { background: var(--bg-secondary); color: var(--text-muted); }
+.live-badge-down .live-badge-dot { background: var(--text-disabled); }
+
+/* Clickable delay: the badge becomes a button, with a small choice menu. */
+.live-badge-host { position: relative; display: inline-flex; }
+button.live-badge { border: 0; font-family: inherit; cursor: pointer; }
+button.live-badge:hover { background: color-mix(in srgb, var(--success) 22%, var(--success-bg)); }
+.live-badge-caret { font-size: 0.75rem; opacity: 0.7; }
+.live-badge-backdrop { position: fixed; inset: 0; z-index: 40; }
+.live-badge-menu {
+    position: absolute;
+    top: calc(100% + 0.25rem);
+    right: 0;
+    z-index: 41;
+    display: flex;
+    flex-direction: column;
+    min-width: 8.5rem;
+    padding: 0.25rem;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-8);
+    box-shadow: var(--shadow-md);
+}
+.live-badge-choice {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0.5rem;
+    border: 0;
+    border-radius: var(--radius-6);
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.75rem;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.live-badge-choice:hover { background: var(--bg-secondary); }
+.live-badge-current { font-weight: 600; color: var(--success-text); }

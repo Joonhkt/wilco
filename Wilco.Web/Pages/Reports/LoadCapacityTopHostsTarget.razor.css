@@ -1,0 +1,5 @@
+.lcth-target { margin-top: 0.75rem; }
+.lcth-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0; }
+.lcth-form { display: grid; grid-template-columns: 1fr; gap: 0.5rem; max-width: 18rem; }
+.lcth-form label { display: grid; gap: 0.25rem; font-size: 0.85rem; color: var(--text-secondary); }
+.lcth-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }

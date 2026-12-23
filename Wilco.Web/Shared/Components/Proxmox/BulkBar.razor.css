@@ -1,0 +1,295 @@
+/* Bulk action bar: light blue frame, large count, big buttons; floating at the bottom of the screen (stuck under the list, it
+   covers it without shifting it), only when lines are checked. Theme tokens only (light and dark). */
+.gbar {
+    position: sticky;
+    bottom: 1rem;
+    z-index: 14;
+    margin-top: 1rem;
+    box-shadow: var(--shadow-lg);
+    container: gbar / inline-size;
+    display: flex;
+    flex-direction: column;
+    border: 2px solid var(--primary);
+    border-radius: var(--radius-12);
+    background: var(--bg-card);
+}
+
+/* At the bottom: the bar has its band, the page background around it down to the bottom of the screen; the list stops above,
+   no more line half seen behind or around it (two solid shadows: around, and down to the bottom of the scrolling area). The last
+   line remains reachable: the bar follows the list. The band replaces the shadow (--shadow-lg is "none" in some themes). */
+.gbar.bottom-bar {
+    box-shadow: 0 0 0 1rem var(--bg-primary), 0 2.5rem 0 1rem var(--bg-primary);
+}
+
+/* At the top (My account): laid over the area that follows its anchor (BulkBarTopSlot: key figure tiles), without shifting anything;
+   the anchor keeps it at the top of the screen when scrolling. */
+.gbar.gbar-top {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: auto;
+    left: 0;
+    margin: 0;
+}
+
+/* In the cell shared with the tiles (Inventory, .gbar-stack): in the flow, remains the anchor of its panels. Computer: the
+   bar fills the whole cell and fits within the height of the tiles (--gbar-h, proxmox.css): a single row of compact buttons, or two
+   (count and cross, then buttons) when space is short; so the list never jumps when the selection appears or disappears. */
+.gbar-stack .gbar.gbar-top {
+    position: relative;
+    align-self: start;
+}
+
+@media (min-width: 640px) {
+    .gbar-stack .gbar.gbar-top { align-self: stretch; }
+    .gbar-stack .gbar-top > .gbar-bar { flex: 1 1 auto; gap: 0.3rem 0.6rem; padding: 0.35rem 0.6rem; }
+    .gbar-stack .gbar-top .gbar-actions { align-items: center; }
+    .gbar-stack .gbar-top .gbar-actions ::deep .pw { display: flex; flex-wrap: nowrap; align-items: center; gap: 0.4rem; }
+    .gbar-stack .gbar-top .gbar-actions ::deep .pw > *,
+    .gbar-stack .gbar-top .gbar-actions ::deep .pw > .why-wrap { flex: 0 1 auto; min-width: 0; }
+    .gbar-stack .gbar-top .gbar-actions ::deep .pw > .why-wrap > :is(.pw-btn, .pw-split) { flex: 1 1 auto; }
+    .gbar-stack .gbar-top .gbar-actions ::deep :is(.pw-btn, .bb-btn) { flex-direction: row; gap: 0.4rem; min-width: 0; min-height: 40px; padding: 0 0.7rem; }
+    .gbar-stack .gbar-top .gbar-actions ::deep :is(.pw-btn, .bb-btn) > i { font-size: 1rem; }
+    .gbar-stack .gbar-top .gbar-actions ::deep .pw-arrow { width: 26px; }
+    .gbar-stack .gbar-top .gbar-actions ::deep .gbar-gap { flex: 0 0 0.25rem; min-width: 0; }
+    .gbar-stack .gbar-top .gbar-clear { padding-block: 0.15rem; }
+}
+
+.gbar-bar {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.75rem 0.85rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--radius-10);
+    /* Lighter than the blue of "Restart" (btn-soft-primary-bg), which it otherwise blended into. */
+    background: color-mix(in srgb, var(--selected-bg) 50%, var(--bg-card));
+}
+
+/* The count stays prominent (bold, accent colour) but smaller: "3 VMs" reads in one go. */
+.gbar-count {
+    color: var(--primary-text);
+    font-size: 1.25rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+
+/* "VM" then, to its right, where (the nodes) and what is hidden, on one line: the bar keeps its room for the buttons. The "where" is truncated
+   with "…" (its tooltip gives everything). */
+.gbar-scope {
+    display: flex;
+    flex: 0 1 auto;
+    align-items: baseline;
+    gap: 0.1rem 0.5rem;
+    min-width: 0;
+    margin-right: 0.25rem;
+    color: var(--text-primary);
+    font-size: 0.85rem;
+    line-height: 1.2;
+    white-space: nowrap;
+}
+
+.gbar-noun { flex: none; font-weight: 600; }
+.gbar-where { min-width: 0; overflow: hidden; color: var(--text-muted); font-size: 0.75rem; text-overflow: ellipsis; }
+.gbar-note { flex: none; color: var(--warning-text); font-size: 0.75rem; font-weight: 600; }
+.gbar-note-short { display: none; }
+
+/* VM power (PowerButtons, big na-btn buttons): labels on one line; nothing overflows. */
+@media (min-width: 761px) {
+    .gbar-actions ::deep .pw-btn { white-space: nowrap; }
+}
+
+.gbar-actions {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: stretch;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+/* Bar at the bottom of the screen: the reason of a greyed-out button opens above it (below, it went off screen), like BulkButton. */
+.bottom-bar .gbar-actions ::deep .why-wrap > .why-tip { top: auto; bottom: calc(100% + 6px); }
+
+/* Bar at the bottom: the ▾ menus (Shut down, Restart, Snapshot) open above too (the menu of the last snapshot, 200 px high, went out of the window). */
+.bottom-bar .gbar-actions ::deep .pw-menu { top: auto; bottom: calc(100% + 0.375rem); }
+
+/* Gap between the power buttons and the following actions (Update, Delete…), like the space before "Migrate…". */
+.gbar-actions ::deep .gbar-gap { flex: 1 1 1rem; min-width: 0.5rem; }
+
+.gbar-clear {
+    flex: none;
+    border-radius: var(--radius-pill);
+    color: var(--primary-text);
+}
+
+/* Panel of an action (Back up…, Remove from HA…): above the bar, over the list; absent when none is open. */
+.gbar-panel {
+    position: absolute;
+    bottom: calc(100% + 0.375rem);
+    right: -2px;
+    left: -2px;
+    z-index: 15;
+    border: 2px solid var(--primary);
+    border-radius: var(--radius-12);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-lg);
+}
+
+.gbar-panel:not(:has(*)) { display: none; }
+
+/* At the top: the panel and the "⋯" menu open under the bar. */
+.gbar-top .gbar-panel { top: calc(100% + 0.375rem); bottom: auto; }
+.gbar-top .gbar-menu { top: calc(100% + 0.5rem); bottom: auto; }
+
+/* "⋯": phone only; its menu opens above the bar. */
+.gbar-dots { position: relative; display: none; }
+
+/* Computer: "⋯" only if the page asks for it (MenuOnDesktop), without the phone-only items. */
+.gbar-dots.gbar-dots-desktop { display: block; }
+
+@media (min-width: 640px) {
+    /* More specific than ".gbar-menu-item { display: flex }" below: otherwise Start, Migrate… were repeated there on a computer. */
+    .gbar-menu ::deep .gbar-menu-item.gbar-phone-only { display: none; }
+}
+
+.gbar-dots-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--border-color);
+    border-radius: 50%;
+    background: var(--bg-card);
+    color: var(--primary-text);
+    cursor: pointer;
+}
+
+.gbar-dots-btn:focus-visible,
+.gbar-menu ::deep .gbar-menu-item:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+.gbar-menu {
+    position: absolute;
+    bottom: calc(100% + 0.5rem);
+    right: 0;
+    z-index: 21;
+    display: flex;
+    flex-direction: column;
+    min-width: 200px;
+    padding: 0.375rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-lg);
+}
+
+.gbar-menu ::deep .gbar-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 42px;
+    padding: 0 0.875rem;
+    border: none;
+    border-radius: var(--radius-8);
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.875rem;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.gbar-menu ::deep .gbar-menu-item:hover:not(:disabled) { background: var(--bg-hover); }
+/* Action colour (ActionTones): the rule above, more specific than those of proxmox.css, erased it ("Delete" without red). */
+.gbar-menu ::deep .gbar-menu-item.act-red { color: var(--danger-text); }
+.gbar-menu ::deep .gbar-menu-item.act-blue { color: var(--primary-text); }
+.gbar-menu ::deep .gbar-menu-item.act-green { color: var(--success-text); }
+.gbar-menu ::deep .gbar-menu-item.act-yellow { color: var(--warning-text); }
+.gbar-menu ::deep .gbar-menu-item.act-red:hover:not(:disabled) { background: var(--danger-bg); }
+.gbar-menu ::deep .gbar-menu-item.act-blue:hover:not(:disabled) { background: var(--btn-soft-primary-bg); }
+.gbar-menu ::deep .gbar-menu-item.act-green:hover:not(:disabled) { background: var(--success-bg); }
+.gbar-menu ::deep .gbar-menu-item.act-yellow:hover:not(:disabled) { background: var(--warning-bg); }
+.gbar-menu ::deep .gbar-menu-item.act-force { background: var(--btn-danger-bg); color: var(--on-primary); font-weight: 600; }
+.gbar-menu ::deep .gbar-menu-item.act-force:hover:not(:disabled) { background: var(--btn-danger-hover-bg); }
+.gbar-menu ::deep .gbar-menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* Narrow bar (medium window, sidebar open): the buttons wrap under the count rather than being squashed. The
+   threshold follows the width of the bar, not of the screen; the phone (less than 610 px) has its own layout. */
+@container gbar (max-width: 860px) and (min-width: 610px) {
+    .gbar-bar { flex-wrap: wrap; }
+    .gbar-actions { flex-basis: 100%; order: 3; }
+    .gbar-clear { margin-left: auto; }
+}
+
+/* Bar that has wrapped its buttons: "⋯" follows the buttons, on their row, at the far right (alone at the top near
+   the count, it would not be on the same line as the rest); its menu opens under it, anchored right, as usual. */
+@container gbar (max-width: 860px) and (min-width: 610px) {
+    .gbar-bar:has(> .gbar-dots) > .gbar-actions { flex-basis: calc(100% - 40px - 0.85rem); }
+    .gbar-bar > .gbar-dots { order: 4; align-self: center; }
+}
+
+@container gbar (max-width: 1180px) and (min-width: 610px) {
+    .gbar-bar:has(.pw):has(> .gbar-dots) > .gbar-actions { flex-basis: calc(100% - 40px - 0.85rem); }
+    .gbar-bar:has(.pw) > .gbar-dots { order: 4; align-self: center; }
+}
+
+/* Power and Back up, Snapshot, Migrate (PowerButtons, Inventory): wider, it moves under the count sooner, rather than
+   "Migrate" alone on a 2nd line (1024 px); below 1180 px the six columns of the grid below no longer have room beside it. */
+@container gbar (max-width: 1180px) and (min-width: 610px) {
+    .gbar-bar:has(.pw) { flex-wrap: wrap; }
+    .gbar-bar:has(.pw) > .gbar-actions { flex-basis: 100%; order: 3; }
+    .gbar-bar:has(.pw) > .gbar-clear { margin-left: auto; }
+}
+
+/* Power and Back up, Snapshot, Migrate (PowerButtons): Start, Shut down, Restart always on the left, at their normal width;
+   Back up, Snapshot, Migrate always on the right, shorter (120 px, rules of PowerButtons.razor.css), the free space between the two (a
+   regular grid would stick them all together). The buttons wrap, the three on the right stay together on the right.
+   The phone has its own layout, further down. */
+@media (min-width: 640px) {
+    .gbar-bar .gbar-actions ::deep .pw { flex-wrap: wrap; align-items: stretch; gap: 0.5rem; }
+    .gbar-bar .gbar-actions ::deep .pw > .why-wrap { display: flex; }
+}
+
+/* Phone: one line — count, two actions, "⋯" for the rest, the cross. */
+@media (max-width: 639px) {
+    .gbar-bar { gap: 0.4rem; padding: 0.5rem 0.6rem; }
+    .gbar-count { font-size: 1.25rem; }
+    .gbar-scope { margin-right: 0.1rem; }
+    .gbar-where { display: none; }
+    .gbar-note-long { display: none; }
+    .gbar-note-short { display: inline; }
+    .gbar-dots { display: block; }
+    .gbar-actions { gap: 0.4rem; }
+    .gbar-actions ::deep .gbar-wide,
+    .gbar-actions ::deep .gbar-gap { display: none; }
+    /* Never under its label: "Copy" (Inventory) dropped to 26 px next to the power buttons and its text went over the count. */
+    .gbar-actions ::deep .bb-btn { flex: 1 1 0; flex-direction: row; gap: 0.35rem; min-width: max-content; min-height: 40px; padding: 0 0.5rem; }
+    .gbar-actions ::deep .bb-btn > i { font-size: 1rem; }
+    /* Greyed-out button inside its reason tooltip (DisabledReason): the wrapper takes the button's place. */
+    .gbar-actions ::deep .why-wrap { flex: 1 1 0; min-width: 0; }
+    /* VM power (PowerButtons): Start and Shut down only, without menus or Back up, Snapshot, Migrate (in "⋯"). */
+    .gbar-actions ::deep .pw { display: flex; gap: 0.4rem; }
+    .gbar-actions ::deep .pw-split + .pw-split,
+    .gbar-actions ::deep .pw-arrow,
+    .gbar-actions ::deep :is(.pw-backup, .pw-snapshot, .pw-migrate, .pw-split:has(> .pw-snapshot)) { display: none; }
+    .gbar-actions ::deep .pw { flex: 1 1 auto; min-width: 0; }
+    /* Equal bases: PowerButtons gives a quarter to "Start" and a third to the wrappers of Back up, Snapshot, Migrate (hidden, their
+       room remained), "Shut down" dropped to 18 px under "Start". */
+    .gbar-actions ::deep .pw > *, .gbar-actions ::deep .pw > .why-wrap { flex: 1 1 0; min-width: 0; }
+    .gbar-actions ::deep .pw > .why-wrap:has(> :is(.pw-backup, .pw-snapshot, .pw-migrate, .pw-split:has(> .pw-snapshot))) { display: none; }
+    .gbar-actions ::deep .pw-btn { flex-direction: row; gap: 0.35rem; min-height: 40px; padding: 0 0.5rem; }
+    .gbar-actions ::deep .pw-btn > i { font-size: 1rem; }
+    .gbar-actions ::deep .pw-btn > span { font-size: 0.75rem; }
+    .gbar-actions ::deep .pw-split .pw-main { border-radius: var(--radius-12); }
+}
+
+/* Small phone: labels of the big buttons like those of the power buttons (PowerButtons), "Disable" touched the edges of its
+   button at 390 px. */
+@media (max-width: 420px) {
+    .gbar-actions ::deep .bb-btn { gap: 0.3rem; padding: 0 0.4rem; }
+    .gbar-actions ::deep .bb-btn > span { font-size: 0.75rem; }
+    /* "Start" and "Shut down" touched the edge of their button at 393 px (bar with two VMs): the colour carries the meaning, the icon gives way. */
+    .gbar-actions ::deep .pw-btn > i { display: none; }
+}

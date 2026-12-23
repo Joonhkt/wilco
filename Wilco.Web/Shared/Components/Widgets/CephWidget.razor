@@ -1,0 +1,74 @@
+@* Ceph: status (single CephHealthLevel rule: healthy, to watch, degraded, in error) and raw capacity of each datacenter that hosts it, or of one only. *@
+@using Entities.Settings
+@inject PublicSettingsState _Settings
+<WidgetLoad Response="Board.Data.Ceph" Context="list">
+    @{
+        var dc = Board.DatacenterOf(Widget);
+        var shown = list.Where(c => dc is null ? c.Installed || c.Error is not null : c.Datacenter.Id == dc).ToList();
+    }
+    @if (shown.Count == 0)
+    {
+        <div class="chart-empty">@(dc is null ? T("Aucun datacenter n'héberge Ceph.") : T("Aucun datacenter n'héberge Ceph ici."))</div>
+    }
+    else
+    {
+        <ul class="dash-list dash-list-rows">
+            @foreach (var ceph in shown)
+            {
+                <li>
+                    <a class="text-reset fw-semibold" href="@AppLinks.Ceph(ceph.Datacenter.Id)">@ceph.Datacenter.Name</a>
+                    @if (ceph.Error is not null)
+                    {
+                        <span class="badge badge-danger" title="@ceph.Error"><i class="bi bi-x-circle"></i> @T("illisible")</span>
+                    }
+                    else if (!ceph.Installed)
+                    {
+                        <span class="badge badge-secondary">@T("sans Ceph")</span>
+                    }
+                    else
+                    {
+                        var level = CephHealthLevel.Of(ceph);
+                        <span class="badge @HealthBadge(level)" title="@CephHealthLevel.Text(level)"><i class="bi @CephHealthLevel.Icon(level)"></i> @CephHealthLevel.Word(level)</span>
+                    }
+                    @if (ceph.Capacity is { } capacity)
+                    {
+                        var used = DisplayFormat.Ratio(capacity.Used, capacity.Total);
+                        <span class="dash-capacity" title="@(T("{0} utilisés sur {1} (brut, réplication comprise)", DisplayFormat.Bytes(capacity.Used), DisplayFormat.Bytes(capacity.Total)) + (DatacenterSheetRules.CephNet(capacity) is { } net ? T(" · utilisé {0} sur {1} utiles", DisplayFormat.Bytes(net.Used), DisplayFormat.Bytes(net.Total)) : ""))">
+                            <span class="dash-meter" role="img" aria-label="@T("Capacité utilisée : {0}", DisplayFormat.Percent(used))">
+                                <span class="dash-meter-fill @_Thresholds.UsageLevel(used)" style="width:@CssLength.Percent(used)"></span>
+                            </span>
+                            <small>@DisplayFormat.Percent(used) · @DisplayFormat.Bytes(capacity.Used) / @DisplayFormat.Bytes(capacity.Total)</small>
+                        </span>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    /// <summary>Capacity color: same thresholds as the Ceph page and Health (public settings, 75 / 85 % by default).</summary>
+    private CephCapacityThresholds _Thresholds = CephCapacityThresholds.Default;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var warning = await _Settings.GetIntegerAsync(HealthSettings.CephCapacityWarningPercent);
+        var critical = await _Settings.GetIntegerAsync(HealthSettings.CephCapacityCriticalPercent);
+        _Thresholds = CephCapacityThresholds.From(setting => setting == HealthSettings.CephCapacityWarningPercent ? warning : critical);
+    }
+
+    /// <summary>Badge color: same rule as the datacenter page and the Ceph page, "Degraded" in red.</summary>
+    private static string HealthBadge(CephLevel level) => CephHealthLevel.Tone(level) switch
+    {
+        "ok" => "badge-success",
+        "warn" => "badge-warning",
+        "bad" => "badge-danger",
+        _ => "badge-secondary"
+    };
+}

@@ -1,0 +1,16 @@
+/* Linked groups: "What it changes", modeled on the confirmation windows. */
+.lgc-dialog { max-width: 560px; }
+.lgc-dialog .dialog-header h3 { display: flex; align-items: center; gap: 0.5rem; }
+.lgc-dialog .dialog-header-danger h3 { color: var(--danger); }
+.lgc-dialog .dialog-content { color: var(--text-secondary); line-height: 1.5; }
+.lgc-change { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.5rem; padding: 0.625rem 0.75rem; border-radius: var(--radius-10); background: var(--bg-secondary); font-size: 0.875rem; }
+.lgc-from, .lgc-arrow { color: var(--text-muted); }
+.lgc-change strong { font-weight: 600; color: var(--text-primary); }
+.lgc-change strong.lgc-bad { color: var(--danger-text); }
+.lgc-title { margin: 1rem 0 0.375rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.lgc-text { margin: 0 0 0.5rem; font-size: 0.875rem; }
+.lgc-members { display: flex; flex-direction: column; gap: 0.35rem; margin: 0 0 0.625rem; padding: 0; list-style: none; font-size: 0.85rem; }
+.lgc-members li { display: flex; justify-content: space-between; gap: 0.75rem; }
+.lgc-members strong { color: var(--text-primary); }
+.lgc-members span { color: var(--text-muted); font-size: 0.8rem; }
+.lgc-hint { margin: 0; color: var(--text-muted); font-size: 0.75rem; }

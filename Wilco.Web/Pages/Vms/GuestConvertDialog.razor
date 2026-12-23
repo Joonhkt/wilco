@@ -1,0 +1,163 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Convert": privileged → unprivileged, or the reverse. Proxmox does not change this mode after creation: the
+    conversion backs up the container, restores it under a new number (mode reversed, user IDs shifted by Proxmox),
+    checks the new one, then swaps the names; the original stays, stopped and without start at boot, until the person deletes it. Risky
+    (data, file permissions): full warning, container name retyped, arming, a job whose every step is audited.
+    Refusals (snapshots, protection, HA, mount outside the backup or elsewhere than the main disk) are said by the API before any action.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="vm-dialog" HeaderClass="dialog-header-danger" TitleIcon="bi-exclamation-triangle" Title="@Title">
+    <ChildContent>
+        <p class="gcv-lead">@(Unprivileged ? T("Rendre {0} privilégié.", Guest.Summary.Name) : T("Rendre {0} non privilégié.", Guest.Summary.Name))</p>
+        <ol class="gcv-steps">
+            <li>@T("Sauvegarde de {0} sur le stockage choisi.", Guest.Summary.Name)</li>
+            <li>@T("Restauration sous un nouveau numéro, en mode {0}.", Unprivileged ? T("privilégié") : T("non privilégié"))</li>
+            <li>@T("Vérification du nouveau conteneur : mode, nom, cartes, montages, mémoire.")</li>
+            <li>@T("Bascule : le nouveau garde le nom « {0} », l'original devient « {1} », arrêté, sans démarrage au boot.", Guest.Summary.Name, ConversionRules.OldName(Guest.Summary.Name))</li>
+        </ol>
+        <div class="gcv-warning" role="note">
+            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+            <ul>
+                <li>@T("Les droits des fichiers sont décalés (identifiants d'utilisateurs) ; les fichiers spéciaux, setuid ou montages NFS du conteneur peuvent demander un contrôle.")</li>
+                <li>@T("Le nouveau conteneur a un autre numéro : pare-feu, droits, jobs de sauvegarde, HA et réplication liés à l'ancien numéro ne le suivent pas.")</li>
+                <li>@T("Il garde les mêmes adresses MAC et IP que l'original : ne démarrer qu'un des deux.")</li>
+                @if (Unprivileged && Guest.Container?.Features.Count > 0)
+                {
+                    @* Proxmox restores as privileged without the features ("skipping features"); to be put back with the maintenance SSH key (Options › Features). *@
+                    <li>@T("Ses fonctions ({0}) ne passent pas en privilégié : à remettre ensuite dans Options › Fonctions (clé SSH de maintenance).", ObjectList.Values(Guest.Container.Features))</li>
+                }
+                <li>@T("Les snapshots ne passent pas par la sauvegarde : un conteneur qui en a est refusé.")</li>
+                <li>@T("L'original est gardé tel quel, arrêté, jusqu'à ce que vous le supprimiez après avoir vérifié le nouveau.")</li>
+            </ul>
+        </div>
+
+        <div class="vmx-section">
+            <span class="vmx-label">@T("Stockage de la sauvegarde")</span>
+            @if (_Loading)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else if (_Storages.Count == 0 && _Error is null)
+            {
+                <p class="text-muted small mb-0">@T("Aucun stockage de sauvegarde sur {0}.", Guest.Summary.Node)</p>
+            }
+            else
+            {
+                <SingleSelect TValue="string" Icon="bi-hdd" Id="cv-storage" Options="StorageOptions()" @bind-Value="_Storage" AriaLabel="@T("Stockage de la sauvegarde")"/>
+            }
+        </div>
+
+        @if (Guest.Summary.IsRunning || Guest.Summary.IsPaused)
+        {
+            <label class="gcv-check">
+                <input type="checkbox" class="form-check-input" checked="@_StopFirst" @onchange="e => _StopFirst = e.Value is true"/>
+                @T("{0} tourne : l'arrêter d'abord (arrêt propre, forcé si besoin)", Guest.Summary.Name)
+            </label>
+        }
+
+        @if (Refusal is { } refusal && _Error is null)
+        {
+            @* Refusal known in advance (protection, HA, mount elsewhere…): said here, the button is greyed out and the bubble repeats the reason. *@
+            <div class="alert alert-danger" role="alert"><i class="bi bi-x-octagon" aria-hidden="true"></i> @refusal</div>
+        }
+        <ApiErrorAlert Error="_Error"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.ContainerConvert))"
+                             HeavyTargetName="@Guest.Summary.Name" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : Refusal)" Above="true" CssClass="vm-dialog-primary">
+            <button type="button" class="btn btn-danger vm-dialog-primary" disabled="@(!CanConvert)" @onclick="ConvertAsync">
+                <i class="bi bi-arrow-left-right" aria-hidden="true"></i> @(Unprivileged ? T("Convertir en privilégié") : T("Convertir en non privilégié"))
+            </button>
+        </DisabledReason>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private ErrorDetail? _Error;
+    private OperationTargetCard? _TargetCard;
+    private IReadOnlyList<BackupStorageDto> _Storages = [];
+    private string? _Storage;
+    private bool _Loading, _Busy, _Ready, _StopFirst = true;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    /// <summary>Job started: the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Container currently unprivileged: the conversion makes it privileged.</summary>
+    private bool Unprivileged => Guest.Container?.Unprivileged == true;
+
+    private string Title => Unprivileged ? T("Convertir {0} en privilégié", Guest.Summary.Name) : T("Convertir {0} en non privilégié", Guest.Summary.Name);
+
+    /// <summary>Choices (storage, shutdown first) with which the API refused: the button stays greyed out as long as they do not change.</summary>
+    private (string?, bool)? _RefusedFor;
+
+    /// <summary>
+    ///     Why it cannot be converted, or null: the refusals the page already knows (same rules as the API: protection, HA, mount
+    ///     outside the backup or elsewhere than the main disk), then the API's refusal for these same choices. A snapshot is known only to the API.
+    /// </summary>
+    private string? Refusal => ConversionRules.Refusal(Guest.Summary.Type, Guest.Summary.IsTemplate, Guest.Protected, Guest.HaState is not null, false, Guest.Disks, Guest.Summary.Name)
+                               ?? (_RefusedFor == (_Storage, _StopFirst) ? _Error?.Message : null);
+
+    private bool CanConvert => _Storage is not null && !_Busy && !Locked && !_Access.IsViewingAs && _Ready && Refusal is null
+                               && (!(Guest.Summary.IsRunning || Guest.Summary.IsPaused) || _StopFirst);
+
+    private List<SelectOption<string>> StorageOptions() => [.. _Storages.Select(s => new SelectOption<string>(s.Storage, s.Storage)
+    {
+        Hint = $"{s.Type} · {T("{0} libres", DisplayFormat.Bytes(s.Available))}"
+    })];
+
+    public async Task ShowAsync()
+    {
+        (_Busy, _Error, _StopFirst, _RefusedFor) = (false, null, true, null);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        _Loading = true;
+        StateHasChanged();
+        var response = await _Api.GetBackupsAsync(Datacenter.Id, Guest.Summary.VmId);
+        // Reading failed: the error is said as is, never "no backup storage" (false).
+        _Error = response.Success ? null : response.Error;
+        _Storages = response.Success && response.Data is { } data ? data.Storages : [];
+        _Storage = _Storages.OrderByDescending(s => s.Available).FirstOrDefault()?.Storage;
+        _Loading = false;
+        StateHasChanged();
+    }
+
+    private async Task ConvertAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (!CanConvert || _Storage is not { } storage)
+            return;
+        var g = Guest.Summary;
+        var request = new ConvertContainerRequest { ConfirmName = g.Name, BackupStorage = storage, StopFirst = _StopFirst };
+        _Busy = true;
+        _Error = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.ConvertContainerAsync(Datacenter.Id, g.VmId, request), Title,
+            T("Conversion de {0} lancée", g.Name), error => _Error = error);
+        _Busy = false;
+        if (result is null)
+        {
+            _RefusedFor = _Error is null ? null : (storage, _StopFirst);
+            return;
+        }
+        await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

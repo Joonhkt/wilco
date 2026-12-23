@@ -1,0 +1,59 @@
+/* Restore, in three steps: numbered steps, copies and parts as pills, commands to copy. */
+.hrd-steps { display: flex; flex-direction: column; gap: 1rem; margin: 0 0 1rem; padding: 0; list-style: none; }
+.hrd-step { display: flex; gap: 0.75rem; align-items: flex-start; }
+.hrd-num {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--primary-fill, var(--primary));
+    color: var(--text-inverse);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+.hrd-num.off { background: var(--bg-secondary); color: var(--text-muted); }
+.hrd-body { display: flex; flex: 1; flex-direction: column; gap: 0.4rem; min-width: 0; font-size: 0.8125rem; }
+.hrd-copies { display: flex; flex-direction: column; gap: 0.35rem; }
+.hrd-copy {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.45rem 0.65rem;
+    border: 0;
+    border-radius: var(--radius-10);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.hrd-copy.on { background: var(--primary-light); font-weight: 600; }
+.hrd-size { color: var(--text-muted); }
+.hrd-parts { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.hrd-part {
+    padding: 0.2rem 0.65rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+.hrd-part.on { background: var(--primary-light); color: var(--primary-text); font-weight: 600; }
+.hrd-code { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
+.hrd-code code {
+    flex: 1;
+    min-width: 0;
+    padding: 0.4rem 0.6rem;
+    border-radius: var(--radius-8);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+}
+.hrd-hint { font-size: 0.75rem; color: var(--text-muted); }

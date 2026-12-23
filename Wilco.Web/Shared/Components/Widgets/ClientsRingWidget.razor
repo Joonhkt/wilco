@@ -1,0 +1,26 @@
+@* Client state: no issue, to watch, incident (ClientSupport.State computation), as a ring; each slice leads to the Clients home filtered on its state. *@
+<WidgetLoad Response="Board.Data.Clients" Context="accueil">
+    @{
+        var states = accueil.Clients.Select(ClientSupport.State).ToList();
+    }
+    @if (states.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucun client.")</div>
+    }
+    else
+    {
+        <DonutChart Bare Title="@T("État des clients")" Unit="@Words.Of(states.Count, T("client"), T("clients"))" Segments="@([
+            new DonutSegment(T("sans souci"), states.Count(s => s == ClientCheckLevel.Ok), "var(--success)", ClientStateLinks.Link(ClientCheckLevel.Ok)),
+            new DonutSegment(T("à surveiller"), states.Count(s => s == ClientCheckLevel.Warning), "var(--warning)", ClientStateLinks.Link(ClientCheckLevel.Warning)),
+            new DonutSegment(T("en incident"), states.Count(s => s == ClientCheckLevel.Critical), "var(--danger)", ClientStateLinks.Link(ClientCheckLevel.Critical))
+        ])"/>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

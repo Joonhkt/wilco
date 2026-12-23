@@ -1,0 +1,50 @@
+@*
+    "Max 24 h" of a ring (to be placed in its SVG, after the filling): dotted arc from the current value to the maximum of the period, and
+    line of the maximum across the ring, color of the level of the maximum. Nothing without a maximum beyond the current value.
+    Computations: UsagePeak.
+    The circle follows the convention of the application rings: circumference brought to 100 by pathLength, start at the top.
+*@
+@if (UsagePeak.Shown(Peak, Fraction) is { } peak && UsagePeak.Arc(Fraction, peak) is { } arc)
+{
+    var tone = (PeakLevel ?? PeakLevelOf?.Invoke(peak) ?? DisplayFormat.UsageLevel(peak)).Replace("usage-", "peak-", StringComparison.Ordinal);
+    var angle = (peak * 360 - 90) * Math.PI / 180;
+    var inner = Radius - Stroke * 0.85;
+    var outer = Radius + Stroke * 0.85;
+    <g class="@tone" aria-hidden="true">
+        <circle cx="@InvariantNumber.Thousandths(Cx)" cy="@InvariantNumber.Thousandths(Cy)" r="@InvariantNumber.Thousandths(Radius)" class="ring-peak-trail" pathLength="100" stroke-width="@InvariantNumber.Thousandths(Stroke)"
+                stroke-dasharray="@arc.DashArray" stroke-dashoffset="@arc.DashOffset" transform="@($"rotate(-90 {InvariantNumber.Thousandths(Cx)} {InvariantNumber.Thousandths(Cy)})")"/>
+        <line x1="@InvariantNumber.Thousandths(Cx + inner * Math.Cos(angle))" y1="@InvariantNumber.Thousandths(Cy + inner * Math.Sin(angle))" x2="@InvariantNumber.Thousandths(Cx + outer * Math.Cos(angle))"
+              y2="@InvariantNumber.Thousandths(Cy + outer * Math.Sin(angle))" class="ring-peak-mark" stroke-width="@InvariantNumber.Thousandths(Math.Max(1, Stroke / 3))"/>
+    </g>
+}
+
+@code {
+    /// <summary>Actuel, fraction 0..1.</summary>
+    [Parameter]
+    public double Fraction { get; set; }
+
+    /// <summary>Maximum of the period (fraction 0..1), null if it is not known.</summary>
+    [Parameter]
+    public double? Peak { get; set; }
+
+    [Parameter]
+    public double Cx { get; set; } = 18;
+
+    [Parameter]
+    public double Cy { get; set; } = 18;
+
+    [Parameter]
+    public double Radius { get; set; } = 15.9155;
+
+    /// <summary>Thickness of the ring.</summary>
+    [Parameter]
+    public double Stroke { get; set; } = 4;
+
+    /// <summary>Forced level of the maximum (<c>usage-ok</c>, <c>usage-progress</c>, <c>usage-warning</c>, <c>usage-critical</c>).</summary>
+    [Parameter]
+    public string? PeakLevel { get; set; }
+
+    /// <summary>Level of the maximum according to its value; otherwise 70% / 90%.</summary>
+    [Parameter]
+    public Func<double, string>? PeakLevelOf { get; set; }
+}

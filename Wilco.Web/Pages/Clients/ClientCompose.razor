@@ -1,0 +1,853 @@
+@page "/clients/compose"
+@attribute [Authorize(Roles = UserRoles.DeployClients)]
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject HubService _Hub
+@inject IJSRuntime _Js
+@inject IDialogService _Dialogs
+
+<NavigationLock ConfirmExternalNavigation="Dirty" OnBeforeInternalNavigation="ConfirmLeaveAsync"/>
+@*
+    Steps: 1. the client (name, code, datacenter; client no., VLANs of the zones, ranges and pool found on their own,
+    collisions); 2. the machines (one of the 3 templates, then VM or LXC, system, size per machine); 3. the applications (packages
+    checked per machine, their questions); 4. monitoring (probes, whom to notify); 5. the plan (what will be created, who runs OpenTofu,
+    locks: right, armed datacenter, code typed again), then "Deploy"; the deployment followed on the spot and the plan refused if it
+    destroys. A single window: the page carries the target and the arming (OperationTargetCard), the API rechecks everything. Read only
+    in "View as".
+*@
+<PageTitle>@T("Composer un environnement - {app}")</PageTitle>
+
+<div class="cc-page">
+    <h1 class="cc-title">@T("Composer un environnement")<span class="cc-dot">.</span></h1>
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_Setup is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else if (_Setup.Error is { } setupError)
+    {
+        <div class="alert alert-warning" role="alert"><i class="bi bi-lock" aria-hidden="true"></i> @setupError</div>
+    }
+    else
+    {
+        <div class="cc-wizard" aria-label="@T("Étapes")">
+            @foreach (var (label, index) in StepLabels.Select((l, i) => (l, i + 1)))
+            {
+                @if (index > 1)
+                {
+                    <span class="cc-wsep" aria-hidden="true">›</span>
+                }
+                <span class="cc-wz @(_Step == index ? "on" : _Step > index ? "done" : "")"><i>@index</i> @label</span>
+            }
+        </div>
+
+        @if (_Step == 1)
+        {
+            <section class="cc-card" aria-label="@T("Le client")">
+                <h2 class="cc-h">@T("Le client")</h2>
+                @* The fields on the left, "Found on its own" filled in on the right. *@
+                <div class="cc-client">
+                <div class="cc-left">
+                <div class="cc-fields">
+                    <label class="cc-fld">
+                        <span class="cc-lab">@T("Nom du client")</span>
+                        <input class="form-control" @bind="_Name" @bind:after="ReplanAsync" maxlength="200" autocomplete="off"/>
+                    </label>
+                    <label class="cc-fld">
+                        <span class="cc-lab">@T("Code")</span>
+                        <input class="form-control" @bind="_Code" @bind:after="ReplanAsync" maxlength="40" autocomplete="off" spellcheck="false"/>
+                    </label>
+                    <div class="cc-fld">
+                        <span class="cc-lab">@T("Datacenter")</span>
+                        <SingleSelect TValue="string" AriaLabel="@T("Datacenter")" Icon="bi-hdd-network" Value="_DatacenterId" ValueChanged="PickDatacenterAsync"
+                                      Options="DatacenterOptions"/>
+                    </div>
+                    <div class="cc-fld">
+                        <span class="cc-lab">@T("Pool de VM")</span>
+                        <span class="cc-ro">@(_Plan?.Pool ?? "—") <small>@T("(nouveau)")</small></span>
+                    </div>
+                </div>
+                <p class="cc-note">@T("Le code s'écrit en minuscules, sans espace.")</p>
+                </div>
+                <div class="cc-found">
+                    <h3 class="cc-h3"><i class="bi bi-magic" aria-hidden="true"></i> @T("Trouvé seul")</h3>
+                    <div class="cc-grid">
+                        <span class="cc-k">@T("N° du client")</span>
+                        <span class="cc-v">
+                            <input type="text" inputmode="numeric" maxlength="2" class="form-control cc-ccin" @bind="CcText" @bind:after="ReplanAsync" aria-label="@T("N° du client")"/>
+                            @if (_Setup.NextFreeCc is { } next)
+                            {
+                                <small>@(next == _Cc ? T("le prochain libre") : T("prochain libre : {0}", Cc(next)))</small>
+                            }
+                        </span>
+                        @if (_Plan is null)
+                        {
+                            <span class="cc-wait">@T("Le nom et le code saisis, les VLAN, les plages et les collisions se trouvent seuls.")</span>
+                        }
+                        else
+                        {
+                        <span class="cc-k">@T("Zones")</span>
+                        <span class="cc-v">@string.Join(" · ", (_Plan?.Vlans ?? []).Select(v => $"{v.Tag} {v.Zone}"))</span>
+                        <span class="cc-k">@T("Plages")</span>
+                        <span class="cc-v">@ObjectList.Values((_Plan?.Vlans ?? []).Select(v => v.Cidr))</span>
+                        <span class="cc-k">@T("Collision")</span>
+                        <span class="cc-v">
+                            @if (_Plan is { Collisions.Count: 0 })
+                            {
+                                <span class="cc-pill ok">@(TerrakubeReady ? T("Aucune dans Proxmox ni Terrakube") : T("Aucune dans Proxmox"))</span>
+                            }
+                            else
+                            {
+                                @foreach (var collision in _Plan?.Collisions ?? [])
+                                {
+                                    <span class="cc-pill bad">@collision</span>
+                                }
+                            }
+                        </span>
+                        }
+                    </div>
+                </div>
+                </div>
+                @if (_FormError is { } formError)
+                {
+                    <p class="cc-error" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @formError</p>
+                }
+                <div class="cc-foot">
+                    <a class="btn btn-outline-secondary" href="@AppLinks.Clients"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</a>
+                    @if (NextBlocked is { } blocked)
+                    {
+                        <span class="ct-muted">@blocked</span>
+                    }
+                    <button type="button" class="btn btn-primary" disabled="@(_Plan is not { CanDeploy: true } || _Busy)" title="@NextBlocked" @onclick="NextAsync">
+                        <i class="bi bi-arrow-right" aria-hidden="true"></i> @T("Suivant")
+                    </button>
+                </div>
+            </section>
+        }
+        else if (_Step == 2)
+        {
+            <section class="cc-card" aria-label="@T("Les machines")">
+                <h2 class="cc-h">@T("Les machines")</h2>
+                <span class="cc-lab">@T("Partir d'un modèle")</span>
+                <div class="tile-grid cc-models">
+                    @for (var m = 0; m < ClientMachineRules.Models.Count; m++)
+                    {
+                        var model = m;
+                        <button type="button" class="cc-model @(_Model == model ? "on" : "")" aria-pressed="@(_Model == model ? "true" : "false")" @onclick="() => PickModel(model)">
+                            <b><i class="bi bi-box" aria-hidden="true"></i> @ModelTitle(model)</b>
+                            <span class="cc-by">@ModelHint(model)</span>
+                            <ul>
+                                @foreach (var machine in ClientMachineRules.Models[model])
+                                {
+                                    <li>@ClientMachineRules.SystemLabel(machine.System) · @RoleLabel(machine.Role)</li>
+                                }
+                            </ul>
+                        </button>
+                    }
+                </div>
+                <span class="cc-lab">@T("Régler chaque machine")</span>
+                <div class="cc-mach cc-mh" aria-hidden="true">
+                    <span>@T("Machine")</span><span>@T("Type")</span><span>@T("Système")</span><span>@T("Taille")</span><span>@T("Réseau")</span><span></span>
+                </div>
+                @foreach (var (machine, row) in Machines.Select((x, i) => (x, i)))
+                {
+                    var index = row;
+                    var request = _Machines[index];
+                    var windows = ClientMachineRules.IsWindows(request.System);
+                    <div class="cc-mach">
+                        <span class="cc-nm">@machine.Name<small>@RoleLabel(machine.Role)</small></span>
+                        <span class="cc-seg" role="group" aria-label="@T("Type")">
+                            <button type="button" class="@(request.Kind == ClientMachineKind.Vm ? "on" : "")" @onclick="() => SetKind(index, ClientMachineKind.Vm)">VM</button>
+                            <button type="button" class="@(request.Kind == ClientMachineKind.Lxc ? "on" : "")" disabled="@windows" @onclick="() => SetKind(index, ClientMachineKind.Lxc)">LXC</button>
+                        </span>
+                        <SingleSelect TValue="ClientMachineSystem" AriaLabel="@T("Système")" Icon="bi-device-hdd" Value="request.System" ValueChanged="v => SetSystem(index, v)"
+                                      Options="SystemOptions"/>
+                        <span class="cc-seg" role="group" aria-label="@T("Taille")">
+                            @foreach (var size in Enum.GetValues<ClientMachineSize>())
+                            {
+                                <button type="button" class="@(request.Size == size ? "on" : "")" @onclick="() => SetSize(index, size)">@size</button>
+                            }
+                        </span>
+                        <span class="cc-v">@ObjectList.Values(machine.Vlans) <small>@VlanHint(machine)</small></span>
+                        <button type="button" class="btn btn-icon btn-sm" aria-label="@T("Retirer {0}", machine.Name)" title="@T("Retirer")" @onclick="() => RemoveMachine(index)">
+                            <i class="bi bi-x-lg" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                }
+                <div class="cc-addm">
+                    <SingleSelect TValue="ClientMachineRole" AriaLabel="@T("Rôle")" Icon="bi-diagram-2" Value="_NewRole" ValueChanged="v => _NewRole = v" Options="RoleOptions"/>
+                    <button type="button" class="btn btn-outline-secondary" disabled="@(_Machines.Count >= ClientMachineRules.MaxMachines)" @onclick="AddMachine">
+                        <i class="bi bi-pc-display" aria-hidden="true"></i> @T("Ajouter une machine")
+                    </button>
+                    <span class="cc-by">@SizesHint() @T("(réglable dans Paramètres)")</span>
+                </div>
+                <p class="cc-note">@T("Un LXC n'existe que pour Linux ; Windows est toujours une VM, Windows Server 2022 ou plus.")</p>
+                @StepFoot()
+            </section>
+        }
+        else if (_Step == 3)
+        {
+            <section class="cc-card" aria-label="@T("Les applications")">
+                <h2 class="cc-h">@T("Les applications")</h2>
+                @foreach (var machine in Machines)
+                {
+                    var offered = _Setup.Packages.Where(p => AppPackageRules.Fits(p.Manifest, machine.System)).ToList();
+                    var picking = _Picking.Contains(machine.Name);
+                    <div class="cc-appm">
+                        <h3 class="cc-h3">@machine.Name <small class="cc-by">@ClientMachineRules.SystemLabel(machine.System)</small></h3>
+                        @* Base applications of the machine; none has an installation at deployment yet: greyed out, "soon". *@
+                        <div class="cc-appg">
+                        @foreach (var (label, mandatory) in BaseApps(machine))
+                        {
+                            <label class="cc-app cc-app-off" title="@T("Pas encore installée par le déploiement")">
+                                <input type="checkbox" class="form-check-input" checked="@mandatory" disabled/>
+                                <span>@label</span>
+                                <span class="cc-by">@(mandatory ? T("obligatoire · bientôt") : T("bientôt"))</span>
+                            </label>
+                        }
+                        </div>
+                        @if (picking && offered.Count == 0)
+                        {
+                            <span class="cc-by">@(_Setup.Packages.Count == 0 ? T("Aucun paquet d'application : un admin les ajoute dans Paramètres › Clients.") : T("Aucun paquet pour ce système."))</span>
+                        }
+                        @foreach (var package in offered.Where(p => picking || _Apps.ContainsKey((machine.Name, p.Id))))
+                        {
+                            var key = (machine.Name, package.Id);
+                            var chosen = _Apps.TryGetValue(key, out var values);
+                            <label class="cc-app">
+                                <input type="checkbox" class="form-check-input" checked="@chosen" @onchange="e => ToggleApp(key, package, e.Value is true)"/>
+                                <span>@package.Manifest.Name @package.Manifest.Version</span>
+                                <span class="cc-pill">@T("paquet")</span>
+                            </label>
+                            @if (chosen && values is not null)
+                            {
+                                <div class="cc-params">
+                                    @foreach (var parameter in package.Manifest.Parameters)
+                                    {
+                                        var name = parameter.Name;
+                                        <label class="cc-fld">
+                                            <span class="cc-lab">@(parameter.Label.Length > 0 ? parameter.Label : parameter.Name)</span>
+                                            @if (parameter.Type == AppPackageParameterType.Secret)
+                                            {
+                                                <span class="cc-ro">@T("généré, gardé chiffré")</span>
+                                            }
+                                            else
+                                            {
+                                                <input class="form-control" value="@values.GetValueOrDefault(name)" inputmode="@(parameter.Type == AppPackageParameterType.Number ? "numeric" : "text")"
+                                                       @onchange="e => values[name] = e.Value as string ?? string.Empty" autocomplete="off" spellcheck="false"/>
+                                            }
+                                        </label>
+                                    }
+                                </div>
+                            }
+                        }
+                        <button type="button" class="btn btn-outline-secondary cc-addpkg" aria-expanded="@(picking ? "true" : "false")"
+                                @onclick="() => { if (!_Picking.Remove(machine.Name)) _Picking.Add(machine.Name); }">
+                            <i class="bi @(picking ? "bi-chevron-up" : "bi-plus-lg")" aria-hidden="true"></i> @T("Ajouter un paquet")
+                        </button>
+                    </div>
+                }
+                <p class="cc-note">@T("Un paquet s'installe par Ansible avec la commande de sa fiche ; un admin les ajoute dans Paramètres › Clients.")</p>
+                @StepFoot()
+            </section>
+        }
+        else if (_Step == 4)
+        {
+            <section class="cc-card" aria-label="@T("Surveillance et sauvegardes")">
+                <h2 class="cc-h">@T("Surveillance et sauvegardes")</h2>
+                <div class="cc-qs">
+                    <div class="cc-q">
+                        <span class="cc-qn">1</span>
+                        <b>@T("Les machines répondent-elles ?")</b>
+                        <label class="cc-chk"><input type="checkbox" class="form-check-input" @bind="_Ping"/> @(_Machines.Count == 1 ? T("Ping de la machine") : T("Ping des {0} machines", _Machines.Count))</label>
+                        <label class="cc-chk"><input type="checkbox" class="form-check-input" @bind="_Ports"/> @T("Port de chaque application")</label>
+                    </div>
+                    <div class="cc-q">
+                        <span class="cc-qn">2</span>
+                        <b>@T("Le site et son certificat")</b>
+                        <input class="form-control" @bind="_Site" placeholder="https://client.example.com" autocomplete="off" spellcheck="false" aria-label="@T("Adresse du site")"/>
+                        <label class="cc-chk"><input type="checkbox" class="form-check-input" @bind="_Certificate"/> @T("Alerte 30 jours avant l'expiration")</label>
+                    </div>
+                    <div class="cc-q">
+                        <span class="cc-qn">3</span>
+                        <b>@T("Les ressources")</b>
+                        <label class="cc-chk cc-thr"><input type="checkbox" class="form-check-input" checked="@(_Cpu != 0)" @onchange="e => { _Cpu = e.Value is true ? Defaults.CpuPercent : 0; _FormError = null; }"/> @T("CPU au-delà de")
+                            <input type="number" class="form-control cc-num" min="1" max="100" @bind="_Cpu" @bind:after="ClearFormError" disabled="@(_Cpu == 0)" aria-label="@T("Seuil CPU en %")"/> %@Off(_Cpu)</label>
+                        <label class="cc-chk cc-thr"><input type="checkbox" class="form-check-input" checked="@(_Ram != 0)" @onchange="e => { _Ram = e.Value is true ? Defaults.RamPercent : 0; _FormError = null; }"/> @T("RAM au-delà de")
+                            <input type="number" class="form-control cc-num" min="1" max="100" @bind="_Ram" @bind:after="ClearFormError" disabled="@(_Ram == 0)" aria-label="@T("Seuil RAM en %")"/> %@Off(_Ram)</label>
+                        <label class="cc-chk cc-thr"><input type="checkbox" class="form-check-input" checked="@(_Disk != 0)" @onchange="e => { _Disk = e.Value is true ? Defaults.DiskPercent : 0; _FormError = null; }"/> @T("Disque au-delà de")
+                            <input type="number" class="form-control cc-num" min="1" max="100" @bind="_Disk" @bind:after="ClearFormError" disabled="@(_Disk == 0)" aria-label="@T("Seuil disque en %")"/> %@Off(_Disk)</label>
+                    </div>
+                    <div class="cc-q">
+                        <span class="cc-qn">4</span>
+                        <b>@T("Qui prévenir ?")</b>
+                        <label class="cc-chk"><input type="checkbox" class="form-check-input" @bind="_Teams"/> @T("Canal Teams de l'équipe")</label>
+                        <input class="form-control" type="email" @bind="_Mail" placeholder="@T("Mail de l'astreinte")" autocomplete="off" aria-label="@T("Mail de l'astreinte")"/>
+                    </div>
+                    <div class="cc-q">
+                        <span class="cc-qn"><i class="bi bi-database" aria-hidden="true"></i></span>
+                        <b>@T("Sauvegardes")</b>
+                        @if (Defaults.BackupStorage.Length == 0)
+                        {
+                            <span class="cc-hint">@T("Aucun stockage de sauvegarde réglé : Paramètres › Clients.")</span>
+                        }
+                        else
+                        {
+                            <label class="cc-chk"><input type="checkbox" class="form-check-input" @bind="_Backup"/> @T("Chaque nuit sur {0}", Defaults.BackupStorage)</label>
+                            <label class="cc-chk cc-thr">@T("Heure")
+                                <input type="text" class="form-control cc-num cc-time" @bind="_BackupTime" disabled="@(!_Backup)" maxlength="5" autocomplete="off" aria-label="@T("Heure de la sauvegarde")"/></label>
+                            <label class="cc-chk cc-thr">@T("Garder")
+                                <input type="number" class="form-control cc-num" min="1" max="365" @bind="_BackupDays" disabled="@(!_Backup)" aria-label="@T("Jours gardés")"/> @T("jours")</label>
+                        }
+                        @if (_Apps.Count > 0)
+                        {
+                            @* A snapshot of the machine before each package installation, removed when it succeeds. *@
+                            <label class="cc-chk"><input type="checkbox" class="form-check-input" @bind="_SnapshotBeforeInstall"/> @T("Snapshot avant chaque installation")</label>
+                        }
+                    </div>
+                </div>
+                <p class="cc-note">@T("Tout est déjà répondu. Les sondes se posent à la fin du déploiement, après 3 échecs l'alerte part ; les mesures de ressources attendent leur agent.")</p>
+                @StepFoot()
+            </section>
+        }
+        else if (_Plan is { } plan)
+        {
+            <section class="cc-card" aria-label="@T("Ce qui sera créé")">
+                <div class="cc-ch">
+                    <h2 class="cc-h">@T("Ce qui sera créé")</h2>
+                    <span class="cc-sub">@T("{0} à créer · {1} à modifier · {2} à détruire", CreatedCount(plan), 0, 0)</span>
+                </div>
+                <div class="cc-plr">
+                    <span class="cc-pm">+</span>
+                    <span><b>@T("Pool")</b> @plan.Pool</span>
+                    <span class="cc-by">@T("Proxmox")</span>
+                    <span class="cc-pill">@T("Nouveau")</span>
+                </div>
+                <div class="cc-plr">
+                    <span class="cc-pm">+</span>
+                    <span>
+                        <b>@T("VLAN")</b> @ObjectList.Values(plan.Vlans.Select(v => v.Tag))
+                        <small class="cc-by">@T("SDN de {0}", plan.Datacenter.Name) · @ObjectList.Values(plan.Vlans.Select(v => v.Cidr))</small>
+                    </span>
+                    <span class="cc-by">OpenTofu</span>
+                    <span class="cc-pill">@T("Nouveau")</span>
+                </div>
+                @foreach (var machine in plan.Machines)
+                {
+                    <div class="cc-plr">
+                        <span class="cc-pm">+</span>
+                        <span>
+                            <b>@machine.Name</b> @(machine.Kind == ClientMachineKind.Lxc ? "LXC" : "VM")
+                            <small class="cc-by">@ClientMachineRules.SystemLabel(machine.System), @machine.Size · @ObjectList.Values(machine.Vlans) · @machine.Address</small>
+                        </span>
+                        <span class="cc-by">OpenTofu</span>
+                        <span class="cc-pill">@T("Nouveau")</span>
+                    </div>
+                }
+                @if (plan.Applications.Count > 0)
+                {
+                    <div class="cc-plr">
+                        <span class="cc-pm">+</span>
+                        <span>
+                            <b>@T("Applications")</b> <ObjectLines Text="@ObjectList.Lines(plan.Applications.Select(a => $"{a.Package} {a.Version}"))"/>
+                            @foreach (var app in plan.Applications)
+                            {
+                                <small class="cc-by cc-cmd">@T("{0} : ", app.Machine)<code>@app.Command</code></small>
+                            }
+                        </span>
+                        <span class="cc-by">Ansible</span>
+                        <span class="cc-pill">@T("Nouveau")</span>
+                    </div>
+                }
+                @if (plan.SnapshotBeforeInstall)
+                {
+                    <div class="cc-plr">
+                        <span class="cc-pm">+</span>
+                        <span><b>@T("Snapshot avant chaque installation")</b> <small class="cc-by">@T("retiré quand l'installation réussit")</small></span>
+                        <span class="cc-by">@T("Proxmox")</span>
+                        <span></span>
+                    </div>
+                }
+                @if (plan.Backup is { } backup)
+                {
+                    <div class="cc-plr">
+                        <span class="cc-pm">+</span>
+                        <span><b>@T("Sauvegarde")</b> @T("chaque nuit à {0}, {1}", backup.Time, Words.N(backup.KeepDays, T("jour"), T("jours"))) <small class="cc-by">@backup.Storage · @backup.Pool</small></span>
+                        <span class="cc-by">@T("Proxmox")</span>
+                        <span class="cc-pill">@T("Nouveau")</span>
+                    </div>
+                }
+                @if (plan.Probes.Count > 0)
+                {
+                    <div class="cc-plr">
+                        <span class="cc-pm">+</span>
+                        <span><b>@T("Surveillance")</b> @Words.N(plan.Probes.Count, T("sonde"), T("sondes")) <small class="cc-by"><ObjectLines Text="@ObjectList.Lines(plan.Probes.Select(p => p.Name))"/></small></span>
+                        <span class="cc-by">@AppIdentity.Name</span>
+                        <span class="cc-pill">@T("Nouveau")</span>
+                    </div>
+                }
+                @if (plan.Alerts is { } alerts)
+                {
+                    @* Who will be notified when a probe raises an alert. *@
+                    <div class="cc-plr">
+                        <span class="cc-pm">+</span>
+                        <span><b>@T("Prévenir")</b> @ObjectList.Values(new[] { alerts.Teams ? T("Teams de l'équipe") : null, alerts.EmailTo }.OfType<string>())</span>
+                        <span class="cc-by">@AppIdentity.Name</span>
+                        <span class="cc-pill">@T("Nouveau")</span>
+                    </div>
+                }
+            </section>
+
+            <div class="cc-cols">
+                <section class="cc-card" aria-label="@T("Qui lance ?")">
+                    <h2 class="cc-h">@T("Qui lance ?")</h2>
+                    @foreach (var launcher in _Setup.Launchers)
+                    {
+                        <button type="button" class="cc-radio @(_Launcher == launcher.Launcher ? "on" : "")" disabled="@(!launcher.Ready || Locked)"
+                                aria-pressed="@(_Launcher == launcher.Launcher ? "true" : "false")" @onclick="() => _Launcher = launcher.Launcher">
+                            <i class="bi @(_Launcher == launcher.Launcher ? "bi-record-circle-fill" : "bi-circle") cc-rd" aria-hidden="true"></i>
+                            <b>@launcher.Launcher</b>
+                            <span class="cc-hint">@(launcher.Problem ?? (launcher.Launcher == OpenTofuLauncher.Semaphore ? T("déjà branché") : T("garde l'état dans les deux cas")))</span>
+                        </button>
+                    }
+                </section>
+                <section class="cc-card" aria-label="@T("Verrous")">
+                    <h2 class="cc-h">@T("Verrous")</h2>
+                    <p class="cc-lock"><i class="bi bi-person-check" aria-hidden="true"></i> <b>@T("Droit")</b> @T("Déployer un client : vous l'avez")</p>
+                    @if (!Locked)
+                    {
+                        <OperationTargetCard @ref="_TargetCard" Target="Target(plan)" HeavyTargetName="@plan.ConfirmCode" ReadyChanged="@(ready => _Ready = ready)"
+                                             PhaseChanged="@(phase => _Phase = phase)"/>
+                    }
+                </section>
+            </div>
+            @if (_FormError is { } deployError)
+            {
+                <p class="cc-error" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @deployError</p>
+            }
+            @if (!Locked)
+            {
+                <div class="cc-foot">
+                    <button type="button" class="btn btn-outline-secondary" @onclick="() => _Step = 4"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Précédent")</button>
+                    @if (_Phase == ArmingPhase.Code)
+                    {
+                        <button type="button" class="btn btn-secondary" @onclick="() => _TargetCard?.CancelArming()"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                        <button type="button" class="btn btn-primary" disabled="@(!_Ready || _Busy)" @onclick="ArmAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Confirmer : armer")</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-cmd btn-primary" disabled="@(!_Ready || _Busy || _Access.IsViewingAs || !LauncherReady)" @onclick="DeployAsync">
+                            <i class="bi bi-rocket-takeoff" aria-hidden="true"></i> @T("Déployer")
+                        </button>
+                    }
+                </div>
+                <p class="cc-note">@T("Rien n'est fait avant « Déployer ». Un plan qui détruit quelque chose est refusé.")</p>
+            }
+            else if (_Job is { } job)
+            {
+                <section class="cc-card" aria-label="@T("Déploiement")">
+                    <div class="cc-ch">
+                        <h2 class="cc-h">@T("Déploiement du client {0}", Cc(plan.Cc))</h2>
+                        <span class="cc-pill @(_End is null ? "go" : _End.State == JobState.Ok ? "ok" : "bad")">@StateLabel()</span>
+                        <span class="cc-sub">@T("lancé par {0}", _Launcher)</span>
+                    </div>
+                    <JobStepLines Job="job" OnFinished="OnFinished"/>
+                    <p class="cc-note"><a href="@($"/jobs/{job.Id}")">@T("Voir l'opération")</a></p>
+                </section>
+                @if (Refused is { } refused)
+                {
+                    <section class="cc-card cc-refused" aria-label="@T("Plan refusé")">
+                        <div class="cc-ch"><h2 class="cc-h">@T("Plan refusé")</h2><span class="cc-pill bad">@T("Refusé")</span></div>
+                        <p class="cc-bad"><i class="bi bi-x-octagon" aria-hidden="true"></i> @refused</p>
+                        <div class="cc-foot"><button type="button" class="btn btn-primary" @onclick="BackToPlan"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Revenir au plan")</button></div>
+                    </section>
+                }
+            }
+        }
+    }
+</div>
+
+@code {
+    private ClientNetworkDeploySetupDto? _Setup;
+    private ErrorDetail? _Error;
+    private ClientNetworkDeployPlanDto? _Plan;
+    private string _Name = "";
+    private string _Code = "";
+    private string _DatacenterId = "";
+    private int _Cc;
+
+    /// <summary>Client no. written on two digits, as in "Detected clients"; an input outside 0 to 99 is ignored.</summary>
+    private string CcText
+    {
+        get => Cc(_Cc);
+        set
+        {
+            if (int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var cc) && cc is >= 0 and <= 99)
+                _Cc = cc;
+        }
+    }
+    private int _Step = 1;
+    private OpenTofuLauncher _Launcher = OpenTofuLauncher.Semaphore;
+    private string? _FormError;
+    private bool _Busy;
+    private bool _Ready;
+    private ArmingPhase _Phase = ArmingPhase.Loading;
+    private OperationTargetCard? _TargetCard;
+    private JobDto? _Job;
+    private JobDto? _End;
+    private int _Model;
+    private List<ClientMachineRequest> _Machines = [.. ClientMachineRules.Models[0]];
+    private ClientMachineRole _NewRole = ClientMachineRole.Application;
+    private readonly Dictionary<(string Machine, long Package), Dictionary<string, string>> _Apps = [];
+    private readonly HashSet<string> _Picking = new(StringComparer.Ordinal);
+    private bool _Ping = true;
+    private bool _Ports = true;
+    private string _Site = "";
+    private bool _Certificate = true;
+    private bool _Teams = true;
+    private string _Mail = "";
+    // Emptied thresholds: null, refused at "Next"; 0: unchecked, "disabled".
+    private int? _Cpu;
+    private int? _Ram;
+    private int? _Disk;
+    private bool _Backup;
+    private bool _SnapshotBeforeInstall = true;
+    private string _BackupTime = "02:00";
+    private int _BackupDays = 14;
+    private bool _DefaultsRead;
+
+    private ClientMonitoringDefaultsDto Defaults => _Setup?.Defaults ?? new(90, 90, 85, "", "02:00", 14);
+
+    /// <summary>Input in progress, not deployed yet: browser back, reload or a link lose it; it is kept in the component's memory only.</summary>
+    private bool Dirty => !Locked && (_Step > 1 || _Name.Trim().Length > 0 || _Code.Trim().Length > 0);
+
+    private async Task ConfirmLeaveAsync(LocationChangingContext context)
+    {
+        // Never the browser's native window: the application's one.
+        if (Dirty && !await _Dialogs.ConfirmAsync(T("Quitter sans enregistrer"), T("L'assistant n'est pas fini : ce qui est saisi sera perdu. Quitter quand même ?"), T("Quitter"), danger: true))
+            context.PreventNavigation();
+    }
+
+    /// <summary>
+    ///     Base applications of a machine: mandatory firewall on the firewall machine, metrics agent everywhere, Docker (Linux) or
+    ///     IIS (Windows) outside the database, PostgreSQL and its backup on the database. The deployment cannot install any of them yet:
+    ///     shown greyed out.
+    /// </summary>
+    private static IEnumerable<(string Label, bool Mandatory)> BaseApps(ClientMachinePlanDto machine)
+    {
+        var windows = ClientMachineRules.IsWindows(machine.System);
+        if (machine.Role == ClientMachineRole.Firewall)
+            yield return (T("Pare-feu (règles du modèle)"), true);
+        if (machine.Role == ClientMachineRole.Database && !windows)
+        {
+            yield return (T("PostgreSQL 16"), false);
+            yield return (T("Sauvegarde de la base"), false);
+        }
+
+        yield return (windows ? T("Agent de mesures Windows") : T("Agent de mesures"), false);
+        if (machine.Role != ClientMachineRole.Database)
+            yield return (windows ? T("Services web (IIS)") : T("Docker"), false);
+    }
+
+    /// <summary>Threshold at 0: "disabled" written next to the greyed field.</summary>
+    private static RenderFragment Off(int? percent) => __builder =>
+    {
+        if (percent == 0)
+        {
+            <span class="cc-off">@T("désactivé")</span>
+        }
+    };
+
+    private static IReadOnlyList<string> StepLabels => [T("Client"), T("Machines"), T("Applications"), T("Surveillance et sauvegardes"), T("Plan")];
+
+    private IReadOnlyList<ClientMachinePlanDto> Machines => ClientMachineRules.Machines(Network, _Cc, _Machines, _Setup?.Sizes ?? []);
+
+    private static IReadOnlyList<SelectOption<ClientMachineSystem>> SystemOptions =>
+        [.. Enum.GetValues<ClientMachineSystem>().Select(s => new SelectOption<ClientMachineSystem>(s, ClientMachineRules.SystemLabel(s)))];
+
+    private static IReadOnlyList<SelectOption<ClientMachineRole>> RoleOptions =>
+        [.. Enum.GetValues<ClientMachineRole>().Select(r => new SelectOption<ClientMachineRole>(r, RoleLabel(r)))];
+
+    /// <summary>Deployment launched: the page no longer changes (except "Back to the plan" after a refusal).</summary>
+    private bool Locked => _Job is not null;
+
+    private bool LauncherReady => _Setup?.Launchers.Any(l => l.Launcher == _Launcher && l.Ready) ?? false;
+
+    /// <summary>Why "Next" is greyed out (plan not computed yet, collision); null if it is allowed or in progress.</summary>
+    private string? NextBlocked => _Busy ? null
+        : _Plan is null ? T("Renseignez le nom et le code pour voir le plan.")
+        : _Plan.CanDeploy ? null
+        : T("Réglez d'abord les collisions du plan.");
+
+    /// <summary>Terrakube set up and ready: its workspaces count in the collisions.</summary>
+    private bool TerrakubeReady => _Setup?.Launchers.Any(l => l is { Launcher: OpenTofuLauncher.Terrakube, Ready: true }) ?? false;
+
+    /// <summary>Plan refused (first step failed): its reason; null otherwise.</summary>
+    private string? Refused => _End is { State: JobState.Error } end && end.Steps.OrderBy(s => s.Index).FirstOrDefault() is { State: JobState.Error } first
+        ? first.Message
+        : null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.JobUpdated += OnJobUpdated;
+        // Prerender (F5, typed address): the page and its spinner right away, the reads once the page is interactive.
+        if (RendererInfo.IsInteractive)
+            await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetClientNetworkSetupAsync();
+        (_Setup, _Error) = response.Success ? (response.Data, null) : (_Setup, response.Error);
+        if (_Setup is { Error: null } setup)
+        {
+            _DatacenterId = setup.Datacenters.FirstOrDefault()?.Id ?? "";
+            _Cc = setup.NextFreeCc ?? 0;
+            // Default answers (set in Settings › Clients), applied once: going back to step 4 keeps what the person changed.
+            if (!_DefaultsRead)
+                (_Cpu, _Ram, _Disk, _Backup, _BackupTime, _BackupDays, _DefaultsRead) =
+                    (setup.Defaults.CpuPercent, setup.Defaults.RamPercent, setup.Defaults.DiskPercent, setup.Defaults.BackupStorage.Length > 0, setup.Defaults.BackupTime,
+                        setup.Defaults.BackupKeepDays, true);
+            _Launcher = setup.Launchers.FirstOrDefault(l => l.Ready)?.Launcher ?? OpenTofuLauncher.Semaphore;
+            await ReplanAsync();
+        }
+    }
+
+    private IReadOnlyList<SelectOption<string>> DatacenterOptions => [.. (_Setup?.Datacenters ?? []).Select(d => new SelectOption<string>(d.Id, d.Name))];
+
+    private ClientNetworkDeployRequest Request(string? confirm = null)
+    {
+        var names = Machines.Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
+        return new ClientNetworkDeployRequest
+        {
+            DatacenterId = _DatacenterId, Code = _Code.Trim().ToLowerInvariant(), Name = _Name.Trim(), Cc = _Cc, Launcher = _Launcher, ConfirmCode = confirm,
+            Machines = [.. _Machines],
+            Applications = [.. _Apps.Where(a => names.Contains(a.Key.Machine)).Select(a => new ClientAppChoice { Machine = a.Key.Machine, PackageId = a.Key.Package, Values = new Dictionary<string, string>(a.Value) })],
+            Monitoring = new ClientMonitoringRequest
+            {
+                Ping = _Ping, Ports = _Ports, SiteUrl = _Site.Trim().Length == 0 ? null : _Site.Trim(), Certificate = _Certificate, Teams = _Teams,
+                MailTo = _Mail.Trim().Length == 0 ? null : _Mail.Trim(), CpuPercent = _Cpu ?? 0, RamPercent = _Ram ?? 0, DiskPercent = _Disk ?? 0
+            },
+            Backups = _Backup && Defaults.BackupStorage.Length > 0 ? new ClientBackupRequest { Time = _BackupTime.Trim(), KeepDays = _BackupDays } : null,
+            SnapshotBeforeInstall = _SnapshotBeforeInstall
+        };
+    }
+
+    private RenderFragment StepFoot() => __builder =>
+    {
+        if (_FormError is { } stepError)
+        {
+            <p class="cc-error" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @stepError</p>
+        }
+        <div class="cc-foot">
+            <button type="button" class="btn btn-outline-secondary" @onclick="() => _Step--"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Précédent")</button>
+            <button type="button" class="btn btn-primary" disabled="@_Busy" @onclick="NextAsync"><i class="bi bi-arrow-right" aria-hidden="true"></i> @T("Suivant")</button>
+        </div>
+    };
+
+    private void PickModel(int model)
+    {
+        _Model = model;
+        _Machines = [.. ClientMachineRules.Models[model]];
+        _Apps.Clear();
+    }
+
+    private void SetKind(int index, ClientMachineKind kind) => _Machines[index] = _Machines[index] with { Kind = kind };
+
+    private void SetSize(int index, ClientMachineSize size) => _Machines[index] = _Machines[index] with { Size = size };
+
+    /// <summary>Windows is always a VM: switching an LXC machine to Windows makes it a VM.</summary>
+    private void SetSystem(int index, ClientMachineSystem system)
+    {
+        var kind = ClientMachineRules.IsWindows(system) ? ClientMachineKind.Vm : _Machines[index].Kind;
+        _Machines[index] = _Machines[index] with { System = system, Kind = kind };
+        foreach (var key in _Apps.Keys.Where(k => k.Machine == Machines[index].Name).ToList())
+            _Apps.Remove(key);
+    }
+
+    private void AddMachine() => _Machines.Add(new ClientMachineRequest
+    {
+        Role = _NewRole, Kind = ClientMachineKind.Vm, System = ClientMachineSystem.Debian13, Size = ClientMachineSize.M
+    });
+
+    /// <summary>Removing a machine renumbers those of the same role: the checked packages are unchecked.</summary>
+    private void RemoveMachine(int index)
+    {
+        _Machines.RemoveAt(index);
+        _Apps.Clear();
+    }
+
+    private void ToggleApp((string Machine, long Package) key, AppPackageDto package, bool on)
+    {
+        if (!on)
+            _Apps.Remove(key);
+        else
+            _Apps[key] = package.Manifest.Parameters.Where(p => p.Type != AppPackageParameterType.Secret).ToDictionary(p => p.Name, p => p.Default ?? "", StringComparer.Ordinal);
+    }
+
+    private static string ModelTitle(int model) => model switch
+    {
+        0 => T("Pare-feu Debian + Windows + base Debian"),
+        1 => T("Tout Linux, léger"),
+        _ => T("Une machine Windows seule")
+    };
+
+    private static string ModelHint(int model) => model switch
+    {
+        0 => T("Le plus courant"),
+        1 => T("Conteneurs LXC"),
+        _ => T("Poste applicatif")
+    };
+
+    private static string RoleLabel(ClientMachineRole role) => role switch
+    {
+        ClientMachineRole.Firewall => T("pare-feu"),
+        ClientMachineRole.Database => T("base de données"),
+        ClientMachineRole.Web => T("web"),
+        _ => T("application")
+    };
+
+    private string VlanHint(ClientMachinePlanDto machine) => string.Join(" · ", ClientMachineRules.VlanRoles(machine.Role).Select(r => Network.Zone(r).Name));
+
+    /// <summary>Client addressing plan (zones, VLAN base, prefix), read with the page.</summary>
+    private ClientNetworkPlan Network => _Setup?.Network ?? ClientNetworkPlan.Default;
+
+    private string SizesHint() => string.Join(" · ", (_Setup?.Sizes ?? []).Select(s => T("{0} : {1}, {2} Go, {3} Go", s.Size, s.Cores == 1 ? T("1 cœur") : T("{0} cœurs", s.Cores), s.MemoryGb, s.DiskGb)));
+
+    /// <summary>
+    ///     Pool, VLAN, each machine, then one line for the applications, the backup, the monitoring and "Notify" if any: each line marked
+    ///     "New".
+    /// </summary>
+    private static int CreatedCount(ClientNetworkDeployPlanDto plan) =>
+        2 + plan.Machines.Count + (plan.Applications.Count > 0 ? 1 : 0) + (plan.Backup is not null ? 1 : 0) + (plan.Probes.Count > 0 ? 1 : 0)
+        + (plan.Alerts is not null ? 1 : 0);
+
+    private async Task PickDatacenterAsync(string id)
+    {
+        _DatacenterId = id;
+        await ReplanAsync();
+    }
+
+    /// <summary>A threshold changes (box unchecked, value entered): the displayed refusal no longer concerns it, it is said again at "Next".</summary>
+    private void ClearFormError() => _FormError = null;
+
+    /// <summary>Plan reread on every input: VLAN, ranges, pool and collisions; a code or a name not yet valid: only the message.</summary>
+    private async Task ReplanAsync()
+    {
+        if (Locked)
+            return;
+        // Plans requested in a row: only the answer of the last one is displayed (an older input does not replace the recent plan).
+        var read = _Replans.Next();
+        _FormError = null;
+        var request = Request();
+        if (request.Code.Length == 0 || request.Name.Length == 0)
+        {
+            (_Plan, _Busy) = (null, false);
+            return;
+        }
+
+        if (ClientNetworkDeployRules.Validate(request.Code, request.Name, _Cc) is { } invalid)
+        {
+            (_Plan, _FormError, _Busy) = (null, invalid, false);
+            return;
+        }
+
+        _Busy = true;
+        var response = await _Api.PlanClientNetworkAsync(request);
+        if (!_Replans.IsCurrent(read))
+            return;
+        _Busy = false;
+        (_Plan, _FormError) = (response.Data, response.Error?.Message);
+    }
+
+    private readonly RequestSequence _Replans = new();
+
+    /// <summary>Next step when the plan reread with everything entered has neither a collision nor an error.</summary>
+    private async Task NextAsync()
+    {
+        // Same refusals as the API (ClientMachineRules), said right away at the step concerned.
+        var refused = _Step switch
+        {
+            2 => ClientMachineRules.Required(_Machines),
+            4 => ClientMachineRules.SiteError(_Site) ?? ClientMachineRules.MailError(_Mail) ?? ClientMachineRules.ThresholdsError(_Cpu, _Ram, _Disk)
+                 ?? ClientMachineRules.ResourcesError(Request().Monitoring)
+                 ?? ClientMachineRules.BackupError(Request().Backups),
+            _ => null
+        };
+        if (refused is not null)
+        {
+            _FormError = refused;
+            return;
+        }
+
+        await ReplanAsync();
+        if (_Plan is { CanDeploy: true } && _FormError is null)
+            _Step = Math.Min(_Step + 1, StepLabels.Count);
+    }
+
+    private static OperationTarget Target(ClientNetworkDeployPlanDto plan) =>
+        new(plan.Datacenter, T("n° {0} · {1}", Cc(plan.Cc), plan.Name), Client: plan.Name);
+
+    private async Task ArmAsync()
+    {
+        if (_TargetCard is null)
+            return;
+        _Busy = true;
+        await _TargetCard.ArmAsync();
+        _Busy = false;
+    }
+
+    /// <summary>"Deploy": the page carries the target, the arming and the code typed again;
+    /// the launched job is followed on the spot and in the banner.</summary>
+    private async Task DeployAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Plan is not { CanDeploy: true } plan || _Access.IsViewingAs)
+            return;
+        _Busy = true;
+        _FormError = null;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.DeployClientNetworkAsync(Request(plan.ConfirmCode)), T("Réseau de {0}", plan.Name), null,
+            error => _FormError = error?.Message ?? "?");
+        _Busy = false;
+        if (job is not null)
+            (_Job, _End) = (job, null);
+    }
+
+    private void OnFinished(JobDto job) => _End = job;
+
+    private void OnJobUpdated(JobDto job)
+    {
+        if (_Job?.Id == job.Id && job.IsFinished)
+            InvokeAsync(() =>
+            {
+                _End = job;
+                StateHasChanged();
+            });
+    }
+
+    /// <summary>After a refused plan: nothing was applied, the page was removed; the plan is reread (the client no. is free again).</summary>
+    private async Task BackToPlan()
+    {
+        (_Job, _End) = (null, null);
+        await ReplanAsync();
+    }
+
+    private string StateLabel() => _End switch
+    {
+        null => T("En cours"),
+        { State: JobState.Ok } => T("Fait"),
+        _ when Refused is not null => T("Refusé"),
+        _ => T("En échec")
+    };
+
+    private static string Cc(int cc) => cc.ToString("00", System.Globalization.CultureInfo.InvariantCulture);
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+}

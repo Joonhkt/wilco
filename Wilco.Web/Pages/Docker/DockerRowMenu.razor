@@ -1,0 +1,201 @@
+﻿@inject DockerActionRunner _Docker
+@inject AccessState _Access
+@inject IJSRuntime _Js
+
+@*
+    "…" menu of a stack or a container (Docker page, host page, stack page): start, stop, restart, update,
+    logs, terminal, edit, delete. Each action opens a single confirmation (VM, datacenter, arming; name to copy to
+    delete), then a job. The menu is laid over the page (fixed position): never cut by the scrolling table.
+*@
+@if (DatacenterActionRules.HasDockerRowMenuItems(CanPower, CanConfigure, CanConsole, OnLogs.HasDelegate, OnTerminal.HasDelegate))
+{
+<span class="vm-more dk-more" @onclick:stopPropagation="true">
+    <button type="button" @ref="_Button" class="btn btn-icon btn-sm" title="@T("Actions")" aria-label="@(T("Actions de {0}", Name))" aria-haspopup="menu"
+            aria-expanded="@(_Open ? "true" : "false")" @onclick="() => _Open = !_Open">
+        <i class="bi bi-three-dots" aria-hidden="true"></i>
+    </button>
+    @if (_Open)
+    {
+        <span class="vm-more-backdrop" @ref="_Backdrop" @onclick="() => _Open = false"></span>
+        <span class="vm-more-menu dk-menu-fixed" @ref="_Menu" role="menu">
+            @if (!Writes && CanConfigure)
+            {
+                @* Read-only host: write actions stay visible, greyed out; the level is changed in the host's "Connect". *@
+                <a class="vm-more-item" role="menuitem" href="@($"/docker/{Uri.EscapeDataString(Host.DatacenterId)}/{Host.VmId}?ecriture=1")">
+                    <i class="bi bi-pencil-square" aria-hidden="true"></i>@T("Passer en lecture et écriture")
+                </a>
+                <span class="vm-more-separator" role="separator"></span>
+            }
+            @if (CanPower)
+            {
+                @foreach (var action in PowerActions)
+                {
+                    <button type="button" class="vm-more-item @ActionTones.MenuCss(action)" role="menuitem"
+                            disabled="@(!Writes || !Allowed(action))" title="@ReadOnlyTitle" @onclick="() => RunAsync(action)">
+                        <i class="bi @DockerRules.ActionIcon(action)" aria-hidden="true"></i>@DockerRules.ActionLabel(action)
+                    </button>
+                }
+            }
+            @if (CanConfigure)
+            {
+                <button type="button" class="vm-more-item @ActionTones.Css(DockerAction.Update)" role="menuitem" disabled="@(!Writes || !Allowed(DockerAction.Update))" @onclick="() => RunAsync(DockerAction.Update)"
+                        title="@(ReadOnlyTitle ?? DockerRules.UpdateTitle)">
+                    <i class="bi @DockerRules.ActionIcon(DockerAction.Update)" aria-hidden="true"></i>@DockerRules.ActionLabel(DockerAction.Update)
+                </button>
+            }
+            @if (CanConsole || (CanConfigure && OnEdit.HasDelegate))
+            {
+                <span class="vm-more-separator" role="separator"></span>
+            }
+            @if (CanConsole)
+            {
+                @if (OnLogs.HasDelegate)
+                {
+                    <button type="button" class="vm-more-item" role="menuitem" @onclick="() => OpenAsync(OnLogs)"><i class="bi @DockerRules.LogsIcon" aria-hidden="true"></i>@T("Journaux")</button>
+                }
+                @if (OnTerminal.HasDelegate && CanCommand)
+                {
+                    <button type="button" class="vm-more-item" role="menuitem" disabled="@(!Writes || !Running)" title="@(ReadOnlyTitle ?? (Running ? null : Kind == DockerTargetKind.Stack ? T("Aucun conteneur en marche") : T("Conteneur arrêté")))"
+                            @onclick="() => OpenAsync(OnTerminal)">
+                        <i class="bi @DockerRules.TerminalIcon" aria-hidden="true"></i>@T("Terminal")
+                    </button>
+                }
+            }
+            @if (CanConfigure && CanCommand && OnEdit.HasDelegate)
+            {
+                <button type="button" class="vm-more-item" role="menuitem" disabled="@(!Writes || !Editable)" title="@(ReadOnlyTitle ?? (Editable ? null : T("Dossier de la pile inconnu")))"
+                        @onclick="() => OpenAsync(OnEdit)">
+                    <i class="bi bi-file-earmark-code" aria-hidden="true"></i>@T("Éditer compose.yaml")
+                </button>
+            }
+            @if (CanConfigure && CanCommand && OnCopy.HasDelegate)
+            {
+                @* Copy to another host: a window in three steps, the source is not touched. *@
+                <button type="button" class="vm-more-item" role="menuitem" disabled="@(!Writes || !Editable || CopyBlocked is not null)"
+                        title="@(ReadOnlyTitle ?? (!Editable ? T("Dossier de la pile inconnu") : CopyBlocked))" @onclick="() => OpenAsync(OnCopy)">
+                    <i class="bi bi-copy" aria-hidden="true"></i>@T("Copier vers un autre hôte")
+                </button>
+            }
+            @if (CanConfigure)
+            {
+                <span class="vm-more-separator" role="separator"></span>
+                <button type="button" class="vm-more-item act-red" role="menuitem" disabled="@(!Writes || !Allowed(DockerAction.Remove))" title="@ReadOnlyTitle" @onclick="() => RunAsync(DockerAction.Remove)">
+                    <i class="bi @DockerRules.ActionIcon(DockerAction.Remove)" aria-hidden="true"></i>@T("Supprimer")
+                </button>
+            }
+        </span>
+    }
+</span>
+}
+
+@code {
+    private static readonly DockerAction[] _AllPower = [DockerAction.Start, DockerAction.Stop, DockerAction.Restart, DockerAction.Kill, DockerAction.ForceRestart];
+    private bool _Open;
+    private bool _Placed;
+    private ElementReference _Button;
+    private ElementReference _Menu;
+    private ElementReference _Backdrop;
+
+    /// <summary>Stack without containers: "Delete" removes its folder.</summary>
+    [Parameter]
+    public bool EmptyStack { get; set; }
+
+    [Parameter, EditorRequired]
+    public DockerHostDto Host { get; set; } = null!;
+
+    [Parameter]
+    public DockerTargetKind Kind { get; set; }
+
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = "";
+
+    /// <summary>Action allowed in the state of the stack or container (DockerRules.IsAllowed).</summary>
+    [Parameter, EditorRequired]
+    public Func<DockerAction, bool> Allowed { get; set; } = null!;
+
+    /// <summary>Running container, or stack with a running container (terminal).</summary>
+    [Parameter]
+    public bool Running { get; set; }
+
+    /// <summary>Stack with a known folder (edit).</summary>
+    [Parameter]
+    public bool Editable { get; set; }
+
+    /// <summary>Power actions shown (a stack page puts Start as a button); all by default, forced variants included.</summary>
+    [Parameter]
+    public IReadOnlyList<DockerAction>? Power { get; set; }
+
+    [Parameter]
+    public EventCallback OnLogs { get; set; }
+
+    [Parameter]
+    public EventCallback OnTerminal { get; set; }
+
+    /// <summary>Edit compose.yaml and .env (stacks only: stack page).</summary>
+    [Parameter]
+    public EventCallback OnEdit { get; set; }
+
+    /// <summary>Job started: the page reads the host again when it ends.</summary>
+    [Parameter]
+    public EventCallback<JobDto> OnStarted { get; set; }
+
+    /// <summary>"Copy to another host" (editable stacks, Docker page).</summary>
+    [Parameter]
+    public EventCallback OnCopy { get; set; }
+
+    /// <summary>Reason that greys out "Copy to another host" ("No other Docker host": the source is the only one); null: allowed.</summary>
+    [Parameter]
+    public string? CopyBlocked { get; set; }
+
+    private IReadOnlyList<DockerAction> PowerActions => Power ?? _AllPower;
+
+    /// <summary>"Read and written" host: write actions allowed; "Read": greyed out (the API refuses them too).</summary>
+    private bool Writes => Host.Access != DockerAccessLevel.Read;
+
+    /// <summary>Reason for an action greyed out by read-only; null otherwise.</summary>
+    private string? ReadOnlyTitle => Writes ? null : T("Lecture seule : « Passer en lecture et écriture » d'abord");
+
+    private bool CanPower => !_Access.IsViewingAs && _Access.HoldsOnGuest(Capabilities.VmPower, Host.DatacenterId, Host.VmId, Host.Pool);
+
+    private bool CanConfigure => !_Access.IsViewingAs && _Access.HoldsOnGuest(Capabilities.VmConfig, Host.DatacenterId, Host.VmId, Host.Pool);
+
+    private bool CanConsole => _Access.HoldsOnGuest(Capabilities.VmConsole, Host.DatacenterId, Host.VmId, Host.Pool);
+
+    /// <summary>Terminal, editing and copying of a stack: root in the guest, "VM command".</summary>
+    private bool CanCommand => !_Access.IsViewingAs && _Access.HoldsOnGuest(Capabilities.VmCommand, Host.DatacenterId, Host.VmId, Host.Pool);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_Open)
+        {
+            _Placed = false;
+            return;
+        }
+
+        if (!_Placed)
+        {
+            _Placed = true;
+            try
+            {
+                await _Js.TryVoidAsync("placeFixedMenu", _Button, _Menu, _Backdrop);
+            }
+            catch (JSDisconnectedException)
+            {
+                // Circuit closed: no more browser to serve.
+            }
+        }
+    }
+
+    private async Task RunAsync(DockerAction action)
+    {
+        _Open = false;
+        if (await _Docker.RunAsync(Host, Kind, Name, action, EmptyStack) is { } job)
+            await OnStarted.InvokeAsync(job);
+    }
+
+    private async Task OpenAsync(EventCallback callback)
+    {
+        _Open = false;
+        await callback.InvokeAsync();
+    }
+}

@@ -1,0 +1,114 @@
+/* Panel of an optimization (CPU governor, Subscription banner): datacenter or PBS squares, then the node table. Colors:
+   theme tokens only (light and dark). Governor badges: like the pill tabs, the chosen one slightly bold on a
+   light rounded background, never underlined. */
+
+.tune {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.tune-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem;
+    margin-bottom: 0.75rem;
+}
+
+.tune-default {
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}
+
+.tune-table {
+    margin-bottom: 0.5rem;
+}
+
+.tune-table td {
+    vertical-align: middle;
+}
+
+.tune-row-off td:first-child {
+    color: var(--text-muted);
+}
+
+.tune-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+}
+
+.tune-pill {
+    padding: 0.125rem 0.625rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 0.8125rem;
+    cursor: pointer;
+    transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.tune-pill:hover {
+    border-color: var(--primary);
+    color: var(--text-primary);
+}
+
+.tune-pill:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 1px;
+}
+
+.tune-pill-on {
+    border-color: var(--primary);
+    background: var(--primary-light);
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.tune-hint {
+    display: block;
+    margin-top: 0.125rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.tune-nag {
+    display: inline-block;
+    padding: 0.0625rem 0.5rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.tune-nag-removed {
+    background: var(--success-bg);
+    color: var(--success-text);
+}
+
+.tune-nag-present {
+    background: var(--warning-bg);
+    color: var(--warning-text);
+}
+
+.tune-nag-unknown {
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+}
+
+.tune-note {
+    max-width: 90ch;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}
+
+.tune-table .btn + .btn {
+    margin-left: 0.375rem;
+}
+
+/* Phone: the governor badges stay on one line and the table scrolls, instead of a cut-off column. */
+@media (max-width: 640px) {
+    .tune-pills { flex-wrap: nowrap; }
+}

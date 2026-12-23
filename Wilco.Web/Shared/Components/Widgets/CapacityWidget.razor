@@ -1,0 +1,57 @@
+@* N+1 capacity: can the cluster absorb the loss of a node? Verdict and quorum per datacenter (details in Reports). *@
+@{
+    var dc = Board.DatacenterOf(Widget);
+    var targets = dc is null ? Board.Data.Datacenters.Select(d => d.Datacenter.Id).ToList() : [dc];
+}
+@if (targets.Count == 0)
+{
+    <div class="chart-empty">@T("Aucun datacenter.")</div>
+}
+else
+{
+    <ul class="dash-list dash-list-rows">
+        @foreach (var id in targets)
+        {
+            var response = Board.Data.Capacity.GetValueOrDefault(id);
+            <li>
+                <a class="text-reset fw-semibold" href="@($"/reports/pra?dc={AppLinks.Dc(id)}")">@Board.Data.NameOf(id)</a>
+                @if (response is null)
+                {
+                    <LoadingSpinner Inline/>
+                }
+                else if (!response.Success || response.Data is null)
+                {
+                    <span class="badge badge-danger" title="@response.Error?.Message"><i class="bi bi-x-circle"></i> @T("illisible")</span>
+                }
+                else
+                {
+                    var report = response.Data;
+                    var (badge, icon, label) = Verdict(report);
+                    <span class="badge @badge"><i class="bi @icon"></i> @label</span>
+                    <small class="text-muted dash-grow">
+                        @T("quorum {0}/{1} {2}", report.Quorum.OnlineNodes, report.Quorum.Nodes, Words.Of(report.Quorum.Nodes, T("nœud"), T("nœuds")))@(report.Quorum.NodeLossBreaksQuorum == true ? T(" — tomberait avec un nœud de moins") : "")
+                        · @T("réserve {0} %", report.ReservePercent)
+                    </small>
+                }
+            </li>
+        }
+    </ul>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    /// <summary>Same reading as the capacity report: absorbed, partial, not absorbed, quorum lost.</summary>
+    internal static (string Badge, string Icon, string Label) Verdict(CapacityReportDto report) => report.Verdict switch
+    {
+        NodeLossVerdict.QuorumLost => ("badge-danger", "bi-shield-exclamation", T("perte d'un nœud : quorum perdu")),
+        NodeLossVerdict.NotAbsorbed => ("badge-danger", "bi-shield-exclamation", T("perte d'un nœud non absorbée")),
+        NodeLossVerdict.Partial => ("badge-warning", "bi-shield-shaded", T("absorbée en partie")),
+        _ when !report.SurvivesNodeLoss => ("badge-warning", "bi-shield-shaded", T("place suffisante, quorum non vérifié")),
+        _ => ("badge-success", "bi-shield-check", T("N+1 : absorbe la perte d'un nœud"))
+    };
+}

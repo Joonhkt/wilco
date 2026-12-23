@@ -1,0 +1,108 @@
+@page "/ceph"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject NavigationManager _Navigation
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _Settings
+@inject AccessState _Access
+@implements IDisposable
+
+@*
+    "/ceph" address: the Ceph page of the only datacenter that has Ceph, otherwise the list of those that have it (AppLinks.CephHome).
+*@
+<PageTitle>@T("Ceph")</PageTitle>
+
+<div class="page-header" data-row-fit="actions"><h1 class="page-title">@Messages.Ceph_Home_Title</h1></div>
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@if (_Datacenters is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    @if (_Datacenters.Count == 0 && _Pending.Count == 0)
+    {
+        <div class="empty-state"><i class="bi bi-diagram-3"></i><p>@(_Access.ReadsAllInfrastructure ? Messages.Ceph_Home_None : Messages.Ceph_Home_NoneInGroups)</p></div>
+    }
+    else
+    {
+        <div class="card"><div class="card-body">
+            @foreach (var d in _Datacenters)
+            {
+                <a class="ceph-home-link" href="@AppLinks.Ceph(d.Datacenter.Id)">
+                    <strong>@d.Datacenter.Name</strong> <span class="text-muted">@CephHealthLevel.Word(CephHealthLevel.Of(d))</span>
+                </a>
+            }
+            @foreach (var d in _Pending)
+            {
+                <span class="ceph-home-link" title="@d.Error">
+                    <strong>@d.Datacenter.Name</strong> <span class="text-muted"><LoadingSpinner Inline="true" /> @T("Lecture en cours : nœud d'entrée indisponible")</span>
+                </span>
+            }
+        </div></div>
+    }
+}
+
+@code {
+    private IReadOnlyList<CephDatacenterDto>? _Datacenters;
+    private IReadOnlyList<CephDatacenterDto> _Pending = [];
+    private ErrorDetail? _Error;
+    private readonly CancellationTokenSource _Leave = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Prerender (F5, typed address): the page and its spinner right away, the read once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        // Account limited to object groups: "No Ceph in your object groups", not "no datacenter has Ceph".
+        await _Access.EnsureLoadedAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        // Presence unreadable (entry node restarted): never "No datacenter has Ceph"; the last known one is used, otherwise "reading" and reread
+        // at the configured interval until known, then the address leads to the page.
+        try
+        {
+            while (true)
+            {
+                var response = await _Api.GetCephDatacentersAsync(_Leave.Token);
+                // Failed read: never "No datacenter has Ceph"; the last read remains, with the error and "Retry".
+                if (!response.Success)
+                {
+                    _Error = response.Error;
+                    StateHasChanged();
+                    return;
+                }
+
+                _Error = null;
+                var (withCeph, pending) = CephPageRules.Home(response.Data ?? []);
+                if (pending.Count == 0 && AppLinks.CephHome(withCeph.Select(d => d.Datacenter.Id)) is { } single)
+                {
+                    _Navigation.NavigateTo(single, replace: true);
+                    return;
+                }
+
+                (_Datacenters, _Pending) = (withCeph, pending);
+                if (pending.Count == 0)
+                    return;
+                StateHasChanged();
+                await Task.Delay(TimeSpan.FromSeconds(Math.Max(5, await _Settings.GetIntegerAsync(Entities.Settings.FicheDatacenterSettings.CephAfterActionSeconds))), _Leave.Token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Page left.
+        }
+    }
+
+    public void Dispose()
+    {
+        _Leave.Cancel();
+        _Leave.Dispose();
+    }
+}

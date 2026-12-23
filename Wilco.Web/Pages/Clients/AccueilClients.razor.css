@@ -1,0 +1,332 @@
+/* ==========================================================================
+   Home of the Clients space: title, key figures, search and All / Alerts filter, table of
+   clients, legend. theme.css / wilco.css tokens only (light and dark).
+   ========================================================================== */
+
+.clients-board {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+/* ------------------------------------------------------------------ Titre */
+
+.cb-head {
+    align-items: center;
+    gap: 0.75rem;
+    margin: 0;
+}
+
+.cb-head h1 {
+    margin-right: auto;
+    font-weight: 600;
+    line-height: 1.15;
+}
+
+.cb-dot { color: var(--primary); }
+
+/* ------------------------------------------------------------------ Key figures */
+
+.cb-tiles {
+    /* A single row (row-fit.js): the tiles tighten, then the row scrolls as one block. */
+    gap: 1rem;
+}
+
+.cb-tiles ::deep .px-stat-card {
+    gap: 1.1rem;
+    padding: 1.3rem 1.5rem;
+    border-radius: var(--radius-14);
+}
+
+.cb-tiles ::deep .px-stat-icon {
+    width: var(--tile-disc-size);
+    height: var(--tile-disc-size);
+    border-radius: var(--radius-16);
+    font-size: var(--tile-icon-size);
+}
+
+.cb-tiles ::deep .px-stat-content {
+    align-items: flex-start;
+    gap: 0.3rem;
+    text-align: left;
+}
+
+.cb-tiles ::deep .px-stat-value {
+    line-height: 1;
+}
+
+.cb-tiles ::deep .px-stat-label { font-size: 0.82rem; }
+
+/* Running VMs: blue bar on its rail, over the whole width of the tile. */
+.cb-tiles ::deep .cb-tile-vm .usage-bar-mini {
+    width: 100%;
+    max-width: none;
+    height: 6px;
+    margin-top: 0.4rem;
+    border-radius: 3px;
+}
+
+.cb-tiles ::deep .cb-tile-vm .usage-bar-fill {
+    border-radius: 3px;
+    background: var(--primary);
+}
+
+/* Alerts: red edge stripe and icon. */
+.cb-tiles ::deep .cb-tile-alert { background: var(--danger-bg); }
+.cb-tiles ::deep .cb-tile-alert .px-stat-label { color: var(--danger-text); }
+
+.cb-tiles ::deep .cb-tile-alert .px-stat-icon {
+    background: var(--danger-bg);
+    color: var(--danger);
+}
+
+/* ------------------------------------------------------------------ Search and filter */
+
+.cb-filters {
+    gap: 0.75rem;
+    margin: 0;
+}
+
+.cb-filters .search-wrapper {
+    flex: 0 1 420px;
+    min-width: 220px;
+}
+
+.cb-segments {
+    display: inline-flex;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+    background: var(--bg-card);
+}
+
+.cb-segment {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    height: 2.1rem;
+    padding: 0 0.85rem;
+    border: 0;
+    border-radius: var(--radius-9);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.cb-segment:hover { color: var(--text-primary); }
+
+.cb-segment:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 1px;
+}
+
+/* Filter set: light orange background and weight 600, never underlined. */
+.cb-segment[aria-pressed="true"] {
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+}
+
+/* Number of clients in alert: in red when there are some; each filter choice carries its icon. */
+.cb-segment-alert { color: var(--danger-text); }
+
+.cb-tools {
+    display: inline-flex;
+    gap: 0.4rem;
+    margin-left: auto;
+}
+
+/* ------------------------------------------------------------------ Tableau */
+
+.cb-table {
+    padding: 0.5rem 0.5rem 0;
+    border-radius: var(--radius-14);
+}
+
+/* The name keeps some room (it wrapped onto 3 lines, the code cut at the hyphen): 12 rem at least, the fixed-width columns tighten
+   first. */
+.cb-table ::deep th:first-child { min-width: 12rem; }
+
+.cb-name {
+    color: var(--text-primary);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.cb-name:hover { color: var(--primary-text); }
+
+/* Code always under the name: lines of the same height. */
+.cb-code {
+    display: block;
+    color: var(--text-muted);
+    font-size: 0.78rem;
+}
+
+.cb-muted { color: var(--text-muted); }
+
+.cb-vm {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.cb-vm-bar {
+    flex: 1;
+    max-width: none;
+    height: 6px;
+    border-radius: 3px;
+}
+
+.cb-vm-bar .usage-bar-fill { border-radius: 3px; }
+
+.cb-vm-count {
+    font-size: 0.82rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.cb-vm-missing {
+    color: var(--warning-text);
+    font-weight: 600;
+}
+
+.cb-ok {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: var(--success-text);
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+
+.cb-alerts {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+}
+
+.cb-alerts:empty { display: none; }
+
+.cb-alert {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.2rem 0.65rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.cb-alert-planned { opacity: 0.55; }
+
+.cb-alert-danger {
+    background: var(--danger-bg);
+    color: var(--danger-text);
+}
+
+.cb-alert-warning {
+    background: var(--warning-bg);
+    color: var(--warning-text);
+}
+
+.cb-probe {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.cb-probe-dot {
+    display: inline-block;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--success);
+}
+
+.cb-probe-down { color: var(--danger-text); }
+.cb-probe-down i { color: var(--danger); }
+.cb-probe-maintenance,
+.cb-probe-maintenance i { color: var(--info-text); }
+.cb-probe-pending i { color: var(--warning); }
+.cb-probe-unknown i { color: var(--text-muted); }
+
+/* Version and channel badge on one line, as plain text as in the register. */
+.cb-version { white-space: nowrap; }
+
+.cb-go { color: var(--text-muted); }
+
+/* ------------------------------------------------------------------ Footer: legend and read */
+
+.cb-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.1rem;
+    padding: 0.85rem 1rem;
+    border-top: 1px solid var(--border-light);
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.cb-legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.cb-legend .cb-probe-dot {
+    width: 9px;
+    height: 9px;
+}
+
+.cb-foot .cb-legend.cb-probe-down,
+.cb-foot .cb-legend.cb-probe-maintenance { color: var(--text-muted); }
+
+.cb-foot-spacer { flex: 1; }
+
+@media (max-width: 639px) {
+    .cb-tiles { gap: 0.5rem; }
+    .cb-tiles ::deep .px-stat-icon { width: var(--tile-disc-size); height: var(--tile-disc-size); border-radius: var(--radius-10); font-size: var(--tile-icon-size); }
+    .cb-tools { margin-left: 0; }
+}
+
+/* Narrow frame: client, VM, alerts and chevron; the rest is on the page (last update, probes, VPN, certificate, version). */
+@media (max-width: 1099px) {
+    .cb-table ::deep th:nth-child(n+4):nth-child(-n+8),
+    .cb-table ::deep td:nth-child(n+4):nth-child(-n+8) { display: none; }
+}
+
+/* Filter coming from the address ("?etat=incident"): selected badge and its cross, next to All / Alerts. */
+.cb-state-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.3rem 0.55rem 0.3rem 0.7rem;
+    border-radius: var(--radius-pill);
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.cb-state-clear { display: inline-flex; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; }
+.cb-state-clear .bi { font-size: 0.75rem; opacity: 0.8; }
+.cb-state-clear:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: 50%; }
+
+/* Narrow phone: segments and tools wrap instead of sticking out on the right. */
+@media (max-width: 479px) {
+    /* data-row-fit imposes nowrap (proxmox.css): the search takes its own line, segments and tools go below. Width as "width", never as
+   flex-basis. */
+    .cb-filters[data-row-fit] { flex-wrap: wrap !important; row-gap: 0.5rem; }
+    .cb-filters .search-wrapper { flex: 0 0 auto; width: 100%; min-width: 0; }
+    .cb-segments { flex-wrap: wrap; max-width: 100%; }
+    .cb-tools { flex-wrap: wrap; max-width: 100%; }
+}

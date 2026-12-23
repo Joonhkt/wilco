@@ -1,0 +1,29 @@
+@inject PublicSettingsState _Settings
+@*
+    Badge of the channel of a version: name and color of the channel set in Settings › Clients; nothing for a
+    version without a channel (unreadable, beyond, removed channel). The channel is given directly, or read from the version according to
+    the channel list.
+*@
+@if (_Channel is not null)
+{
+    var label = AppChannels.Label(_Channel);
+    <span class="channel-pill channel-pill-@AppChannels.Css(_Channel) @CssClass" title="@T("Canal {0}", label)">@label</span>
+}
+
+@code {
+    private AppChannel? _Channel;
+
+    /// <summary>Version whose channel the badge shows ("2.2.0").</summary>
+    [Parameter]
+    public string? Version { get; set; }
+
+    /// <summary>Channel already known, instead of <see cref="Version" /> (null: read from the version).</summary>
+    [Parameter]
+    public AppChannel? Channel { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    protected override async Task OnParametersSetAsync() =>
+        _Channel = Channel ?? (string.IsNullOrWhiteSpace(Version) ? null : (await _Settings.GetAppChannelsAsync()).Of(Version));
+}

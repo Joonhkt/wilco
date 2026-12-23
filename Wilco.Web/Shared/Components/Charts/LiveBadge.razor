@@ -1,0 +1,110 @@
+@*
+    "Live · 3 s" badge of the pages and cards that show live charts; unreachable datacenter: grey, "stopped",
+    without animation. The delay is changed in place: a small choice of 2, 3, 5 or 10 s (never below the server's reading), kept per
+    browser; "Server setting" removes it.
+*@
+@inject LiveStore _Store
+@inject IJSRuntime _Js
+@implements IDisposable
+@{
+    var choices = LiveRhythm.Choices(_Store.RhythmSeconds);
+    var editable = !Down && Seconds is null && choices.Count > 0;
+}
+<span class="live-badge-host @CssClass" data-own-enter @onkeydown="OnKeyDown">
+    @if (editable)
+    {
+        <button type="button" class="live-badge live-badge-edit" aria-haspopup="menu" aria-expanded="@(_Open ? "true" : "false")" @onclick="() => _Open = !_Open"
+                title="@T("Relu toutes les {0} s tant que la page est ouverte ; un clic change le délai", Rhythm)">
+            <span class="live-badge-dot" aria-hidden="true"></span>@T("En direct")<small>@($"{Rhythm} s")</small><i class="bi bi-chevron-down live-badge-caret" aria-hidden="true"></i>
+        </button>
+        @if (_Open)
+        {
+            <div class="live-badge-backdrop" @onclick="() => _Open = false"></div>
+            <div class="live-badge-menu" role="menu">
+                @foreach (var seconds in choices)
+                {
+                    <button type="button" role="menuitemradio" aria-checked="@(Rhythm == seconds ? "true" : "false")" class="live-badge-choice @(Rhythm == seconds ? "live-badge-current" : null)"
+                            @onclick="() => ChooseAsync(seconds)"><i class="bi bi-stopwatch" aria-hidden="true"></i>@($"{seconds} s")</button>
+                }
+                <button type="button" role="menuitem" class="live-badge-choice" @onclick="() => ChooseAsync(null)"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>@T("Réglage du serveur")</button>
+            </div>
+        }
+    }
+    else
+    {
+        @* Paused: the picture is frozen, the badge no longer promises live data. *@
+        <span class="live-badge @(Down || Paused ? "live-badge-down" : null)" title="@(Down ? T("Le datacenter ne répond plus : courbes arrêtées, reprise seule") : Paused ? T("Pause : l'image reste telle quelle") : T("Relu toutes les {0} s tant que la page est ouverte", Rhythm))">
+            <span class="live-badge-dot" aria-hidden="true"></span>@(Paused && !Down ? T("En pause") : T("En direct"))<small>@(Down ? T("arrêté") : Paused ? null : $"{Rhythm} s")</small>
+        </span>
+    }
+</span>
+
+@code {
+    private const string Preference = "live.rhythm";
+
+    private bool _Open;
+
+    /// <summary>Displayed rate, not editable; otherwise the person's one, or the one the hub gave at the last subscription.</summary>
+    [Parameter]
+    public int? Seconds { get; set; }
+
+    [Parameter]
+    public bool Down { get; set; }
+
+    /// <summary>Charts frozen by "Pause": the badge says "Paused" instead of "Live".</summary>
+    [Parameter]
+    public bool Paused { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    private int Rhythm => Seconds ?? _Store.DisplaySeconds;
+
+    protected override void OnInitialized() => _Store.ChoiceChanged += OnChoiceChanged;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _Store.ChoiceLoaded)
+            return;
+        _Store.ChoiceLoaded = true;
+        try
+        {
+            _Store.Choose(LiveRhythm.Parse(await _Js.InvokeAsync<string?>("uiPrefs.get", Preference)));
+            StateHasChanged();
+        }
+        catch (JSException)
+        {
+            // Browser storage unavailable: the server delay stays.
+        }
+        catch (InvalidOperationException)
+        {
+            // Circuit closed during the read.
+        }
+    }
+
+    // Escape closes the menu, like the other drop-down menus (the button, still active, receives the key).
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            _Open = false;
+    }
+
+    private async Task ChooseAsync(int? seconds)
+    {
+        _Open = false;
+        _Store.Choose(seconds);
+        try
+        {
+            await _Js.TryVoidAsync("uiPrefs.set", Preference, seconds?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "");
+        }
+        catch (JSException)
+        {
+            // Browser storage unavailable: the choice applies to this session.
+        }
+    }
+
+    // The choice applies to all the open badges.
+    private void OnChoiceChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => _Store.ChoiceChanged -= OnChoiceChanged;
+}

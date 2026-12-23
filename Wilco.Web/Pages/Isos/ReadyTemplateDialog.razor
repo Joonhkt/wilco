@@ -1,0 +1,253 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject IToastService _Toasts
+@inject IJSRuntime _Js
+@inject NavigationManager _Nav
+
+@*
+    "Prepare a ready-to-use template": one window, four steps (Source, Checks, What Wilco does, Launch),
+    target and arming at the bottom. Source: an official cloud image, a VM (copy first) or a Windows Server ISO (unattended
+    installation). The checks and steps come from the API; the job is followed in place, the window can be closed without stopping it.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Préparer un modèle prêt à l'emploi")" CssClass="vm-dialog rtd" CloseLabel="@(_Step == 1 ? T("Annuler") : T("Fermer"))" OnClose="ForgetSecrets">
+    <ChildContent>
+        <p class="rtd-sub">@Subtitle</p>
+        <ol class="rtd-steps" aria-label="@T("Étapes")">
+            @foreach (var (n, label) in StepLabels)
+            {
+                <li class="@(n == _Step ? "rtd-on" : n < _Step ? "rtd-done" : "")">
+                    @if (n < _Step)
+                    {
+                        <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+                    }
+                    else
+                    {
+                        <span class="rtd-num">@n</span>
+                    }
+                    @label
+                </li>
+            }
+        </ol>
+
+        @if (_Options is null)
+        {
+            <p class="rtd-muted">@T("Lecture des choix")</p>
+        }
+        else if (_Step == 1)
+        {
+            <div class="rtd-sources" role="radiogroup" aria-label="@T("Source")">
+                @SourceCard(ReadyTemplateSource.CloudImage, "bi-cloud-download", T("Une image cloud officielle"), T("téléchargée par le nœud"))
+                @SourceCard(ReadyTemplateSource.Vm, "bi-display", T("Une VM existante"), T("Linux ou Windows, copiée puis préparée"))
+                @SourceCard(ReadyTemplateSource.WindowsIso, "bi-windows", T("Une ISO Windows Server"), T("installée sans surveillance"))
+            </div>
+
+            @if (_Source == ReadyTemplateSource.CloudImage)
+            {
+                <span class="rtd-label">@T("Image officielle")</span>
+                <ul class="rtd-list" role="radiogroup">
+                    @foreach (var image in _Options.Images)
+                    {
+                        <li class="@(image.Id == _Image ? "rtd-picked" : "")" role="radio" aria-checked="@(image.Id == _Image)" tabindex="0" @onclick="() => PickImage(image)">
+                            <strong>@image.Label</strong>
+                            <small>@image.Host@(image.Published is { } p ? T(" · image du {0:dd/MM}", p) : "")</small>
+                            @if (image.Agent)
+                            {
+                                <span class="rtd-pill rtd-ok">@T("agent inclus")</span>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+            else if (_Source == ReadyTemplateSource.Vm)
+            {
+                <span class="rtd-label">@T("VM à préparer")</span>
+                <SingleSelect TValue="int" Options="VmOptions" Value="_SourceVm" ValueChanged="PickVm" Searchable="true" AriaLabel="@T("VM à préparer")" Placeholder="@T("Choisir une VM")"/>
+                <label class="rtd-toggle">
+                    <input type="checkbox" checked="@_Copy" @onchange="e => { _Copy = e.Value is true; _Review = null; }"/>
+                    <span><strong>@T("Travailler sur une copie")</strong> <small>@(_Copy ? T("{0} reste intacte et continue de tourner ; la copie devient le modèle (n° {1})", SourceVm?.Name ?? "", _VmId) : T("Désactivé : la VM elle-même devient le modèle"))</small></span>
+                </label>
+                @if (!_Copy && SourceVm is { } vm)
+                {
+                    <p class="rtd-warn">@T("{0} sera arrêtée puis convertie en modèle sans retour : plus personne ne pourra s'y connecter. Retape son nom pour confirmer.", vm.Name)</p>
+                    <input class="form-control" aria-label="@T("Nom de la VM")" placeholder="@vm.Name" @bind="_Confirm" @bind:event="oninput"/>
+                }
+            }
+            else
+            {
+                <span class="rtd-label">@T("ISO Windows Server")</span>
+                @if (_Options.WindowsIsos.Count == 0)
+                {
+                    <p class="rtd-warn">@T("À faire à la main : dépose l'ISO Windows Server dans ISO et images, puis rouvre cette fenêtre.")</p>
+                }
+                else
+                {
+                    <SingleSelect TValue="string" Options="IsoOptions" Value="_Iso" ValueChanged="v => { _Iso = v; _Review = null; }" AriaLabel="@T("ISO Windows Server")" Placeholder="@T("Choisir une ISO")"/>
+                }
+                <div class="rtd-grid rtd-grid-win">
+                    <div class="rtd-field"><span>@T("Édition")</span>
+                        <SingleSelect TValue="int" Options="EditionOptions" Value="_Edition" ValueChanged="v => _Edition = v" AriaLabel="@T("Édition")"/>
+                    </div>
+                    <label><span>@T("Mot de passe administrateur")</span>
+                        <input class="form-control" type="password" autocomplete="new-password" @bind="_Password" @bind:event="oninput"/>
+                        <small>@T("Sur l'ISO de réponse temporaire jusqu'à la fin de l'installation, puis supprimé.")</small>
+                    </label>
+                    <label><span>@T("Clé produit")</span>
+                        <input class="form-control" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" @bind="_Key" @bind:event="oninput"/>
+                        <small>@T("Vide : clé KMS publique de l'édition (ou ISO d'évaluation).")</small>
+                    </label>
+                </div>
+            }
+
+            <div class="rtd-grid">
+                @if (_Source != ReadyTemplateSource.Vm)
+                {
+                    <div class="rtd-field"><span>@T("Nœud")</span>
+                        <SingleSelect TValue="string" Options="NodeOptions" Value="_Node" ValueChanged="v => SelectNode(v)" AriaLabel="@T("Nœud")"/>
+                    </div>
+                }
+                @if (_Source != ReadyTemplateSource.Vm || _Copy)
+                {
+                    <div class="rtd-field"><span>@T("Stockage des disques")</span>
+                        <SingleSelect TValue="string" Options="StorageOptions" Value="_Storage" ValueChanged="v => { _Storage = v; _Review = null; }" AriaLabel="@T("Stockage des disques")"/>
+                    </div>
+                }
+                <label><span>@T("Nom")</span>
+                    <input class="form-control" placeholder="@(_Review?.Name ?? "tpl-")" @bind="_Name" @bind:event="oninput"/>
+                    <small>@T("n° {0}", _VmId)</small>
+                </label>
+            </div>
+        }
+        else if (_Review is { } review && _Step == 2)
+        {
+            <p class="rtd-counts">
+                @foreach (var group in review.Checks.GroupBy(c => c.Verdict).OrderBy(g => g.Key))
+                {
+                    <span class="rtd-pill @Tone(group.Key)">@group.Count() @VerdictCount(group.Key)</span>
+                }
+            </p>
+            <ul class="rtd-checks">
+                @foreach (var check in review.Checks)
+                {
+                    <li>
+                        <span><strong>@check.Label</strong> <small>@check.Detail</small></span>
+                        <span class="rtd-pill @Tone(check.Verdict)">@Verdict(check.Verdict)</span>
+                        @if (check.Command is { Length: > 0 } command)
+                        {
+                            <code class="rtd-cmd">@command</code>
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CopyAsync(command)"><i class="bi bi-clipboard" aria-hidden="true"></i> @T("Copier")</button>
+                        }
+                    </li>
+                }
+            </ul>
+            @if (review.Checks.Any(c => c.Verdict == ReadyCheckVerdict.Impossible) && _Source == ReadyTemplateSource.CloudImage)
+            {
+                <div class="rtd-actions">
+                    @if (SnippetFix is { } fix)
+                    {
+                        <AuthorizeView Roles="@UserRoles.AddClusterStorage" Context="snippetAuth">
+                            <button type="button" class="btn btn-primary btn-sm" disabled="@_Busy" @onclick="AllowSnippetsAsync"><i class="bi bi-file-earmark-code" aria-hidden="true"></i> @T("Autoriser les snippets sur {0}", fix)</button>
+                        </AuthorizeView>
+                    }
+                    <a class="btn btn-secondary btn-sm" href="/settings?p=operations.modeles.stockage-snippets"><i class="bi bi-hdd" aria-hidden="true"></i> @T("Choisir un stockage de snippets")</a>
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="WithoutAgentAsync"><i class="bi bi-skip-forward" aria-hidden="true"></i> @T("Continuer sans l'agent")</button>
+                    @if (_Options.Images.FirstOrDefault(i => i.Agent) is { } withAgent)
+                    {
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => TakeImageAsync(withAgent)"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Prendre {0}", withAgent.Label)</button>
+                    }
+                </div>
+            }
+            @if (review.Blocked)
+            {
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@_Busy" @onclick="ReviewAsync"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Contrôler de nouveau")</button>
+            }
+        }
+        else if (_Review is { } plan && _Step == 3)
+        {
+            <p class="rtd-summary">
+                @T("Utilisateur par défaut") <strong>@plan.User</strong> · @T("Nom du modèle") <strong>@plan.Name</strong> · @T("Étiquette") <strong>pret-a-l-emploi</strong>
+            </p>
+            @if (!plan.Windows)
+            {
+                <p class="rtd-summary rtd-key">
+                    @T("Clé SSH") <strong>@KeyLabel</strong>
+                    @if (_KeyOptions.Count > 0)
+                    {
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _KeyOpen = !_KeyOpen"><i class="bi bi-key" aria-hidden="true"></i> @T("Changer")</button>
+                    }
+                </p>
+                @if (_KeyOpen)
+                {
+                    <SingleSelect TValue="string" Options="_KeyOptions" Value="_SshKey" ValueChanged="PickKeyAsync" AriaLabel="@T("Clé SSH")"/>
+                }
+            }
+            <ol class="rtd-plan">
+                @foreach (var line in plan.Steps)
+                {
+                    <li><strong>@line.Label</strong> <small>@line.Detail</small></li>
+                }
+            </ol>
+        }
+        else if (_Step == 4)
+        {
+            <JobStepLines Job="_Job" OnFinished="OnFinished"/>
+            @if (_Job is { IsFinished: true } done)
+            {
+                @if (done.State == JobState.Ok)
+                {
+                    <p class="rtd-done-line">@T("Le modèle {0} est prêt (n° {1}). Il passe en tête des templates de Nouvelle VM, marqué « prête à l'emploi ».", _Review?.Name ?? "", _Review?.VmId ?? 0)</p>
+                }
+                else if (FailedStep is { } failed)
+                {
+                    <p class="rtd-warn">@T("Arrêté à l'étape {0} sur {1}. Réessayer reprend à cette étape, sans tout refaire.", failed.Index + 1, done.Steps.Count)</p>
+                    @if (CanUndo)
+                    {
+                        <p class="rtd-sub">@T("La copie n° {0} reste en place, {1} est intacte. Pour la supprimer, retape son nom.", _Review?.VmId ?? 0, SourceVm?.Name ?? "")</p>
+                        <input class="form-control" aria-label="@T("Nom de la copie")" placeholder="@_Review?.Name" @bind="_UndoConfirm" @bind:event="oninput"/>
+                    }
+                }
+            }
+        }
+        @if (!_Ready && _Step < 4 && _Datacenter is { } unarmed)
+        {
+            @* The footer buttons only appear once the target is armed: the line says what to do, the action is right below. *@
+            <p class="rtd-sub" role="status">@T("Armez le datacenter {0} pour continuer.", unarmed.Name)</p>
+        }
+        <OperationTargetCard @ref="_TargetCard" Target="Target" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        @if (_Step is 2 or 3)
+        {
+            <button type="button" class="btn btn-secondary" @onclick="() => _Step--"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+        }
+        @if (_Step == 1)
+        {
+            <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(!CanReview || _Busy)" @onclick="NextFromSourceAsync"><i class="bi bi-arrow-right" aria-hidden="true"></i> @T("Suivant")</button>
+        }
+        else if (_Step == 2)
+        {
+            <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Review?.Blocked != false)" @onclick="() => _Step = 3"><i class="bi bi-arrow-right" aria-hidden="true"></i> @T("Suivant")</button>
+        }
+        else if (_Step == 3)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Review is null)" CssClass="vm-dialog-primary" OnClick="StartAsync">
+                <i class="bi bi-magic" aria-hidden="true"></i> @T("Préparer le modèle")
+            </ArmedSubmit>
+        }
+        else if (_Job is { IsFinished: true } finished)
+        {
+            @if (finished.State == JobState.Ok)
+            {
+                <a class="btn btn-secondary" href="@AppLinks.Guest(_Datacenter?.Id ?? "", _Review?.VmId ?? 0)"><i class="bi bi-display" aria-hidden="true"></i> @T("Voir le modèle")</a>
+                <button type="button" class="btn btn-primary vm-dialog-primary" @onclick="OpenNewVm"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir Nouvelle VM")</button>
+            }
+            else if (FailedStep is { } failed)
+            {
+                @if (CanUndo)
+                {
+                    <button type="button" class="btn btn-danger" disabled="@(_Busy || _UndoConfirm.Trim() != _Review?.Name)" @onclick="UndoAsync"><i class="bi bi-trash" aria-hidden="true"></i> @T("Défaire : supprimer la copie {0}", _Review?.VmId ?? 0)</button>
+                }
+                <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@_Busy" @onclick="() => RetryAsync(failed.Index)"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer l'étape {0}", failed.Index + 1)</button>
+            }
+        }
+    </Footer>
+</DetailDialog>

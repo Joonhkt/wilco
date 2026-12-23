@@ -1,0 +1,96 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Set the quota" of a Ceph pool (Ceph page, Pools tab, no. 32·54), a single window: the size in GB (0 removes the quota),
+    the exact command run on the node, then the target and the arming at the bottom (OperationTargetCard). The quota limits the pool
+    data before replication; at 100%, Ceph refuses writes. Health warns at the threshold of the "Quota of a Ceph pool" setting.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="crd" Title="@Title" TitleIcon="bi-speedometer" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Pool is { } pool)
+        {
+            <p class="crd-lead"><strong>@(pool.QuotaBytes is { } current ? T("Quota actuel : {0}", DisplayFormat.Bytes(current)) : pool.QuotaUnknown ? T("Quota inconnu pour l'instant.") : T("Aucun quota pour l'instant."))</strong></p>
+            @if (pool.QuotaUnknown && pool.QuotaBytes is null)
+            {
+                <p class="text-muted small">@T("Quota illisible : le script de la clé SSH est à mettre à jour sur les nœuds, ou le nœud ne répond pas.")</p>
+            }
+            <label class="d-block mb-2">
+                <span class="form-label">@T("Taille du quota (Go, 0 pour le retirer)")</span>
+                <input type="number" class="form-control" min="0" max="@CephPoolRules.QuotaMaxGib" step="1" @bind="_Typed" @bind:event="oninput" aria-label="@T("Taille du quota en Go")"/>
+            </label>
+            @* Out of range: said as you type, and no command shown. *@
+            <FormError Message="@(Size is null ? T("Un nombre entier de 0 à {0} Go.", CephPoolRules.QuotaMaxGib.ToString("N0", CultureInfo.CurrentCulture)) : null)"/>
+            <p class="text-muted small">@T("Le quota borne les données du pool avant réplication ; à 100 %, Ceph refuse les écritures du pool.")</p>
+            @if (Size is { } size)
+            {
+                <FoldedCommand Command="@Command(size)"/>
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("pool Ceph {0}", pool.Name), Passkey: PasskeyPlan.ForAudits([AuditActions.CephPool], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Pool is null || Size is null || NothingToRemove)" OnClick="RunAsync">
+            @* Pool without a quota: "Set the quota", greyed out as long as the size is 0; "Remove" only if there is one. *@
+            <i class="bi bi-speedometer" aria-hidden="true"></i> @(Size == 0 && !NothingToRemove ? T("Retirer le quota") : T("Définir le quota"))
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private const long Gib = 1L << 30;
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CephPoolDto? _Pool;
+
+    /// <summary>At 0 on a pool without a known quota: nothing to remove.</summary>
+    private bool NothingToRemove => Size == 0 && _Pool is { QuotaBytes: null, QuotaUnknown: false };
+
+    /// <summary>Entered size, as typed; <see cref="Size" /> reads it (null out of range).</summary>
+    private string _Typed = "0";
+    private long? Size => CephPoolRules.QuotaGib(_Typed);
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Quota set: the page rereads Ceph.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private string Title => _Pool is { } pool ? Words.Labeled(T("Quota"), pool.Name) : "";
+
+    public async Task ShowAsync(CephPoolDto pool)
+    {
+        _Busy = false;
+        (_Pool, _Ready, _Busy) = (pool, false, false);
+        _Typed = (pool.QuotaBytes is { } bytes ? Math.Max(1, bytes / Gib) : 0).ToString(CultureInfo.InvariantCulture);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private string Command(long gib) => string.Create(CultureInfo.InvariantCulture, $"ceph osd pool set-quota {_Pool?.Name} max_bytes {gib * Gib}");
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Pool is not { } pool || Size is not { } gib)
+            return;
+        _Busy = true;
+        var result = await _Runner.RunClientInFormAsync(() => _Api.SetCephQuotaAsync(Datacenter.Id, pool.Name, new CephQuotaRequest { Bytes = gib * Gib }),
+            T("Quota de {0}", pool.Name), gib == 0 ? T("Quota retiré.") : T("Quota défini."));
+        _Busy = false;
+        if (result is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+
+    private void OnClosed() => _Pool = null;
+}

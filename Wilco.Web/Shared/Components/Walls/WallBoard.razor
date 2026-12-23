@@ -1,0 +1,298 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject HubService _Hub
+@inject PublicSettingsState _PublicSettings
+@using System.Security.Claims
+@using Entities.Settings
+@using Wilco.Shared.Components.Widgets
+
+@*
+    A displayed wall screen: the header (wall name, state, time) then the blocks of the wall on the 16-column grid, each
+    in its place, with its thresholds and its number of lines. Reads the data and gives it to WallView (the only renderer of the wall,
+    shared with the TV of a display link); used by /wall and by the configurator preview (Preview: smaller, without a link).
+    Reread at the pace of the wall (its refresh, otherwise the dashboard's); the parent is notified at each rereading (OnReload)
+    to reread the wall.
+*@
+@{
+    var all = _Data.Dashboard(null)?.Data;
+    var view = all is null ? null : WallViews.Build(Wall, Inputs(all));
+    // Blocks slower than the wall: their last computation is kept for the duration of their refresh (never in the editor).
+    if (view is not null && !Preview && !Bare)
+        view = WallColumns.Hold(view, Wall, _Held, DateTimeOffset.UtcNow);
+}
+<WallView View="view" Title="@Wall.Title" ForceDark="Wall.ForceDark" Preview="Preview" ShowExit="!Preview && !Bare" Page="@(FixedPage ?? _Page)" Bare="Bare" Framed="Framed"
+          Frame="Frame" ColumnEnd="ColumnEnd">
+    @if (_Data.Dashboard(null) is { Success: false } failed)
+    {
+        @* Reading refused or API unreachable: say so (the screen is reread at the pace of the wall), rather than an endless hourglass. *@
+        <p class="wall-row wall-bad">@T("Lecture impossible : {0}", failed.Error?.Message ?? T("erreur inconnue"))</p>
+    }
+    else
+    {
+        <LoadingSpinner/>
+    }
+</WallView>
+
+@code {
+    // What the wall screen reads: the same sources as these dashboard widgets.
+    // The clients (api/clients/accueil, reserved to UseClients) are only read for those who have the right: otherwise an audited 403 at each rereading.
+    private IReadOnlyList<WidgetPlacement> _Sources =
+    [
+        new() { Id = "c", Type = DashboardCatalog.DatacenterCards }, new() { Id = "h", Type = DashboardCatalog.Health },
+        new() { Id = "o", Type = DashboardCatalog.Ongoing }
+    ];
+
+    private readonly DashboardData _Data = new();
+    // The blocks remember datacenters by their number (the one given when added, never reused), the inventory gives them by identifier.
+    private Dictionary<string, int> _Numbers = [];
+    private Timer? _Timer;
+    private int _TimerSeconds;
+    private bool _ReadsPbs;
+    private bool _ReadsProbes;
+    private bool _Loading;
+    // Probes (Gatus): read only if the wall has a Probes block and the person has the right to it; null: unreadable.
+    private IReadOnlyList<GatusEndpointDto>? _Probes;
+    private int? _Failures24;
+    // Curves, disks and services read separately (GET /wall-extras); the wall's memory ("since", trend, "New") lives as long as the screen.
+    private WallExtras? _Extras;
+    private readonly WallTracker _Tracker = new();
+    private readonly Dictionary<int, (DateTimeOffset At, string Block, WallBlockView View)> _Held = [];
+    // Clients ("client" scope of the blocks): read only if a block has one and the person sees the clients.
+    private IReadOnlyList<WallClient> _Clients = [];
+    private bool _ReadsClients;
+    private bool _Ready;
+    // What the wall asks for in addition (separate metrics, long periods, clients): a block added in the editor restarts the reading.
+    private string _Needs = "";
+    private int _NewSeconds = Default(DashboardSettings.WallNewSeconds);
+    private int _PageSeconds = Default(DashboardSettings.WallPageSeconds);
+    private int _Page;
+    private Timer? _PageTimer;
+    private int _PageTimerSeconds;
+    // Defaults from the settings catalog, replaced by the values in use as soon as the public settings are read.
+    private int _SlowMinutes = Default(DashboardSettings.SlowRefreshMinutes);
+    private int _GlobalRefresh = Default(DashboardSettings.RefreshSeconds);
+    private int _RamPercent = Default(DashboardSettings.RamThresholdPercent);
+    private int _CriticalPercent = Default(DashboardSettings.CriticalPercent);
+
+    /// <summary>The wall to display: its blocks, its title, its refresh.</summary>
+    [Parameter, EditorRequired]
+    public WallDto Wall { get; set; } = null!;
+
+    /// <summary>Configurator preview: smaller, without an exit link.</summary>
+    [Parameter]
+    public bool Preview { get; set; }
+
+    /// <summary>Page shown in the configurator preview (the one being set up); null: the pages rotate.</summary>
+    [Parameter]
+    public int? FixedPage { get; set; }
+
+    /// <summary>Editor: without header or rotation, each block goes through <see cref="Frame" />.</summary>
+    [Parameter]
+    public bool Bare { get; set; }
+
+    /// <summary>16/9 preview: the wall fills its frame.</summary>
+    [Parameter]
+    public bool Framed { get; set; }
+
+    [Parameter]
+    public RenderFragment<WallBlockFrame>? Frame { get; set; }
+
+    [Parameter]
+    public RenderFragment<WallColumnSlot>? ColumnEnd { get; set; }
+
+    /// <summary>At each rereading: the parent rereads the wall definition (modified in the configurator).</summary>
+    [Parameter]
+    public EventCallback OnReload { get; set; }
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = _AuthenticationState is null ? new ClaimsPrincipal() : (await _AuthenticationState).User;
+        await _Access.EnsureLoadedAsync();
+        var view = _Access.Ui(user);
+        if ((await _PublicSettings.GetValuesAsync()) is { } values)
+        {
+            _GlobalRefresh = Read(values, DashboardSettings.RefreshSeconds);
+            _SlowMinutes = Read(values, DashboardSettings.SlowRefreshMinutes);
+            _RamPercent = Read(values, DashboardSettings.RamThresholdPercent);
+            _CriticalPercent = Read(values, DashboardSettings.CriticalPercent);
+            _PageSeconds = Read(values, DashboardSettings.WallPageSeconds);
+            _NewSeconds = Read(values, DashboardSettings.WallNewSeconds);
+        }
+
+        if ((await _Api.GetDatacentersAsync()).Data is { } datacenters)
+            _Numbers = datacenters.ToDictionary(d => d.Id, d => d.Number, StringComparer.Ordinal);
+        _ReadsPbs = view.InAny(UserRoles.ReadPbs);
+        _ReadsProbes = view.InAny(UserRoles.ReadProbes);
+        _ReadsClients = view.InAny(UserRoles.UseClients);
+        if (view.InAny(UserRoles.UseClients))
+            _Sources = [.. _Sources, new WidgetPlacement { Id = "k", Type = DashboardCatalog.ClientsRing }];
+        // Wall left during these readings (slow API): neither subscription nor timer that would reread it for the life of the circuit.
+        if (_Disposed)
+            return;
+        _Hub.Reconnected += OnReconnected;
+        _Needs = Needs();
+        await LoadAsync(slow: true, _ReadsPbs);
+        _Ready = true;
+        if (_Disposed)
+            return;
+        SetTimer();
+
+        static int Read(IReadOnlyDictionary<string, string> values, SettingDefinition setting) =>
+            (int)SettingRules.IntegerOf(setting, values);
+    }
+
+    protected override void OnParametersSet()
+    {
+        SetTimer();
+        SetPageTimer();
+        if (_Ready && Needs() is var needs && needs != _Needs)
+        {
+            _Needs = needs;
+            _ = InvokeAsync(() => LoadAsync(slow: false, _ReadsPbs));
+        }
+    }
+
+    private bool WantsExtras => Wall.Blocks.Any(b => b.Kind is WallBlockKind.Problems or WallBlockKind.ProblemCount or WallBlockKind.NodeCpu or WallBlockKind.NodeIoWait
+        or WallBlockKind.VmList or WallBlockKind.Chart);
+
+    private string Needs() => $"{WantsExtras}|{string.Join(',', WallColumns.LongTimeframes(Wall.Blocks))}|{Wall.Blocks.Any(b => b.Clients is not null)}";
+
+    /// <summary>The pages of the wall rotate every <c>interface.murs.page-secondes</c> (a single-page wall does not rotate).</summary>
+    private void SetPageTimer()
+    {
+        if (_Disposed)
+            return;
+        var pages = WallGrid.Pages(WallGrid.CompactPages(Wall.Blocks));
+        if (pages <= 1 || Preview || Bare)
+        {
+            _PageTimer?.Dispose();
+            (_PageTimer, _PageTimerSeconds, _Page) = (null, 0, 0);
+            return;
+        }
+
+        if (_PageTimer is not null && _PageTimerSeconds == _PageSeconds)
+            return;
+        _PageTimer?.Dispose();
+        _PageTimerSeconds = _PageSeconds;
+        _PageTimer = new Timer(_ => _ = InvokeAsync(() =>
+        {
+            _Page = (_Page + 1) % Math.Max(1, WallGrid.Pages(WallGrid.CompactPages(Wall.Blocks)));
+            StateHasChanged();
+        }), null, TimeSpan.FromSeconds(_PageSeconds), TimeSpan.FromSeconds(_PageSeconds));
+    }
+
+    /// <summary>The timer follows the refresh of the wall (changed in the configurator: it restarts).</summary>
+    private void SetTimer()
+    {
+        if (_Disposed)
+            return;
+        var seconds = Math.Max(5, Wall.RefreshSeconds ?? _GlobalRefresh);
+        if (_Timer is not null && seconds == _TimerSeconds)
+            return;
+        _Timer?.Dispose();
+        _TimerSeconds = seconds;
+        _Timer = new Timer(_ => _ = InvokeAsync(TickAsync), null, TimeSpan.FromSeconds(seconds), TimeSpan.FromSeconds(seconds));
+    }
+
+    private async Task TickAsync()
+    {
+        await OnReload.InvokeAsync();
+        await LoadAsync(slow: _Data.SlowLoadedAt is { } at && DateTimeOffset.UtcNow - at >= TimeSpan.FromMinutes(_SlowMinutes), _ReadsPbs);
+    }
+
+    private async Task LoadAsync(bool slow, bool readsPbs)
+    {
+        if (_Loading)
+            return;
+        _Loading = true;
+        try
+        {
+            await _Data.LoadAsync(_Api, _Sources, null, slow, readsInventory: true, DateTimeOffset.UtcNow, readsPbs, _Access.ReadsWholeDatacenter);
+            // "In progress": the failures over 24 h come from the same reading as the dashboard, not only from the latest tasks of the list.
+            if (Wall.Blocks.Any(b => b.Kind == WallBlockKind.Ongoing))
+            {
+                // Failed reading (timeout, 5xx): Data is 0, never a false "no failure"; the local count stays.
+                var failures24 = await _Api.GetTaskFailuresAsync(24);
+                if (failures24.Success)
+                    _Failures24 = failures24.Data;
+            }
+            if (WantsExtras)
+                _Extras = (await _Api.GetWallExtrasAsync(WallColumns.LongTimeframes(Wall.Blocks))).Data;
+            if (_ReadsClients && Wall.Blocks.Any(b => b.Clients is not null) && (await _Api.GetVisibleClientsAsync()).Data is { } clients)
+                _Clients = [.. clients.Where(c => c is { DatacenterId: not null, Pool: not null }).Select(c => new WallClient(c.Code, c.Name, c.DatacenterId!, c.Pool!))];
+        }
+        finally
+        {
+            _Loading = false;
+        }
+
+        StateHasChanged();
+        // Gatus unreachable: the wall is already displayed, only the probes block waits for its reading (connector timeout).
+        if (_ReadsProbes && Wall.Blocks.Any(b => b.Kind == WallBlockKind.Probes))
+            _ = InvokeAsync(LoadProbesAsync);
+    }
+
+    private async Task LoadProbesAsync()
+    {
+        if (_LoadingProbes)
+            return;
+        _LoadingProbes = true;
+        try
+        {
+            _Probes = (await _Api.GetProbeStatusAsync()).Data;
+        }
+        finally
+        {
+            _LoadingProbes = false;
+        }
+
+        StateHasChanged();
+    }
+
+    private bool _LoadingProbes;
+
+    /// <summary>What the wall reads, within the person's scope: the same sources as the dashboard widgets.</summary>
+    private WallInputs Inputs(DashboardDto all)
+    {
+        var jobs = _Data.RecentJobs?.Data ?? [];
+        var tasks = _Data.Tasks?.Data ?? [];
+        return new WallInputs
+        {
+            Datacenters = _Data.Datacenters, Numbers = _Numbers, Nodes = all.Nodes, Guests = all.Guests,
+            Ceph = WallViews.CephUsage(_Data.Ceph?.Data ?? []),
+            Storage = _Data.Datacenters.Select(d => (d.Datacenter.Id, Totals: _Data.Dashboard(d.Datacenter.Id)?.Data?.Totals))
+                .Where(p => p.Totals is { StorageTotal: > 0 }).ToDictionary(p => p.Id, p => DisplayFormat.Ratio(p.Totals!.StorageUsed, p.Totals.StorageTotal)),
+            Findings = _Data.Health?.Data?.Findings ?? [],
+            IncidentClients = (_Data.Clients?.Data?.Clients ?? []).Where(c => ClientSupport.State(c) == ClientCheckLevel.Critical).Select(c => c.Name).ToList(),
+            Ongoing = max => OngoingWork.Items(jobs, tasks, max).Select(item => item.Job is { } job
+                    ? new WallOngoingRow(job.Title, OngoingWork.Progress(job) is { Total: > 0 } progress ? $"{progress.Current}/{progress.Total}" : "")
+                    : new WallOngoingRow(OngoingWidget.TaskLabel(item.Task!, OngoingWork.TargetName(item.Task!, all.Guests)), DisplayFormat.Time(item.At)))
+                .ToList(),
+            CephHealth = (_Data.Ceph?.Data ?? []).Where(c => c.Installed && c.Health is not null).GroupBy(c => c.Datacenter.Id)
+                .ToDictionary(g => g.Key, g => g.First().Health!),
+            Extras = _Extras, Clients = _Clients, Tracker = _Tracker, TrackScope = "board", NewSeconds = _NewSeconds,
+            Probes = _Probes, Tasks = tasks, TaskLabel = t => OngoingWidget.TaskLabel(t, OngoingWork.TargetName(t, all.Guests)),
+            Failures = OngoingWork.FailureCount(_Failures24, tasks, DateTimeOffset.UtcNow.AddHours(-24)), TaskCount = _Failures24 is null ? tasks.Count : 0, PageSeconds = _PageSeconds,
+            WarningPercent = _RamPercent, CriticalPercent = _CriticalPercent, RefreshSeconds = _GlobalRefresh
+        };
+    }
+
+    private static int Default(SettingDefinition setting) => (int)SettingRules.DefaultInteger(setting);
+
+    /// <summary>Real time back after an outage: the page is read again (what was pushed in the meantime is lost).</summary>
+    private void OnReconnected() => _ = InvokeAsync(() => LoadAsync(slow: true, _ReadsPbs));
+
+    private bool _Disposed;
+
+    public void Dispose()
+    {
+        _Disposed = true;
+        _Hub.Reconnected -= OnReconnected;
+        _Timer?.Dispose();
+        _PageTimer?.Dispose();
+    }
+}

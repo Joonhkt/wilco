@@ -1,0 +1,237 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Registry sheet of a client: created by hand, or completion of an imported page (company name, pool, Semaphore environment,
+    Guacamole group, Uptime Kuma filter, application version, contact, notes, active). The code never changes: it is that of the
+    permissions. The lists are SingleSelect, outside any <label>.
+*@
+<DetailDialog @ref="_Dialog" Form="true" TitleIcon="bi-person-vcard" Title="@((_Existing is null ? T("Nouvelle fiche client") : T("Fiche de « {0} »", _Existing.Name)) + (ReadOnly ? T(" — lecture seule (voir comme)") : ""))" CloseLabel="Annuler">
+    <ChildContent>
+        <div class="form-grid">
+            <div>
+                <label class="form-label" for="cl-code">@T("Code")</label>
+                <input id="cl-code" class="form-control font-mono" @bind="_Code" disabled="@(_Existing is not null || ReadOnly)" placeholder="@T("acme")" autocomplete="off"/>
+                <div class="form-text">
+                    @(_Existing is null
+                        ? T("Minuscules, chiffres, « _ » et « - » : le plus souvent le nom du pool. Il sert aux droits (périmètre « Un client ») et ne change plus.")
+                        : T("Identifiant du client dans les droits : il ne change pas."))
+                </div>
+            </div>
+            <div>
+                <label class="form-label" for="cl-name">@T("Raison sociale")</label>
+                <input id="cl-name" class="form-control" disabled="@ReadOnly" @bind="_Name" placeholder="@T("ACME Industrie")"/>
+            </div>
+            <div>
+                <span class="form-label" id="cl-dc-label">@T("Datacenter")</span>
+                <SingleSelect TValue="string" AriaLabel="@T("Datacenter du client")" Placeholder="@T("Choisir le datacenter")" Icon="bi-buildings" Disabled="ReadOnly" @bind-Value="_DatacenterId"
+                              Options="@([.. Datacenters.Select(d => new SelectOption<string>(d.Id, d.Name) { Hint = d.Protection == DatacenterProtection.Production ? T("production") : T("test") })])"/>
+            </div>
+            <div>
+                <label class="form-label" for="cl-pool">@T("Pool Proxmox")</label>
+                <input id="cl-pool" class="form-control font-mono" disabled="@ReadOnly" @bind="_Pool" placeholder="@T("acme")" autocomplete="off"/>
+                <div class="form-text">@T("Ses VM sont celles du client. Vérifié sur Proxmox s'il change.")</div>
+            </div>
+            <div>
+                <span class="form-label">@T("Environnement Semaphore")</span>
+                @if (_Semaphore is null)
+                {
+                    <LoadingSpinner Inline/>
+                }
+                else if (!_Semaphore.Configured)
+                {
+                    <ConnectorNotConfigured Name="Semaphore"/>
+                }
+                else
+                {
+                    <SingleSelect TValue="int?" AriaLabel="@T("Environnement Semaphore")" Placeholder="@T("Aucun")" Icon="bi-play-circle" Disabled="ReadOnly" @bind-Value="_EnvironmentId"
+                                  Options="EnvironmentOptions"/>
+                    @if (_Semaphore.Error is { } semaphoreError)
+                    {
+                        <div class="form-text text-warning"><i class="bi bi-exclamation-triangle"></i> @semaphoreError</div>
+                    }
+                    else
+                    {
+                        <div class="form-text">@T("Ses tâches (mises à jour, opérations) remplissent l'historique et la dernière MAJ.")</div>
+                    }
+                }
+            </div>
+            <div>
+                <label class="form-label" for="cl-version">@T("Version de l'application")</label>
+                <input id="cl-version" class="form-control" disabled="@ReadOnly" @bind="_Version" placeholder="1.3.0"/>
+                <div class="form-text">@T("Reprise par « Reproduire au labo ».")</div>
+            </div>
+            <div>
+                <label class="form-label" for="cl-guac">@T("Groupe Guacamole")</label>
+                <input id="cl-guac" class="form-control" disabled="@ReadOnly" @bind="_Guacamole" placeholder="@(string.IsNullOrWhiteSpace(_Name) ? T("Raison sociale") : _Name)"/>
+                <div class="form-text">@T("Nom ou identifiant du groupe de connexions. Vide : le groupe nommé comme la raison sociale, ou les connexions dont le nom commence par « {0}- » (par exemple « {0}-app-01 »).", HintCode)</div>
+            </div>
+            <div>
+                <label class="form-label" for="cl-kuma">@T("Filtre Uptime Kuma")</label>
+                <input id="cl-kuma" class="form-control" disabled="@ReadOnly" @bind="_Uptime" placeholder="@(string.IsNullOrWhiteSpace(_Name) ? T("Raison sociale") : _Name)"/>
+                <div class="form-text">@T("Nom de groupe de la page de statut, ou début du nom des sondes. Vide : le groupe nommé comme la raison sociale, ou les sondes dont le nom commence par « {0} » (par exemple « {0}-app-01 »).", HintCode)</div>
+            </div>
+            <div>
+                <span class="form-label">@T("Sondes Gatus")</span>
+                <input class="form-control font-mono" value="@HintCode" disabled aria-label="@T("Groupe Gatus du client")"/>
+                <div class="form-text">@T("Gatus lit le groupe qui porte le code du client : rien à saisir. Uptime Kuma a son filtre ci-dessus.")</div>
+            </div>
+            <div class="full-width">
+                <label class="form-label" for="cl-contact">@T("Contact")</label>
+                <textarea id="cl-contact" class="form-control" rows="2" disabled="@ReadOnly" @bind="_Contact" placeholder="@T("Nom, téléphone, e-mail du référent chez le client")"></textarea>
+                <div class="form-text">@T("Texte libre : nom, téléphone, e-mail ; rappelé avant toute opération.")</div>
+            </div>
+            <div class="full-width">
+                <label class="form-label" for="cl-window">@T("Fenêtre de maintenance")</label>
+                <input id="cl-window" class="form-control" disabled="@ReadOnly" @bind="_Window" placeholder="@T("mar,jeu 20:00-23:00")"/>
+                <div class="form-text">@T("Jours puis heures (« lun-ven 19h-7h » ; créneaux séparés par « ; »), rappelée avant toute opération. Vide : celle de Semaphore.")</div>
+            </div>
+            <div class="full-width">
+                <label class="form-label" for="cl-notes">@T("Notes")</label>
+                <textarea id="cl-notes" class="form-control" rows="3" disabled="@ReadOnly" @bind="_Notes" placeholder="@T("Particularités, horaires de maintenance, liens utiles")"></textarea>
+            </div>
+            <div class="full-width">
+                <label class="form-check">
+                    <input type="checkbox" class="form-check-input" disabled="@ReadOnly" @bind="_Active"/>
+                    @T("Actif") <span class="text-muted small">@T("(désactivé : retiré de l'accueil ; la fiche, les droits et l'historique restent)")</span>
+                </label>
+            </div>
+        </div>
+        <FormError Message="@_FormError"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@(_Busy || ReadOnly)" title="@(ReadOnly ? T("Lecture seule (voir comme)") : null)">
+            @if (_Busy)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else
+            {
+                <i class="bi bi-check-lg" aria-hidden="true"></i>
+            }
+            @T("Enregistrer")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog _Dialog = null!;
+    private ClientDto? _Existing;
+    private string _Code = "";
+
+    /// <summary>Code cited by the Guacamole and Uptime Kuma help texts: the one entered, otherwise the field's example (no "-…" without a code).</summary>
+    private string HintCode => string.IsNullOrWhiteSpace(_Code) ? T("acme") : _Code.Trim();
+    private string _Name = "";
+    private string _DatacenterId = "";
+    private string _Pool = "";
+    private int? _EnvironmentId;
+    private string _Version = "";
+    private string _Guacamole = "";
+    private string _Uptime = "";
+    private string _Contact = "";
+    private string _Window = "";
+    private string _Notes = "";
+    private bool _Active = true;
+    private bool _Busy;
+    private string? _FormError;
+    private ClientSemaphoreChoicesDto? _Semaphore;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DatacenterRef> Datacenters { get; set; } = [];
+
+    [Parameter]
+    public EventCallback<ClientDto> OnSaved { get; set; }
+
+    /// <summary>Read only ("View as"): fields and "Save" greyed out.</summary>
+    [Parameter]
+    public bool ReadOnly { get; set; }
+
+    private IReadOnlyList<SelectOption<int?>> EnvironmentOptions
+    {
+        get
+        {
+            var environments = _Semaphore?.Environments ?? [];
+            var options = new List<SelectOption<int?>> { new(null, T("Aucun")) };
+            options.AddRange(environments.Select(e => new SelectOption<int?>(e.Id, e.Name) { Hint = T("n° {0}", e.Id) }));
+            // Environment of the page not found today (renamed, deleted, another project): kept as is.
+            if (_Existing is { SemaphoreEnvironmentId: { } id } && environments.All(e => e.Id != id))
+                options.Add(new SelectOption<int?>(id, _Existing.SemaphoreEnvironmentName ?? T("n° {0}", id)) { Hint = T("introuvable dans le projet") });
+            return options;
+        }
+    }
+
+    public async Task ShowAsync(ClientDto? existing)
+    {
+        _Busy = false;
+        _Existing = existing;
+        _Code = existing?.Code ?? "";
+        _Name = existing?.Name ?? "";
+        _DatacenterId = existing?.DatacenterId ?? (Datacenters.Count == 1 ? Datacenters[0].Id : "");
+        _Pool = existing?.Pool ?? "";
+        _EnvironmentId = existing?.SemaphoreEnvironmentId;
+        _Version = existing?.AppVersion ?? "";
+        _Guacamole = existing?.GuacamoleGroup ?? "";
+        _Uptime = existing?.UptimeFilter ?? "";
+        _Contact = existing?.Contact ?? "";
+        _Window = existing?.MaintenanceWindow ?? "";
+        _Notes = existing?.Notes ?? "";
+        _Active = existing?.Active ?? true;
+        _FormError = null;
+        _Semaphore = null;
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var read = await _Api.GetClientSemaphoreEnvironmentsAsync();
+        // Failed read: the error message is shown under the list, never "Semaphore not configured" instead.
+        _Semaphore = read.Success && read.Data is not null
+            ? read.Data
+            : new ClientSemaphoreChoicesDto { Configured = true, Error = read.Error?.Message ?? T("Environnements Semaphore illisibles.") };
+        StateHasChanged();
+    }
+
+    private async Task SaveAsync()
+    {
+        // Second click sent before the render of the greyed button: a single submission.
+        if (_Busy)
+            return;
+
+        if (ReadOnly)
+            return;
+        var project = _EnvironmentId is null ? null : _Existing?.SemaphoreEnvironmentId == _EnvironmentId ? _Existing.SemaphoreProjectId ?? _Semaphore?.ProjectId : _Semaphore?.ProjectId;
+        var request = new ClientUpsertRequest
+        {
+            Code = _Code.Trim(), Name = _Name.Trim(), DatacenterId = _DatacenterId, Pool = (string.IsNullOrWhiteSpace(_Pool) ? _Code : _Pool).Trim(),
+            SemaphoreProjectId = project, SemaphoreEnvironmentId = _EnvironmentId, GuacamoleGroup = _Guacamole, UptimeFilter = _Uptime,
+            AppVersion = _Version.Trim(), Contact = _Contact, MaintenanceWindow = _Window.Trim(), Notes = _Notes, Active = _Active,
+            // Version read at opening: a page saved in the meantime by someone else is not overwritten (409).
+            Version = _Existing?.Version
+        };
+        // Same rules as the API (which revalidates, and checks the pool on Proxmox).
+        _FormError = ClientValidator.Upsert(request with { AppVersion = string.IsNullOrWhiteSpace(request.AppVersion) ? null : request.AppVersion },
+            _Existing is null);
+        if (_FormError is not null)
+            return;
+
+        _Busy = true;
+        var response = _Existing is null ? await _Api.CreateClientAsync(request) : await _Api.UpdateClientAsync(_Existing.Code, request);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _FormError = response.Error?.Message ?? T("Enregistrement impossible.");
+            return;
+        }
+
+        _Toasts.ShowSuccess(_Existing is null ? T("Client « {0} » créé.", response.Data.Name) : T("Fiche de « {0} » enregistrée.", response.Data.Name));
+        // Company name or version changed: what was written to the client's Semaphore environment, or why it was not done.
+        if (response.Data.SemaphoreSync is { } sync)
+        {
+            if (sync.Success)
+                _Toasts.ShowInfo(sync.Message);
+            else
+                _Toasts.ShowWarning(sync.Message, T("Environnement Semaphore"));
+        }
+        await CloseAsync();
+        await OnSaved.InvokeAsync(response.Data);
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+}

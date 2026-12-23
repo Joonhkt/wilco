@@ -1,0 +1,24 @@
+/* Application channels (Settings › Clients): same list as the cloud-init images, one line per channel; badge preview, name,
+   colours as dots (the text of each badge), major, then move up / move down / remove. */
+.ce-list { display: flex; flex-direction: column; width: 100%; border: 1px solid var(--border-light); border-radius: var(--radius-10); overflow: hidden; }
+.ce-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.5rem 1rem; border-top: 1px solid var(--border-light); font-size: 0.8125rem; }
+.ce-row:first-child { border-top: none; }
+.ce-preview { display: inline-flex; flex: 0 0 7.5rem; min-width: 0; overflow: hidden; }
+.ce-name { width: 12rem; max-width: 100%; }
+.ce-colors { display: inline-flex; flex-wrap: wrap; gap: 0.375rem; }
+.ce-dot { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; box-shadow: 0 0 0 2px var(--bg-card); }
+.ce-dot.on { box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 4px var(--primary); }
+.ce-dot:disabled { cursor: default; opacity: 0.6; }
+.ce-dot-gray { background: var(--channel-gray-text); }
+.ce-dot-blue { background: var(--channel-blue-text); }
+.ce-dot-orange { background: var(--channel-orange-text); }
+.ce-dot-green { background: var(--channel-green-text); }
+.ce-dot-violet { background: var(--channel-violet-text); }
+.ce-dot-pink { background: var(--channel-pink-text); }
+.ce-dot-teal { background: var(--channel-teal-text); }
+.ce-dot-red { background: var(--channel-red-text); }
+.ce-major { display: inline-flex; align-items: center; gap: 0.375rem; margin: 0; color: var(--text-muted); font-size: 0.75rem; }
+.ce-major input { width: 4rem; text-align: center; }
+.ce-actions { display: inline-flex; gap: 0.125rem; margin-left: auto; }
+.ce-add-btn { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0; border: none; background: none; color: var(--primary); font-size: 0.8125rem; font-weight: 600; cursor: pointer; }
+.ce-add-btn:disabled { color: var(--text-muted); cursor: default; }

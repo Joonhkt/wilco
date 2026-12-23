@@ -1,0 +1,61 @@
+/* Usage ring of a PBS datastore: visible track, fill in the state colors of the PBS pages (--pbs-* tokens of skin.css). */
+
+.pbs-ring {
+    display: block;
+    width: 7.5rem;
+    height: 7.5rem;
+    flex-shrink: 0;
+}
+
+.pbs-ring-lg {
+    width: 10rem;
+    height: 10rem;
+}
+
+.pbs-ring-track,
+.pbs-ring-fill,
+.pbs-ring-unknown {
+    fill: none;
+}
+
+.pbs-ring-track {
+    stroke: var(--pbs-ring-track);
+    stroke-width: 3;
+}
+
+.pbs-ring-fill {
+    stroke: var(--pbs-ok);
+    stroke-width: 3;
+    stroke-linecap: round;
+    transition: stroke-dasharray var(--transition-slow);
+}
+
+.pbs-ring-fill.usage-warning { stroke: var(--pbs-warn); }
+.pbs-ring-fill.usage-critical { stroke: var(--pbs-crit); }
+
+.pbs-ring-unknown {
+    stroke: var(--pbs-warn);
+    stroke-width: 1.5;
+    stroke-dasharray: 3 3;
+}
+
+.pbs-ring-value,
+.pbs-ring-question {
+    fill: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 8px;
+    font-weight: 600;
+    text-anchor: middle;
+}
+
+.pbs-ring-question {
+    fill: var(--pbs-warn);
+    font-size: 0.75rem;
+}
+
+.pbs-ring-sub {
+    fill: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 3.4px;
+    text-anchor: middle;
+}

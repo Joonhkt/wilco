@@ -1,0 +1,111 @@
+@*
+    Limiting elements, heart of the page: finding, measure, threshold, action, "When", concerned; already sorted by severity. "When" and
+    node filters as checkable pills (local state, nothing checked = everything). Hovering a measure gives its source, period and step.
+*@
+<section class="lct-card" aria-label="@T("Éléments limitants")">
+    <header class="lct-card-head">
+        <h3>@T("Éléments limitants")</h3>
+        <span class="lr-dim">@T("du plus grave au moins grave")</span>
+        <CsvExportButton FileName="capacite-elements-limitants" Build="BuildCsv"/>
+    </header>
+    @if (_Whens.Count > 0 || _AllNodes.Count > 0)
+    {
+        <div class="lct-filters">
+            @if (_Whens.Count > 0)
+            {
+                <div class="lct-filter" role="group" aria-label="@T("Quand")">
+                    <span class="lct-flabel">@T("Quand")</span>
+                    @foreach (var when in _Whens)
+                    {
+                        var on = _SelectedWhens.Contains(when);
+                        <button type="button" class="lct-pill @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="() => Toggle(_SelectedWhens, when)">@LoadCapacityTopDisplay.WhenLabel(when)</button>
+                    }
+                </div>
+            }
+            @if (_AllNodes.Count > 0)
+            {
+                <div class="lct-filter" role="group" aria-label="@T("Nœud")">
+                    <span class="lct-flabel">@T("Nœud")</span>
+                    @foreach (var node in _AllNodes)
+                    {
+                        var on = _SelectedNodes.Contains(node);
+                        <button type="button" class="lct-pill @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="() => Toggle(_SelectedNodes, node)">@node</button>
+                    }
+                </div>
+            }
+        </div>
+    }
+    @if (_Shown.Count == 0)
+    {
+        <p class="lr-empty">@(Limits.Count == 0 ? T("Aucun élément limitant sur la période.") : T("Aucun élément pour ce filtre."))</p>
+    }
+    else
+    {
+        <div class="lct-scroll">
+            <table class="lct-table">
+                <thead>
+                    <tr><th>@T("Constat")</th><th>@T("Mesure")</th><th>@T("Seuil")</th><th>@T("Action proposée")</th><th>@T("Quand")</th><th>@T("Concernés")</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var limit in _Shown)
+                    {
+                        <tr>
+                            <td>
+                                <span class="lct-sev">
+                                    <span class="lct-dot lct-@LoadCapacityTopDisplay.Tone(limit.Severity)" title="@T("Gravité : {0}", LoadCapacityTopDisplay.SeverityLabel(limit.Severity))" aria-hidden="true"></span>
+                                    <span class="lct-sr">@LoadCapacityTopDisplay.SeverityLabel(limit.Severity)</span>
+                                    @limit.Finding
+                                </span>
+                            </td>
+                            <td class="lct-num" title="@LoadCapacityTopDisplay.TraceTip(limit.Trace)">@LoadCapacityTopDisplay.MeasureText(limit.Measure, limit.Unit)</td>
+                            <td class="lct-num lr-dim" title="@T("Seuil réglé dans Paramètres, groupe Interface")">@LoadCapacityTopDisplay.MeasureText(limit.Threshold, limit.Unit)</td>
+                            <td>@limit.Action</td>
+                            <td><span class="lct-when">@LoadCapacityTopDisplay.WhenLabel(limit.When)</span></td>
+                            <td class="lr-dim">@(limit.Concerned.Count == 0 ? "—" : ObjectList.Values(limit.Concerned))</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <p class="lr-note">@T("Survoler une mesure affiche sa source, sa période et son pas.")</p>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<LoadLimitDto> Limits { get; set; } = [];
+
+    private readonly HashSet<LoadWhen> _SelectedWhens = [];
+    private readonly HashSet<string> _SelectedNodes = new(StringComparer.Ordinal);
+    private IReadOnlyList<LoadWhen> _Whens = [];
+    private IReadOnlyList<string> _AllNodes = [];
+    private IReadOnlyList<LoadLimitDto> _Shown = [];
+
+    protected override void OnParametersSet()
+    {
+        _Whens = Limits.Select(l => l.When).Distinct().Order().ToList();
+        _AllNodes = Limits.SelectMany(l => l.Nodes).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        _SelectedWhens.IntersectWith(_Whens);
+        _SelectedNodes.IntersectWith(_AllNodes);
+        _Shown = LoadCapacityTopDisplay.FilterLimits(Limits, _SelectedWhens, _SelectedNodes);
+    }
+
+    /// <summary>CSV of the elements shown ("When" and node filters applied), in screen order.</summary>
+    private string BuildCsv() => CsvExport.Build(_Shown,
+    [
+        new CsvColumn<LoadLimitDto>(T("Gravité"), l => LoadCapacityTopDisplay.SeverityLabel(l.Severity)),
+        new CsvColumn<LoadLimitDto>(T("Constat"), l => l.Finding),
+        new CsvColumn<LoadLimitDto>(T("Mesure"), l => LoadCapacityTopDisplay.MeasureText(l.Measure, l.Unit)),
+        new CsvColumn<LoadLimitDto>(T("Seuil"), l => LoadCapacityTopDisplay.MeasureText(l.Threshold, l.Unit)),
+        new CsvColumn<LoadLimitDto>(T("Action proposée"), l => l.Action),
+        new CsvColumn<LoadLimitDto>(T("Quand"), l => LoadCapacityTopDisplay.WhenLabel(l.When)),
+        new CsvColumn<LoadLimitDto>(T("Concernés"), l => ObjectList.Values(l.Concerned))
+    ]);
+
+    private void Toggle<T>(HashSet<T> set, T value)
+    {
+        if (!set.Remove(value))
+            set.Add(value);
+        _Shown = LoadCapacityTopDisplay.FilterLimits(Limits, _SelectedWhens, _SelectedNodes);
+    }
+}

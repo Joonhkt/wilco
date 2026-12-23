@@ -1,0 +1,49 @@
+/* "New datastore": free disk or folder, disk sheet, announced erasure. Theme tokens only. */
+.pbn-hint { display: block; margin-top: 0.25rem; color: var(--text-muted); font-size: 0.8125rem; }
+.pbn-sources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; margin: 0.25rem 0 0.75rem; }
+
+.pbn-source {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.125rem;
+    padding: 0.625rem 0.75rem;
+    border: 0;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+}
+
+.pbn-source.active { background: var(--primary-light); color: var(--primary-text); }
+.pbn-source small { color: var(--text-muted); }
+.pbn-source:disabled { cursor: not-allowed; opacity: 0.6; }
+.pbn-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem 1rem; margin-bottom: 0.5rem; }
+
+.pbn-disk {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.25rem 1rem;
+    margin: 0.5rem 0;
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+}
+
+.pbn-disk dt { color: var(--text-muted); font-weight: 400; }
+.pbn-disk dd { margin: 0; }
+
+.pbn-danger {
+    display: flex;
+    gap: 0.5rem;
+    margin: 0.5rem 0;
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--radius-12);
+    background: var(--danger-bg);
+    color: var(--danger);
+}
+
+@media (max-width: 600px) {
+    .pbn-sources, .pbn-grid { grid-template-columns: 1fr; }
+}

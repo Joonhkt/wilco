@@ -1,0 +1,134 @@
+@inject IProxmoxApiClient _Api
+
+@* IPsec VPN tunnel declared by hand: two ends (name or address) and the networks on each side, which place it between two datacenters. *@
+<DetailDialog @ref="_Dialog" Form="true" TitleIcon="bi-shield-lock" Title="@(_Existing is null ? T("Déclarer un tunnel") : T("Tunnel « {0} »", _Existing.Name))" CloseLabel="Annuler">
+    <ChildContent>
+        <div class="form-grid">
+            <div class="full-width">
+                <label class="form-label" for="nt-name">@T("Nom")</label>
+                <input id="nt-name" class="form-control" @bind="_Name" maxlength="@NetworkValidator.NameMax" placeholder="@T("Paris ⇄ Lyon")" autocomplete="off"/>
+            </div>
+            <div>
+                <label class="form-label" for="nt-a">@T("Extrémité A")</label>
+                <input id="nt-a" class="form-control" @bind="_EndpointA" maxlength="@NetworkValidator.EndpointMax" placeholder="@T("fw-paris ou 172.21.3.1")"/>
+                <div class="form-text">@T("Nom ou adresse : un appareil ajouté ou une VM est reconnu.")</div>
+            </div>
+            <div>
+                <label class="form-label" for="nt-b">@T("Extrémité B")</label>
+                <input id="nt-b" class="form-control" @bind="_EndpointB" maxlength="@NetworkValidator.EndpointMax" placeholder="10.40.8.254"/>
+            </div>
+            <div>
+                <label class="form-label" for="nt-na">@T("Réseaux du côté A")</label>
+                <input id="nt-na" class="form-control font-mono" @bind="_NetworksA" placeholder="172.21.3.0/24"/>
+                <div class="form-text">@T("Séparés par des virgules ; ils rattachent ce côté à un datacenter.")</div>
+            </div>
+            <div>
+                <label class="form-label" for="nt-nb">@T("Réseaux du côté B")</label>
+                <input id="nt-nb" class="form-control font-mono" @bind="_NetworksB" placeholder="10.40.8.0/24, 10.40.9.0/24"/>
+            </div>
+            <div class="full-width">
+                <label class="form-label" for="nt-notes">@T("Notes")</label>
+                <textarea id="nt-notes" class="form-control" rows="2" @bind="_Notes" maxlength="@NetworkValidator.NotesMax"
+                          placeholder="@T("Phase 1 / phase 2, prestataire, contact")"></textarea>
+            </div>
+        </div>
+        <FormError Message="@_FormError"/>
+    </ChildContent>
+    <FooterStart>
+        @if (_Existing is not null)
+        {
+            <button type="button" class="btn @(_ConfirmDelete ? "btn-danger" : "btn-outline-danger") me-auto" @onclick="DeleteAsync" disabled="@_Busy"><i class="bi bi-trash" aria-hidden="true"></i> @(_ConfirmDelete ? T("Confirmer la suppression") : T("Supprimer"))</button>
+        }
+    </FooterStart>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@_Busy"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private bool _ConfirmDelete;
+    private DetailDialog _Dialog = null!;
+    private NetworkTunnelRecordDto? _Existing;
+    private string _Name = "";
+    private string _EndpointA = "";
+    private string _EndpointB = "";
+    private string _NetworksA = "";
+    private string _NetworksB = "";
+    private string _Notes = "";
+    private bool _Busy;
+    private string? _FormError;
+
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    public async Task ShowAsync(NetworkTunnelRecordDto? existing)
+    {
+        _Busy = false;
+        _Existing = existing;
+        _Name = existing?.Name ?? "";
+        _EndpointA = existing?.EndpointA ?? "";
+        _EndpointB = existing?.EndpointB ?? "";
+        _NetworksA = ObjectList.Values(existing?.NetworksA ?? []);
+        _NetworksB = ObjectList.Values(existing?.NetworksB ?? []);
+        _Notes = existing?.Notes ?? "";
+        _FormError = null;
+        StateHasChanged();
+        _ConfirmDelete = false;
+        await _Dialog.ShowAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = new NetworkTunnelRequest
+        {
+            Name = _Name.Trim(), EndpointA = _EndpointA.Trim(), EndpointB = _EndpointB.Trim(), NetworksA = _NetworksA, NetworksB = _NetworksB, Notes = _Notes
+        };
+        _FormError = NetworkValidator.Tunnel(request);
+        if (_FormError is not null)
+            return;
+
+        _Busy = true;
+        var response = await _Api.SaveNetworkTunnelAsync(_Existing?.Id, request);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _FormError = response.Error?.Message ?? T("Enregistrement impossible.");
+            return;
+        }
+
+        await CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Existing is not { } tunnel)
+            return;
+        // A single window: the first click asks for confirmation right here, the second deletes.
+        if (!_ConfirmDelete)
+        {
+            _ConfirmDelete = true;
+            return;
+        }
+
+        _Busy = true;
+        var response = await _Api.DeleteNetworkTunnelAsync(tunnel.Id);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _FormError = response.Error?.Message ?? T("Suppression impossible.");
+            return;
+        }
+
+        await CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+}

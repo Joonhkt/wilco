@@ -1,0 +1,34 @@
+/* Result of the last connection test: one line per finding, colored icon, theme text. */
+
+.endpoint-test {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+}
+
+.endpoint-test-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+}
+
+.endpoint-test-line span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.endpoint-test-line i {
+    flex: 0 0 auto;
+    line-height: 1.4;
+}
+
+.endpoint-test-line.ok i {
+    color: var(--success);
+}
+
+.endpoint-test-line.failed i {
+    color: var(--danger);
+}

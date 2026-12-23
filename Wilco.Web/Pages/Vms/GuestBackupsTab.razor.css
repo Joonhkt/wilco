@@ -1,0 +1,70 @@
+/* Backups tab: title, storage filter as pills, export and "New backup…", then the
+   list; the orange round "Restore" button of each row keeps its width, its label opens to the left over the row. */
+.bk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-bottom: 0.875rem; }
+.bk-title { margin: 0; font-size: 1.0625rem; font-weight: 600; color: var(--text-primary); }
+.bk-dot { color: var(--primary); }
+.bk-spacer { flex: 1; }
+.bk-new { min-height: 44px; padding: 0 1.25rem; font-weight: 600; }
+
+.bk-restore-cell { position: relative; width: 140px; }
+/* Two round buttons at most (new VM, then overwrite); the overwrite one stays on the right, in its place. */
+.bk-restore-pair { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.bk-restore-new { border-color: color-mix(in srgb, var(--primary) 45%, transparent); color: var(--primary); }
+.bk-restore-new:hover:not(:disabled),
+.bk-restore-new:focus-visible { border-color: var(--primary-fill, var(--primary)); background: var(--primary-fill, var(--primary)); color: var(--on-primary, var(--bg-card)); }
+
+.bk-restore {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+    border-radius: 50%;
+    background: var(--bg-card);
+    color: var(--warning-text);
+    font-size: 1rem;
+    cursor: pointer;
+}
+
+.bk-restore:hover:not(:disabled),
+.bk-restore:focus-visible { border-color: var(--warning-text); background: var(--warning-text); color: var(--bg-card); outline: none; }
+.bk-restore:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.bk-restore-tip {
+    position: absolute;
+    top: 50%;
+    right: calc(100% + 8px);
+    display: none;
+    padding: 0.25rem 0.625rem;
+    border-radius: var(--radius-8);
+    background: var(--tile-number);
+    color: var(--bg-card);
+    font-size: 0.75rem;
+    white-space: nowrap;
+    transform: translateY(-50%);
+    pointer-events: none;
+}
+
+.bk-restore:hover:not(:disabled) .bk-restore-tip,
+.bk-restore:focus-visible .bk-restore-tip { display: block; }
+
+@media (max-width: 639px) {
+    .bk-spacer { display: none; }
+    .bk-new { flex: 1 1 100%; }
+
+    /* Phone: date, storage, size, state and Restore; format and notes hidden (the line fits without scrolling). */
+    .bk-list ::deep .data-table th:nth-child(4),
+    .bk-list ::deep .data-table td:nth-child(4),
+    .bk-list ::deep .data-table th:nth-child(5),
+    .bk-list ::deep .data-table td:nth-child(5) { display: none; }
+    .bk-list ::deep .data-table th,
+    .bk-list ::deep .data-table td { padding: 0.6rem 0.5rem; }
+}
+
+/* "Browse files" of a PBS backup: first of the three round buttons, same tint as Restore. */
+.bk-files:disabled { opacity: 0.4; }
+/* Reason for the greyed out round button (token rights): the bubble under the button, right aligned, in the table. */
+.bk-restore-pair ::deep .why-tip { left: auto; right: 0; transform: none; }
+.bk-restore-pair ::deep .why-wrap:hover > .why-tip { transform: none; }

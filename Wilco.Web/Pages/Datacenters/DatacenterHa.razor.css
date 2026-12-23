@@ -1,0 +1,42 @@
+/* High availability of a datacenter page: manager on one line, groups and resources side by side in light grey boxes. */
+.dha { margin: 0; }
+.dha-manager { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; font-size: 0.75rem; color: var(--text-muted); }
+.dha-dot { font-size: 0.5rem; }
+.dha-ok { color: var(--success); }
+
+.dha-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; }
+.dha-col { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
+.dha-label { color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.dha-empty { margin: 0; font-size: 0.8125rem; color: var(--text-muted); }
+
+.dha-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--radius-10);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+}
+
+.dha-off { opacity: 0.6; }
+.dha-box-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.dha-box-head b { font-weight: 600; }
+.dha-chips { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.dha-chip-light { background: var(--bg-card); }
+
+.dha-resource { flex-direction: row; align-items: center; gap: 0.625rem; text-decoration: none; }
+.dha-resource:hover { color: var(--text-primary); text-decoration: none; box-shadow: 0 0 0 2px var(--primary); }
+.dha-text { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; line-height: 1.3; }
+.dha-text b { font-weight: 600; }
+.dha-text small, .dha-tries { font-size: 0.75rem; color: var(--text-muted); }
+.dha-tries { flex: none; text-align: right; }
+
+/* Configuration: "New group" on the right of the header (normal button of the app), pencil and bin at the end of a group or rule header. */
+.dha-acts { display: inline-flex; gap: 0.125rem; margin-left: auto; }
+.dha-act { padding: 0.125rem 0.375rem; color: var(--text-muted); }
+.dha-act:hover { color: var(--primary); }
+
+/* "HA log": the log filtered on the HA rules of this datacenter, normal button, pushed to the right. */
+.dha-journal { margin-left: auto; }
+.dha-comment { display: block; margin-top: 0.25rem; font-size: 0.75rem; color: var(--text-muted); }

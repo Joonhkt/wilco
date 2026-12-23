@@ -1,0 +1,71 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    "Client registry" tile (Integrations page, Clients space), with the design of the connector tiles: datacenters of the clients and
+    Semaphore state (read without Proxmox), "Assistant" to check everything before the import.
+*@
+<article class="rtile @(_Readiness is { Datacenters.Count: 0 } ? "off" : "")" aria-label="@T("Registre des clients")">
+    <div class="rtile-head">
+        <span class="rtile-icon"><i class="bi bi-card-list" aria-hidden="true"></i></span>
+        <div class="rtile-title">
+            <div class="rtile-name">@T("Registre des clients")</div>
+            <div class="rtile-sub">@Sub</div>
+        </div>
+    </div>
+
+    <div class="rtile-figure">
+        <span class="rtile-value">@(_Readiness?.Datacenters.Count.ToString(CultureInfo.InvariantCulture) ?? "…")</span>
+        <span class="rtile-unit">@(_Readiness?.Datacenters.Count == 1 ? T("datacenter des clients") : T("datacenters des clients"))</span>
+    </div>
+
+    <div class="rtile-note @NoteCss">
+        <i class="bi @NoteIcon" aria-hidden="true"></i>
+        <span class="rtile-note-text">@NoteText</span>
+    </div>
+
+    <div class="rtile-foot" data-row-fit="actions">
+        <span class="rtile-spacer"></span>
+        <button type="button" class="btn btn-primary" data-rf-keep title="@T("Datacenters, pools et Semaphore vérifiés avant l'import")" @onclick="() => OnAssistant.InvokeAsync()"><i class="bi bi-magic" aria-hidden="true"></i> @T("Assistant")</button>
+    </div>
+</article>
+
+@code {
+    [Parameter]
+    public EventCallback OnAssistant { get; set; }
+
+    /// <summary>Semaphore settings held by the page: saved (wizard) or toggled (tile), the tile state is read again.</summary>
+    [Parameter]
+    public IntegrationDto? Semaphore { get; set; }
+
+    private RegistryReadinessDto? _Readiness;
+    private string? _Error;
+    private IntegrationDto? _ReadFor;
+    private bool _Read;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_Read && ReferenceEquals(_ReadFor, Semaphore))
+            return;
+        _Read = true;
+        _ReadFor = Semaphore;
+        var response = await _Api.GetRegistryReadinessAsync();
+        _Readiness = response.Data;
+        _Error = response.Error?.Message;
+    }
+
+    private string Sub => _Readiness is { Names.Count: > 0 } readiness ? T("Import des pools · {0}", ObjectList.Values(readiness.Names)) : T("Import des pools");
+
+    private (string Text, string Css, string Icon) Note => _Readiness switch
+    {
+        null when _Error is not null => (_Error, "danger", "bi-x-circle"),
+        null => (T("Lecture en cours"), "", "bi-dash-circle"),
+        { Names.Count: 0 } => (T("Aucun datacenter des clients"), "warning", "bi-exclamation-triangle"),
+        { Unknown: [var unknown, ..] } => (T("Datacenter inconnu : {0}", unknown), "warning", "bi-exclamation-triangle"),
+        { SemaphoreConfigured: false } or { SemaphoreProjectId: null } => (T("Semaphore à régler"), "warning", "bi-exclamation-triangle"),
+        _ => (T("Prêt à importer"), "success", "bi-check-circle")
+    };
+
+    private string NoteText => Note.Text;
+    private string NoteCss => Note.Css;
+    private string NoteIcon => Note.Icon;
+}

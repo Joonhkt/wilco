@@ -1,0 +1,36 @@
+/* "Ignore…" window of the Health page: the targeted alert, then steps numbered in squares (reason, duration, scope). Tokens only. */
+
+.hi-alert {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.35rem 0.75rem;
+    margin-bottom: 0.6rem;
+    padding: 0.65rem 0.9rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+    background: var(--bg-card);
+}
+
+.hi-alert strong { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+
+.hi-alert-category,
+.hi-alert-dc {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.hi-intro {
+    margin: 0 0 0.75rem;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.hi-step { display: flex; flex-direction: column; gap: 0.4rem; margin-bottom: 0.75rem; }
+/* Short window (fits in a 1000 px screen without scrolling): lower squares, a single text block between the alert and the steps. */
+.hi-step ::deep .pick-square { padding: 0.45rem 0.75rem; }
+.hi-step ::deep .pick-square-icon { width: 1.875rem; height: 1.875rem; font-size: 1.062rem; }
+.hi-step ::deep .pick-squares { gap: 0.5rem; }
+.hi-step-title { font-size: 0.8125rem; font-weight: 600; color: var(--text-primary); }
+.hi-step-sub { font-weight: 400; font-size: 0.75rem; color: var(--text-muted); }
+.hi-comment-label { margin: 0.35rem 0 0; }

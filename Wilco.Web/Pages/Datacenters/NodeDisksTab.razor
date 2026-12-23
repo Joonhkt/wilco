@@ -1,0 +1,266 @@
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@implements IDisposable
+
+@* Disks of a node: physical disks (SMART, wear), ZFS pools, LVM-thin (metadata), Ceph on this node. Thresholds: those of the Health page.
+*@
+@if (!Detail.Node.Summary.Online)
+{
+    <p class="text-muted">@T("Nœud hors ligne : ses disques ne sont pas lisibles.")</p>
+}
+else if (_Error is not null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+else if (_Disks is null)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    var d = _Disks;
+    @* The disks only once: as tiles; model, serial number and SMART in the table, opened with one click. *@
+    <NodeDiskTiles Disks="d" Datacenter="@(new DatacenterRef(Detail.Datacenter.Id, Detail.Datacenter.Name, Detail.Datacenter.Protection))" Node="@Detail.Node.Summary.Name" OnLaunched="job => _WipeJobId = job.Id"/>
+    @if (d.DisksError is null && d.Disks.Count > 0)
+    {
+        <button type="button" class="btn btn-outline-secondary btn-sm mt-3" aria-expanded="@(_ShowTable ? "true" : "false")"
+                @onclick="() => _ShowTable = !_ShowTable"><i class="bi @(_ShowTable ? "bi-eye-slash" : "bi-eye")" aria-hidden="true"></i> @(_ShowTable ? T("Masquer le détail") : T("Détail des disques"))</button>
+    }
+    @if (_ShowTable && d.DisksError is null && d.Disks.Count > 0)
+    {
+        <SortableTable TItem="NodeDiskDto" ExportFileName="@($"disques-{Detail.Node.Summary.Name}")" Items="d.Disks" DefaultSortColumn="Disque_0" ColumnCount="9"
+                       ContainerCssClass="px-table-auto mt-3" RowCssClass="@(disk => NodeSeverity.Row(disk.Severity))">
+            <HeaderTemplate Context="sort">
+                @sort.Header("Disque", x => x.DevPath)
+                @sort.Header("Modèle du disque", x => x.Model)
+                @sort.Header("N° de série", x => x.Serial)
+                @sort.Header("Type", x => x.Type, null, x => DiskType(x))
+                @sort.Header("Taille", x => x.Size, null, x => DisplayFormat.Bytes(x.Size))
+                @sort.Header("SMART", x => x.Health)
+                @sort.Header("Durée de vie restante", x => x.Wearout ?? 101, null, x => x.Wearout is { } w ? $"{w}{DisplayFormat.PercentSign}" : "")
+                @sort.Header("Usage", x => NodePlanRules.DiskUse(x, d))
+                @sort.Header("Chiffrement", x => DiskSedRules.Kind(SedOf(x), x.OsdEncrypted).ToString())
+            </HeaderTemplate>
+            <RowTemplate Context="disk">
+                <td class="fw-semibold"><code>@disk.DevPath</code></td>
+                <td>@disk.Model@(disk.Vendor is null ? "" : $" ({disk.Vendor})")</td>
+                <td class="text-muted small">@disk.Serial</td>
+                <td>@DiskType(disk)</td>
+                <td class="text-nowrap">@DisplayFormat.Bytes(disk.Size)</td>
+                <td class="text-nowrap @(disk.SmartSeverity is null ? "" : "text-danger fw-semibold")">
+                    @(disk.Health ?? "—")
+                    <button type="button" class="btn btn-link btn-sm" title="@T("Attributs SMART de {0} (lecture seule)", disk.DevPath)" @onclick="() => _Smart!.ShowAsync(disk.DevPath, disk.Model)"><i class="bi bi-heart-pulse" aria-hidden="true"></i> SMART</button>
+                </td>
+                <td class="text-nowrap @(disk.WearoutSeverity is null ? "" : NodeSeverity.Text(disk.WearoutSeverity))"
+                    title="@T("100 % = neuf (l'interface Proxmox affiche l'usure : 100 - cette valeur)")">
+                    @(disk.Wearout is { } wearout ? $"{wearout}{DisplayFormat.PercentSign}" : "—")
+                </td>
+                <td class="@(NodePlanRules.IsOrphanOsd(disk, d) ? "text-warning fw-semibold" : "")">@NodePlanRules.DiskUse(disk, d)</td>
+                <td><DiskEncryptionBadge Sed="SedOf(disk)" DmCrypt="disk.OsdEncrypted" Error="@_Sed?.Error" Loading="_Sed is null"/></td>
+            </RowTemplate>
+            <EmptyTemplate>@T("Aucun disque physique (nœud virtuel ?).")</EmptyTemplate>
+        </SortableTable>
+    }
+
+    <div class="grid-2 mt-4">
+        <div class="px-card">
+            <div class="section-header"><h6><i class="bi bi-hdd-stack"></i> @T("Pools ZFS")</h6></div>
+            @if (d.ZfsError is not null)
+            {
+                <p class="text-muted small mb-0"><i class="bi bi-exclamation-triangle"></i> @T("ZFS illisible : {0}", d.ZfsError)</p>
+            }
+            else if (d.ZfsPools.Count == 0)
+            {
+                <p class="text-muted small mb-0">@T("Aucun pool ZFS.")</p>
+            }
+            else
+            {
+                <div class="table-responsive"><table class="table table-sm small mb-0">
+                    <thead><tr><th>@T("Pool")</th><th>@T("État")</th><th style="min-width:160px">@T("Occupation")</th><th>@T("Fragm.")</th><th>@T("Dédup.")</th></tr></thead>
+                    <tbody>
+                    @foreach (var pool in d.ZfsPools)
+                    {
+                        <tr class="@NodeSeverity.Row(pool.Severity)">
+                            <td class="fw-semibold text-nowrap">@pool.Name</td>
+                            <td class="@NodeSeverity.Text(pool.Severity)">@pool.Health</td>
+                            <td><UsageBar Fraction="DisplayFormat.Ratio(pool.Allocated, pool.Size)" Label="@($"{(pool.Allocated > 0 ? DisplayFormat.Bytes(pool.Allocated) : T("vide"))} / {DisplayFormat.Bytes(pool.Size)}")"/></td>
+                            <td>@(pool.Fragmentation is { } frag ? $"{frag}{DisplayFormat.PercentSign}" : "—")</td>
+                            <td>@(pool.Dedup is { } dedup ? dedup.ToString("0.00", CultureInfo.CurrentCulture) + "x" : "—")</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table></div>
+            }
+        </div>
+
+        <div class="px-card">
+            <div class="section-header"><h6><i class="bi bi-layers"></i> @T("LVM-thin")</h6></div>
+            @if (d.ThinError is not null)
+            {
+                <p class="text-muted small mb-0"><i class="bi bi-exclamation-triangle"></i> @T("LVM-thin illisible : {0}", d.ThinError)</p>
+            }
+            else if (d.ThinPools.Count == 0)
+            {
+                <p class="text-muted small mb-0">@T("Aucun pool LVM-thin.")</p>
+            }
+            else
+            {
+                <div class="table-responsive"><table class="table table-sm small mb-0">
+                    <thead><tr><th>@T("Pool")</th><th style="min-width:150px">@T("Données")</th><th style="min-width:150px">@T("Métadonnées")</th></tr></thead>
+                    <tbody>
+                    @foreach (var pool in d.ThinPools)
+                    {
+                        <tr class="@NodeSeverity.Row(pool.Severity)">
+                            <td class="fw-semibold text-nowrap">@pool.Name</td>
+                            <td><UsageBar Fraction="DisplayFormat.Ratio(pool.Used, pool.Size)" Label="@($"{(pool.Used > 0 ? DisplayFormat.Bytes(pool.Used) : T("vide"))} / {DisplayFormat.Bytes(pool.Size)}")"/></td>
+                            <td title="@T("Pleines, le pool se fige : à agrandir avant (lvextend --poolmetadatasize)")">
+                                <UsageBar Fraction="pool.MetadataRatio ?? 0" Label="@(pool.MetadataRatio is { } ratio ? DisplayFormat.Percent(ratio) : "—")"/>
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table></div>
+            }
+        </div>
+    </div>
+
+    @if (d.CephInstalled || d.CephError is not null)
+    {
+        <div class="section-header mt-4">
+            <h6><i class="bi bi-diagram-3"></i> @T("Ceph sur ce nœud")</h6>
+            <a class="btn btn-outline-secondary btn-sm" href="@AppLinks.Ceph(Detail.Datacenter.Id)">@T("Page Ceph") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+        </div>
+        @if (d.CephError is not null)
+        {
+            <p class="text-muted small"><i class="bi bi-exclamation-triangle"></i> @T("Ceph : {0}", d.CephError)</p>
+        }
+        @if (d.CephInstalled)
+        {
+            <div class="vm-info-line mb-3">
+                <span class="vm-info-item">
+                    <span class="vm-info-label">@T("Moniteur")</span>
+                    @if (d.Monitor is { } mon)
+                    {
+                        <span class="@(mon.InQuorum ? "text-success" : "text-danger")">
+                            <i class="bi @(mon.InQuorum ? "bi-check-circle" : "bi-x-circle")"></i> @(mon.InQuorum ? T("dans le quorum") : T("hors du quorum"))
+                        </span>
+                    }
+                    else
+                    {
+                        <span class="text-muted">@T("aucun")</span>
+                    }
+                </span>
+                <span class="vm-info-item"><span class="vm-info-label">@T("Manager")</span> @(d.ManagerRole ?? T("aucun"))</span>
+                <span class="vm-info-item"><span class="vm-info-label">@T("OSD")</span> @T("{0} up / {1}", d.Osds.Count(o => o.Up), d.Osds.Count)</span>
+            </div>
+            @if (d.Osds.Count > 0)
+            {
+                <SortableTable TItem="CephOsdDto" ExportFileName="@($"osd-{Detail.Node.Summary.Name}")" Items="d.Osds" DefaultSortColumn="OSD_0" ColumnCount="7"
+                               ContainerCssClass="px-table-auto" RowCssClass="@(o => o.Up && o.In ? "" : "node-row-critical")">
+                    <HeaderTemplate Context="sort">
+                        @sort.Header("OSD", o => o.Id, null, o => o.Name)
+                        @sort.Header("Classe", o => o.DeviceClass)
+                        @sort.Header("État", o => o.Status, null, o => $"{o.Status} / {(o.In ? "in" : "out")}")
+                        @sort.Header("Occupation", o => o.UsedRatio ?? -1, "min-width:150px", o => o.UsedRatio is { } r ? DisplayFormat.Percent(r) : "")
+                        @sort.Header("PG", o => o.Pgs ?? -1, null, o => o.Pgs?.ToString(CultureInfo.InvariantCulture) ?? "")
+                        @sort.Header("Latence (ms)", o => o.ApplyLatencyMs ?? -1, null, o => $"{o.ApplyLatencyMs} / {o.CommitLatencyMs}")
+                        @sort.Header("Version", o => o.Version)
+                    </HeaderTemplate>
+                    <RowTemplate Context="osd">
+                        <td class="fw-semibold">@osd.Name</td>
+                        <td>@osd.DeviceClass</td>
+                        <td>
+                            <span class="@(osd.Up ? "text-success" : "text-danger")">@osd.Status</span> /
+                            <span class="@(osd.In ? "text-success" : "text-danger")">@(osd.In ? "in" : "out")</span>
+                        </td>
+                        <td>
+                            @if (osd.UsedRatio is { } used)
+                            {
+                                <UsageBar Fraction="used" Label="@(osd.Total is { } t && osd.Used is { } u ? $"{DisplayFormat.Bytes(u)} / {DisplayFormat.Bytes(t)}" : DisplayFormat.Percent(used))"/>
+                            }
+                        </td>
+                        <td>@osd.Pgs</td>
+                        <td class="text-nowrap" title="@T("apply / commit")">@CephPageRules.LatencyText(osd)</td>
+                        <td class="text-muted">@osd.Version</td>
+                    </RowTemplate>
+                </SortableTable>
+            }
+            else
+            {
+                <p class="text-muted small mb-0">@T("Aucun OSD sur ce nœud.")</p>
+            }
+        }
+    }
+}
+
+
+<NodeSmartDialog @ref="_Smart" DatacenterId="@Detail.Datacenter.Id" Node="@Detail.Node.Summary.Name"/>
+
+@code {
+    private NodeSmartDialog? _Smart;
+    private NodeDisksDto? _Disks;
+    private NodeDiskSedDto? _Sed;
+    private ErrorDetail? _Error;
+    private bool _ShowTable;
+    private int? _LoadedKey;
+
+    /// <summary>Wipe of an orphan OSD started from here: the disks are read again when it ends.</summary>
+    private string? _WipeJobId;
+
+    protected override void OnInitialized() => _Hub.JobUpdated += OnJobUpdated;
+
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.Id != _WipeJobId || !job.IsFinished)
+            return;
+        _WipeJobId = null;
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Changes on the page's Refresh button: the disks are read again.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == ReloadKey)
+            return;
+        _LoadedKey = ReloadKey;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (!Detail.Node.Summary.Online)
+            return;
+        var response = await _Api.GetNodeDisksAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        (_Disks, _Error) = response.Success ? (response.Data, null) : (_Disks, response.Error);
+        // Hardware encryption (SED) read through the SSH key after the disks: the column fills in afterwards (kept one hour on the API side).
+        _Sed = null;
+        StateHasChanged();
+        var sed = await _Api.GetNodeDiskSedAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        _Sed = sed.Data ?? new NodeDiskSedDto { Node = Detail.Node.Summary.Name, Error = sed.Error?.Message };
+    }
+
+    /// <summary>Hardware encryption read for this disk, null as long as it is not.</summary>
+    private DiskSedDto? SedOf(NodeDiskDto disk) => _Sed?.Disks.FirstOrDefault(s => s.DevPath == disk.DevPath);
+
+    private static string DiskType(NodeDiskDto disk) => disk.Type switch
+    {
+        "hdd" => disk.Rpm is { } rpm ? T("HDD {0} tr/min", rpm) : "HDD",
+        "ssd" => "SSD",
+        "nvme" => "NVMe",
+        "usb" => "USB",
+        null or "" or "unknown" => "—",
+        var other => other
+    };
+}

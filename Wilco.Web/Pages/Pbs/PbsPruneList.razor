@@ -1,0 +1,86 @@
+@*
+    "Show the list" of the prune, in the "Prune" window itself: what the message's simulation reads, per
+    group, removed times in red, kept protected ones in green; search and CSV. Unreadable simulation: list unavailable, the
+    prune remains possible (PBS applies the job's retention).
+*@
+@if (Simulation is null)
+{
+    <div class="ppl-alert" role="note">
+        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+        <span><strong>@T("Liste indisponible")</strong>@T(" : ")@T("PBS n'a pas répondu à la simulation. La purge reste possible ; PBS applique la rétention du job.")</span>
+    </div>
+    <button type="button" class="ppl-toggle" disabled title="@T("Simulation illisible")"><i class="bi bi-list-ul" aria-hidden="true"></i> @T("Voir la liste")</button>
+}
+else if (Simulation.Groups.Count > 0)
+{
+    <button type="button" class="ppl-toggle" aria-expanded="@(_Open ? "true" : "false")" @onclick="() => _Open = !_Open">
+        <i class="bi @(_Open ? "bi-chevron-up" : "bi-list-ul")" aria-hidden="true"></i> @(_Open ? T("Masquer la liste") : T("Voir la liste · {0}", Simulation.RemovedCount))
+    </button>
+    @if (_Open)
+    {
+        var shown = PbsPruneListRules.Filter(Simulation.Groups, _Query);
+        <div class="ppl-list">
+            <div class="ppl-head">
+                <span class="ppl-search">
+                    <i class="bi bi-search" aria-hidden="true"></i>
+                    <input type="search" placeholder="@T("VM, groupe, namespace")" aria-label="@T("Chercher dans la liste")" @bind="_Query" @bind:event="oninput"/>
+                </span>
+                <CsvExportButton FileName="@($"purge-{Store}")" Build="() => PbsPruneListRules.Csv(shown)"/>
+            </div>
+            <div class="ppl-rows">
+                @foreach (var g in shown)
+                {
+                    <div class="ppl-row">
+                        <span class="ppl-name">
+                            <strong><i class="bi @Icon(g.BackupType)" aria-hidden="true"></i> @(g.Name ?? g.Group)</strong>
+                            <small>@g.Group@(g.Namespace.Length > 0 ? " · " + g.Namespace : "")</small>
+                        </span>
+                        <span class="ppl-dates">
+                            @foreach (var t in g.Removed.Take(MaxDates))
+                            {
+                                <span class="ppl-date" title="@DisplayFormat.DateTime(DateTimeOffset.FromUnixTimeSeconds(t))">@DateTimeOffset.FromUnixTimeSeconds(t).ToLocalTime().ToString("dd/MM", CultureInfo.CurrentCulture)</span>
+                            }
+                            @if (g.Removed.Count > MaxDates)
+                            {
+                                <span class="ppl-date">+@(g.Removed.Count - MaxDates)</span>
+                            }
+                            @if (g.ProtectedKept > 0)
+                            {
+                                <span class="ppl-date ppl-kept"><i class="bi bi-shield-lock" aria-hidden="true"></i> @Words.N(g.ProtectedKept, T("protégée, gardée"), T("protégées, gardées"))</span>
+                            }
+                        </span>
+                        <span class="ppl-size">@g.Removed.Count · @DisplayFormat.Bytes(g.RemovedSize)</span>
+                    </div>
+                }
+                @if (shown.Count == 0)
+                {
+                    <div class="ppl-none">@T("Aucun groupe ne correspond")</div>
+                }
+            </div>
+            <div class="ppl-foot">
+                <span><strong>@Words.N(Simulation.RemovedCount, T("sauvegarde"), T("sauvegardes"))</strong> @T("dans {0} ; les plus récentes gardées selon la rétention", Words.N(Simulation.GroupCount, T("groupe"), T("groupes")))</span>
+                @if (shown.Count < Simulation.Groups.Count)
+                {
+                    <span class="ppl-foot-end">@T("{0} sur {1}", Words.N(shown.Count, T("groupe"), T("groupes")), Simulation.Groups.Count)</span>
+                }
+            </div>
+        </div>
+    }
+}
+
+@code {
+    /// <summary>Times shown per group, the rest as "+N" (all of them in the CSV).</summary>
+    private const int MaxDates = 12;
+
+    private bool _Open;
+    private string _Query = "";
+
+    /// <summary>Simulation of the prune, the one of the message; null: unreadable.</summary>
+    [Parameter]
+    public PbsPruneSimulationDto? Simulation { get; set; }
+
+    [Parameter, EditorRequired]
+    public string Store { get; set; } = "";
+
+    private static string Icon(string type) => type switch { "ct" => "bi-box", "host" => "bi-hdd", _ => "bi-display" };
+}

@@ -1,0 +1,3 @@
+.tkp-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; flex-basis: 100%; }
+.tkp-chip { padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--bg-secondary); font-size: 0.8rem; }
+.tkp-chip.lost { background: var(--danger-bg); color: var(--danger-text); }

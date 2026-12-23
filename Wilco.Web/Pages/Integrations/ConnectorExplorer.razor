@@ -1,0 +1,561 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Connectors tab of the Integrations page: what the application reads in Semaphore (projects, templates and their surveys,
+    environments and their variables, latest tasks and their log), Guacamole (connections and opening links) and Uptime Kuma
+    (monitors). Read only: nothing is run or changed from here. Used to check a setting and to validate what the Clients space will use.
+*@
+<p class="text-muted small integration-intro" title="@T("Rien n'est lancé ni modifié d'ici ; les secrets des environnements Semaphore ne sont jamais lus.")">
+    @T("Ce que l'espace Clients lit des connecteurs, en lecture seule.")
+</p>
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@if (_Integrations is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    @* ------------------------------------------------------------------ Semaphore *@
+    <section class="card-section connector-section">
+        <div class="connector-head">
+            <h2><i class="bi bi-play-circle"></i> @T("Semaphore")</h2>
+            @if (_Projects is { Count: > 0 })
+            {
+                <SingleSelect TValue="int" Filter="true" Icon="bi-folder2" AriaLabel="@T("Projet")" @bind-Value="_ProjectId"
+                              @bind-Value:after="LoadProjectAsync"
+                              Options="@([.. _Projects.Select(p => new SelectOption<int>(p.Id, p.Name) { Hint = p.Id == DefaultProjectId ? T("n° {0} — par défaut", p.Id) : T("n° {0}", p.Id) })])"/>
+            }
+            @if (IsReady(IntegrationType.Semaphore))
+            {
+                <span class="ms-auto d-inline-flex align-items-center gap-2">
+                    @if (_Templates is not null)
+                    {
+                        <CsvExportButton FileName="@SemaphoreFileName" Build="BuildSemaphoreCsv"/>
+                    }
+                    <RefreshButton OnClick="LoadSemaphoreAsync" Loading="@(_SemaphoreLoading)" />
+                </span>
+            }
+        </div>
+        @if (!IsReady(IntegrationType.Semaphore))
+        {
+            <ConnectorNotConfigured Name="Semaphore"/>
+        }
+        else
+        {
+            <ApiErrorAlert Error="_SemaphoreError" OnRetry="LoadSemaphoreAsync"/>
+            @if (_SemaphoreLoading && _Templates is null)
+            {
+                <LoadingSpinner/>
+            }
+            else if (_Projects is { Count: 0 })
+            {
+                <p class="text-muted small">@T("Aucun projet visible avec ce jeton.")</p>
+            }
+            else if (_Templates is not null)
+            {
+                <ul class="nav nav-tabs connector-subtabs">
+                    <li class="nav-item">
+                        <button class="nav-link @(_View == "templates" ? "active" : "")" @onclick="@(() => _View = "templates")">@T("Templates ({0})", _Templates.Count)</button>
+                    </li>
+                    <li class="nav-item">
+                        <button class="nav-link @(_View == "environments" ? "active" : "")" @onclick="@(() => _View = "environments")">@T("Environnements ({0})", _Environments?.Count ?? 0)</button>
+                    </li>
+                    <li class="nav-item">
+                        <button class="nav-link @(_View == "tasks" ? "active" : "")" @onclick="@(() => _View = "tasks")">@T("Dernières tâches")</button>
+                    </li>
+                </ul>
+
+                @switch (_View)
+                {
+                    case "environments":
+                        @if (_Environments is { Count: > 0 })
+                        {
+                            <div class="table-responsive">
+                                <table class="table table-sm connector-table">
+                                    <thead>
+                                    <tr>
+                                        <th>@T("Environnement")</th>
+                                        <th>@T("Variables extra")</th>
+                                    </tr>
+                                    </thead>
+                                    <tbody>
+                                    @foreach (var environment in _Environments)
+                                    {
+                                        <tr>
+                                            <td class="text-nowrap"><strong>@environment.Name</strong> <span class="text-muted small">@T("n° {0}", environment.Id)</span></td>
+                                            <td>
+                                                <div class="copy-block connector-vars">
+                                                    <pre>@ConnectorText.PrettyJson(environment.ExtraVarsJson)</pre>
+                                                    <CopyButton Text="@ConnectorText.PrettyJson(environment.ExtraVarsJson)" Compact Title="@T("Copier les variables")"/>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                        else
+                        {
+                            <p class="text-muted small">@T("Aucun environnement dans ce projet.")</p>
+                        }
+                        break;
+
+                    case "tasks":
+                        <div class="connector-toolbar" data-row-fit="filters">
+                            @* One template at a time: the Semaphore API filters tasks by template. *@
+                            <SingleSelect TValue="int" Filter="true" Icon="bi-file-earmark-code" AriaLabel="@T("Template")" @bind-Value="_TaskTemplate"
+                                          @bind-Value:after="LoadTasksAsync"
+                                          Options="@([new SelectOption<int>(0, T("Tous les templates")), .. _Templates.Select(t => new SelectOption<int>(t.Id, t.Name))])"/>
+                            <SingleSelect TValue="int" Filter="true" Icon="bi-list-ol" AriaLabel="@T("Nombre de tâches")" Options="LimitOptions" @bind-Value="_TaskLimit"
+                                          @bind-Value:after="LoadTasksAsync"/>
+                            <SingleSelect TValue="bool" Icon="bi-funnel" AriaLabel="@T("Statut")" @bind-Value="_FailedOnly"
+                                          Options="@([new SelectOption<bool>(false, T("Toutes")), new SelectOption<bool>(true, T("En échec"))])"/>
+                        </div>
+                        @if (_Tasks is { Count: > 0 })
+                        {
+                            <div class="table-responsive">
+                                <table class="table table-sm connector-table">
+                                    <thead>
+                                    <tr>
+                                        <th>@T("N°")</th>
+                                        <th>@T("Template")</th>
+                                        <th>@T("Statut")</th>
+                                        <th>@T("Créée")</th>
+                                        <th>@T("Durée")</th>
+                                        <th>@T("Lancée par")</th>
+                                        <th>@T("Variables")</th>
+                                        <th></th>
+                                    </tr>
+                                    </thead>
+                                    <tbody>
+                                    @foreach (var task in ShownTasks)
+                                    {
+                                        <tr>
+                                            <td>@task.Id</td>
+                                            <td>@(task.TemplateName ?? TemplateName(task.TemplateId))</td>
+                                            <td><SemaphoreTaskBadge Status="task.Status" Title="@task.Message"/></td>
+                                            <td class="text-nowrap">@(task.Created is { } created ? DisplayFormat.DateTime(created) : "—")</td>
+                                            <td class="text-nowrap">@ConnectorText.Duration(task, DateTimeOffset.UtcNow)</td>
+                                            <td>@(task.User ?? "—")</td>
+                                            <td class="connector-vars-inline" title="@task.ExtraVarsJson"><code>@(ConnectorText.HasVars(task.ExtraVarsJson) ? task.ExtraVarsJson : "")</code></td>
+                                            <td>
+                                                <button class="btn btn-link btn-sm p-0 btn-icon" @onclick="() => ShowTaskAsync(task)" title="@T("Voir le journal")" aria-label="@T("Voir le journal")">
+                                                    <i class="bi bi-terminal"></i>
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                        else if (_Tasks is not null)
+                        {
+                            <p class="text-muted small">@T("Aucune tâche.")</p>
+                        }
+                        break;
+
+                    default:
+                        @if (_Templates.Count > 0)
+                        {
+                            <div class="table-responsive">
+                                <table class="table table-sm connector-table connector-templates">
+                                    <thead>
+                                    <tr>
+                                        <th>@T("Template")</th>
+                                        <th>@T("Playbook")</th>
+                                        <th>@T("Environnement")</th>
+                                        <th>@T("Questionnaire") <span class="text-muted">@T("(* obligatoire)")</span></th>
+                                    </tr>
+                                    </thead>
+                                    <tbody>
+                                    @foreach (var template in _Templates)
+                                    {
+                                        <tr>
+                                            <td>
+                                                <strong>@template.Name</strong> <span class="text-muted small">@T("n° {0}", template.Id)</span>
+                                                @if (template.Description is { } description)
+                                                {
+                                                    <div class="text-muted small">@description</div>
+                                                }
+                                            </td>
+                                            <td class="connector-playbook"><code>@template.Playbook</code></td>
+                                            <td>@EnvironmentName(template.EnvironmentId)</td>
+                                            <td>
+                                                @if (template.SurveyVars.Count == 0)
+                                                {
+                                                    <span class="text-muted">—</span>
+                                                }
+                                                <span class="connector-chips">
+                                                    @foreach (var variable in template.SurveyVars)
+                                                    {
+                                                        <span class="tag-chip" title="@SurveyHint(variable)"><code>@variable.Name</code>@(variable.Required ? "*" : "") @SurveyType(variable)</span>
+                                                    }
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                        else
+                        {
+                            <p class="text-muted small">@T("Aucun template dans ce projet.")</p>
+                        }
+                        break;
+                }
+            }
+        }
+    </section>
+
+    @* ------------------------------------------------------------------ Guacamole *@
+    <section class="card-section connector-section">
+        <div class="connector-head">
+            <h2><i class="bi bi-display"></i> @T("Guacamole")</h2>
+            @if (IsReady(IntegrationType.Guacamole))
+            {
+                <span class="ms-auto d-inline-flex align-items-center gap-2">
+                    @if (_Connections is { Count: > 0 })
+                    {
+                        <CsvExportButton FileName="guacamole-connexions" Build="BuildGuacamoleCsv"/>
+                    }
+                    <RefreshButton OnClick="LoadGuacamoleAsync" Loading="@(_GuacamoleLoading)" />
+                </span>
+            }
+        </div>
+        @if (!IsReady(IntegrationType.Guacamole))
+        {
+            <ConnectorNotConfigured Name="Guacamole"/>
+        }
+        else
+        {
+            <ApiErrorAlert Error="_GuacamoleError" OnRetry="LoadGuacamoleAsync"/>
+            @if (_GuacamoleLoading && _Connections is null)
+            {
+                <LoadingSpinner/>
+            }
+            else if (_Connections is { Count: > 0 })
+            {
+                <input type="search" class="form-control form-control-sm search-input mb-2" placeholder="@T("Connexion ou groupe")" aria-label="@T("Rechercher une connexion")"
+                       @bind="_ConnectionSearch" @bind:event="oninput"/>
+                <div class="table-responsive">
+                    <table class="table table-sm connector-table">
+                        <thead>
+                        <tr>
+                            <th>@T("Groupe")</th>
+                            <th>@T("Connexion")</th>
+                            <th>@T("Protocole")</th>
+                            <th>@T("Sessions actives")</th>
+                            <th></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var link in ShownConnections)
+                        {
+                            <tr>
+                                <td>@(link.Connection.GroupName ?? T("Racine"))</td>
+                                <td>@link.Connection.Name <span class="text-muted small">@T("n° {0}", link.Connection.Identifier)</span></td>
+                                <td class="text-uppercase small">@link.Connection.Protocol</td>
+                                <td>@link.Connection.ActiveConnections</td>
+                                <td>
+                                    @if (link.Url is { } url)
+                                    {
+                                        <a href="@url" target="_blank" rel="noopener" class="btn btn-outline-primary btn-sm"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir")</a>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            else if (_Connections is not null)
+            {
+                <p class="text-muted small">@T("Aucune connexion visible : donnez au compte de service la lecture des connexions des clients.")</p>
+            }
+        }
+    </section>
+
+    @* ------------------------------------------------------------------ Uptime Kuma *@
+    <section class="card-section connector-section">
+        <div class="connector-head">
+            <h2><i class="bi bi-activity"></i> @T("Uptime Kuma")</h2>
+            @if (_Monitors is { Count: > 0 })
+            {
+                <span class="text-muted small">
+                    @T("{0} · {1} en panne · {2} en maintenance", Words.N(_Monitors.Count, T("sonde"), T("sondes")), _Monitors.Count(m => m.Status == UptimeStatus.Down), _Monitors.Count(m => m.Status == UptimeStatus.Maintenance))
+                </span>
+                <label class="small d-inline-flex align-items-center gap-1">
+                    <input type="checkbox" class="form-check-input mt-0" @bind="_DownOnly"/> @T("En panne seulement")
+                </label>
+            }
+            @if (IsReady(IntegrationType.UptimeKuma))
+            {
+                <span class="ms-auto d-inline-flex align-items-center gap-2">
+                    @if (_Monitors is { Count: > 0 })
+                    {
+                        <CsvExportButton FileName="uptime-kuma-sondes" Build="BuildKumaCsv"/>
+                    }
+                    <RefreshButton OnClick="LoadKumaAsync" Loading="@(_KumaLoading)" />
+                </span>
+            }
+        </div>
+        @if (!IsReady(IntegrationType.UptimeKuma))
+        {
+            <ConnectorNotConfigured Name="Uptime Kuma"/>
+        }
+        else
+        {
+            <ApiErrorAlert Error="_KumaError" OnRetry="LoadKumaAsync"/>
+            @if (_KumaLoading && _Monitors is null)
+            {
+                <LoadingSpinner/>
+            }
+            else if (_Monitors is { Count: > 0 })
+            {
+                <div class="table-responsive">
+                    <table class="table table-sm connector-table">
+                        <thead>
+                        <tr>
+                            <th>@T("Groupe")</th>
+                            <th>@T("Sonde")</th>
+                            <th>@T("État")</th>
+                            <th>@T("Disponibilité 24 h")</th>
+                            <th>@T("Réponse")</th>
+                            <th>@T("Dernière mesure")</th>
+                            <th>@T("Message")</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var monitor in ShownMonitors)
+                        {
+                            <tr>
+                                <td>@(monitor.GroupName ?? "—")</td>
+                                <td>@monitor.Name</td>
+                                <td><UptimeStatusBadge Status="monitor.Status" Title="@monitor.Message"/></td>
+                                <td>@(monitor.Uptime24h is { } uptime ? DisplayFormat.Percent(uptime) : "—")</td>
+                                <td class="text-nowrap">@(monitor.PingMs is { } ping ? $"{ping} ms" : "—")</td>
+                                <td class="text-nowrap">@(monitor.LastCheck is { } last ? DisplayFormat.DateTime(last) : "—")</td>
+                                <td class="text-muted small">@monitor.Message</td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            else if (_Monitors is not null)
+            {
+                <p class="text-muted small">@T("Aucune sonde sur les pages de statut réglées.")</p>
+            }
+        }
+    </section>
+}
+
+<SemaphoreTaskDialog @ref="_TaskDialog"/>
+
+@code {
+    // Task counts offered: up to everything Semaphore returns.
+    private static readonly int[] _Limits = [20, 50, 100, IntegrationValidator.MaxSemaphoreTasks];
+
+    private static IReadOnlyList<SelectOption<int>> LimitOptions => [.. _Limits.Select(limit => new SelectOption<int>(limit, T("{0} dernières", limit)))];
+
+    private List<IntegrationDto>? _Integrations;
+    private ErrorDetail? _Error;
+    private SemaphoreTaskDialog _TaskDialog = null!;
+
+    private IReadOnlyList<SemaphoreProjectDto>? _Projects;
+    private int _ProjectId;
+    private IReadOnlyList<SemaphoreTemplateDto>? _Templates;
+    private IReadOnlyList<SemaphoreEnvironmentDto>? _Environments;
+    private IReadOnlyList<SemaphoreTaskDto>? _Tasks;
+    private int _TaskTemplate;
+    private int _TaskLimit = _Limits[0];
+    private string _View = "templates";
+    private ErrorDetail? _SemaphoreError;
+    private bool _SemaphoreLoading;
+
+    private bool _FailedOnly;
+    private string _ConnectionSearch = "";
+    private bool _DownOnly;
+
+    private IEnumerable<SemaphoreTaskDto> ShownTasks => _FailedOnly ? _Tasks!.Where(t => t.Status == SemaphoreTaskStatus.Error) : _Tasks!;
+
+    private IEnumerable<GuacamoleConnectionLinkDto> ShownConnections => string.IsNullOrWhiteSpace(_ConnectionSearch)
+        ? _Connections!
+        : _Connections!.Where(l => Matches(l.Connection.Name) || Matches(l.Connection.GroupName));
+
+    private IEnumerable<UptimeMonitorDto> ShownMonitors => _DownOnly ? _Monitors!.Where(m => m.Status == UptimeStatus.Down) : _Monitors!;
+
+    private bool Matches(string? text) => text?.Contains(_ConnectionSearch.Trim(), StringComparison.OrdinalIgnoreCase) == true;
+
+    private IReadOnlyList<GuacamoleConnectionLinkDto>? _Connections;
+    private ErrorDetail? _GuacamoleError;
+    private bool _GuacamoleLoading;
+
+    private IReadOnlyList<UptimeMonitorDto>? _Monitors;
+    private ErrorDetail? _KumaError;
+    private bool _KumaLoading;
+
+    private int? DefaultProjectId => _Integrations?.FirstOrDefault(i => i.Type == IntegrationType.Semaphore)?.Options.ProjectId;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private bool IsReady(IntegrationType type) => _Integrations?.Any(i => i.Type == type && i.Configured) == true;
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetIntegrationsAsync();
+        _Error = response.Error;
+        _Integrations = response.Data?.ToList();
+        if (_Integrations is null)
+            return;
+        // Cards displayed right away, each with its spinner: an unreachable service does not hold back the others.
+        var reads = Task.WhenAll(LoadSemaphoreAsync(), LoadGuacamoleAsync(), LoadKumaAsync());
+        StateHasChanged();
+        await reads;
+    }
+
+    private async Task LoadSemaphoreAsync()
+    {
+        if (!IsReady(IntegrationType.Semaphore))
+            return;
+        _SemaphoreLoading = true;
+        var projects = await _Api.GetSemaphoreProjectsAsync();
+        _SemaphoreError = projects.Error;
+        _Projects = projects.Data;
+        if (_Projects is { Count: > 0 })
+        {
+            if (_Projects.All(p => p.Id != _ProjectId))
+                _ProjectId = _Projects.Any(p => p.Id == DefaultProjectId) ? DefaultProjectId!.Value : _Projects[0].Id;
+            await LoadProjectAsync();
+        }
+
+        _SemaphoreLoading = false;
+        // The three services are read in parallel: each one is displayed as soon as it has answered.
+        StateHasChanged();
+    }
+
+    // Request numbers: only the response to the last request is kept (quickly changing project or filter does not mix the lists).
+    private int _ProjectRequest;
+    private int _TasksRequest;
+
+    private async Task LoadProjectAsync()
+    {
+        _SemaphoreLoading = true;
+        _TaskTemplate = 0;
+        var projectRequest = ++_ProjectRequest;
+        var tasksRequest = ++_TasksRequest;
+        var templates = _Api.GetSemaphoreTemplatesAsync(_ProjectId);
+        var environments = _Api.GetSemaphoreEnvironmentsAsync(_ProjectId);
+        var tasks = _Api.GetSemaphoreTasksAsync(_ProjectId, null, _TaskLimit);
+        await Task.WhenAll(templates, environments, tasks);
+        if (projectRequest != _ProjectRequest)
+            return;
+        _Templates = (await templates).Data is { } read ? [.. read.OrderBy(t => t.Id)] : null;
+        _Environments = (await environments).Data;
+        if (tasksRequest == _TasksRequest)
+            _Tasks = (await tasks).Data;
+        _SemaphoreError = (await templates).Error ?? (await environments).Error ?? (await tasks).Error;
+        _SemaphoreLoading = false;
+    }
+
+    private async Task LoadTasksAsync()
+    {
+        var request = ++_TasksRequest;
+        var response = await _Api.GetSemaphoreTasksAsync(_ProjectId, _TaskTemplate == 0 ? null : _TaskTemplate, _TaskLimit);
+        if (request != _TasksRequest)
+            return;
+        _SemaphoreError = response.Error;
+        _Tasks = response.Data;
+    }
+
+    private async Task LoadGuacamoleAsync()
+    {
+        if (!IsReady(IntegrationType.Guacamole))
+            return;
+        _GuacamoleLoading = true;
+        var response = await _Api.GetGuacamoleConnectionsAsync();
+        _GuacamoleError = response.Error;
+        _Connections = response.Data;
+        _GuacamoleLoading = false;
+        StateHasChanged();
+    }
+
+    private async Task LoadKumaAsync()
+    {
+        if (!IsReady(IntegrationType.UptimeKuma))
+            return;
+        _KumaLoading = true;
+        var response = await _Api.GetUptimeMonitorsAsync();
+        _KumaError = response.Error;
+        _Monitors = response.Data;
+        _KumaLoading = false;
+        StateHasChanged();
+    }
+
+    private async Task ShowTaskAsync(SemaphoreTaskDto task) =>
+        await _TaskDialog.ShowAsync(_ProjectId, _Projects?.FirstOrDefault(p => p.Id == _ProjectId)?.Name, task);
+
+    // Export of what the tab shows: templates, tasks ("Failed" filter included) or environments (names only: never their variables).
+    private string SemaphoreFileName => _View switch { "tasks" => "semaphore-taches", "environments" => "semaphore-environnements", _ => "semaphore-templates" };
+
+    private string BuildSemaphoreCsv() => _View switch
+    {
+        "tasks" => CsvExport.Build(_Tasks is null ? [] : ShownTasks.ToList(),
+        [
+            new CsvColumn<SemaphoreTaskDto>(T("N°"), t => t.Id), new(T("Template"), t => t.TemplateName ?? TemplateName(t.TemplateId)), new(T("Statut"), t => ConnectorText.TaskStatus(t.Status)),
+            new(T("Créée"), t => t.Created), new(T("Durée"), t => ConnectorText.Duration(t, DateTimeOffset.UtcNow)), new(T("Lancée par"), t => t.User), new(T("Message"), t => t.Message)
+        ]),
+        "environments" => CsvExport.Build(_Environments ?? [], [new CsvColumn<SemaphoreEnvironmentDto>(T("Environnement"), e => e.Name), new(T("N°"), e => e.Id)]),
+        _ => CsvExport.Build(_Templates ?? [],
+        [
+            new CsvColumn<SemaphoreTemplateDto>(T("Template"), t => t.Name), new(T("N°"), t => t.Id), new(T("Description"), t => t.Description), new(T("Playbook"), t => t.Playbook),
+            new(T("Environnement"), t => EnvironmentName(t.EnvironmentId)),
+            new(T("Questionnaire"), t => ObjectList.Values(t.SurveyVars.Select(v => v.Name + (v.Required ? "*" : ""))))
+        ])
+    };
+
+    private string BuildGuacamoleCsv() => CsvExport.Build(ShownConnections.ToList(),
+    [
+        new CsvColumn<GuacamoleConnectionLinkDto>(T("Groupe"), l => l.Connection.GroupName ?? T("Racine")), new(T("Connexion"), l => l.Connection.Name),
+        new(T("N°"), l => l.Connection.Identifier), new(T("Protocole"), l => l.Connection.Protocol), new(T("Sessions actives"), l => l.Connection.ActiveConnections)
+    ]);
+
+    private string BuildKumaCsv() => CsvExport.Build(ShownMonitors.ToList(),
+    [
+        new CsvColumn<UptimeMonitorDto>(T("Groupe"), m => m.GroupName), new(T("Sonde"), m => m.Name), new(T("État"), m => ConnectorText.UptimeStatus(m.Status)),
+        new(T("Disponibilité 24 h"), m => m.Uptime24h is { } uptime ? DisplayFormat.Percent(uptime) : ""), new(T("Réponse (ms)"), m => m.PingMs),
+        new(T("Dernière mesure"), m => m.LastCheck), new(T("Message"), m => m.Message)
+    ]);
+
+    private string TemplateName(int id) => _Templates?.FirstOrDefault(t => t.Id == id)?.Name ?? T("n° {0}", id);
+
+    private string EnvironmentName(int? id) =>
+        id is not { } environment ? "—" : _Environments?.FirstOrDefault(e => e.Id == environment)?.Name ?? T("n° {0}", environment);
+
+    private static string SurveyType(SemaphoreSurveyVar variable) => variable.Type switch
+    {
+        "int" => T("(nombre)"),
+        "secret" => T("(secret)"),
+        "enum" => T("(choix)"),
+        _ => T("(texte)")
+    };
+
+    private static string SurveyHint(SemaphoreSurveyVar variable)
+    {
+        var parts = new List<string> { variable.Title };
+        if (!string.IsNullOrWhiteSpace(variable.Description))
+            parts.Add(variable.Description);
+        if (variable.Values.Count > 0)
+            parts.Add(T("Choix : ") + ObjectList.Values(variable.Values.Select(v => $"{v.Name} ({v.Value})")));
+        if (variable.DefaultValue is { } value)
+            parts.Add(T("Par défaut : {0}", value));
+        return string.Join(" — ", parts);
+    }
+}

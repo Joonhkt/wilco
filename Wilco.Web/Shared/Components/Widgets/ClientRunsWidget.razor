@@ -1,0 +1,48 @@
+@* Operations over 14 days: updates and other operations launched on the clients from the application, one column per day. *@
+<WidgetLoad Response="Board.Data.Support" Context="support">
+    @{
+        var days = support.Runs;
+        var max = Math.Max(1, days.Select(d => d.Total).DefaultIfEmpty(0).Max());
+        var culture = CultureInfo.CurrentCulture;
+    }
+    @if (days.Sum(d => d.Total) == 0)
+    {
+        <div class="chart-empty">@T("Aucune opération sur 14 jours.")</div>
+    }
+    else
+    {
+        <div class="dw-legend">
+            <span><i class="dw-swatch cr-update" aria-hidden="true"></i>@T("mises à jour")</span>
+            <span><i class="dw-swatch cr-other" aria-hidden="true"></i>@T("autres")</span>
+        </div>
+        <div class="dw-columns" role="img" aria-label="@T("Opérations par jour sur 14 jours, {0} en tout", days.Sum(d => d.Total))">
+            @foreach (var day in days)
+            {
+                <span class="dw-column" title="@($"{day.Day.ToString("dddd d MMMM", culture)} : {Words.N(day.Update, T("mise à jour"), T("mises à jour"))}, {Words.N(day.Other, T("autre"), T("autres"))}")">
+                    <span class="dw-column-stack">
+                        @if (day.Other > 0)
+                        {
+                            <span class="cr-other" style="height:@CssLength.Percent((double)day.Other / max)"></span>
+                        }
+                        @if (day.Update > 0)
+                        {
+                            <span class="cr-update" style="height:@CssLength.Percent((double)day.Update / max)"></span>
+                        }
+                    </span>
+                </span>
+            }
+        </div>
+        @if (days.Count > 0)
+        {
+            <div class="rt-axis"><span>@days[0].Day.ToString("dd/MM", culture)</span><span>@days[days.Count / 2].Day.ToString("dd/MM", culture)</span><span>@T("aujourd'hui")</span></div>
+        }
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

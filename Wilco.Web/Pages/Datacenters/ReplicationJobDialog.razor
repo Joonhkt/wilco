@@ -1,0 +1,125 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    Edit a replication, in a single window: the target locked (delete then recreate to replicate elsewhere),
+    the schedule (common choices), then under "Advanced settings" the maximum rate, the free-form schedule and the comment; the target and
+    arming at the bottom. Rules: ProxmoxValidator.ReplicationJob (the API validates again).
+*@
+<DetailDialog @ref="_Dialog" Title="@(T("Modifier la réplication {0}", _Job?.Id ?? ""))" TitleIcon="bi-pencil" CssClass="rjd" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Job is { } job)
+        {
+            <span class="rjd-label">@T("Réplication")</span>
+            <span class="np-chip">@T("{0} · {1} vers {2}", job.Id, _VmName, job.Target ?? "")</span>
+            <small class="rjd-help">@T("La cible ne change plus : supprimer puis recréer pour répliquer ailleurs.")</small>
+
+            <label class="rjd-label" for="rjd-every">@T("Calendrier")</label>
+            <SingleSelect TValue="string" Icon="bi-clock" Id="rjd-every" Options="ScheduleOptions" Value="@_Schedule" ValueChanged="v => _Schedule = v ?? _Schedule"/>
+            <small class="rjd-help">@T("Première copie complète, puis les changements seulement.")</small>
+
+            <button type="button" class="rjd-advanced" aria-expanded="@(_Advanced ? "true" : "false")" @onclick="() => _Advanced = !_Advanced">
+                <i class="bi @(_Advanced ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Réglages avancés")
+            </button>
+            @if (_Advanced)
+            {
+                <div class="rjd-box">
+                    <div class="rjd-row">
+                        <div>
+                            <label class="rjd-label" for="rjd-rate">@T("Débit maximum (Mo/s)")</label>
+                            <input id="rjd-rate" type="number" class="form-control" min="1" max="@ProxmoxValidator.MaxReplicationRate" value="@_Rate"
+                                   @oninput="e => _Rate = e.Value?.ToString() ?? string.Empty" placeholder="@T("sans limite")"/>
+                        </div>
+                        <div>
+                            <label class="rjd-label" for="rjd-free">@T("Calendrier libre")</label>
+                            <input id="rjd-free" class="form-control" value="@_Schedule" @oninput="e => _Schedule = e.Value?.ToString() ?? string.Empty" maxlength="128"/>
+                        </div>
+                    </div>
+                    <small class="rjd-help">@T("Format systemd (mon..fri 08:00, */30). Remplace le choix du calendrier.")</small>
+                    <label class="rjd-label" for="rjd-comment">@T("Commentaire (facultatif)")</label>
+                    <input id="rjd-comment" class="form-control" value="@_Comment" @oninput="e => _Comment = e.Value?.ToString() ?? string.Empty" maxlength="@ProxmoxValidator.MaxPveCommentLength"/>
+                </div>
+            }
+            <FormError Message="@Invalid"/>
+            <ApiErrorAlert Error="_Error"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("réplication {0}", job.Id), Passkey: PasskeyPlan.ForAudits([AuditActions.ReplicationUpdate], AuditEntityTypes.VirtualMachine, count: 1)))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Invalid is not null || !Changed)" OnClick="SaveAsync">
+            <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+        </ArmedSubmit>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private ReplicationJobDto? _Job;
+    private string _VmName = "";
+    private string _Schedule = "*/15";
+    private string _Rate = "";
+    private string _Comment = "";
+    private bool _Advanced;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Saved: the list is read again.</summary>
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    private double? Rate => double.TryParse(_Rate, NumberStyles.Float, CultureInfo.InvariantCulture, out var rate) ? rate : null;
+
+    private ReplicationJobRequest Request => new()
+    {
+        Schedule = _Schedule.Trim(), Rate = string.IsNullOrWhiteSpace(_Rate) ? null : Rate ?? double.NaN, Comment = TextRules.NullIfBlank(_Comment)
+    };
+
+    // Rate out of bounds: said while typing.
+    private string? Invalid => ProxmoxValidator.ReplicationJob(Request);
+
+    private bool Changed => _Job is { } job && (Request.Schedule != (job.Schedule ?? "*/15") || Request.Rate != job.Rate || (Request.Comment ?? "") != (job.Comment ?? ""));
+
+    private IReadOnlyList<SelectOption<string>> ScheduleOptions =>
+    [
+        .. ReplicationJobRules.Schedules.Concat(ReplicationJobRules.Schedules.Contains(_Schedule, StringComparer.Ordinal) ? [] : [_Schedule])
+            .Select(s => new SelectOption<string>(s, BackupJobRules.Schedule(s)) { Icon = "bi-clock" })
+    ];
+
+    /// <summary>Opens the window on this job.</summary>
+    public async Task ShowAsync(ReplicationJobDto job, string vmName)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        (_Job, _VmName, _Schedule, _Comment) = (job, vmName, job.Schedule ?? "*/15", job.Comment ?? "");
+        _Rate = job.Rate?.ToString(CultureInfo.InvariantCulture) ?? "";
+        (_Advanced, _Ready, _Busy, _Error) = (job.Rate is not null || !string.IsNullOrEmpty(job.Comment) || !ReplicationJobRules.Schedules.Contains(_Schedule, StringComparer.Ordinal),
+            false, false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Job is not { } job)
+            return;
+        (_Busy, _Error) = (true, null);
+        var done = await _Runner.RunInFormAsync(() => _Api.UpdateReplicationAsync(Datacenter.Id, job.Id, Request), T("réplication {0}", job.Id), error => _Error = error);
+        _Busy = false;
+        if (done is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+}

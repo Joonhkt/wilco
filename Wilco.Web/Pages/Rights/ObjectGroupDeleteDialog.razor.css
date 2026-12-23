@@ -1,0 +1,5 @@
+/* Permissions › Objects: deletion of an object group. Theme tokens only. */
+.ogd-text { margin: 0 0 0.625rem; color: var(--text-secondary); font-size: 0.875rem; line-height: 1.5; }
+.ogd-text .bi { color: var(--primary); }
+.ogd-list { display: flex; flex-direction: column; gap: 0.25rem; margin: 0 0 0.625rem; padding-left: 1.25rem; color: var(--text-primary); font-size: 0.875rem; font-weight: 600; }
+.ogd-hint { margin: 0; color: var(--text-muted); font-size: 0.8rem; }

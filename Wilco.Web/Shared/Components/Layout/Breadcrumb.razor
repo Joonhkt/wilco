@@ -1,0 +1,316 @@
+@implements IDisposable
+@inject NavigationManager _Navigation
+@inject DocsService _Docs
+@inject UiState _Ui
+@inject PageHistory _History
+
+@if (_Items.Count > 0)
+{
+    <nav aria-label="@T("Fil d'Ariane")" class="breadcrumb-nav">
+        <ol class="breadcrumb">
+            @for (var i = 0; i < _Items.Count; i++)
+            {
+                var item = _Items[i];
+                if (i == _Items.Count - 1)
+                {
+                    <li class="breadcrumb-item active" aria-current="page"><i class="bi @item.Icon"></i> @item.Label</li>
+                }
+                else if (item.Back)
+                {
+                    @* Back to the client one came from: at the head of the trail, arrow in front. *@
+                    <li class="breadcrumb-item breadcrumb-back"><a href="@item.Href" title="@T("Revenir à la fiche du client")"><i class="bi bi-arrow-left" aria-hidden="true"></i> @item.Label</a></li>
+                }
+                else
+                {
+                    <li class="breadcrumb-item"><a href="@item.Href"><i class="bi @item.Icon"></i> @item.Label</a></li>
+                }
+            }
+        </ol>
+    </nav>
+}
+
+@code {
+    private List<Item> _Items = [];
+
+    protected override void OnInitialized()
+    {
+        _Navigation.LocationChanged += OnLocationChanged;
+        _Ui.Changed += OnUiChanged;
+        Update();
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        Update();
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>Name of a datacenter read by the displayed page: it replaces "Datacenter" in the trail.</summary>
+    private void OnUiChanged() => _ = InvokeAsync(() =>
+    {
+        Update();
+        StateHasChanged();
+    });
+
+    /// <summary>Name of the datacenter of the address segment (escaped), "Datacenter" as long as no page has read it.</summary>
+    // Address by name ("/datacenters/dc-a") or by identifier: the datacenter is found in both cases.
+    private static string DatacenterIdOf(string segment) => RouteNames.DatacenterId(Uri.UnescapeDataString(segment)) ?? Uri.UnescapeDataString(segment);
+
+    private string DatacenterLabel(string segment) => _Ui.DatacenterName(DatacenterIdOf(segment)) ?? T("Datacenter");
+
+    private void Update()
+    {
+        var segments = UriPathHelper.WithoutQueryOrFragment(_Navigation.ToBaseRelativePath(_Navigation.Uri))
+            .Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+        if (segments.Length == 0)
+        {
+            _Items = [new Item(T("Tableau de bord"), "/", "bi-speedometer2")];
+            return;
+        }
+
+        _Items = [new Item(T("Accueil"), "/", "bi-house")];
+
+        // Administration pages: "Home / Administration / <page of the Administration menu>".
+        var page = "/" + string.Join('/', segments);
+        if (AdministrationMenu.IsAdministration(page))
+        {
+            _Items.Add(new Item(Messages.Administration_Title, AdministrationMenu.BasePath, "bi-gear"));
+            if (AdministrationMenu.Find(page) is { } entry)
+                _Items.Add(new Item(entry.Label, entry.Href, entry.Icon));
+            return;
+        }
+
+        // /docker/{datacenter}/{vmid}[/{pile}]: Docker, then the VM (name given by the host page), then the stack.
+        if (segments[0] == "docker")
+        {
+            _Items.Add(new Item(T("Docker"), "/docker", "bi-box-seam"));
+            if (segments.Length >= 3 && int.TryParse(segments[2], NumberStyles.None, CultureInfo.InvariantCulture, out var dockerVm))
+            {
+                var dockerDc = Uri.UnescapeDataString(segments[1]);
+                _Items.Add(new Item(_Ui.GuestName(dockerDc, dockerVm) ?? $"VM {segments[2]}", DockerRules.HostUrl(dockerDc, dockerVm), "bi-display"));
+                if (segments.Length >= 4)
+                    _Items.Add(new Item(Uri.UnescapeDataString(segments[3]), page, DockerRules.StackIcon));
+            }
+
+            return;
+        }
+
+        // /datacenters/{id}/vms/{vmid}: the same trail as the node ("Home / Datacenters / Paris / pve2 / compta2"); opened
+        // from a client's page, "← Delta Santé" at the head leads back to that client.
+        if (segments[0] == "datacenters" && segments.Length >= 4 && segments[2] == "vms" && int.TryParse(segments[3], NumberStyles.None, CultureInfo.InvariantCulture, out var vmId))
+        {
+            var dcId = DatacenterIdOf(segments[1]);
+            // Only towards the VM's client: an ACME VM opened from the Citadelle page does not show "← Citadelle".
+            if (NavigationTrail.ClientCode(_History.Previous) is { } client
+                && string.Equals(_Ui.GuestClient(dcId, vmId), client, StringComparison.OrdinalIgnoreCase))
+                _Items = [new Item(_Ui.ClientName(client) ?? client, _History.Previous!, "bi-building", Back: true), .. _Items];
+            _Items.Add(new Item(T("Datacenters"), "/datacenters", "bi-buildings"));
+            _Items.Add(new Item(DatacenterLabel(segments[1]), $"/datacenters/{segments[1]}", "bi-buildings"));
+            if (_Ui.GuestNode(dcId, vmId) is { } node)
+                _Items.Add(new Item(node, $"/datacenters/{segments[1]}/nodes/{Uri.EscapeDataString(node)}", "bi-hdd-rack"));
+            _Items.Add(new Item(_Ui.GuestName(dcId, vmId) ?? $"VM {segments[3]}", $"/datacenters/{segments[1]}/vms/{segments[3]}", "bi-display"));
+            if (segments.Length >= 5 && segments[4] == "stats")
+                _Items.Add(new Item(T("Statistiques"), $"/datacenters/{segments[1]}/vms/{segments[3]}/stats", "bi-graph-up"));
+            return;
+        }
+
+
+        // /datacenters, /datacenters/{id}, /datacenters/{id}/nodes/{nœud}, /datacenters/{id}/ceph:
+        // trail "Home / Datacenters / <datacenter name> / <node>" or "… / <datacenter name> / Ceph".
+        if (segments[0] == "datacenters")
+        {
+            _Items.Add(new Item(T("Datacenters"), "/datacenters", "bi-buildings"));
+            if (segments.Length >= 2)
+                _Items.Add(new Item(DatacenterLabel(segments[1]), $"/datacenters/{segments[1]}", "bi-buildings"));
+            if (segments.Length >= 4 && segments[2] == "nodes")
+            {
+                _Items.Add(new Item(Uri.UnescapeDataString(segments[3]), $"/datacenters/{segments[1]}/nodes/{segments[3]}", "bi-hdd-rack"));
+                if (segments.Length >= 5 && segments[4] == "stats")
+                    _Items.Add(new Item(T("Statistiques"), $"/datacenters/{segments[1]}/nodes/{segments[3]}/stats", "bi-graph-up"));
+            }
+            else if (segments.Length >= 3 && segments[2] == "stats")
+                _Items.Add(new Item(T("Statistiques"), $"/datacenters/{segments[1]}/stats", "bi-graph-up"));
+            else if (segments.Length >= 3 && segments[2] == "ceph")
+                _Items.Add(new Item(T("Ceph"), $"/datacenters/{segments[1]}/ceph", "bi-diagram-3"));
+            else if (segments.Length >= 3 && segments[2] == "sdn")
+                _Items.Add(new Item(T("SDN"), $"/datacenters/{segments[1]}/sdn", "bi-diagram-3"));
+            return;
+        }
+
+        // Page of an "Explain" conversation: Tasks, then its Conversations tab (the number is not a screen).
+        if (segments.Length >= 2 && segments[1] == "conversations" && segments[0] == "tasks")
+        {
+            _Items.Add(new Item(T("Tâches"), "/tasks", "bi-list-task"));
+            _Items.Add(new Item(T("Conversations"), "/tasks?tab=conversations", "bi-chat-square-text"));
+            return;
+        }
+
+        if (segments[0] == "help" && segments.Length >= 2)
+        {
+            _Items.Add(new Item(T("Aide"), "/help", "bi-question-circle"));
+            _Items.Add(new Item(_Docs.Get(segments[1])?.Title ?? T("Page introuvable"), $"/help/{segments[1]}", "bi-file-text"));
+            return;
+        }
+
+        if (segments[0] == "lab" && segments.Length >= 3 && segments[1] == "environments")
+        {
+            _Items.Add(new Item(T("Labo"), "/lab", "bi-eyedropper"));
+            _Items.Add(new Item(_Ui.LaboEnvironmentName(segments[2]) ?? T("Environnement"), $"/lab/environments/{segments[2]}", "bi-boxes"));
+            return;
+        }
+
+        // /clients/new: the deployment wizard ("new" alone refers to the Lab's New environment).
+        if (segments[0] == "clients" && segments.Length >= 2 && segments[1] == "new")
+        {
+            _Items.Add(new Item(T("Clients"), "/clients", "bi-buildings"));
+            _Items.Add(new Item(T("Nouveau client"), "/clients/new", "bi-plus-square"));
+            return;
+        }
+
+        // /clients/{code}: a client's page, "Home / Clients / ACME Industrie" (its code until the page has been read; the registry,
+        // the catalogue and the alerts keep their title).
+        if (segments[0] == "clients" && segments.Length >= 2 && segments[1] is not ("registry" or "catalog" or "alerts" or "partners" or "detected" or "compose"))
+        {
+            var code = Uri.UnescapeDataString(segments[1]);
+            _Items.Add(new Item(T("Clients"), "/clients", "bi-buildings"));
+            _Items.Add(new Item(_Ui.ClientName(code) ?? code, $"/clients/{segments[1]}", "bi-building"));
+            return;
+        }
+
+        // /jobs/{id}: page of an operation, filed under Tasks › Jobs (there is no /jobs page).
+        if (segments[0] == "jobs")
+        {
+            _Items.Add(new Item(T("Tâches"), "/tasks", "bi-list-task"));
+            _Items.Add(new Item(T("Opérations {app}"), "/tasks?tab=jobs", "bi-gear-wide-connected"));
+            if (segments.Length >= 2)
+                _Items.Add(new Item(T("Opération"), $"/jobs/{segments[1]}", "bi-diagram-2"));
+            return;
+        }
+
+        // /operations/{n°}: an operation by its number, filed under Tasks › wilco operations (there is no /operations page).
+        if (segments[0] == "operations")
+        {
+            _Items.Add(new Item(T("Tâches"), "/tasks", "bi-list-task"));
+            _Items.Add(new Item(T("Opérations {app}"), "/tasks?tab=jobs", "bi-gear-wide-connected"));
+            if (segments.Length >= 2)
+                _Items.Add(new Item(T("Opération"), $"/operations/{segments[1]}", "bi-diagram-2"));
+            return;
+        }
+
+        // /reports/{rapport}: each report on its own page, "Home / Reports / DR capacity"; /reports/network/detail as well.
+        if (segments[0] == "reports" && segments.Length >= 2 && ToolCatalog.Reports.FirstOrDefault(r => r.Tab == segments[1]) is { } report)
+        {
+            _Items.Add(new Item(T("Rapports"), "/reports", "bi-clipboard-data"));
+            _Items.Add(new Item(report.Title, $"/reports/{report.Tab}", report.Icon));
+            if (segments.Length >= 3 && segments[2] == "detail")
+                _Items.Add(new Item(T("Tout le détail"), $"/reports/{report.Tab}/detail", "bi-diagram-2"));
+            return;
+        }
+
+        if (segments[0] == "pbs" && segments.Length >= 2)
+        {
+            _Items.Add(new Item(T("Sauvegardes"), "/pbs", "bi-archive"));
+            _Items.Add(new Item(_Ui.DatacenterName(RouteNames.PbsId(Uri.UnescapeDataString(segments[1])) ?? Uri.UnescapeDataString(segments[1])) ?? T("Serveur PBS"), $"/pbs/{segments[1]}", "bi-archive"));
+            return;
+        }
+
+        // /tools?tool=<outil>: "Home / Tools / Node maintenance" (Tools leads back to the list of tools, same datacenter).
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(_Navigation.Uri).Query);
+        if (segments[0] == "tools" && query.TryGetValue("tool", out var toolId) && ToolCatalog.Find(toolId.ToString()) is { } tool)
+        {
+            var dc = query.TryGetValue("dc", out var dcId) && dcId.ToString() is { Length: > 0 } id ? $"?dc={AppLinks.Dc(id)}" : "";
+            _Items.Add(new Item(T("Outils"), $"/tools{dc}", "bi-tools"));
+            // "Restart…" on the datacenter page: the maintenance wizard on the whole cluster has its own name.
+            var heading = tool.Id == ToolIds.Maintenance && query.TryGetValue("choice", out var choice)
+                ? MaintenancePlanner.ClusterBreadcrumbHeading(choice.ToString(), query.TryGetValue("ops", out var ops) ? ops.ToString() : null)
+                : null;
+            _Items.Add(new Item(heading ?? tool.Title, $"/tools?tool={Uri.EscapeDataString(tool.Id)}", tool.Icon));
+            return;
+        }
+
+        // /arming/{datacenter}/{n°} (notification link): neither "/arming" nor "/arming/{datacenter}" are pages.
+        if (segments[0] == "arming")
+        {
+            _Items.Add(new Item(T("Demande d'armement"), page, "bi-unlock"));
+            return;
+        }
+
+        // Readable address ("/paris/vm/compta2", while the page is being opened, or not found): "/paris" and "/paris/vm" do not exist.
+        if (ReadableUrlRules.Parse(page) is { } readable)
+        {
+            _Items.Add(readable.Kind switch
+            {
+                ReadableKind.Inventory => new Item(T("Inventaire"), page, "bi-hdd-stack"),
+                ReadableKind.Host => new Item(readable.Name ?? T("Nœud"), page, "bi-hdd-rack"),
+                _ => new Item(readable.Name ?? T("VM"), page, "bi-pc-display")
+            });
+            return;
+        }
+
+        // The administration pages (Settings, Integrations, Infrastructure, Permissions, Audit logs) are handled above.
+        var path = "";
+        foreach (var segment in segments)
+        {
+            path += "/" + segment;
+            var (label, icon) = segment.ToLowerInvariant() switch
+            {
+                // A wall: its title (read by the configurator), never its address name (at the head: a wall can be called "new" or "tasks").
+                _ when segments is ["reports", "walls", _] && path.Count(c => c == '/') == 3 => (_Ui.PageTitle(path) ?? T("Écran mural"), "bi-tv"),
+                "inventory" => (T("Inventaire"), "bi-hdd-stack"),
+                "vms" => (T("Inventaire"), "bi-hdd-stack"),
+                "stats" => (T("Statistiques"), "bi-graph-up"),
+                "tasks" => (T("Tâches"), "bi-list-task"),
+                "ceph" => (T("Ceph"), "bi-diagram-3"),
+                "lab" => (T("Labo"), "bi-eyedropper"),
+                "new" when segments[0] == "lab" => (T("Nouvel environnement"), "bi-plus-square"),
+                "settings" => (T("Réglages"), "bi-sliders"),
+                "all" => (T("Tous les environnements"), "bi-boxes"),
+                "templates" => (T("Templates et modèles"), "bi-person-check"),
+                "requests" => (T("Demandes de prolongation"), "bi-envelope-paper"),
+                "clients" => (T("Clients"), "bi-buildings"),
+                "registry" => (T("Registre"), "bi-journal-text"),
+                "partners" => (T("Partenaires"), "bi-people"),
+                "detected" => (T("Clients détectés"), "bi-search"),
+                "compose" => (T("Composer un environnement"), "bi-diagram-3"),
+                "catalog" => (T("Catalogue des opérations"), "bi-ui-checks-grid"),
+                "alerts" => (T("Alertes"), "bi-bell"),
+                "health" => (T("Santé"), "bi-heart-pulse"),
+                "tools" => (T("Outils"), "bi-tools"),
+                "remove-node" => (T("Retirer un nœud"), "bi-node-minus"),
+                "ram-reclaim" => (T("Libérer la RAM des hôtes"), "bi-memory"),
+                "backup-planner" => (T("Planificateur de sauvegardes"), "bi-calendar-week"),
+                "app-templates" => (T("Modèles d'application"), "bi-box-seam"),
+                "run" => (T("Passage"), "bi-clock-history"),
+                "action-planner" => (T("Actions programmées"), "bi-calendar2-check"),
+                "firewall-profiles" => (T("Profils de pare-feu"), "bi-shield-lock"),
+                "agent-invite" => (T("Agent invité"), "bi-plug"),
+                "new" => (T("Nouvelle programmation"), "bi-calendar-plus"),
+                _ when segments[0] == "tools" && segments.Length > 2 && int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out _) => (T("Modifier la programmation"), "bi-pencil"),
+                "reports" => (T("Rapports"), "bi-clipboard-data"),
+                "walls" => (T("Écrans muraux"), "bi-tv"),
+                "isos" => (T("ISO et images"), "bi-disc"),
+                "services" => (T("Services"), "bi-globe2"),
+                "pbs" => (T("Sauvegardes"), "bi-archive"),
+                "links" => (T("Liens web"), "bi-link-45deg"),
+                "reverse-proxy" => (T("Reverse proxy"), "bi-signpost-split"),
+                "help" => (T("Aide"), "bi-question-circle"),
+                "account" => (T("Mon compte"), "bi-person-circle"),
+                "password" => (T("Mot de passe"), "bi-key"),
+                "no-access" => (T("Accès refusé"), "bi-shield-lock"),
+                "not-found" => (T("Page introuvable"), "bi-signpost-split"),
+                _ => Entities.Modules.ModuleCatalog.Page("/" + segment) is { } module ? (T(module.Label), module.Icon) : (segment, "bi-gear")
+            };
+            _Items.Add(new Item(label, path, icon));
+        }
+    }
+
+    public void Dispose()
+    {
+        _Navigation.LocationChanged -= OnLocationChanged;
+        _Ui.Changed -= OnUiChanged;
+    }
+
+    /// <remarks><c>Back</c>: back to the page one came from (a client's page), at the head of the trail.</remarks>
+    private sealed record Item(string Label, string Href, string Icon, bool Back = false);
+}

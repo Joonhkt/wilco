@@ -1,0 +1,124 @@
+/* Netvibes-style wall screen editor (① page in columns, ② gallery, ③ settings, ④ 16/9 preview, ⑤ empty wall). */
+.wc-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-bottom: 1.25rem; }
+.wc-title { margin: 0; font-size: var(--page-title-size); font-weight: 600; }
+.wc-dot { color: var(--primary); }
+.wc-dirty { padding: 3px 12px; border-radius: var(--radius-pill); background: var(--warning-bg); color: var(--warning-text); font-size: 0.75rem; font-weight: 600; }
+.wc-spacer { flex: 1; }
+/* Preview open, gallery open: the button shows it. */
+.wc-head .btn[aria-pressed="true"] { background: var(--selected-bg); color: var(--selected-text); }
+.wc-head .wc-add { background: var(--selected-bg); color: var(--selected-text); }
+.wc-head .wc-add[aria-expanded="true"] { box-shadow: var(--shadow-card); }
+
+.wc-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem 1.5rem; margin-bottom: 1rem; padding: 0.75rem 1.25rem; border: 1px solid var(--border-color); border-radius: var(--radius-18); background: var(--bg-card); }
+.wc-field { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; color: var(--text-muted); font-size: 0.8125rem; }
+.wc-bar .wc-field { min-width: 12rem; }
+.wc-address { padding: 0.3rem 0; color: var(--primary-text); font-size: 0.875rem; text-decoration: none; }
+.wc-check { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.3rem 0; font-size: 0.875rem; }
+.wc-hint { margin: 0; color: var(--text-muted); font-size: 0.8125rem; }
+.wc-legacy { margin-bottom: 0.75rem; }
+
+/* ① Page tabs (never on two lines: the row scrolls), 2/3/4 columns, rotation. */
+.wc-tabs-row { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1rem; }
+.wc-tabs { display: flex; align-items: center; gap: 0.25rem; min-width: 0; padding: 0.25rem; overflow-x: auto; border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.wc-tab { display: inline-flex; align-items: center; gap: 0.5rem; min-height: var(--btn-h-sm); padding: 0 0.875rem; border: 0; border-radius: var(--radius-pill); background: none; color: var(--text-muted); font-size: 0.875rem; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.wc-tab small { font-weight: 400; }
+.wc-tab[aria-selected="true"] { background: var(--bg-card); color: var(--primary-text); box-shadow: var(--shadow-card); }
+.wc-tab-add { color: var(--primary-text); }
+.wc-tab:disabled { cursor: not-allowed; opacity: 0.6; }
+.wc-cols-label { color: var(--text-muted); font-size: 0.8125rem; white-space: nowrap; }
+.wc-seg { display: inline-flex; gap: 0.25rem; padding: 0.25rem; border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.wc-seg button { min-width: var(--btn-icon-h-sm); min-height: var(--btn-icon-h-sm); padding: 0 0.75rem; border: 0; border-radius: var(--radius-pill); background: none; color: var(--text-muted); font-size: 0.8125rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.wc-seg button[aria-pressed="true"] { background: var(--bg-card); color: var(--primary-text); box-shadow: var(--shadow-card); }
+.wc-seg button:disabled { cursor: not-allowed; opacity: 0.6; }
+.wc-seg-wide { display: flex; }
+.wc-seg-wide button { flex: 1; }
+.wc-rotate { display: inline-flex; align-items: center; gap: 0.375rem; white-space: nowrap; }
+
+/* The page: the real columns of the wall (WallView in Bare mode), each block with its module bar. */
+.wc-stage { position: relative; min-height: 24rem; }
+.wc-mod { display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border-color); border-radius: var(--radius-18); background: var(--bg-card); box-shadow: var(--shadow-card); }
+.wc-mod:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.wc-mod-on { border-color: var(--primary); }
+.wc-mod-drag { opacity: 0.45; }
+.wc-mod-bar { display: flex; align-items: center; gap: 0.5rem; min-width: 0; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border-color); cursor: grab; }
+.wc-grip { color: var(--text-muted); }
+.wc-mod-icon { display: inline-flex; align-items: center; justify-content: center; width: var(--btn-icon-h-sm); height: var(--btn-icon-h-sm); border-radius: var(--radius-7); background: var(--selected-bg); color: var(--selected-text); }
+.wc-mod-title { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.2; font-size: 0.9375rem; }
+.wc-mod-gear[aria-pressed="true"] { background: var(--selected-bg); color: var(--selected-text); }
+.wc-mod-body { padding: 0.5rem; }
+
+/* Slots: thin at rest, light during a drag, "Drop here" under the mouse; an empty column shows its name. */
+.wc-slot { display: flex; align-items: center; justify-content: center; min-height: 1rem; border-radius: var(--radius-18); color: var(--primary-text); font-size: 0.875rem; font-weight: 600; }
+.wc-dragging .wc-slot { min-height: 2.25rem; border: 2px dashed var(--border-color); }
+.wc-slot-hot, .wc-dragging .wc-slot-hot { min-height: 5rem; border: 2px dashed var(--primary); background: var(--selected-bg); }
+.wc-slot-end { flex: 1; min-height: 3rem; }
+.wc-slot-empty { min-height: 20rem; align-items: flex-start; padding-top: 1rem; border: 2px dashed var(--border-color); color: var(--text-muted); font-weight: 500; }
+
+/* ⑤ Empty wall: a single message in the center, one button, three blocks in one click. */
+.wc-empty { position: absolute; top: 5rem; left: 50%; display: flex; flex-direction: column; align-items: center; gap: 0.75rem; width: min(34rem, calc(100% - 2rem)); padding: 1.75rem 1.5rem; transform: translateX(-50%); border: 1px solid var(--border-color); border-radius: var(--radius-24); background: var(--bg-card); box-shadow: var(--shadow-card); text-align: center; }
+.wc-empty strong { font-size: 1.25rem; }
+.wc-empty p { margin: 0; color: var(--text-muted); }
+.wc-empty small { color: var(--text-muted); }
+.wc-empty-icon { display: inline-flex; align-items: center; justify-content: center; width: 3.5rem; height: 3.5rem; border-radius: 50%; background: var(--selected-bg); color: var(--selected-text); font-size: 1.5rem; }
+.wc-empty-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; }
+.wc-chip { display: inline-flex; align-items: center; gap: 0.375rem; min-height: var(--btn-h-sm); padding: 0 0.875rem; border: 0; border-radius: var(--radius-pill); background: var(--bg-secondary); color: var(--text-primary); font-size: 0.8125rem; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.wc-chip small { color: var(--text-muted); font-weight: 400; }
+.wc-chip[aria-pressed="true"] { background: var(--selected-bg); color: var(--selected-text); }
+.wc-chip:disabled { cursor: not-allowed; opacity: 0.6; }
+
+/* ② "Add a block" gallery: search, categories, cards (thumbnail, name, one line). */
+.wc-gallery { display: flex; flex-direction: column; gap: 0.875rem; margin-bottom: 1rem; padding: 1rem 1.25rem; border: 1px solid var(--border-color); border-radius: var(--radius-18); background: var(--bg-card); box-shadow: var(--shadow-card); }
+.wc-search { display: flex; align-items: center; gap: 0.625rem; padding: 0 0.75rem; border: 1px solid var(--border-color); border-radius: var(--radius-12); color: var(--text-muted); }
+.wc-search input { flex: 1; min-height: var(--btn-h-sm); border: 0; background: none; box-shadow: none; }
+.wc-cats { display: flex; gap: 0.5rem; overflow-x: auto; }
+.wc-cards { margin: 0; padding: 0; list-style: none; }
+.wc-gcard { display: flex; flex-direction: column; gap: 0.375rem; width: 100%; height: 100%; padding: 0.625rem; border: 1px solid var(--border-color); border-radius: var(--radius-12); background: var(--bg-card); color: var(--text-primary); text-align: left; cursor: grab; }
+.wc-gcard:hover:not(:disabled) { border-color: var(--primary); background: var(--selected-bg); }
+.wc-gcard:disabled { cursor: not-allowed; opacity: 0.6; }
+.wc-gcard small { color: var(--text-muted); font-size: 0.8125rem; }
+.wc-gname { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; font-weight: 600; }
+.wc-new { padding: 0 0.5rem; border-radius: var(--radius-pill); background: var(--success-bg); color: var(--success-text); font-size: 0.6875rem; font-weight: 600; }
+.wc-thumb { display: flex; flex-direction: column; justify-content: center; gap: 0.375rem; height: 4rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-7); background: var(--bg-secondary); }
+.wc-thumb i { display: block; height: 0.375rem; border-radius: var(--radius-pill); background: var(--border-color); }
+.wc-thumb i:nth-child(2) { width: 80%; }
+.wc-thumb i:nth-child(3) { width: 55%; }
+.wc-thumb-bars i { height: 0.5rem; background: var(--warning); }
+.wc-thumb-bars i:nth-child(2) { background: var(--info); }
+.wc-thumb-bars i:nth-child(3) { background: var(--danger); }
+.wc-thumb-ring { flex-direction: row; align-items: center; justify-content: center; }
+.wc-thumb-ring i { width: 2rem; height: 2rem; border: 0.375rem solid var(--warning); border-radius: 50%; background: none; }
+.wc-thumb-ring i:nth-child(2) { width: 2rem; border-color: var(--success); }
+.wc-thumb-ring i:nth-child(3) { display: none; }
+.wc-thumb-dots { flex-direction: row; align-items: center; justify-content: center; }
+.wc-thumb-dots i, .wc-thumb-dots i:nth-child(2), .wc-thumb-dots i:nth-child(3) { width: 0.875rem; height: 0.875rem; border-radius: 50%; background: var(--success); }
+.wc-thumb-dots i:nth-child(3) { background: var(--danger); }
+.wc-thumb-num { align-items: center; color: var(--success); font-size: 1.75rem; }
+.wc-thumb-chart svg { width: 100%; height: 100%; }
+.wc-thumb-chart polyline { stroke: var(--info); stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+
+/* ③ Settings panel (SidePanel): live preview, What, How, Alert and refresh, then Default values and Done. */
+.wc-panel { display: flex; flex-direction: column; gap: 1rem; }
+.wc-live { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.75rem; border-radius: var(--radius-18); background: var(--bg-secondary); }
+.wc-group { display: flex; flex-direction: column; gap: 0.75rem; padding: 0.875rem 1rem; border-radius: var(--radius-18); background: var(--bg-secondary); }
+.wc-group h3 { display: flex; align-items: center; gap: 0.5rem; margin: 0; font-size: 0.9375rem; font-weight: 600; }
+.wc-pair { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.wc-pair > .wc-field { flex: 1 1 14rem; }
+.wc-setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; font-size: 0.875rem; }
+.wc-stepper { display: inline-flex; align-items: center; gap: 0.375rem; }
+.wc-stepper b { min-width: 3.5rem; color: var(--text-primary); text-align: center; }
+.wc-stepper-pair { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
+.wc-default { color: var(--text-muted); font-weight: 400; }
+/* Stuck to the bottom of the panel, body margin included (otherwise the settings scrolled visibly under the buttons). */
+.wc-panel-foot { position: sticky; bottom: -1rem; display: flex; justify-content: space-between; gap: 0.75rem; margin-bottom: -1rem; padding: 0.75rem 0 1.75rem; background: var(--bg-card); }
+
+/* ④ Full-screen preview: the TV in 16/9 on an overlay, its bar above (pages, Close). */
+.wc-tv { position: fixed; inset: 0; z-index: 1050; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.75rem; padding: 1rem; background: var(--backdrop-color); }
+.wc-tv:focus { outline: none; }
+.wc-tv-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; width: min(100%, calc((100vh - 6rem) * 16 / 9)); padding: 0.5rem 0.75rem; border-radius: var(--radius-12); background: var(--bg-card); }
+.wc-tv-frame { position: relative; width: min(100%, calc((100vh - 6rem) * 16 / 9)); aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--radius-18); box-shadow: var(--shadow-card); }
+
+@media (max-width: 767px) {
+    .wc-tabs-row { flex-wrap: wrap; }
+    .wc-rotate { display: none; }
+    .wc-empty { position: static; transform: none; width: auto; margin-top: 1rem; }
+}

@@ -1,0 +1,158 @@
+/* Common table (SortableTable). The header and rows are produced by the page templates or by code (RenderTreeBuilder):
+   Blazor CSS isolation does not mark them, hence ::deep in front of everything that targets the inside of the table. The base look of
+   the table (.data-table) is in proxmox.css, shared with the tables written by hand in a page. */
+
+/* ── Frame ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+   A single scroll, the page's: the frame takes the whole height of the list. Under 1400 px wide, the list
+   scrolls sideways in its frame; above that, the frame only clips (overflow: clip creates no scrolling), and the sticky header
+   then sticks to the page. */
+
+.table-container {
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-12);
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+@media (min-width: 1400px) {
+    .table-container { overflow: clip; }
+}
+
+.table-container::-webkit-scrollbar { width: 8px; height: 8px; }
+.table-container::-webkit-scrollbar-track,
+.table-container::-webkit-scrollbar-thumb { border-radius: var(--radius-4); }
+.table-container::-webkit-scrollbar-track { background: var(--bg-secondary); }
+.table-container::-webkit-scrollbar-thumb { background: var(--text-disabled); }
+.table-container::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+/* ── Sortable headers ────────────────────────────────────────────────────────────────────────────────────────────── */
+
+::deep .data-table thead th.sortable {
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+::deep .data-table thead th.sortable:hover { color: var(--text-primary); background-color: var(--table-row-hover); }
+
+/* Direction arrow (hidden, but in its place, outside the sorted column) and icon of the way of sorting of a column that has several. */
+::deep .sort-icon { font-size: 0.75rem; vertical-align: middle; margin-left: 0.375rem; }
+::deep .sort-icon-hidden { visibility: hidden; }
+
+::deep .sort-mode-icon {
+    margin-left: 0.3rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 400;
+    text-transform: none;
+}
+
+/* ── Rows ────────────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+::deep .data-table tbody tr.clickable-row { cursor: pointer; }
+::deep .data-table tbody tr.clickable-row:active { background-color: var(--primary-light); }
+
+::deep .data-table tbody tr.empty-row td { padding: 2rem; color: var(--text-muted); text-align: center; }
+
+/* Header of a block. Written after row striping and hover: at equal specificity, order decides, and a striped header would
+   blend in with the rows of its block. */
+::deep .data-table tbody tr.group-row { cursor: pointer; user-select: none; }
+
+::deep .data-table tbody tr.group-row td,
+::deep .data-table tbody tr.group-row:hover td {
+    padding: 0.5rem 1rem;
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    background-color: var(--bg-secondary);
+    border-top: 1px solid var(--border-color);
+}
+
+::deep .data-table tbody tr.group-row:hover td { background-color: var(--table-row-hover); }
+
+::deep .group-chevron { margin-right: 0.5rem; color: var(--text-muted); font-size: 0.75rem; }
+
+::deep .group-count {
+    margin-left: 0.5rem;
+    padding: 0.05rem 0.45rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    background: var(--bg-card);
+    border-radius: var(--radius-10);
+}
+
+/* ── Columns that tighten up (FitColumns parameter) ─────────────────────────────────────────────────────────────────
+   Fixed widths, no line wrapping (what overflows ends in "…" in the cell), reduced margins. A column unchecked or
+   hidden for lack of room puts "fit-hide-N" (N: its rank) on the table; its cells disappear, except those that span several
+   columns ("no result" row). The list of columns comes from ColumnFit.Layout. */
+
+::deep .data-table.fit { table-layout: fixed; }
+
+::deep .data-table.fit th,
+::deep .data-table.fit td {
+    padding-left: 0.625rem;
+    padding-right: 0.625rem;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* Except the detail of a running task (links, progress bar), which keeps its lines. */
+::deep .data-table.fit td .job-live { white-space: normal; }
+
+::deep .data-table.fit-hide-1 > :is(thead, tbody) > tr > :nth-child(1):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-2 > :is(thead, tbody) > tr > :nth-child(2):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-3 > :is(thead, tbody) > tr > :nth-child(3):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-4 > :is(thead, tbody) > tr > :nth-child(4):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-5 > :is(thead, tbody) > tr > :nth-child(5):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-6 > :is(thead, tbody) > tr > :nth-child(6):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-7 > :is(thead, tbody) > tr > :nth-child(7):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-8 > :is(thead, tbody) > tr > :nth-child(8):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-9 > :is(thead, tbody) > tr > :nth-child(9):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-10 > :is(thead, tbody) > tr > :nth-child(10):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-11 > :is(thead, tbody) > tr > :nth-child(11):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-12 > :is(thead, tbody) > tr > :nth-child(12):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-13 > :is(thead, tbody) > tr > :nth-child(13):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-14 > :is(thead, tbody) > tr > :nth-child(14):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-15 > :is(thead, tbody) > tr > :nth-child(15):not([colspan]) { display: none; }
+::deep .data-table.fit-hide-16 > :is(thead, tbody) > tr > :nth-child(16):not([colspan]) { display: none; }
+
+/* "…" at the end of the headers (the columns hidden for lack of room), housed in the last visible column, which keeps room for it. */
+::deep .data-table.fit th.fit-host { position: relative; padding-right: 2rem; }
+
+::deep .fit-more {
+    position: absolute;
+    top: 50%;
+    right: 0.25rem;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    padding: 0;
+    color: var(--text-muted);
+    background: var(--bg-secondary);
+    border: 0;
+    border-radius: var(--radius-pill);
+    cursor: pointer;
+}
+
+::deep .fit-more:hover { color: var(--text-primary); background: var(--table-row-hover); }
+
+/* Column menus, fixed under the click (the scrolling frame does not clip them) and kept within the screen. */
+.fit-backdrop { position: fixed; inset: 0; z-index: 999; }
+
+.fit-pop {
+    position: fixed;
+    left: clamp(0.5rem, calc(calc(var(--fit-x) / var(--ui-scale)) - 14rem), calc(var(--vw100) - 15rem));
+    min-width: 12rem;
+    max-width: calc(var(--vw100) - 1rem);
+    max-height: calc(var(--vh100) - calc(var(--fit-y) / var(--ui-scale)) - 1.5rem);
+    overflow-y: auto;
+}
+
+.fit-choice { gap: 0.625rem; }
+.fit-cols-btn { height: var(--filter-h); min-height: var(--filter-h); white-space: nowrap; }

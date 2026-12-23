@@ -1,0 +1,238 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject HubService _Hub
+
+@*
+    "Add a node", Checks step: the health points of the new host compared with the others (versions,
+    repositories, clock, DNS, network cards, MTU, Corosync, PBS, root 2FA), counted at the top (OK, to fix, later). "Fix" first
+    shows what changes, then fixes in one click through the SSH key (datacenter arming); "Fix all" chains them. The card names
+    restart the host: its return is awaited; the package update goes as a job, followed in the banner.
+*@
+@if (_Loading)
+{
+    <div class="nw-hint"><LoadingSpinner Inline/> @T("Lecture de {0}", Wizard.Name.Trim())</div>
+}
+else if (_Checks is { Error: { } error })
+{
+    <div class="alert alert-warning nw-alert">
+        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+        <div>@error</div>
+    </div>
+}
+else if (_Checks is { } checks)
+{
+    <div class="nw-counts">
+        <span class="nw-count">@checks.Checks.Count(c => c.State == NodeCheckState.Ok)</span><span class="nw-muted">@T("OK")</span>
+        <span class="nw-count nw-warn">@checks.Checks.Count(c => c.State == NodeCheckState.Fix)</span><span class="nw-muted">@T("à corriger")</span>
+        <span class="nw-count">@checks.Checks.Count(c => c.State == NodeCheckState.Later)</span><span class="nw-muted">@T("plus tard")</span>
+    </div>
+    <div class="nw-card">
+        @foreach (var check in checks.Checks)
+        {
+            <div class="nw-row">
+                <span class="nw-dot @Dot(check.State)" aria-hidden="true"></span>
+                <b>@check.Label</b>
+                <span class="nw-msg">@check.Message</span>
+                @if (_Rebooting && check.Reboots)
+                {
+                    <span class="nw-muted"><LoadingSpinner Inline/> @T("redémarre")</span>
+                }
+                else if (_JobId is not null && check.Job)
+                {
+                    <span class="nw-muted"><LoadingSpinner Inline/> @T("en cours")</span>
+                }
+                else if (check is { State: NodeCheckState.Fix } && _Open != check.Code)
+                {
+                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => _Open = check.Code" disabled="@Busy"><i class="bi bi-wrench" aria-hidden="true"></i> @T("Corriger")</button>
+                }
+            </div>
+            @if (_Open == check.Code && check.Change is { } change)
+            {
+                <div class="nw-change">
+                    <span>@change</span>
+                    <span class="nw-change-actions">
+                        <button type="button" class="btn btn-link btn-sm" @onclick="() => _Open = null" disabled="@Busy">@T("Laisser")</button>
+                        <button type="button" class="btn btn-primary btn-sm" @onclick="() => FixAsync(check)" disabled="@(Busy || !Ready)"><i class="bi bi-wrench" aria-hidden="true"></i> @T("Corriger")</button>
+                    </span>
+                </div>
+            }
+        }
+    </div>
+    @* "Fix all": the list of changes once, then "Fix everything"; the packages (a job) are confirmed separately. *@
+    @if (_AllOpen)
+    {
+        <div class="nw-change">
+            <span>
+                @foreach (var check in checks.Checks.Where(c => c is { State: NodeCheckState.Fix, Job: false }))
+                {
+                    <span class="d-block"><b>@check.Label</b>@T(" : ")@check.Change</span>
+                }
+                @foreach (var check in checks.Checks.Where(c => c is { State: NodeCheckState.Fix, Job: true }))
+                {
+                    <span class="d-block nw-muted">@T("« {0} » : à confirmer à part (son « Corriger »).", check.Label)</span>
+                }
+            </span>
+            <span class="nw-change-actions">
+                <button type="button" class="btn btn-link btn-sm" @onclick="() => _AllOpen = false" disabled="@Busy">@T("Laisser")</button>
+                <button type="button" class="btn btn-primary btn-sm" @onclick="FixAllAsync" disabled="@(Busy || !Ready)"><i class="bi bi-wrench" aria-hidden="true"></i> @T("Corriger tout")</button>
+            </span>
+        </div>
+    }
+    <ApiErrorAlert Error="_Error"/>
+    <p class="nw-hint">@T("« Corriger » passe par la clé SSH et dit ce qu'il change avant de le faire.")</p>
+}
+else
+{
+    @* First reading failed: its error, with "Retry", rather than an empty step. *@
+    <ApiErrorAlert Error="_Error" OnRetry="ReadAsync"/>
+}
+
+@code {
+    private static readonly TimeSpan _Poll = TimeSpan.FromSeconds(5);
+    private readonly CtsSlot _Stop = new();
+    private NodeChecksDto? _Checks;
+    private ErrorDetail? _Error;
+    private string? _Open;
+    private bool _Loading;
+    private bool _Rebooting;
+    private bool _Fixing;
+    private bool _AllOpen;
+
+    /// <summary>Package update in progress (job): the checks are read again when it ends.</summary>
+    private string? _JobId;
+
+    [Parameter, EditorRequired]
+    public NodeWizard Wizard { get; set; } = null!;
+
+    /// <summary>Armed (or code entered): "Fix" acts.</summary>
+    [Parameter]
+    public bool Ready { get; set; }
+
+    [Parameter]
+    public EventCallback Changed { get; set; }
+
+    public bool Loaded => _Checks is not null && !_Loading;
+
+    public bool Busy => _Loading || _Rebooting || _Fixing || _JobId is not null;
+
+    /// <summary>Points to fix through the key (excluding packages, confirmed separately): "Fix all" as soon as there are several.</summary>
+    public int FixCount => _Checks?.Checks.Count(c => c is { State: NodeCheckState.Fix, Job: false }) ?? 0;
+
+    /// <summary>"Fix all": first shows the list of changes (the text promises to say what changes before doing it).</summary>
+    public void OpenAll()
+    {
+        (_AllOpen, _Open) = (true, null);
+        StateHasChanged();
+    }
+
+    protected override Task OnInitializedAsync()
+    {
+        _Hub.JobUpdated += OnJobUpdated;
+        return ReadAsync();
+    }
+
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.Id != _JobId || !job.IsFinished)
+            return;
+        _JobId = null;
+        _ = InvokeAsync(ReadAsync);
+    }
+
+    private async Task ReadAsync()
+    {
+        (_Loading, _Error) = (true, null);
+        await Changed.InvokeAsync();
+        var response = await _Api.GetNodeChecksAsync(Wizard.Datacenter.Id, Wizard.Request);
+        (_Loading, _Checks, _Error) = (false, response.Data ?? _Checks, response.Error);
+        await Changed.InvokeAsync();
+    }
+
+    private async Task FixAsync(NodeCheckDto check)
+    {
+        if (_Fixing)
+            return;
+
+        _Fixing = true;
+        await Changed.InvokeAsync();
+        var request = new NodeFixRequest { Name = Wizard.Request.Name, Address = Wizard.Request.Address, Link1 = Wizard.Request.Link1, Code = check.Code };
+        var result = await _Runner.RunClientInFormAsync(() => _Api.FixNodeCheckAsync(Wizard.Datacenter.Id, request), T("Corriger « {0} »", check.Label), null,
+            error => _Error = error);
+        (_Fixing, _Open) = (false, result is null ? _Open : null);
+        if (result is { Checks: { } checks })
+            _Checks = checks;
+        else if (result is { Rebooting: true } rebooting)
+            await WaitRebootAsync(TimeSpan.FromMinutes(Math.Max(1, rebooting.RebootWaitMinutes)));
+        else if (result is { Job: { } job })
+        {
+            _JobId = job.Id;
+            _Hub.TrackJob(job);
+        }
+        await Changed.InvokeAsync();
+    }
+
+    /// <summary>
+    ///     "Fix everything" (after the list of changes): each point to fix, one after the other (checks read again in
+    ///     between); the package update, a job, still has to be confirmed by its own "Fix".
+    /// </summary>
+    private async Task FixAllAsync()
+    {
+        (_Error, _AllOpen) = (null, false);
+        foreach (var code in _Checks?.Checks.Where(c => c is { State: NodeCheckState.Fix, Job: false }).Select(c => c.Code).ToList() ?? [])
+        {
+            if (_Checks?.Checks.FirstOrDefault(c => c.Code == code && c.State == NodeCheckState.Fix) is not { } check || _Error is not null)
+                return;
+            await FixAsync(check);
+        }
+    }
+
+    /// <summary>
+    ///     Host that restarts (card names, 5 s after the response): the SSH key is tried until it comes back, after having seen it
+    ///     unreachable (still reachable right after, it has not restarted), then the checks are read again.
+    /// </summary>
+    private async Task WaitRebootAsync(TimeSpan limit)
+    {
+        _Rebooting = true;
+        await Changed.InvokeAsync();
+        var watch = new NodeRebootWatch();
+        var since = DateTimeOffset.UtcNow;
+        var back = false;
+        try
+        {
+            // Wait bounded by the return delay of a node: a host that does not come back does not leave "restarting" running forever.
+            while (!_Stop.Token.IsCancellationRequested && !NodeRebootWatch.GaveUp(since, DateTimeOffset.UtcNow, limit))
+            {
+                await Task.Delay(_Poll, _Stop.Token);
+                if (watch.Back((await _Api.IsNodeReachableAsync(Wizard.Datacenter.Id, Wizard.Request, _Stop.Token)).Data))
+                {
+                    back = true;
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        _Rebooting = false;
+        await ReadAsync();
+        if (!back)
+            _Error = new ErrorDetail { Code = ApiErrorCodes.InvalidState, Message = T("{0} n'est pas revenu après {1} min : vérifiez sa console, puis relisez.", Wizard.Name.Trim(), (int)limit.TotalMinutes) };
+    }
+
+    private static string Dot(NodeCheckState state) => state switch
+    {
+        NodeCheckState.Ok => "ok",
+        NodeCheckState.Fix => "warn",
+        // "Later": done by a following step (2FA by the Cluster step), not an error: neutral point.
+        _ => ""
+    };
+
+    public void Dispose()
+    {
+        _Hub.JobUpdated -= OnJobUpdated;
+        _Stop.Dispose();
+    }
+}

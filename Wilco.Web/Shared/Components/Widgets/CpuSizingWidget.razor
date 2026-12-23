@@ -1,0 +1,66 @@
+@*
+    vCPUs allocated and CPU used: one point per running VM (vCPUs as height, 24 h peak CPU as width), the area of the VMs that
+    hardly use their vCPUs in orange; next to it, their number and the first ones, each leading to its page.
+*@
+<WidgetLoad Response="Board.Data.Dashboard(Board.DatacenterOf(Widget))" Context="dashboard">
+    @{
+        var guests = dashboard.Guests.Where(g => g is { IsRunning: true, IsTemplate: false, CpuCores: > 0 }).ToList();
+        var idle = guests.Where(g => DashboardCharts.IdleVcpu(g, Board.IdleCpu)).OrderByDescending(g => g.CpuCores).ThenBy(g => g.Name).ToList();
+        var maxCores = Math.Max(4, guests.Select(g => g.CpuCores).DefaultIfEmpty(0).Max());
+        double X(double cpu) => Left + Math.Clamp(cpu, 0, 1) * (Width - Left - 10);
+        double Y(int cores) => Bottom - (double)cores / maxCores * (Bottom - 10);
+    }
+    @if (guests.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucune VM en marche.")</div>
+    }
+    else
+    {
+        <div class="csz">
+            <svg viewBox="0 0 @Width @Height" class="csz-svg" role="img"
+                 aria-label="@T("Nuage de points : {0} VM ; {1} utilisent moins de {2} de leurs vCPU", guests.Count, idle.Count, DisplayFormat.WholePercent(Board.IdleCpu))">
+                @{ var zoneTip = ChartTip.Attrs(T("Zone « trop de vCPU ? »"), T("VM de 2 vCPU ou plus"), T("sous {0} de CPU au plus haut (24 h)", DisplayFormat.WholePercent(Board.IdleCpu)), Words.N(idle.Count, T("VM concernée"), T("VM concernées"))); }
+                <rect x="@Left" y="10" width="@InvariantNumber.Tenths(X(Board.IdleCpu) - Left)" height="@(Bottom - 10)" rx="6" class="csz-idle ctip" tabindex="0" @attributes="zoneTip"/>
+                <path d="@($"M{Left} {Bottom}H{Width}M{Left} 10V{Bottom}")" class="csz-axis"/>
+                @foreach (var guest in guests)
+                {
+                    var dotTip = ChartTip.Attrs($"{guest.Name} ({guest.VmId})", $"{Board.Data.NameOf(guest.DatacenterId)} · {guest.Node}", T("{0} vCPU donnés", guest.CpuCores),
+                        T("CPU au plus haut sur 24 h : {0}", DisplayFormat.WholePercent(guest.CpuPeak ?? guest.CpuUsage)),
+                        DashboardCharts.IdleVcpu(guest, Board.IdleCpu) ? T("sous {0} : vCPU peut-être en trop", DisplayFormat.WholePercent(Board.IdleCpu)) : null);
+                    <a class="ctip" href="@AppLinks.Guest(guest.DatacenterId, guest.VmId)" @attributes="dotTip">
+                        <circle cx="@InvariantNumber.Tenths(X(guest.CpuPeak ?? guest.CpuUsage))" cy="@InvariantNumber.Tenths(Y(guest.CpuCores))" r="6" class="csz-dot"/>
+                    </a>
+                }
+                <text x="@(Left + 6)" y="26" class="csz-zone">@T("trop de vCPU ?")</text>
+                <text x="@Left" y="@(Height - 2)" class="csz-caption">@T("CPU au plus haut sur 24 h →")</text>
+                <text x="0" y="16" class="csz-caption">vCPU</text>
+                <text x="@(Left - 6)" y="@InvariantNumber.Tenths(Y(maxCores) + 4)" class="csz-caption csz-end">@maxCores</text>
+            </svg>
+            <div class="csz-side">
+                <strong class="csz-big">@idle.Count VM</strong>
+                <span>@T("utilisent moins de {0} des vCPU qu'elles ont.", DisplayFormat.WholePercent(Board.IdleCpu))</span>
+                @foreach (var guest in idle.Take(5))
+                {
+                    <a class="csz-vm" href="@AppLinks.Guest(guest.DatacenterId, guest.VmId)">@guest.Name <small class="text-muted">@guest.CpuCores vCPU</small></a>
+                }
+                @if (idle.Count > 5)
+                {
+                    <small class="text-muted">@T("et {0}", Words.N(idle.Count - 5, T("autre"), T("autres")))</small>
+                }
+            </div>
+        </div>
+    }
+</WidgetLoad>
+
+@code {
+    private const int Width = 520;
+    private const int Height = 230;
+    private const int Left = 34;
+    private const int Bottom = 205;
+
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

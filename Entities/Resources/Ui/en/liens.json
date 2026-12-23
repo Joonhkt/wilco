@@ -1,0 +1,17 @@
+{
+  "Aucun datacenter ni serveur PBS configuré.": "No datacenter or PBS server configured.",
+  "Datastore dans l'interface PBS": "Datastore in the PBS interface",
+  "Interfaces Proxmox VE et PBS, et interface directe de chaque nœud": "Proxmox VE and PBS interfaces, and each node's direct interface",
+  "Liens web": "Web links",
+  "Liens web - {app}": "Web links - {app}",
+  "Nœud dans l'interface du cluster": "Node in the cluster interface",
+  "Outils d'équipe": "Team tools",
+  "Régénérer les liens": "Regenerate the links",
+  "Adresse de la source": "Source address",
+  "Adresse de la cible": "Target address",
+  "Règle": "Rule",
+  "Lien direct du nœud": "Node direct link",
+  "Rechercher un datacenter, un nœud, un datastore": "Search a datacenter, a node, a datastore",
+  "Tous les types": "All types",
+  "Aucun lien ne correspond.": "No link matches."
+}

@@ -1,0 +1,23 @@
+/* New Docker stack: name and host side by side, compose source as pills, .env masked. Theme tokens. */
+.nsf-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.nsf-head { display: flex; align-items: center; gap: 0.5rem; }
+.nsf-sources { margin-left: auto; }
+.nsf-url { display: flex; gap: 0.5rem; }
+.nsf-compose { font-size: 0.75rem; }
+.nsf-env { font-size: 0.75rem; }
+.nsf-masked { -webkit-text-security: disc; }
+.nsf-show { align-self: flex-start; padding: 0; }
+@media (max-width: 640px) { .nsf-pair { grid-template-columns: 1fr; } }
+
+/* Same fields as the creation window (its isolated CSS does not apply here, nor in "New stack" of the Docker page). */
+.nv-col { display: flex; flex-direction: column; gap: 1.125rem; min-width: 0; margin-top: 1.125rem; }
+.nv-field { display: flex; flex-direction: column; gap: 0.45rem; min-width: 0; margin: 0; }
+.nv-label { flex: none; }
+.nv-unit { font-size: 0.8125rem; color: var(--text-muted); white-space: nowrap; }
+.nv-note { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); }
+.nv-refusal { font-size: 0.75rem; color: var(--danger-text); }
+.nv-empty { margin: 0; font-size: 0.875rem; color: var(--text-muted); }
+.nv-kinds { display: inline-flex; gap: 0.25rem; padding: 0.25rem; border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.nv-kind { padding: 0.3rem 0.875rem; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-secondary); font: inherit; font-size: 0.8125rem; font-weight: 500; cursor: pointer; }
+.nv-kind.on { background: var(--primary-light); color: var(--primary-dark); font-weight: 600; }
+.nsf-show { margin-top: 0.25rem; }

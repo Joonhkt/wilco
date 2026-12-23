@@ -1,0 +1,48 @@
+/* "Clone": labelled grid, two columns (name and no., node and storage), a single one on a narrow screen. */
+.clone-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 1rem;
+    /* Each box at its own height: the help line under Storage no longer pushes the node list down. */
+    align-items: start;
+}
+
+.clone-grid > .vmx-section { min-width: 0; }
+
+@media (max-width: 540px) {
+    .clone-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* What greys out "Clone", next to the button. */
+.clone-blocker { font-weight: 600; }
+
+/* Clone IP: start of the VNet, last number, state as a pill (free in green, taken in red), like "New VM". */
+.clone-ip { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.clone-prefix { font-size: 0.9375rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.clone-number { width: 5.5rem; flex: none; font-variant-numeric: tabular-nums; }
+.clone-ip-state { padding: 0.15rem 0.65rem; border-radius: var(--radius-pill); font-size: 0.75rem; font-weight: 600; }
+.clone-ip-state.ok { background: var(--success-bg); color: var(--success-text); }
+.clone-ip-state.ko { background: var(--danger-bg); color: var(--danger-text); }
+.clone-hint { font-size: 0.75rem; color: var(--text-muted); }
+
+/* My SSH keys added to the clone. */
+.clone-keys { display: flex; flex-direction: column; gap: 0.4rem; margin: 0.25rem 0 0.85rem; }
+.clone-keys .vmx-label { margin: 0; }
+.clone-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+
+.clone-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.3rem 0.65rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--primary-light);
+    color: var(--pill-active-text, var(--primary));
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.clone-chip.clone-chip-off { background: var(--bg-secondary); color: var(--text-muted); font-weight: 500; }
+.clone-chip.clone-chip-team { background: var(--bg-secondary); color: var(--text-secondary); }
+.clone-keys a { color: var(--pill-active-text, var(--primary)); font-weight: 500; text-decoration: none; }

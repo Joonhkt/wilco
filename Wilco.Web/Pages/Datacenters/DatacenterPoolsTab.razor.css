@@ -1,0 +1,5 @@
+/* Pools tab: counter in the bar, fresh line in green, actions at the end of the line. Theme tokens only. */
+.dpl-count { margin-right: auto; font-size: 0.8125rem; color: var(--text-muted); }
+::deep .dpl-fresh > td { background: var(--success-bg); }
+.dpl-acts { white-space: nowrap; text-align: right; }
+.dpl-delete:hover { color: var(--danger); }

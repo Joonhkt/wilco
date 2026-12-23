@@ -1,0 +1,27 @@
+@*
+    A single wizard model: "1 Prepare · 2 Check · 3 Run" at the top of maintenance, of the tools
+    (Rebalance, Evacuate, Bring back…) and of node removal. The current step comes from WizardSteps.Current; the previous ones are
+    done, the following ones upcoming. Clickable (back to a past step) only if OnSelect is given. Common pills (StepPills).
+*@
+<StepPills Steps="@WizardSteps.All.Select(Label).ToList()" Current="@((int)Current)" CurrentNote="@Note" OnSelect="@(OnSelect.HasDelegate ? EventCallback.Factory.Create<int>(this, index => OnSelect.InvokeAsync((WizardStep)index)) : default)"/>
+
+@code {
+    /// <summary>Current step.</summary>
+    [Parameter]
+    public WizardStep Current { get; set; }
+
+    /// <summary>Short word on the current step ("to fix", "ready"), null without.</summary>
+    [Parameter]
+    public string? Note { get; set; }
+
+    /// <summary>Back to an already past step (click on its pill); without it, the timeline is only an indication.</summary>
+    [Parameter]
+    public EventCallback<WizardStep> OnSelect { get; set; }
+
+    private static string Label(WizardStep step) => step switch
+    {
+        WizardStep.Prepare => T("Préparer"),
+        WizardStep.Verify => T("Vérifier"),
+        _ => T("Lancer")
+    };
+}

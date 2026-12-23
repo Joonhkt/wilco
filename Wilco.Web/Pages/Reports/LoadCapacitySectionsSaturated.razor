@@ -1,0 +1,48 @@
+@* Capacity › Saturated VMs: cumulative hours at saturation over the period, one color per category (undersized, probable anomaly, capped in bursts). *@
+@{
+    var thresholds = Capacity.Thresholds;
+    var vms = Capacity.SaturatedVms.OrderByDescending(LoadCapacitySectionRules.SaturatedSeconds).ToList();
+    var max = LoadCapacitySectionRules.NiceMax(vms.Select(v => LoadCapacitySectionRules.Hours(LoadCapacitySectionRules.SaturatedSeconds(v))).DefaultIfEmpty(0).Max());
+}
+<LoadCapacitySectionsBox Title="@T("VM saturées")" Sub="@T("heures à saturation sur la période")">
+    @if (vms.Count == 0)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Aucune VM saturée sur la période.")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        <div class="lcs-legend">
+            <span><i class="lcs-sw lcs-tone-warn"></i>@T("sous-dimensionnée : {0} % ou plus pendant {1} h par mois", thresholds.UndersizedPercent, thresholds.UndersizedHours)</span>
+            <span><i class="lcs-sw lcs-tone-bad"></i>@T("anomalie probable : {0} % ou plus pendant {1} h d'affilée", thresholds.AnomalyPercent, thresholds.AnomalyHours)</span>
+            <span><i class="lcs-sw lcs-tone-burst"></i>@T("plafonnée en rafales : {0} % ou plus par moments", thresholds.BurstPercent)</span>
+        </div>
+        @foreach (var vm in vms)
+        {
+            var hours = LoadCapacitySectionRules.Hours(LoadCapacitySectionRules.SaturatedSeconds(vm));
+            <LoadCapacitySectionsBar Label="@(vm.Name + " (" + vm.Node + ")")" Value="hours" Max="max" Tone="@LoadCapacitySectionRules.CategoryTone(vm.Category)"
+                                     Text="@T("{0} h, {1} vCPU, pic {2} %", LoadReportDisplay.Number(hours), vm.VCpus, LoadReportDisplay.Number(vm.PeakPercent, 0))"
+                                     Detail="@Detail(vm)" Tip="@Tip(vm, hours)"/>
+        }
+        <p class="lr-note">@T("Échelle de 0 à {0} h.", LoadReportDisplay.Number(max, 0))</p>
+    }
+</LoadCapacitySectionsBox>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadDatacenterDto Dc { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public LoadCapacityDto Capacity { get; set; } = null!;
+
+    private string Tip(LoadSaturatedVmDto vm, double hours) =>
+        LoadCapacitySectionRules.CategoryName(vm.Category) + ". "
+        + T("{0} h cumulées, soit {1} h par mois ; moyenne {2} %", LoadReportDisplay.Number(hours), LoadReportDisplay.Number(vm.BusyHoursPerMonth), LoadReportDisplay.Number(vm.AveragePercent, 0)) + ". "
+        + LoadCapacitySectionRules.Trace(Dc, LoadCapacitySectionRules.SourceName(LoadSource.GuestRrd), LoadCapacitySectionRules.Cf(Capacity));
+
+    private static string Detail(LoadSaturatedVmDto vm) => vm.Category switch
+    {
+        LoadSaturation.Anomaly => T("{0}, plus longue série {1}", LoadCapacitySectionRules.CategoryName(vm.Category), LoadReportDisplay.Span(vm.LongestFullSeconds)),
+        LoadSaturation.Burst => T("{0}, au plafond {1}", LoadCapacitySectionRules.CategoryName(vm.Category), LoadReportDisplay.Span(vm.CeilingSeconds)),
+        _ => LoadCapacitySectionRules.CategoryName(vm.Category)
+    };
+}

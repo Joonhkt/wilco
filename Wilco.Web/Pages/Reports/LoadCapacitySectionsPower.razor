@@ -1,0 +1,40 @@
+@* Capacity › Power supply: measured peak and projection per node against the capacity, or "not read yet" while IPMI is not read. *@
+@{
+    var power = Capacity.Power;
+    var nodes = power?.Nodes.Where(n => n.PeakWatts is not null || n.ProjectedPeakWatts is not null).ToList() ?? [];
+}
+<LoadCapacitySectionsBox Title="@T("Alimentation")" Sub="@T("pic mesuré et projection")">
+    @if (nodes.Count == 0)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Alimentation : pas encore lue (IPMI).")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        @foreach (var node in nodes)
+        {
+            var capacity = node.CapacityWatts ?? LoadCapacitySectionRules.NiceMax(Math.Max(node.PeakWatts ?? 0, node.ProjectedPeakWatts ?? 0));
+            <LoadCapacitySectionsBar Label="@node.Node" Value="node.PeakWatts" Ghost="node.ProjectedPeakWatts" Max="capacity" Tone="@(node.ProjectedPeakWatts > capacity ? "bad" : "ok")"
+                                     Text="@Text(node)" Tip="@Tip(node)"/>
+        }
+        @if (Capacity.CpuTargets.Count > 0 && nodes.All(n => n.ProjectedPeakWatts is null))
+        {
+            <p class="lr-note">@T("Projection : TDP du CPU cible inconnu")</p>
+        }
+        <p class="lr-note">@T("Barre pleine : pic mesuré ; ombre : projection après changement de CPU ; pleine largeur : capacité de l'alimentation.")</p>
+    }
+</LoadCapacitySectionsBox>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadCapacityDto Capacity { get; set; } = null!;
+
+    private static string Tip(LoadPowerNodeDto node) =>
+        node.Instantaneous
+            ? T("Source {0} ; valeur instantanée (la carte ne donne ni pic ni moyenne) ; projection estimée", LoadCapacitySectionRules.SourceName(LoadSource.Redfish))
+            : T("Source {0} ; pic et moyenne sur la fenêtre de la carte ({1} min) ; projection estimée", LoadCapacitySectionRules.SourceName(LoadSource.Redfish), node.IntervalMinutes ?? 0);
+
+    private static string Text(LoadPowerNodeDto node) =>
+        T("pic {0} W", LoadReportDisplay.Number(node.PeakWatts, 0))
+        + (node.ProjectedPeakWatts is { } projected ? T(", projeté {0} W", LoadReportDisplay.Number(projected, 0)) : "")
+        + (node.CapacityWatts is { } capacity ? T(" sur {0} W", LoadReportDisplay.Number(capacity, 0)) : "");
+}

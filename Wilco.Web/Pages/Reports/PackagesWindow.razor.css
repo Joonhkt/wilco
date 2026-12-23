@@ -1,0 +1,18 @@
+/* Console-style packages: full-frame navy background in both themes (like the VM console), monospace font. */
+.pw {
+    position: fixed;
+    inset: 0;
+    overflow: auto;
+    padding: 1rem 1.25rem;
+    background: var(--brand-navy);
+    color: var(--navy-panel-text);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.6;
+}
+
+.pw p { margin: 0; white-space: pre; }
+.pw-prompt { color: var(--navy-panel-blue); }
+.pw-muted { color: var(--navy-panel-muted); }
+.pw-security { color: var(--navy-panel-bad); }
+.pw-error { color: var(--navy-panel-bad); white-space: normal; }

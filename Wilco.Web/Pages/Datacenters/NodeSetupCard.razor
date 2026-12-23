@@ -1,0 +1,313 @@
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    "Set up the host": under Characteristics, seven lines (icon, name, state, one
+    action): SSH key, maintenance script, IPMI, firmwares, repositories, NTP, DNS (the last three: checks of "Add
+    a node" replayed on the node, "Set up" opens NodeSettingDialog). Each action opens the existing window: Integrations for the key,
+    "SSH key script" (OnSshScript), "IPMI" (NodeHardwareDialog). States: NodeDetailSetupRules. The card is read in the background
+    (it can be slow); saved but unreachable, the line stays "To check" until the next successful reading.
+*@
+<section id="np-setup" class="np-card nsc" aria-label="@T("Configurer l'hôte")">
+    <div class="np-card-head">
+        <h2 class="np-section-title">@T("Configurer l'hôte")</h2>
+        @* Count only when everything is read (key, card, settings): it does not jump from "2 of 7" to "5 of 7". *@
+        <span class="nsc-count">@(NodeDetailSetupRules.DoneOnceRead(Reading, [KeyLine, ScriptLine, CardLine, FirmwareLine, .. _SettingRows.Select(r => SettingLine(r.Code))]) is { } done
+                                      ? T("{0} sur {1}", done, NodeDetailSetupRules.Lines) : T("Lecture"))</span>
+    </div>
+    <ul class="nsc-list">
+        <li class="nsc-line">
+            <i class="bi bi-key nsc-icon" aria-hidden="true"></i>
+            <span class="nsc-name"><b>@T("Clé SSH")</b><small>@KeyDetail</small></span>
+            @Pill(KeyLine)
+            <span class="nsc-action">
+                @if (KeyLine?.Action is HostSetupAction.Add or HostSetupAction.Fix)
+                {
+                    <a class="btn btn-outline-secondary btn-sm" href="/integrations" title="@T("Administration › Intégrations › Nœuds Proxmox")">
+                        <i class="bi @(KeyLine.Action == HostSetupAction.Add ? "bi-plus-lg" : "bi-sliders")" aria-hidden="true"></i> @(KeyLine.Action == HostSetupAction.Add ? T("Ajouter") : T("Régler"))
+                    </a>
+                }
+                else if (KeyLine is not null)
+                {
+                    <span class="nsc-muted">@T("à jour")</span>
+                }
+            </span>
+        </li>
+        <li class="nsc-line">
+            <i class="bi bi-file-earmark-code nsc-icon" aria-hidden="true"></i>
+            <span class="nsc-name"><b>@T("Script de la clé SSH")</b><small>@ScriptDetail</small></span>
+            @Pill(ScriptLine)
+            <span class="nsc-action">
+                @if (ScriptLine?.Action == HostSetupAction.Update)
+                {
+                    <button type="button" class="btn btn-sm btn-cmd act-blue" disabled="@(OnSshScript is null)" @onclick="OpenScriptAsync"
+                            title="@(OnSshScript is null ? T("Droit « Maintenance des nœuds » requis") : T("Remplacer le script par celui de l'application, par la clé (contrôlé sur place)"))">
+                        <i class="bi @CommandIcons.UpdateScript" aria-hidden="true"></i> @T("Mettre à jour le script")
+                    </button>
+                }
+                else if (ScriptLine?.Action == HostSetupAction.Fix)
+                {
+                    <button type="button" class="btn btn-cmd btn-sm act-blue" disabled="@(OnSshScript is null)" @onclick="OpenScriptAsync"
+                            title="@(OnSshScript is null ? T("Droit « Maintenance des nœuds » requis") : T("Commande à recoller en root sur le nœud"))"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Régler")</button>
+                }
+                else if (ScriptLine?.State == HostSetupState.ToDo)
+                {
+                    <span class="nsc-muted">@T("après la clé")</span>
+                }
+                else if (ScriptLine is not null)
+                {
+                    <span class="nsc-muted">@T("à jour")</span>
+                }
+            </span>
+        </li>
+        <li class="nsc-line">
+            <i class="bi bi-motherboard nsc-icon" aria-hidden="true"></i>
+            <span class="nsc-name"><b>@T("IPMI")</b><small>@CardDetail</small></span>
+            @Pill(CardLine)
+            <span class="nsc-action">
+                @if (CardLine?.Action is HostSetupAction.Add or HostSetupAction.Fix)
+                {
+                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(!CanManage)" @onclick="OpenCardAsync"
+                            title="@(CanManage ? T("Type, adresse, compte et mot de passe de la carte") : Denied)">
+                        <i class="bi @(CardLine.Action == HostSetupAction.Add ? "bi-plus-lg" : "bi-sliders")" aria-hidden="true"></i> @(CardLine.Action == HostSetupAction.Add ? T("Ajouter") : T("Régler"))
+                    </button>
+                }
+                else if (CardLine is not null)
+                {
+                    <button type="button" class="btn btn-link btn-sm nsc-open" @onclick="OpenCardAsync" title="@T("Ouvrir l'IPMI")">@T("à jour")</button>
+                }
+            </span>
+        </li>
+        <li class="nsc-line">
+            <i class="bi bi-cpu nsc-icon" aria-hidden="true"></i>
+            <span class="nsc-name"><b>@T("Firmwares")</b><small>@FirmwareDetail</small></span>
+            @Pill(FirmwareLine)
+            <span class="nsc-action">
+                @if (FirmwareLine?.Action == HostSetupAction.Update)
+                {
+                    <button type="button" class="btn btn-sm btn-cmd act-blue" @onclick="OpenCardAsync" title="@T("Firmwares mis à jour par l'IPMI, dans une opération")">
+                        <i class="bi bi-arrow-down-circle" aria-hidden="true"></i> @T("Mettre à jour")
+                    </button>
+                }
+                else if (FirmwareLine?.State == HostSetupState.ToDo)
+                {
+                    <span class="nsc-muted">@T("après la carte")</span>
+                }
+                else if (FirmwareLine is not null)
+                {
+                    <button type="button" class="btn btn-link btn-sm nsc-open" @onclick="OpenCardAsync" title="@T("Ouvrir l'IPMI")">@T("à jour")</button>
+                }
+            </span>
+        </li>
+        @foreach (var row in _SettingRows)
+        {
+            var check = Setting(row.Code);
+            var line = SettingLine(row.Code);
+            <li class="nsc-line">
+                <i class="bi @row.Icon nsc-icon" aria-hidden="true"></i>
+                <span class="nsc-name"><b>@SettingName(row.Code)</b><small>@(check?.Message ?? (_SettingsFailed ? T("Illisible") : T("Lecture")))</small></span>
+                @Pill(line)
+                <span class="nsc-action">
+                    @if (line?.Action == HostSetupAction.Fix)
+                    {
+                        <button type="button" class="btn btn-cmd btn-sm act-blue" disabled="@(!CanManage)" @onclick="() => OpenSettingAsync(check!)"
+                                title="@(CanManage ? check!.Change : Denied)"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Régler")</button>
+                    }
+                    else if (line?.State == HostSetupState.Configured)
+                    {
+                        <span class="nsc-muted">@T("à jour")</span>
+                    }
+                </span>
+            </li>
+        }
+    </ul>
+</section>
+
+<NodeHardwareDialog @ref="_Dialog" Datacenter="DatacenterRef" Node="@NodeName" OnDone="ReloadAsync"/>
+<NodeSettingDialog @ref="_SettingDialog" Datacenter="DatacenterRef" Node="@NodeName" OnDone="SettingDoneAsync"/>
+
+@code {
+    /// <summary>The three settings taken from "Add a node" (check codes).</summary>
+    private static readonly (string Code, string Icon)[] _SettingRows = [("repos", "bi-box-seam"), ("clock", "bi-clock"), ("dns", "bi-signpost-split")];
+
+    private static string SettingName(string code) => code switch
+    {
+        "repos" => T("Dépôts"),
+        "clock" => T("NTP"),
+        _ => T("DNS")
+    };
+
+    private NodeHardwareDialog? _Dialog;
+    private NodeSettingDialog? _SettingDialog;
+    private NodeChecksDto? _Settings;
+    private bool _SettingsFailed;
+    private NodeHardwareDto? _Hardware;
+    private bool _HardwareFailed;
+    private string? _LoadedKey;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Script of the hosts' SSH key, null as long as it is not read.</summary>
+    [Parameter]
+    public NodeSshScriptHostsDto? SshScripts { get; set; }
+
+    /// <summary>Opens "SSH key script" on this node; null: no right (button off).</summary>
+    [Parameter]
+    public Func<Task>? OnSshScript { get; set; }
+
+    private string NodeName => Detail.Node.Summary.Name;
+
+    private DatacenterRef DatacenterRef => new(Detail.Datacenter.Id, Detail.Datacenter.Name, Detail.Datacenter.Protection);
+
+    // Member node: its node is set up as the API allows (FunctionCheck.Node).
+    private bool CanManage => _Access.CanMaintain(Detail.Datacenter.Id, NodeName);
+
+    private string Denied => _Access.IsViewingAs ? T("« Voir comme » : lecture seule") : T("Droit « Maintenance des nœuds » requis");
+
+    private NodeSshScriptHostDto? Host => SshScripts?.Hosts.FirstOrDefault(h => h.Kind == EndpointKind.Pve && h.EndpointId == Detail.Datacenter.Id && h.Node == NodeName);
+
+    private HostSetupLine? KeyLine => SshScripts is { } ssh ? NodeDetailSetupRules.SshKey(ssh.HasKey, Host?.ScriptState) : null;
+
+    private HostSetupLine? ScriptLine => SshScripts is { } ssh ? NodeDetailSetupRules.Script(ssh.HasKey, Host?.ScriptState, Host?.PtyRefused == true) : null;
+
+    private bool? HasCard => _HardwareFailed ? null : _Hardware is null ? null : _Hardware.Card is not null;
+
+    private HostSetupLine? CardLine => NodeDetailSetupRules.Card(HasCard, _Hardware?.Read == true);
+
+    private HostSetupLine? FirmwareLine =>
+        NodeDetailSetupRules.Firmwares(HasCard, _Hardware?.Read == true, _Hardware?.Card?.Kind == ManagementCardKind.Ipmi, _Hardware?.Outdated ?? 0);
+
+    /// <summary>A reading of the card still in progress (SSH key, IPMI, settings); a failed reading counts as finished.</summary>
+    private bool Reading => SshScripts is null || (_Settings is null && !_SettingsFailed) || (_Hardware is null && !_HardwareFailed);
+
+    private NodeCheckDto? Setting(string code) => _Settings?.Checks.FirstOrDefault(c => c.Code == code);
+
+    private HostSetupLine? SettingLine(string code) => _Settings is null ? null : NodeDetailSetupRules.Setting(Setting(code)?.State ?? NodeCheckState.Later);
+
+    private string KeyDetail => KeyLine?.State switch
+    {
+        null => "",
+        HostSetupState.ToDo => T("Pour mettre à jour, sauvegarder, gérer Ceph"),
+        HostSetupState.ToCheck => T("Jamais essayée sur ce nœud"),
+        _ => T("Installée sur ce nœud")
+    };
+
+    private string ScriptDetail => (ScriptLine?.State, Host) switch
+    {
+        (null, _) => "",
+        (HostSetupState.ToDo, _) => T("Posé par la clé"),
+        // authorized_keys line without "pty", the node shell falls back to the login.
+        (_, { PtyRefused: true }) => T("À recoller pour le shell sans login"),
+        // Outdated: the pill at the top of the page already says "v1.0.0 → v1.1.0", the line does not repeat it.
+        (_, { } host) when host.ScriptState == NodeSshScriptState.SelfUpdate => T("v{0}", NodeScriptVersion.Text(host.ScriptVersion)),
+        (_, { } host) => NodeTuningRules.ScriptLabel(host.ScriptState, host.ScriptVersion),
+        _ => ""
+    };
+
+    private string CardDetail => (CardLine?.State, _Hardware?.Card) switch
+    {
+        (null, _) => _HardwareFailed ? T("IPMI illisible") : T("Lecture de l'IPMI"),
+        (HostSetupState.ToDo, _) => T("IPMI, iDRAC, iLO, Redfish"),
+        (HostSetupState.ToCheck, { } card) => T("{0} · {1} : pas de réponse", NodeHardwareRules.KindName(card.Kind), card.Address),
+        (_, { } card) => $"{NodeHardwareRules.KindName(card.Kind)} · {card.Address}" + (_Hardware!.Power switch
+        {
+            HostPowerState.On => " · " + T("hôte allumé"),
+            HostPowerState.Off => " · " + T("hôte éteint"),
+            _ => ""
+        }),
+        _ => ""
+    };
+
+    private string FirmwareDetail => FirmwareLine?.State switch
+    {
+        null => "",
+        HostSetupState.ToDo => T("Lus par l'IPMI"),
+        _ when _Hardware?.Card?.Kind == ManagementCardKind.Ipmi => T("Non lus en IPMI"),
+        HostSetupState.Late => _Hardware!.Outdated == 1 ? T("1 firmware à mettre à jour") : T("{0} firmwares à mettre à jour", _Hardware.Outdated),
+        _ => T("Tous à jour")
+    };
+
+    private static RenderFragment Pill(HostSetupLine? line) => line is null
+        ? builder => { }
+        : builder =>
+        {
+            builder.OpenElement(0, "span");
+            builder.AddAttribute(1, "class", line.State switch
+            {
+                HostSetupState.Configured => "nsc-pill nsc-ok",
+                HostSetupState.ToDo => "nsc-pill nsc-todo",
+                _ => "nsc-pill nsc-warn"
+            });
+            builder.AddContent(2, line.State switch
+            {
+                HostSetupState.Configured => T("Configuré"),
+                HostSetupState.ToDo => T("À faire"),
+                HostSetupState.Late => T("En retard"),
+                _ => T("À vérifier")
+            });
+            builder.CloseElement();
+        };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        var key = $"{Detail.Datacenter.Id}|{NodeName}";
+        if (key == _LoadedKey)
+            return;
+        _LoadedKey = key;
+        _ = LoadAsync(key);
+        _ = LoadSettingsAsync(key);
+    }
+
+    /// <summary>Repositories, NTP and DNS read in the background (the SSH key can be slow), for the node still displayed.</summary>
+    private async Task LoadSettingsAsync(string key)
+    {
+        (_Settings, _SettingsFailed) = (null, false);
+        var response = await _Api.GetNodeSettingsAsync(Detail.Datacenter.Id, NodeName);
+        if (key != _LoadedKey)
+            return;
+        (_Settings, _SettingsFailed) = (response.Data, !response.Success || response.Data is null);
+        await InvokeAsync(StateHasChanged);
+        if (OpenSetting is { } code && !_OpenSettingDone && CanManage && Setting(code) is { } check && SettingLine(code)?.Action == HostSetupAction.Fix)
+        {
+            _OpenSettingDone = true;
+            await InvokeAsync(() => OpenSettingAsync(check));
+        }
+    }
+
+    /// <summary>Line whose window opens by itself once the settings are read ("Set up" link of Health), only once.</summary>
+    [Parameter]
+    public string? OpenSetting { get; set; }
+
+    private bool _OpenSettingDone;
+
+    private Task OpenSettingAsync(NodeCheckDto check) => _SettingDialog?.ShowAsync(check) ?? Task.CompletedTask;
+
+    /// <summary>Setting applied: the three lines follow the checks read again by the API.</summary>
+    private async Task SettingDoneAsync(NodeChecksDto? checks)
+    {
+        if (checks is not null)
+            _Settings = checks;
+        else if (_LoadedKey is { } key)
+            await LoadSettingsAsync(key);
+    }
+
+    /// <summary>Card read in the background (it can be slow), for the node still displayed.</summary>
+    private async Task LoadAsync(string key)
+    {
+        (_Hardware, _HardwareFailed) = (null, false);
+        var response = await _Api.GetNodeHardwareAsync(Detail.Datacenter.Id, NodeName);
+        if (key != _LoadedKey)
+            return;
+        (_Hardware, _HardwareFailed) = (response.Data, !response.Success || response.Data is null);
+        await InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>When the window closes: the line follows what has just been saved or tested.</summary>
+    private Task ReloadAsync() => _LoadedKey is { } key ? LoadAsync(key) : Task.CompletedTask;
+
+    private Task OpenCardAsync() => _Dialog?.ShowAsync() ?? Task.CompletedTask;
+
+    private Task OpenScriptAsync() => OnSshScript?.Invoke() ?? Task.CompletedTask;
+}

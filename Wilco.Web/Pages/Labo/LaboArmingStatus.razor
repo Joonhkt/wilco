@@ -1,0 +1,93 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject IToastService _Toasts
+@inject AccessState _Access
+
+@*
+    Arming of the lab datacenter for the user (dashboard, environment page): nothing while it is not armed (or if it is a test
+    one, armed by default); armed, "Armed until HH:MM" in red, like the header of a datacenter page, and a click disarms it
+    (audited). Arming is done from the confirmation of a lab operation. Grayed out in "view as".
+*@
+@if (_Status is { IsArmed: true, ArmedByDefault: false, ArmedUntil: { } until })
+{
+    <button class="arm-toggle armed" @onclick="DisarmAsync" disabled="@(_Busy || _Access.IsViewingAs)"
+            title="@(_Access.IsViewingAs ? T("« Voir comme » : lecture seule") : T("Datacenter du labo ({0}) armé pour vous. Cliquer pour le désarmer.", Datacenter?.Name))">
+        <i class="bi bi-unlock-fill"></i>
+        <span>@T("Armé jusqu'à {0}", DisplayFormat.Time(until))</span>
+    </button>
+}
+
+@code {
+    private ArmingStatusDto? _Status;
+    private bool _Busy;
+    private Timer? _ExpiryTimer;
+    private object? _LoadedFor;
+
+    /// <summary>Lab datacenter (dashboard): a test datacenter, armed by default, displays nothing.</summary>
+    [Parameter, EditorRequired]
+    public DatacenterRef? Datacenter { get; set; }
+
+    /// <summary>Changes at each new reading of the page (dashboard, environment): the state is read again with it, as an action may have armed.</summary>
+    [Parameter]
+    public object? RefreshKey { get; set; }
+
+    protected override void OnInitialized()
+    {
+        // Arming expires on the API side without notice: read again every minute.
+        _ExpiryTimer = new Timer(_ => _ = InvokeAsync(LoadAsync), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+        _Hub.ArmingChanged += OnArmingChanged;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ReferenceEquals(_LoadedFor, RefreshKey) && _Status is not null)
+            return;
+        _LoadedFor = RefreshKey;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (Datacenter is not { Protection: DatacenterProtection.Production })
+        {
+            _Status = null;
+            return;
+        }
+
+        var response = await _Api.GetLaboArmingAsync();
+        _Status = response.Data;
+        StateHasChanged();
+    }
+
+    private async Task DisarmAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = await _Api.DisarmLaboAsync();
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, Messages.Ui_DisarmFailed);
+            return;
+        }
+
+        _Status = response.Data;
+        _Toasts.ShowInfo(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Disarmed, Datacenter?.Name));
+    }
+
+    // Armed or disarmed elsewhere (another tab): reread right away, without waiting for the minute.
+    private void OnArmingChanged(string datacenterId)
+    {
+        if (datacenterId == Datacenter?.Id)
+            _ = InvokeAsync(LoadAsync);
+    }
+
+    public void Dispose()
+    {
+        _Hub.ArmingChanged -= OnArmingChanged;
+        _ExpiryTimer?.Dispose();
+    }
+}

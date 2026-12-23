@@ -1,0 +1,262 @@
+/* Datacenter map (home). Tokens specific to the map, drawn from the theme tokens (light and dark): datacenter card
+   on a very light blue, node tiles on the card background, PBS strip tinted with the aqua green of the Infrastructure space, navy PBS
+   badge in both themes (like the sign-in panel). */
+.dcmap {
+    --dcmap-site-bg: var(--selected-bg);
+    --dcmap-site-border: color-mix(in srgb, var(--primary) 22%, var(--bg-card));
+    --dcmap-node-bg: var(--bg-card);
+    --dcmap-cpu: color-mix(in srgb, var(--primary) 55%, var(--text-primary));
+    --dcmap-pbs-bg: color-mix(in srgb, var(--login-accent-infra) 16%, var(--bg-card));
+    --dcmap-pbs-border: color-mix(in srgb, var(--login-accent-infra) 38%, var(--bg-card));
+    --dcmap-pbs-icon-bg: var(--hero-bg);
+    --dcmap-pbs-icon: var(--login-accent-infra);
+    /* Ceph strip: lavender, distinct from the aqua green of backups and the grey of cards. */
+    --dcmap-ceph-bg: color-mix(in srgb, var(--act-violet-bg) 75%, var(--bg-card));
+    --dcmap-ceph-border: color-mix(in srgb, var(--act-violet-text) 30%, var(--bg-card));
+    --dcmap-ceph-icon-bg: var(--act-violet-text);
+    --dcmap-ceph-icon: var(--act-violet-bg);
+    --dcmap-link: var(--input-border);
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.dcmap-sites { display: flex; flex-wrap: wrap; gap: 1rem; }
+
+.dcmap-col { display: flex; flex: 1 1 15rem; flex-direction: column; min-width: 0; }
+
+.dcmap-site {
+    container-type: inline-size; /* the node tiles follow the card width */
+    display: flex;
+    flex: 0 0 auto; /* its own height, never that of the tallest card */
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+    padding: 1rem;
+    border: 1px solid var(--dcmap-site-border);
+    border-radius: var(--radius-14);
+    background: var(--dcmap-site-bg);
+}
+
+.dcmap-site-head { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+
+.dcmap-site-name {
+    overflow: hidden;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    text-decoration: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dcmap-site-name:hover { color: var(--primary-text); }
+
+.dcmap-grow { flex: 1; }
+
+.dcmap-dot { flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; background: var(--success); }
+.dcmap-dot-unknown { background: var(--text-disabled); }
+.dcmap-state { font-size: 0.8rem; }
+
+.dcmap-ok { color: var(--success); }
+.dcmap-warning { color: var(--warning); }
+.dcmap-danger { color: var(--danger); }
+.dcmap-muted { color: var(--text-muted); }
+
+.dcmap-nodeloss { display: inline-flex; font-size: 1.15rem; text-decoration: none; }
+
+.dcmap-down { margin: 0; font-size: 0.85rem; color: var(--danger-text); }
+.dcmap-scoped { margin: 0; font-size: 0.85rem; color: var(--text-muted); }
+
+/* Node tiles: RAM ring, short name, peak CPU. Twelve-column grid: each row splits it into equal shares
+   (the rank and size of the shares come from DatacenterMap.Spans, balanced rows, never a lone tile). A tile keeps its size
+   (at most --dcmap-tile-max, centered in its share); if the card shrinks, it shrinks with its ring and font down to the minimum
+   size, then the card switches to fewer tiles per row. Thresholds = usable width of the card, minimum tile 8 rem (10.5 rem with
+   a long name) plus 0.5 rem of margin. */
+.dcmap-nodes { --dcmap-tile-max: 11.25rem; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); }
+
+.dcmap-node {
+    --sp: 12;
+    container-type: inline-size;
+    grid-column: span var(--sp);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.6rem;
+    justify-self: center;
+    width: calc(100% - 0.5rem);
+    max-width: var(--dcmap-tile-max);
+    min-width: 0;
+    margin: 0.25rem 0;
+    padding: 0.8rem;
+    border: 2px solid transparent;
+    border-radius: var(--radius-12);
+    background: var(--dcmap-node-bg);
+    color: var(--text-primary);
+    text-decoration: none;
+    transition: box-shadow var(--transition-fast);
+}
+
+@container (min-width: 17rem) { .dcmap-node { --sp: var(--sp-s); } }
+@container (min-width: 25.5rem) { .dcmap-node { --sp: var(--sp-m); } }
+@container (min-width: 34rem) { .dcmap-node { --sp: var(--sp-l); } }
+/* Long names: wider tiles, hence higher thresholds (the more specific rule replaces those above). */
+.dcmap-nodes-long .dcmap-node { --sp: 12; }
+@container (min-width: 22rem) { .dcmap-nodes-long .dcmap-node { --sp: var(--sp-s); } }
+@container (min-width: 33rem) { .dcmap-nodes-long .dcmap-node { --sp: var(--sp-m); } }
+@container (min-width: 44rem) { .dcmap-nodes-long .dcmap-node { --sp: var(--sp-l); } }
+
+.dcmap-node:hover { box-shadow: var(--shadow-md); color: var(--text-primary); }
+.dcmap-node:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.dcmap-node-warning { border-color: var(--warning); }
+.dcmap-node-critical { border-color: var(--danger); }
+
+.dcmap-ring { position: relative; display: block; width: clamp(4rem, 62cqi, 5.6rem); aspect-ratio: 1; }
+.dcmap-ring svg { display: block; width: 100%; height: 100%; }
+.dcmap-ring-track,
+.dcmap-ring-fill { fill: none; stroke-width: 5; }
+.dcmap-ring-track { stroke: var(--bar-track); }
+.dcmap-ring-fill { stroke: var(--primary); stroke-linecap: round; }
+.dcmap-ring-fill.dcmap-ring-over { stroke: var(--warning); }
+
+.dcmap-ring-text {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+}
+
+.dcmap-ring-text strong { font-size: clamp(0.9rem, 13cqi, 1.2rem); word-spacing: -0.35em; }
+.dcmap-ring-text small { margin-top: 3px; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.04em; color: var(--text-muted); }
+
+/* Full name on one line, never cut nor hyphenated: the font follows the tile width and the number of characters (--n), from 1 rem
+   to 0.75 rem; the full name is also in the tile tooltip. */
+.dcmap-node-name {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    max-width: 100%;
+    font-size: clamp(0.75rem, calc(100cqi / (var(--n, 8) * 0.62)), 1rem);
+    font-weight: 600;
+    line-height: 1.15;
+    text-align: center;
+    white-space: nowrap;
+}
+
+.dcmap-node-text { min-width: 0; }
+
+.dcmap-maintenance { color: var(--dcmap-cpu); }
+
+.dcmap-cpu,
+.dcmap-offline { display: flex; align-items: center; gap: 0.4rem; width: 100%; font-size: 0.875rem; font-weight: 600; }
+.dcmap-cpu .bi-cpu { color: var(--text-muted); font-size: 1.2rem; }
+.dcmap-offline { justify-content: center; color: var(--danger-text); }
+
+/* Bars: always a visible track; threshold mark in orange. */
+
+/* "Max 24 h" (PeakBar, global styles): bar stretched in its line, CPU in the card color, threshold mark in orange. */
+.dcmap-metric-bar { display: block; flex: 1; min-width: 0; }
+.dcmap ::deep .dcmap-peak { --peak-h: 10px; flex: 1; max-width: none; }
+/* Cluster RAM and Ceph capacity: thick bar (at least twice as thick), threshold mark at its height. */
+.dcmap-metric ::deep .dcmap-peak,
+.dcmap-ceph ::deep .dcmap-peak { --peak-h: 20px; }
+.dcmap ::deep .dcmap-peak-thin { --peak-h: 4px; }
+.dcmap ::deep .peak-fill.dcmap-cpu-fill { background: var(--dcmap-cpu); }
+.dcmap ::deep .dcmap-peak .peak-marker { background: var(--warning); opacity: 1; }
+
+.dcmap-metric,
+.dcmap-store { display: flex; align-items: center; gap: 0.5rem; min-width: 0; font-size: 0.8rem; color: var(--text-primary); text-decoration: none; }
+.dcmap-metric:hover,
+.dcmap-store:hover { color: var(--primary-text); }
+.dcmap-metric strong { flex: 0 0 2.4rem; }
+.dcmap-value { font-weight: 600; white-space: nowrap; }
+
+/* Dotted line from a datacenter to the PBS strip: it backs up there. */
+.dcmap-link { display: block; align-self: center; height: 1.6rem; margin-bottom: -1rem; border-left: 2px dashed var(--dcmap-link); }
+/* From the cluster to its Ceph strip, right below: the short line touches both. */
+.dcmap-pbs.dcmap-ceph { border-color: var(--dcmap-ceph-border); background: var(--dcmap-ceph-bg); }
+.dcmap-ceph .dcmap-pbs-icon { background: var(--dcmap-ceph-icon-bg); color: var(--dcmap-ceph-icon); }
+/* The line stretches from the bottom of the card (or of the Ceph strip) down to the next row. */
+.dcmap-link-down { flex: 1 0 1.6rem; }
+
+.dcmap-pbs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem 1.2rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--dcmap-pbs-border);
+    border-radius: var(--radius-14);
+    background: var(--dcmap-pbs-bg);
+}
+
+.dcmap-pbs-id { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+
+.dcmap-pbs-icon {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 2.375rem;
+    height: 2.375rem;
+    border-radius: var(--radius-12);
+    background: var(--dcmap-pbs-icon-bg);
+    color: var(--dcmap-pbs-icon);
+    font-size: 1.312rem;
+}
+
+.dcmap-store { flex: 1 1 12rem; }
+
+.dcmap-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: 28px;
+    padding: 0 0.65rem;
+    border-radius: var(--radius-14);
+    font-size: 0.8rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dcmap-pill-danger { background: var(--danger-bg); color: var(--danger-text); }
+.dcmap-pill-danger i { color: var(--danger); }
+.dcmap-pill-warning { background: var(--warning-bg); color: var(--warning-text); }
+.dcmap-pill-warning i { color: var(--warning); }
+
+.dcmap-legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1.1rem; font-size: 0.78rem; color: var(--text-muted); }
+.dcmap-legend > span { display: inline-flex; align-items: center; gap: 0.4rem; }
+.dcmap-legend-ring { width: 12px; height: 12px; border: 3px solid var(--primary); border-radius: 50%; }
+.dcmap-legend-cpu { width: 16px; height: 4px; border-radius: 2px; background: var(--dcmap-cpu); }
+.dcmap-legend-marker { width: 2px; height: 12px; background: var(--warning); }
+.dcmap-legend-watch { width: 12px; height: 12px; border: 2px solid var(--warning); border-radius: var(--radius-4); }
+.dcmap-legend-peak {
+    width: 16px;
+    height: 4px;
+    border-right: 2px solid var(--primary-text);
+    background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--primary-text) 60%, transparent) 0 3px, transparent 3px 6px);
+}
+
+/* Stacked cards (narrow screen): the lines to the PBS no longer make sense. */
+@media (max-width: 1199px) {
+    .dcmap-link { display: none; }
+}
+
+@media print {
+    .dcmap-node,
+    .dcmap-site,
+    .dcmap-pbs { break-inside: avoid; }
+}
+
+/* Live: the CPU curve of the last 5 minutes takes the place of the bar; a datacenter that no longer answers is stated on
+   its card, its nodes and bars turn grey (nothing moves). */
+.dcmap-cpu-live ::deep .live-spark { flex: 1; min-width: 0; }
+.dcmap-lost { margin: 0; font-size: 0.75rem; color: var(--text-muted); }
+.dcmap-lost strong { color: var(--danger-text); font-weight: 600; }
+.dcmap-frozen { filter: grayscale(1); opacity: 0.6; }
+
+.dcmap-unreadable { color: var(--warning-text); font-weight: 600; }

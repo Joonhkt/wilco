@@ -1,0 +1,51 @@
+@inject ContextMenuService _Menu
+
+@* Storages seen by a node: local and shared, usage, state (active or not on this node). *@
+<SortableTable TItem="StorageSummary" ExportFileName="@($"stockages-{Detail.Node.Summary.Name}")" Items="Detail.Storages" DefaultSortColumn="Stockage_0"
+               ColumnCount="6" ContainerCssClass="px-table-auto"
+               OnRowContextMenu="@(r => _Menu.ShowStorage(r.Mouse, Detail.Datacenter.Id, r.Item.Node, r.Item.Storage))">
+    <HeaderTemplate Context="sort">
+        @sort.Header("Stockage", s => s.Storage)
+        @sort.Header("Type", s => s.Type)
+        @sort.Header("Portée", s => s.Shared, null, s => s.Shared ? T("partagé") : "local")
+        @sort.Header("Contenu", null, null, s => s.Content)
+        @sort.Header("Utilisation", s => DisplayFormat.Ratio(s.Used, s.Total), "min-width:180px", s => $"{DisplayFormat.Bytes(s.Used)} / {DisplayFormat.Bytes(s.Total)}")
+        @sort.Header("État", s => s.Active, null, s => s.Active ? T("actif") : T("inactif"))
+    </HeaderTemplate>
+    <RowTemplate Context="storage">
+        <td class="fw-semibold">
+            @storage.Storage
+            @if (WebLinks.HasUi(Detail.Datacenter))
+            {
+                <a class="px-weblink" href="@WebLinks.Storage(Detail.Datacenter, storage.Node, storage.Storage)" target="_blank" rel="noopener"
+                   title="@T("Stockage dans l'interface Proxmox")">
+                    <i class="bi bi-box-arrow-up-right"></i>
+                </a>
+            }
+        </td>
+        <td>@storage.Type</td>
+        <td>@(storage.Shared ? T("partagé") : "local")</td>
+        <td class="text-muted small">@storage.Content.Replace(",", ", ", StringComparison.Ordinal)</td>
+        <td>
+            @if (storage.Total > 0)
+            {
+                @* Empty storage: "empty" rather than "0 B". *@
+                <UsageBar Fraction="DisplayFormat.Ratio(storage.Used, storage.Total)" Peak="storage.UsedPeak"
+                          Label="@(storage.Used > 0 ? DatacenterPlanRules.UsedOfTotal(storage.Used, storage.Total) : $"{T("vide")} / {DisplayFormat.Bytes(storage.Total)}")"/>
+            }
+            else
+            {
+                <span class="text-muted">—</span>
+            }
+        </td>
+        <td>
+            <GuestStatus Status="@(storage.Active ? "running" : "offline")" Label="@(storage.Active ? T("actif") : T("inactif"))"/>
+        </td>
+    </RowTemplate>
+    <EmptyTemplate>@T("Aucun stockage vu par ce nœud.")</EmptyTemplate>
+</SortableTable>
+
+@code {
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+}

@@ -1,0 +1,171 @@
+@{
+    var search = Search.Trim();
+    var rows = All.Where(r => ServiceReadingRules.Matches(r.Reading, _Filter)
+                              && (search.Length == 0 || r.Name.Contains(search, StringComparison.OrdinalIgnoreCase))).ToList();
+    var last = ServiceReadingRules.LastRead(All.Select(r => r.Read).OfType<GuestServicesDto>());
+    var done = All.Count(r => r.Reading.State == ReadingState.Ok);
+}
+<section class="svr-card svr-reading" aria-label="@T("Lecture des VM")">
+    <div class="svr-rd-head">
+        <h2 class="svr-card-title svr-rd-title">
+            <i class="bi bi-eye" aria-hidden="true"></i>
+            @(last is { } at ? T("Lecture des VM · toutes les {0} h · dernière : {1}", RefreshHours, DisplayFormat.Time(at)) : T("Lecture des VM · toutes les {0} h · pas encore lue", RefreshHours))
+        </h2>
+        <span class="svr-rd-head-actions">
+            <RefreshButton OnClick="OnReloadAll" Loading="@(ReloadingAll)" Title="@T("Rafraîchir l'affichage")" />
+        </span>
+    </div>
+    <div class="svr-progress svr-rd-progress" role="progressbar" aria-label="@T("Lecture des services")" aria-valuemin="0" aria-valuemax="@(Live?.Total ?? Running)"
+         aria-valuenow="@(Live?.Done ?? done)">
+        <span class="svr-track"><span class="svr-fill" style="width: @(ServicesReportRules.Percent(Live?.Done ?? done, Live?.Total ?? Running))%"></span></span>
+        <span class="svr-progress-text">@(Live is not null ? T("Lecture : {0} / {1} VM", Live.Done, Live.Total) : T("{0} / {1} VM lues", done, Running))</span>
+    </div>
+    <div class="svr-pills svr-pills-plain svr-rd-pills" role="group" aria-label="@T("Filtre")">
+        @ReadingPill(ReadingFilter.All, T("Toutes · {0}", All.Count))
+        @ReadingPill(ReadingFilter.Todo, T("À faire · {0}", All.Count(r => ServiceReadingRules.Matches(r.Reading, ReadingFilter.Todo))))
+        @ReadingPill(ReadingFilter.Ok, T("OK · {0}", All.Count(r => ServiceReadingRules.Matches(r.Reading, ReadingFilter.Ok))))
+        @ReadingPill(ReadingFilter.Stopped, T("Arrêtées · {0}", All.Count(r => ServiceReadingRules.Matches(r.Reading, ReadingFilter.Stopped))))
+    </div>
+    <SortableTable TItem="ServicesReadingRow" ExportFileName="services-lecture-vm" Items="rows" ColumnCount="6" FitColumns="TableColumns.Reading" FitId="lecture-vm" DefaultSortColumn="VM_0"
+                   CssClass="svr-rd-table">
+        <HeaderTemplate Context="sort">
+            @sort.Header("VM", r => r.Name, ColumnFit.Style(TableColumns.Reading, "VM"))
+            @sort.Header("Agent", r => (int)r.Reading.Agent, ColumnFit.Style(TableColumns.Reading, "Agent"))
+            @sort.Header("Lecture", r => (int)r.Reading.State, ColumnFit.Style(TableColumns.Reading, "Lecture"))
+            @sort.Header("Dernière lecture", r => r.Read?.ReadAt, ColumnFit.Style(TableColumns.Reading, "Dernière lecture"))
+            @sort.Header("À faire", r => (int)r.Reading.Todo, ColumnFit.Style(TableColumns.Reading, "À faire"))
+            @sort.Header("", ColumnFit.Style(TableColumns.Reading, ""))
+        </HeaderTemplate>
+        <RowTemplate Context="row">
+            <td class="fw-semibold">
+                <OsIcon OsType="@row.OsType" OsName="@row.Read?.Os" Label="@row.OsLabel"/>
+                <a href="@AppLinks.Guest(row.DatacenterId, row.VmId)" title="@(ManyDatacenters ? $"{row.Name} · {row.DatacenterName}" : row.Name)">@row.Name</a>
+                @if (ManyDatacenters)
+                {
+                    <span class="svr-list-node">@row.DatacenterName</span>
+                }
+            </td>
+            <td>@ReadingAgentCell(row.Reading.Agent)</td>
+            <td>@ReadingStateCell(row.Reading)</td>
+            <td class="text-muted" title="@(row.Read is { } read ? DisplayFormat.DateTime(read.ReadAt) : null)">@(row.Read is { } r ? DisplayFormat.Time(r.ReadAt) : "—")</td>
+            <td>@ReadingTodoCell(row)</td>
+            <td class="svr-rd-actions">
+                @if (row.Reading.State != ReadingState.Stopped)
+                {
+                    var busy = Rereading.Contains((row.DatacenterId, row.VmId));
+                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@busy" @onclick="() => OnReread.InvokeAsync(row)"
+                            title="@T("Détecter cette VM tout de suite")">
+                        @if (busy) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-search" aria-hidden="true"></i> } @T("Détecter")
+                    </button>
+                }
+            </td>
+        </RowTemplate>
+        <EmptyTemplate>
+            <span class="text-muted">@T("Aucune VM pour ce filtre.")</span>
+        </EmptyTemplate>
+    </SortableTable>
+</section>
+
+@code {
+    /// <summary>One row per VM or container (read, then stopped), already read again one by one when the user asked for it.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<ServicesReadingRow> All { get; set; } = [];
+
+    /// <summary>Running VMs (the total of the "N / M VMs read" bar).</summary>
+    [Parameter]
+    public int Running { get; set; }
+
+    /// <summary>Background reading in progress (the bar follows it), otherwise null.</summary>
+    [Parameter]
+    public ServicesProgressDto? Live { get; set; }
+
+    [Parameter]
+    public long RefreshHours { get; set; }
+
+    [Parameter]
+    public string Search { get; set; } = "";
+
+    /// <summary>The page shows several datacenters: the datacenter name goes with the VM.</summary>
+    [Parameter]
+    public bool ManyDatacenters { get; set; }
+
+    [Parameter]
+    public bool ReloadingAll { get; set; }
+
+    /// <summary>VMs being read again ("Detect" button grayed out, spinning icon).</summary>
+    [Parameter]
+    public IReadOnlySet<(string DatacenterId, int VmId)> Rereading { get; set; } = new HashSet<(string, int)>();
+
+    [Parameter]
+    public EventCallback OnReloadAll { get; set; }
+
+    [Parameter]
+    public EventCallback<ServicesReadingRow> OnReread { get; set; }
+
+    private ReadingFilter _Filter;
+
+    private RenderFragment ReadingPill(ReadingFilter filter, string label) => __builder =>
+    {
+        var active = _Filter == filter;
+        <button type="button" class="svr-pill @(active ? "active" : "")" aria-pressed="@(active ? "true" : "false")" @onclick="() => _Filter = filter">@label</button>
+    };
+
+    private static RenderFragment ReadingAgentCell(ReadingAgent agent) => __builder =>
+    {
+        switch (agent)
+        {
+            case ReadingAgent.Responds:
+                <span class="svr-rd-ok"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("répond")</span>
+                break;
+            case ReadingAgent.Absent:
+                <span class="svr-rd-bad"><i class="bi bi-x-circle" aria-hidden="true"></i> @T("absent")</span>
+                break;
+            case ReadingAgent.Container:
+                <span class="text-muted" title="@T("Conteneur : lu par pct exec, sans agent")"><i class="bi bi-box" aria-hidden="true"></i> pct</span>
+                break;
+            default:
+                <span class="text-muted">—</span>
+                break;
+        }
+    };
+
+    private static RenderFragment ReadingStateCell(GuestReading reading) => __builder =>
+    {
+        switch (reading.State)
+        {
+            case ReadingState.Ok:
+                <span class="svr-rd-ok"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("OK")</span>
+                break;
+            case ReadingState.Blocked:
+                <span class="svr-rd-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Bloquée")</span>
+                <span class="svr-rd-reason" title="@reading.Reason">@reading.Reason</span>
+                break;
+            case ReadingState.Unreadable:
+                <span class="svr-rd-bad"><i class="bi bi-x-circle" aria-hidden="true"></i> @T("Illisible")</span>
+                <span class="svr-rd-reason" title="@reading.Reason">@reading.Reason</span>
+                break;
+            default:
+                <span class="text-muted"><i class="bi bi-stop-circle" aria-hidden="true"></i> @T("Arrêtée")</span>
+                break;
+        }
+    };
+
+    /// <summary>"To do": copy the command that unblocks guest-exec, install the agent (command according to the system), or open the page; nothing if the VM is read.</summary>
+    private static RenderFragment ReadingTodoCell(ServicesReadingRow row) => __builder =>
+    {
+        switch (row.Reading.Todo)
+        {
+            case ReadingTodo.CopyUnblock:
+                <CopyButton Text="@QemuGaRules.ManualCommand" CssClass="btn-sm" Label="@T("Copier la commande")"
+                            Title="@T("À lancer dans la VM, en administrateur : autorise guest-exec dans /etc/sysconfig/qemu-ga puis relance l'agent")"/>
+                break;
+            case ReadingTodo.InstallAgent:
+                <CopyButton Text="@ServiceReadingRules.InstallCommand(OsFamilies.Of(row.OsType, row.Read?.Os))" CssClass="btn-sm" Label="@T("Installer l'agent")"
+                            Title="@T("Copie la commande à lancer dans la VM, en administrateur : installe l'agent QEMU et le démarre (l'option Agent QEMU de la VM doit être activée)")"/>
+                break;
+            case ReadingTodo.OpenGuest:
+                <a class="svr-unread-link" href="@AppLinks.Guest(row.DatacenterId, row.VmId)">@T("Fiche")</a>
+                break;
+        }
+    };
+}

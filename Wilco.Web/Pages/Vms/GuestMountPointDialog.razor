@@ -1,0 +1,168 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Add a mount point", "Mount points" card of the CT page: storage of the node as squares (free
+    space), size, path in the container, "backed up" ticked by default; read-only, ACL and quota collapsed. A system path (/etc, /usr…)
+    or one already mounted greys out the button with its reason. A host directory (bind) is never proposed: it would give access to the host. The free mpN
+    key is chosen by the API, which checks everything again (MountPointRules).
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Ajouter un point de montage")" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadStoragesAsync"/>
+
+        @if (_Loading)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Storages.Count == 0 && _Error is null)
+        {
+            <EmptyState Icon="bi-inbox" Title="@(_Access.LimitedToGroups(Capabilities.VmConfig, Datacenter.Id) ? T("Aucun stockage de vos groupes d'objets sur {0}.", Guest.Summary.Node) : T("Aucun stockage de conteneurs sur {0}.", Guest.Summary.Node))" AdditionalClass="empty-state-compact"/>
+        }
+        else
+        {
+            <PickSquares Label="@T("Stockage")" CssClass="vmx-squares">
+                @foreach (var storage in _Storages)
+                {
+                    var fits = DiskMovePlanner.Fits(storage, Bytes);
+                    <StorageSquare Icon="bi-database-fill" Storage="storage" Selected="@(storage.Storage == _Storage)" Disabled="@(!fits)"
+                                   DisabledReason="@(T("{0} libres : trop petit", DisplayFormat.Bytes(DiskMovePlanner.Free(storage))))" ShowReason
+                                   Hint="@StorageSquare.FreePlaceText(storage)" OnClick="() => _Storage = storage.Storage"/>
+                }
+            </PickSquares>
+        }
+
+        <div class="vmx-section">
+            <label class="vmx-label" for="mp-size">@T("Taille")</label>
+            <div class="vmx-inline">
+                <input id="mp-size" type="number" class="form-control vmx-number" min="1" max="@MountPointRules.MaxSizeGb" @bind="_SizeGb" @bind:event="oninput" aria-label="@T("Taille (Go)")"/>
+                <span>@T("Go")</span>
+            </div>
+        </div>
+
+        <div class="vmx-section">
+            <label class="vmx-label" for="mp-path">@T("Chemin dans le conteneur")</label>
+            <input id="mp-path" type="text" class="form-control @(PathRefusal is null ? "" : "is-invalid")" @bind="_Path" @bind:event="oninput" placeholder="/srv/data" autocomplete="off"/>
+            @if (PathRefusal is { } pathRefusal && _Path.Length > 0)
+            {
+                <span class="form-text text-danger">@pathRefusal</span>
+            }
+        </div>
+
+        <div class="vmx-section">
+            <label class="gmp-box">
+                <input type="checkbox" checked="@_Backup" @onchange="e => _Backup = e.Value is true"/>
+                <span class="gmp-text">@T("Inclure dans les sauvegardes")<span class="gmp-hint">@T("Le montage part avec le conteneur dans vzdump.")</span></span>
+            </label>
+            <button type="button" class="btn btn-link btn-sm gmp-advanced" @onclick="() => _Advanced = !_Advanced" aria-expanded="@_Advanced">
+                <i class="bi @(_Advanced ? "bi-chevron-up" : "bi-chevron-down")" aria-hidden="true"></i> @T("Réglages avancés")
+            </button>
+            @if (_Advanced)
+            {
+                <label class="gmp-box">
+                    <input type="checkbox" checked="@_ReadOnly" @onchange="e => _ReadOnly = e.Value is true"/>
+                    <span class="gmp-text">@T("Lecture seule")<span class="gmp-hint">@T("Le conteneur ne peut qu'y lire.")</span></span>
+                </label>
+                <label class="gmp-box">
+                    <input type="checkbox" checked="@_Acl" @onchange="e => _Acl = e.Value is true"/>
+                    <span class="gmp-text">@T("ACL")<span class="gmp-hint">@T("Droits POSIX fins.")</span></span>
+                </label>
+                <label class="gmp-box">
+                    <input type="checkbox" checked="@_Quota" @onchange="e => _Quota = e.Value is true"/>
+                    <span class="gmp-text">@T("Quota")<span class="gmp-hint">@T("Quotas utilisateur (stockages ZFS ou LVM).")</span></span>
+                </label>
+            }
+            <p class="vmx-note">@T("Un dossier de l'hôte (bind) n'est pas proposé : il donnerait accès à l'hôte Proxmox.")</p>
+        </div>
+
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.MountPointAdd))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <span class="vm-dialog-hint">@(Guest.Summary.IsRunning ? T("Au prochain redémarrage") : T("Conteneur arrêté"))</span>
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : null)" Above="true" CssClass="vm-dialog-primary">
+            <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(!CanAdd)" @onclick="AddAsync">
+                <i class="bi bi-hdd-network" aria-hidden="true"></i> @T("Ajouter le montage")
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private ErrorDetail? _ActionError, _Error;
+    private OperationTargetCard? _TargetCard;
+    private IReadOnlyList<StorageSummary> _Storages = [];
+    private string? _Storage;
+    private string _Path = "";
+    private int? _SizeGb = 8;
+    private bool _Backup = true, _ReadOnly, _Acl, _Quota, _Advanced, _Loading, _Busy, _Ready;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private long Bytes => NewVmRules.DiskBytes(_SizeGb ?? 0);
+
+    private string? PathRefusal => MountPointRules.PathRefusal(_Path, Guest.Disks.Select(d => d.MountPath));
+
+    private AddMountPointRequest Request => new() { Storage = _Storage ?? "", SizeGb = _SizeGb ?? 0, Path = _Path, Backup = _Backup, ReadOnly = _ReadOnly, Acl = _Acl, Quota = _Quota };
+
+    private bool CanAdd => _Storages.FirstOrDefault(s => s.Storage == _Storage) is { } storage && DiskMovePlanner.Fits(storage, Bytes)
+                           && ProxmoxValidator.MountPoint(Request, Guest.Disks.Select(d => d.MountPath)) is null && !_Busy && !Locked && !_Access.IsViewingAs && _Ready;
+
+    public async Task ShowAsync()
+    {
+        (_SizeGb, _Storage, _Path, _Backup, _ReadOnly, _Acl, _Quota, _Advanced, _Busy, _ActionError) = (8, null, "", true, false, false, false, false, false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        await LoadStoragesAsync();
+    }
+
+    private async Task LoadStoragesAsync()
+    {
+        _Loading = true;
+        StateHasChanged();
+        var response = await _Api.GetDiskTargetStoragesAsync(Datacenter.Id, Guest.Summary.VmId, "config");
+        (_Storages, _Error) = response.Success ? (response.Data ?? [], null) : (_Storages, response.Error);
+        // Proposed: the storage of the main disk if it has room, otherwise the one with the most.
+        var root = Guest.Disks.FirstOrDefault(d => d.Key == "rootfs")?.Storage;
+        _Storage = _Storages.FirstOrDefault(s => s.Storage == root && DiskMovePlanner.Fits(s, Bytes))?.Storage
+                   ?? _Storages.OrderByDescending(DiskMovePlanner.Free).FirstOrDefault()?.Storage;
+        _Loading = false;
+        StateHasChanged();
+    }
+
+    private async Task AddAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (!CanAdd)
+            return;
+        var g = Guest.Summary;
+        var request = Request;
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.AddMountPointAsync(Datacenter.Id, g.VmId, request), T("Point de montage — {0}", g.Name),
+            T("{0} : {1} monté sur {2}", g.Name, request.Path.Trim(), request.Storage), error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

@@ -1,0 +1,351 @@
+@using Microsoft.AspNetCore.Components.Rendering
+@*
+    Power of a VM (page header) or of the checked VMs (bulk actions of the inventory): Start,
+    Shut down ▾ (menu: "Force stop"), Restart ▾ (menu: "Reset · forced reset"), then on the right Back up, Snapshot and Migrate (in that order); big
+    buttons at the common size (na-btn of proxmox.css). "Relocate" is not a main action: "…" menu of the page.
+    Each greyed-out button says why in a tooltip (DisabledReason, visible on hover and on touch); the page decides what is allowed
+    and runs the action (confirmation and arming: GuestActionRunner).
+*@
+<div class="pw @(Compact ? "pw-compact" : "") @(Row ? "pw-row" : "")" role="group" aria-label="@Label"
+     data-own-enter @onkeydown="OnKey">
+    @if (Row)
+    {
+        @* VM page, two groups of three: power, then Back up, Snapshot and Migrate, a visible gap
+           between the two groups; the Inventory bulk bar and the Console tab keep their row in one piece. *@
+        @if (ShowPower)
+        {
+            <div class="pw-group pw-group-power" role="group" aria-label="@Label">@{ RenderPower(__builder); }</div>
+        }
+        <div class="pw-group pw-group-side" role="group" aria-label="@T("Sauvegarde et migration")">@{ RenderSide(__builder); }</div>
+    }
+    else
+    {
+        RenderPower(__builder);
+        RenderSide(__builder);
+    }
+</div>
+
+@code {
+    /// <summary>Start (or Resume), Shut down ▾, Restart ▾ and, during a shutdown, Force stop.</summary>
+    private void RenderPower(RenderTreeBuilder __builder)
+    {
+    @* Template: a template neither starts nor shuts down, as in the Inventory: these buttons are not shown. *@
+    @if (ShowPower)
+    {
+    @* Paused VM: "Resume" in place of "Start" (greyed out "Resume first"), no longer hidden in "…". *@
+    @if (ShowResume)
+    {
+        <DisabledReason Reason="@Why(PowerAction.Resume)">
+            <button type="button" class="btn-cmd na-btn pw-btn pw-start @ActionTones.Css(ActionTones.Of(PowerAction.Resume))" disabled="@(!Can(PowerAction.Resume))"
+                    title="@Help(PowerAction.Resume, T("Reprendre la VM en pause"))" @onclick="() => RunAsync(PowerAction.Resume)">
+                <i class="bi bi-play-circle" aria-hidden="true"></i><span>@T("Reprendre")</span>
+            </button>
+        </DisabledReason>
+    }
+    else
+    {
+    <DisabledReason Reason="@Why(PowerAction.Start)">
+        <button type="button" class="btn-cmd na-btn pw-btn pw-start act-green" disabled="@(!Can(PowerAction.Start))" title="@Help(PowerAction.Start, T("Démarrer"))"
+                @onclick="() => RunAsync(PowerAction.Start)">
+            <i class="bi bi-play-fill" aria-hidden="true"></i><span>@T("Démarrer")</span>
+        </button>
+    </DisabledReason>
+    }
+
+    <DisabledReason Reason="@Why(PowerAction.Shutdown)">
+        <div class="pw-split">
+            <button type="button" class="btn-cmd na-btn pw-btn pw-stop pw-main act-red" disabled="@(!Can(PowerAction.Shutdown))"
+                    title="@Help(PowerAction.Shutdown, T("Arrêt propre par l'OS (ACPI / agent)"))" @onclick="() => RunAsync(PowerAction.Shutdown)">
+                <i class="bi bi-power" aria-hidden="true"></i><span>@T("Éteindre")</span>
+            </button>
+            <button type="button" class="pw-arrow pw-stop" disabled="@(!Can(PowerAction.Stop))" aria-label="@T("Autres arrêts")" title="@Help(PowerAction.Stop, T("Autres arrêts"))"
+                    aria-haspopup="menu" aria-expanded="@(_Open == PowerAction.Stop ? "true" : "false")" @onclick="() => Toggle(PowerAction.Stop)">▾</button>
+            @if (_Open == PowerAction.Stop)
+            {
+                <div class="menu-backdrop" @onclick="Close"></div>
+                <div class="pw-menu" role="menu">
+                    <button type="button" class="btn-cmd pw-item pw-item-stop act-force" role="menuitem" title="@T("Coupe immédiatement, comme débrancher le courant (confirmation)")"
+                            @onclick="() => RunAsync(PowerAction.Stop)">
+                        <i class="bi bi-stop-fill" aria-hidden="true"></i> @T("Forcer l'arrêt")
+                    </button>
+                </div>
+            }
+        </div>
+    </DisabledReason>
+
+    <DisabledReason Reason="@Why(PowerAction.Reboot)">
+        <div class="pw-split">
+            <button type="button" class="btn-cmd na-btn pw-btn pw-reboot pw-main act-yellow @(ShowReset ? "" : "pw-alone")" disabled="@(!Can(PowerAction.Reboot))"
+                    title="@Help(PowerAction.Reboot, T("Redémarrage propre par l'OS"))" @onclick="() => RunAsync(PowerAction.Reboot)">
+                <i class="bi bi-arrow-repeat" aria-hidden="true"></i><span>@T("Redémarrer")</span>
+            </button>
+            @* A container has no hardware reset: no menu (it would always be greyed out). *@
+            @if (ShowReset)
+            {
+                <button type="button" class="pw-arrow pw-reboot" disabled="@(!Can(PowerAction.Reset))" aria-label="@T("Autres redémarrages")"
+                        title="@Help(PowerAction.Reset, T("Autres redémarrages"))" aria-haspopup="menu" aria-expanded="@(_Open == PowerAction.Reset ? "true" : "false")"
+                        @onclick="() => Toggle(PowerAction.Reset)">▾</button>
+                @if (_Open == PowerAction.Reset)
+                {
+                    <div class="menu-backdrop" @onclick="Close"></div>
+                    <div class="pw-menu" role="menu">
+                        <button type="button" class="btn-cmd pw-item pw-item-reset act-force-yellow" role="menuitem" title="@T("Reset matériel forcé, comme le bouton reset du boîtier (confirmation)")"
+                                @onclick="() => RunAsync(PowerAction.Reset)">
+                            <i class="bi bi-lightning-fill" aria-hidden="true"></i> @T("Réinitialiser") <small>@T("sans prévenir l'OS")</small>
+                        </button>
+                    </div>
+                }
+            }
+        </div>
+    </DisabledReason>
+
+    @* Shutdown or restart in progress (VM page): "Force stop" comes out of the ▾ menu, the only action still possible. *@
+    @if (ShowForceStop)
+    {
+        <DisabledReason Reason="@Why(PowerAction.Stop)">
+            <button type="button" class="btn-cmd na-btn pw-btn pw-force act-force" disabled="@(!Can(PowerAction.Stop))"
+                    title="@Help(PowerAction.Stop, T("Coupe immédiatement, comme débrancher le courant (confirmation)"))" @onclick="() => RunAsync(PowerAction.Stop)">
+                <i class="bi bi-stop-fill" aria-hidden="true"></i><span>@T("Forcer l'arrêt")</span>
+            </button>
+        </DisabledReason>
+    }
+    }
+    }
+
+    /// <summary>Back up (or Stop the backup), Snapshot ▾ and Migrate.</summary>
+    private void RenderSide(RenderTreeBuilder __builder)
+    {
+
+    @if (HasBackup)
+    {
+        @* Back up, or during a backup "Stop the backup", just before "Migrate". *@
+        @if (BackupRunning)
+        {
+            <button type="button" class="btn-cmd na-btn pw-btn pw-backup act-red" disabled="@StopBackupDisabled" title="@T("Arrêter la sauvegarde en cours (confirmation)")"
+                    @onclick="OnStopBackup">
+                <i class="bi bi-stop-circle" aria-hidden="true"></i><span>@T("Arrêter la sauvegarde")</span>
+            </button>
+        }
+        else
+        {
+            <DisabledReason Reason="@(BackupDisabled ? BackupTitle : null)">
+                <button type="button" class="btn-cmd na-btn pw-btn pw-backup @ActionTones.Css(ActionTone.Blue) @(BackupExpanded == true ? "pw-active" : "")" disabled="@BackupDisabled" title="@(BackupDisabled ? null : BackupTitle)"
+                        aria-expanded="@(BackupExpanded is { } expanded ? expanded ? "true" : "false" : null)" @onclick="OnBackup">
+                    <i class="bi bi-archive" aria-hidden="true"></i><span>@T("Sauvegarder")</span>
+                </button>
+            </DisabledReason>
+        }
+    }
+    @if (OnSnapshot.HasDelegate)
+    {
+        <DisabledReason Reason="@(SnapshotDisabled ? SnapshotTitle : null)">
+            @if (OnSnapshotLast.HasDelegate)
+            {
+                @* ▾ arrow of the Snapshot button: the last snapshot as header, then Delete the last one (white), Roll back to the last one (grey), Roll back to the last one then delete (mid-dark grey) (menu shared by the VM page and the bulk bar). *@
+                <div class="pw-split">
+                    <button type="button" class="btn-cmd na-btn pw-btn pw-snapshot pw-main @ActionTones.Css(ActionTone.Neutral)" disabled="@SnapshotDisabled" title="@(SnapshotDisabled ? null : SnapshotTitle)" @onclick="OnSnapshot">
+                        <i class="bi @CommandIcons.Snapshot" aria-hidden="true"></i><span>@T("Snapshot")</span>
+                    </button>
+                    <button type="button" class="pw-arrow pw-snapshot @ActionTones.Css(ActionTone.Neutral)" disabled="@SnapshotDisabled" aria-label="@T("Revenir au dernier snapshot, le supprimer")" title="@(SnapshotDisabled ? null : T("Dernier snapshot : revenir, supprimer"))"
+                            aria-haspopup="menu" aria-expanded="@(_SnapshotMenu ? "true" : "false")" @onclick="() => _SnapshotMenu = !_SnapshotMenu">▾</button>
+                    @if (_SnapshotMenu)
+                    {
+                        <div class="menu-backdrop" @onclick="Close"></div>
+                        <div class="pw-menu pw-menu-snapshot" role="menu">
+                            <p class="pw-menu-head">@SnapshotLastHeader</p>
+                            @if (SnapshotLastCanDelete)
+                            {
+                                <button type="button" class="btn-cmd pw-item @ActionTones.Css(ActionTone.Pale)" role="menuitem" disabled="@(SnapshotLastWhy is not null)" title="@SnapshotLastWhy"
+                                        @onclick="() => RunLastAsync(SnapshotLastAction.Delete)">
+                                    <i class="bi @CommandIcons.Delete" aria-hidden="true"></i> @SnapshotLastLabel(SnapshotLastAction.Delete)
+                                </button>
+                            }
+                            <button type="button" class="btn-cmd pw-item @ActionTones.Css(ActionTone.Grey)" role="menuitem" disabled="@(SnapshotLastWhy is not null)" title="@SnapshotLastWhy"
+                                    @onclick="() => RunLastAsync(SnapshotLastAction.Rollback)">
+                                <i class="bi @CommandIcons.Rollback" aria-hidden="true"></i> @SnapshotLastLabel(SnapshotLastAction.Rollback)
+                            </button>
+                            @if (SnapshotLastCanDelete)
+                            {
+                                <button type="button" class="btn-cmd pw-item @ActionTones.Css(ActionTone.Slate)" role="menuitem" disabled="@(SnapshotLastWhy is not null)" title="@SnapshotLastWhy"
+                                        @onclick="() => RunLastAsync(SnapshotLastAction.RollbackDelete)">
+                                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @SnapshotLastLabel(SnapshotLastAction.RollbackDelete)
+                                </button>
+                            }
+                            @if (SnapshotLastWhy is { } why)
+                            {
+                                <p class="pw-menu-why">@why</p>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+            else
+            {
+                <button type="button" class="btn-cmd na-btn pw-btn pw-snapshot @ActionTones.Css(ActionTone.Neutral)" disabled="@SnapshotDisabled" title="@(SnapshotDisabled ? null : SnapshotTitle)" @onclick="OnSnapshot">
+                    <i class="bi @CommandIcons.Snapshot" aria-hidden="true"></i><span>@T("Snapshot")</span>
+                </button>
+            }
+        </DisabledReason>
+    }
+    @if (ShowMigrate && OnMigrate.HasDelegate)
+    {
+        <DisabledReason Reason="@(MigrateDisabled ? MigrateTitle : null)" CssClass="why-end">
+            <button type="button" class="btn-cmd na-btn pw-btn pw-migrate @ActionTones.Css(ActionTone.Violet)" disabled="@MigrateDisabled" title="@(MigrateDisabled ? null : MigrateTitle)" @onclick="OnMigrate">
+                <i class="bi bi-arrow-left-right" aria-hidden="true"></i><span>@T("Migrer")</span>
+            </button>
+        </DisabledReason>
+    }
+    }
+
+    /// <summary>Start, Shut down and Restart are shown; false for a template (it is not powered on).</summary>
+    [Parameter]
+    public bool ShowPower { get; set; } = true;
+
+    private PowerAction? _Open;
+
+    /// <summary>Name of the group for screen readers ("Power", "Power of 3 VMs").</summary>
+    [Parameter]
+    public string Label { get; set; } = T("Alimentation");
+
+    /// <summary>Action allowed now (state, rights, lock); otherwise the button is greyed out.</summary>
+    [Parameter, EditorRequired]
+    public Func<PowerAction, bool> Allowed { get; set; } = _ => false;
+
+    /// <summary>Tooltip of an action (reason of a greyed-out button); null: the default help.</summary>
+    [Parameter]
+    public Func<PowerAction, string?>? Title { get; set; }
+
+    /// <summary>"Reset" menu under Restart (absent for a container, which has no hardware reset).</summary>
+    [Parameter]
+    public bool ShowReset { get; set; } = true;
+
+    [Parameter]
+    public EventCallback<PowerAction> OnPower { get; set; }
+
+    [Parameter]
+    public bool ShowMigrate { get; set; } = true;
+
+    [Parameter]
+    public bool MigrateDisabled { get; set; }
+
+    [Parameter]
+    public string? MigrateTitle { get; set; }
+
+    [Parameter]
+    public EventCallback OnMigrate { get; set; }
+
+    /// <summary>"Snapshot" (VM page), between Back up and Migrate: Snapshots tab, name to type; without a delegate, no button.</summary>
+    [Parameter]
+    public EventCallback OnSnapshot { get; set; }
+
+    [Parameter]
+    public bool SnapshotDisabled { get; set; }
+
+    [Parameter]
+    public string? SnapshotTitle { get; set; }
+
+    /// <summary>
+    ///     ▾ menu of the Snapshot button ("Roll back to the last snapshot", "… and delete it", "Delete the last snapshot"); without a delegate, no
+    ///     arrow. A single menu for a VM page and for the VMs checked in the Inventory.
+    /// </summary>
+    [Parameter]
+    public EventCallback<SnapshotLastAction> OnSnapshotLast { get; set; }
+
+    /// <summary>Menu header: the last snapshot (name, date, time), "No snapshot", or what the action targets for several VMs.</summary>
+    [Parameter]
+    public string? SnapshotLastHeader { get; set; }
+
+    /// <summary>Reason for greying out the menu choices (no snapshot, list being read, mixed datacenters); null if they are possible.</summary>
+    [Parameter]
+    public string? SnapshotLastWhy { get; set; }
+
+    /// <summary>The right to delete a snapshot is there: "… and delete it" and "Delete" are offered.</summary>
+    [Parameter]
+    public bool SnapshotLastCanDelete { get; set; }
+
+    /// <summary>Several VMs checked: the labels say "of each".</summary>
+    [Parameter]
+    public bool SnapshotLastEach { get; set; }
+
+    private bool _SnapshotMenu;
+
+    private static string SnapshotLastLabel(SnapshotLastAction action) => action switch
+    {
+        SnapshotLastAction.Rollback => T("Revenir au dernier"),
+        SnapshotLastAction.RollbackDelete => T("Revenir au dernier, puis supprimer"),
+        _ => T("Supprimer le dernier")
+    };
+
+    private async Task RunLastAsync(SnapshotLastAction action)
+    {
+        _SnapshotMenu = false;
+        await OnSnapshotLast.InvokeAsync(action);
+    }
+
+    /// <summary>"Back up" (VM page): backup window; without a delegate, no button.</summary>
+    [Parameter]
+    public EventCallback OnBackup { get; set; }
+
+    [Parameter]
+    public bool BackupDisabled { get; set; }
+
+    [Parameter]
+    public string? BackupTitle { get; set; }
+
+    /// <summary>"Back up" opens a panel (bulk bar of the Inventory): open (true) or closed (false); null: a window (page).</summary>
+    [Parameter]
+    public bool? BackupExpanded { get; set; }
+
+    /// <summary>A backup holds the VM: the button becomes "Stop the backup" (<see cref="OnStopBackup" />).</summary>
+    [Parameter]
+    public bool BackupRunning { get; set; }
+
+    [Parameter]
+    public EventCallback OnStopBackup { get; set; }
+
+    [Parameter]
+    public bool StopBackupDisabled { get; set; }
+
+    private bool HasBackup => OnBackup.HasDelegate || (BackupRunning && OnStopBackup.HasDelegate);
+
+    /// <summary>"Force stop" as a button (shutdown or restart in progress, wherever it comes from), no longer only in the ▾ menu.</summary>
+    [Parameter]
+    public bool ShowForceStop { get; set; }
+
+    /// <summary>Paused VM: "Resume" in place of "Start".</summary>
+    [Parameter]
+    public bool ShowResume { get; set; }
+
+    /// <summary>Buttons on one line, icon on the left (Console tab of the page).</summary>
+    [Parameter]
+    public bool Compact { get; set; }
+
+    /// <summary>VM page: icon to the left of the label, the six buttons on one row; elsewhere (bulk bar), the big buttons.</summary>
+    [Parameter]
+    public bool Row { get; set; }
+
+    private bool Can(PowerAction action) => Allowed(action);
+
+    /// <summary>Help on hover over an active button; greyed out, its reason goes into the tooltip.</summary>
+    private string? Help(PowerAction action, string help) => Can(action) ? help : null;
+
+    /// <summary>Reason of a greyed-out button (tooltip); null if it is active.</summary>
+    private string? Why(PowerAction action) => Can(action) ? null : Title?.Invoke(action) ?? T("Pas possible pour le moment");
+
+    private void Toggle(PowerAction menu) => _Open = _Open == menu ? null : menu;
+
+    private void Close() => (_Open, _SnapshotMenu) = (null, false);
+
+    /// <summary>Escape closes the open ▾ menu (Force stop, Reset).</summary>
+    private void OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            (_Open, _SnapshotMenu) = (null, false);
+    }
+
+    private async Task RunAsync(PowerAction action)
+    {
+        _Open = null;
+        await OnPower.InvokeAsync(action);
+    }
+}

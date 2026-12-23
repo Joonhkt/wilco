@@ -1,0 +1,757 @@
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Nav
+@inject IJSRuntime _Js
+@inject AccessState _Access
+@inject VulnerabilitySortState _Sort
+@inject IToastService _Toasts
+@implements IDisposable
+
+@*
+    Reports › Vulnerabilities: two views to choose from, by software (default) and by VM, choice saved for the
+    person; coverage (VMs read, not read: why), counters by severity; one row per software and version, ordered by severity, its worst
+    vulnerability, its support, its VMs, what to do. System packages: critical and high only (the rest under Installed). Database unreachable:
+    last dated reading, "Retry". "?vm=dc:n" (badge of a service or of a page): filtered on the VM.
+    Detail on click: a row by software opens just below (several at once, a new click
+    closes it); VMs whose packages are not checked: one grey line per reason (SELinux, unsupported system, rpm error).
+    Package updates: "Update openssl on 2 VMs" in the detail (greyed out with its reason when
+    none of its VMs qualifies); view by VM: checkboxes and the grouped bar with this single action.
+    Sort: "Severity" (default) or "Real risk" (exploited according to CISA, then exposed, then the rest, each by
+    EPSS), kept for the session; "Exploitation" column, "Known attacks" tile; KEV or EPSS unreachable: dated grey line, Retry.
+    "Scan all VMs and LXCs": re-reads the software of the visible VMs and LXCs then the databases (a job, followed in Tasks);
+    greyed out with its reason during a scan, the report re-read every 10 s until it ends; right after one's own click: "Scan started ›", a link
+    to its job, the greyed "a scan is already running" staying for another click or another person.
+    Vulnerabilities without a published fix: banner "N up-to-date machines are waiting for a fix" (link to
+    the Inventory filtered on them), badge "Up to date, waiting" in the view by VM, groups and "Mute" in the detail; Debian
+    tracker unreachable: dated banner, Retry.
+*@
+@* Datacenter: the Inventory bar next to the report title (number of vulnerable machines), choice kept in the address ("?dc="). *@
+@if (_Report is { Datacenters.Count: > 1 } dcReport)
+{
+    <SectionContent SectionName="@ReportsPage.TitleActions">
+        <DatacenterTabs Items="DcTabs(dcReport)" Selected="@(_Dc.Length == 0 && dcReport.Datacenters.Count == 1 ? dcReport.Datacenters[0].DatacenterId : _Dc)" AllCount="@VulnerabilitiesReportRules.FlawedMachineCount(dcReport, "")"
+                        AllTitle="@T("Les machines de tous les datacenters")" OnSelect="@((string id) => SelectDatacenter(id))"/>
+    </SectionContent>
+}
+@* "Scan all VMs and LXCs" in the reports header, next to Read again and in the same style. *@
+<SectionContent SectionName="@ReportsPage.HeadActions">
+    @if (_Report is { ScanBlocked: not null } && _Started is { } started)
+    {
+        <a class="btn refresh-btn btn-cmd vr-head-btn" href="@(started.Length > 0 ? JobRules.PagePath(started) : "/tasks?tab=jobs")" title="@T("Suivre le scan dans Tâches")">
+            <i class="bi bi-hourglass-split" aria-hidden="true"></i> @T("Scan lancé") ›
+        </a>
+    }
+    else if (_Report is { } scanned)
+    {
+        <DisabledReason Reason="@scanned.ScanBlocked">
+            <button type="button" class="btn refresh-btn btn-cmd vr-head-btn" disabled="@(_Scanning || scanned.ScanBlocked is not null)" @onclick="ScanAsync">
+                @if (_Scanning || scanned.ScanBlocked is not null) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-repeat" aria-hidden="true"></i> } @T("Scanner toutes les VM et LXC")
+            </button>
+        </DisabledReason>
+    }
+</SectionContent>
+<div class="vr">
+    <div class="vr-bar" data-row-fit="filters">
+        <div class="vr-pills" data-rf-keep role="group" aria-label="@T("Vue")">
+            <button type="button" class="vr-pill @(!_ByVm ? "active" : "")" aria-pressed="@(!_ByVm ? "true" : "false")" @onclick="() => ShowByVmAsync(false)">@T("Par logiciel")</button>
+            <button type="button" class="vr-pill @(_ByVm ? "active" : "")" aria-pressed="@(_ByVm ? "true" : "false")" @onclick="() => ShowByVmAsync(true)">@T("Par VM")</button>
+        </div>
+        <CsvExportButton FileName="@(_ByVm ? "failles-par-vm" : "failles-par-logiciel")" Build="BuildCsv"/>
+        @if (!_ByVm)
+        {
+            <div class="vr-pills" role="group" aria-label="@T("Tri")">
+                <button type="button" class="vr-pill @(!_RealRisk ? "active" : "")" aria-pressed="@(!_RealRisk ? "true" : "false")" @onclick="() => SortBy(false)">@T("Gravité")</button>
+                <button type="button" class="vr-pill @(_RealRisk ? "active" : "")" aria-pressed="@(_RealRisk ? "true" : "false")" @onclick="() => SortBy(true)">@T("Risque réel")</button>
+            </div>
+        }
+        @if (_Report is { Datacenters.Count: > 1 } r)
+        {
+            <SingleSelect TValue="string" Icon="bi-bug" Filter="true" AriaLabel="Objet" Options="KindOptions" Value="@(Kind ?? "")" ValueChanged="@(v => NavigateFilter("object", v))"/>
+        }
+        <ReportClientFilter Code="@(ClientQuery ?? "")" ScopeChanged="@(c => _Client = c)"/>
+        @* "My VMs": the VMs created by the person with wilco, read from the audit log; combines with the datacenter. *@
+        @if (_Report is not null)
+        {
+            <div class="report-pills vr-mine" role="group" aria-label="@T("Créateur")">
+                <button type="button" class="report-pill @(_Mine ? "active" : "")" aria-pressed="@(_Mine ? "true" : "false")" disabled="@(_MineError is not null)"
+                        title="@(_MineError is not null ? T("Journal d'audit injoignable : « Mes VM » indisponible pour l'instant") : T("Les VM que vous avez créées (Nouvelle VM, Cloner, Labo, Restaurer), d'après le journal d'audit"))"
+                        @onclick="() => _Mine = !_Mine">
+                    <i class="bi bi-person" aria-hidden="true"></i> @T("Mes VM")
+                    @if (_MineSet is not null)
+                    {
+                        <span class="vr-mine-count">@_MineSet.Count</span>
+                    }
+                </button>
+            </div>
+        }
+        @if (_Report is not null && (OsChoices.Count > 1 || !string.IsNullOrEmpty(OsQuery)))
+        {
+            <MultiSelect TValue="string" Icon="bi-windows" Label="OS" AllLabel="Tous les OS" Options="OsOptions" Selected="OsSelected" SelectedChanged="OsChanged"/>
+        }
+        <input type="search" class="form-control vr-search" data-rf-keep @bind="_Search" @bind:event="oninput" placeholder="@T("VM, logiciel ou CVE")" aria-label="@T("Rechercher")"/>
+        @if (_Vm is { } vm)
+        {
+            <span class="vr-chip">
+                @T("VM : {0}", VmName(vm) ?? vm.VmId.ToString(CultureInfo.CurrentCulture))
+                <button type="button" class="vr-chip-x" aria-label="@T("Toutes les VM")" title="@T("Toutes les VM")" @onclick="ClearVm"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+            </span>
+        }
+        <span class="vr-spacer"></span>
+        @if (_Mutes.Count > 0)
+        {
+            <button type="button" class="vr-pill vr-mutes" title="@T("Failles et paquets en sourdine : raison, revue, par qui")" @onclick="ShowMutesAsync">
+                <i class="bi bi-volume-mute" aria-hidden="true"></i> @T("Sourdines")<span class="title-count">@_Mutes.Count</span>
+            </button>
+        }
+        @if (_Report?.Osv.LastSuccess is { } at)
+        {
+            <span class="vr-read" title="@T("Failles et fins de support relues chaque nuit")">@FreshText(at)</span>
+        }
+    </div>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (_Report is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else
+    {
+        var report = _Report;
+        @if (_MineError is not null)
+        {
+            <div class="vr-banner" role="status">
+                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                <span><strong>@T("Journal d'audit injoignable.")</strong> @T("« Mes VM » est indisponible ; la liste ci-dessous reste complète. Rien n'est perdu : les créateurs reviennent avec le journal.")</span>
+                <button type="button" class="btn btn-outline-secondary btn-sm btn-cmd" @onclick="LoadMineAsync">
+                    <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")
+                </button>
+            </div>
+        }
+        @Banner(T("Base des failles"), "OSV", report.Osv)
+        @Banner(T("Base des fins de support"), "endoflife.date", report.EndOfLife)
+        @Banner(T("Base des failles Windows"), "MSRC", report.Msrc)
+        @Banner(T("Traqueur Debian"), "security-tracker.debian.org", report.Debian)
+        @Signals(report)
+        @Awaiting(report)
+
+        var rows = Rows(report);
+        var unread = report.Unread.Where(u => (_Dc.Length == 0 || u.Guest.DatacenterId == _Dc) && IsMine(u.Guest) && OsMajorRules.Matches(OsQuery, u.Guest.Os) && InScope(u.Guest)).ToList();
+        var os = VulnerabilityCoverageRules.Count(report.ReadGuests.Where(g => IsMine(g) && InScope(g)), unread.Select(u => u.Guest), _Dc, OsQuery);
+        var scoped = Kind is "vm" or "node" || _Vm is not null || ClientScope is not null;
+        var read = string.IsNullOrEmpty(OsQuery) && !scoped ? Read(report) : os.ReadVms;
+        // Nodes are counted apart: neither in "Guests read" nor in "running".
+        var unreadVms = unread.Count(u => u.Guest.Node is null);
+        var nodes = _Mine || ClientScope is not null ? 0 : string.IsNullOrEmpty(OsQuery) && !scoped ? report.ReadNodes + unread.Count(u => u.Guest.Node is not null) : os.Nodes;
+        @* Grouped actions bar placed at the top (My account): above the tiles, below the filters, without pushing anything. *@
+        <BulkBarTopSlot/>
+        <section class="vr-tiles" aria-label="@T("En bref")" data-row-fit="kpi">
+            <button type="button" class="vr-tile vr-tile-cover @(_ShowUnread ? "active" : "")" aria-pressed="@(_ShowUnread ? "true" : "false")" disabled="@(unread.Count == 0)"
+                    title="@(unread.Count == 0 ? T("Toutes les VM en marche sont lues") : T("Voir les VM non lues"))" @onclick="() => _ShowUnread = !_ShowUnread">
+                <strong>@read / @(read + unreadVms)</strong>
+                <span><i class="bi bi-pc-display" aria-hidden="true"></i> @ReportCountTexts.ReadCover(read, unreadVms)@(nodes > 0 ? " · " + Words.N(nodes, T("nœud"), T("nœuds")) : "")</span>
+                <span class="vr-track" aria-hidden="true"><span class="vr-fill" style="width: @Percent(read, read + unreadVms)%"></span></span>
+            </button>
+            @Tile(ExploitRules.ExploitedCount(rows), T("attaque connue"), T("attaques connues"), "vr-tone-kev", "bi-crosshair", VulnerabilityTileFilter.Exploited, T("Failles utilisées dans des attaques ailleurs (liste KEV de la CISA), sur les VM lues ; rien n'indique qu'elles l'ont été chez vous"))
+            @Tile(rows.Count(x => x.Risk == SoftwareRisk.Critical), T("critique"), T("critiques"), "vr-tone-critical", "bi-exclamation-octagon", VulnerabilityTileFilter.Critical, T("Logiciels dont la faille la plus grave est critique : chaque logiciel et version compte une fois, quel que soit le nombre de ses VM ou de ses CVE"))
+            @Tile(rows.Count(x => x.Risk == SoftwareRisk.High), T("haute"), T("hautes"), "vr-tone-high", "bi-exclamation-triangle", VulnerabilityTileFilter.High, T("Logiciels dont la faille la plus grave est haute : chaque logiciel et version compte une fois, quel que soit le nombre de ses VM ou de ses CVE"))
+            @Tile(rows.Count(x => x.Risk == SoftwareRisk.Medium), T("moyenne"), T("moyennes"), "vr-tone-medium", "bi-exclamation-circle", VulnerabilityTileFilter.Medium)
+            @Tile(rows.Count(x => x.Risk == SoftwareRisk.EndOfLife), T("fin de support"), T("fins de support"), "vr-tone-eol", "bi-calendar-x", VulnerabilityTileFilter.EndOfLife)
+        </section>
+
+        @if (_Mine && _MineSet is not null)
+        {
+            <p class="vr-mine-note">
+                <i class="bi bi-person-check" aria-hidden="true"></i>
+                <span><strong>@Words.N(_MineSet.Count, T("VM créée par vous"), T("VM créées par vous"))</strong>@T(" : ")@T("lues dans le journal d'audit (Nouvelle VM, Cloner, Labo, Restaurer). Les VM créées dans Proxmox, ou avant le début du journal, n'ont pas de créateur connu.")</span>
+            </p>
+        }
+
+        @Unchecked(report.Unchecked.Where(u => Keeps(u.Guest)).ToList())
+
+        var shown = rows.Where(row => VulnerabilityTileFilter.Keeps(row, Risk)).ToList();
+        // Nothing shown: the export does not reuse the rows of a previous render; BySoftware / ByVm fill them when there are any.
+        _CsvSoftware = [];
+        _CsvVms = [];
+
+        @if (_ShowUnread && unread.Count > 0)
+        {
+            @Unread(unread)
+        }
+        else if (_Mine && _MineSet is { Count: 0 })
+        {
+            <div class="vr-card vr-empty">
+                <span class="vr-empty-ico" aria-hidden="true"><i class="bi bi-person"></i></span>
+                <strong>@T("Aucune VM créée par vous")<span class="vr-dot">.</span></strong>
+                <span>@T("Le journal ne connaît que les VM créées avec wilco. Celles créées dans Proxmox, ou avant le début du journal, n'ont pas de créateur connu.")</span>
+                <span class="vr-empty-actions">
+                    <button type="button" class="btn btn-secondary btn-sm btn-cmd" @onclick="() => _Mine = false"><i class="bi bi-people" aria-hidden="true"></i> @T("Voir toutes les VM")</button>
+                </span>
+            </div>
+        }
+        else if (shown.Count == 0 && !string.IsNullOrEmpty(OsQuery) && os.IsEmpty)
+        {
+            <p class="text-muted">@T("Aucune machine pour ce filtre.")</p>
+        }
+        else if (shown.Count == 0 && ClientScope is { Count: 0 })
+        {
+            @* Client without a VM: say so, not "no VM read". *@
+            <p class="text-muted">@T("Aucune VM pour ce client.")</p>
+        }
+        else if (shown.Count == 0 && (_Search.Trim().Length > 0 || _Vm is not null || Risk is not null))
+        {
+            <p class="text-muted">@T("Rien à risque pour ce filtre.")</p>
+        }
+        else if (shown.Count == 0)
+        {
+            <div class="vr-card vr-empty">
+                <span class="vr-empty-ico" aria-hidden="true"><i class="bi bi-shield-check"></i></span>
+                <strong>@T("Rien à risque")<span class="vr-dot">.</span></strong>
+                <span>@(read == 0 ? T("Aucune VM lue pour l'instant : logiciels lus avec les services, une minute après le démarrage puis toutes les 24 h.") : ReportCountTexts.NothingFound(read))</span>
+            </div>
+        }
+        else if (_ByVm)
+        {
+            @ByVm(report, shown)
+        }
+        else
+        {
+            @BySoftware(shown)
+        }
+    }
+    @* Fixed (reports in the database): vulnerabilities gone from a re-read VM, since the delay set in Settings, with their date. *@
+    @if (_History is { Fixed.Count: > 0 } stored)
+    {
+        <ReportSection Title="@T("Corrigées")" Sub="@T("disparues d'une VM relue")" Pill="@stored.Fixed.Count.ToString(System.Globalization.CultureInfo.CurrentCulture)" PillTone="ok" Open="false"
+                       Anchor="vr-fixed">
+            <table class="table table-sm vr-fixed">
+                <tbody>
+                @foreach (var f in stored.Fixed)
+                {
+                    <tr>
+                        <td>@f.GuestName</td>
+                        <td><span class="vr-cve">@(f.Cve ?? f.VulnerabilityId)</span></td>
+                        <td>@f.Package @f.Version</td>
+                        <td class="vr-fixed-at">@T("corrigée le {0}", DisplayFormat.Date(f.FixedAt))</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </ReportSection>
+    }
+</div>
+
+<VulnerabilityMutesDialog @ref="_MutesDialog" Mutes="_Mutes" CanUnmute="CanUpdate" OnChanged="LoadAsync"/>
+@if (CanUpdate)
+{
+    <GuestPackagesDialog @ref="_PackagesDialog"/>
+    <VulnerabilityMuteDialog @ref="_MuteDialog" OnChanged="LoadAsync"/>
+}
+
+@code {
+    /// <summary>
+    ///     Up-to-date systems waiting for a fix (report filters applied): a short sentence, then one badge per family
+    ///     (VMs, LXCs, Docker, nodes) like the Inventory types; a click hides or shows it ("?hide-awaiting="). Never a total
+    ///     that mixes the families.
+    /// </summary>
+    private RenderFragment Awaiting(VulnerabilityReportDto report) => __builder =>
+    {
+        var awaiting = report.Awaiting.Where(a => KeepsBase(a.Guest)).ToList();
+        if (awaiting.Count == 0)
+            return;
+        var hidden = HiddenFamilies;
+        var shown = awaiting.Where(a => !hidden.Hides(a.Guest.Family)).ToList();
+        <div class="vr-banner vr-banner-info" role="status">
+            <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+            <span>
+                <strong>@VulnerabilitiesReportRules.AwaitingTitle(awaiting.Count)</strong>
+                <span class="vr-sub">@T("Leurs failles n'ont pas encore de correctif publié ; la cloche prévient quand il paraît.")</span>
+            </span>
+            <span class="vr-await-kinds" role="group" aria-label="@T("Type")">
+                @foreach (var (family, _) in AwaitingFamilies.Order)
+                {
+                    var rows = awaiting.Where(a => a.Guest.Family == family).ToList();
+                    if (rows.Count == 0)
+                        continue;
+                    var on = !hidden.Hides(family);
+                    var waiting = rows.Sum(a => a.Waiting);
+                    <button type="button" class="vr-await-pill @(on ? "active" : "")" aria-pressed="@(on ? "true" : "false")"
+                            title="@(Words.N(waiting, T("faille attend un correctif"), T("failles attendent un correctif")) + " : " + (on ? T("un clic les masque") : T("un clic les affiche")))"
+                            @onclick="@(() => _Nav.NavigateTo(_Nav.GetUriWithQueryParameter("hide-awaiting", hidden.Toggle(family).Key)))">
+                        <i class="bi @(on ? "bi-check-square-fill" : "bi-square") vr-await-check" aria-hidden="true"></i>
+                        @FamilyLabel(family) <span class="vr-await-count">@rows.Count</span>
+                    </button>
+                }
+            </span>
+            @foreach (var dc in shown.Where(a => a.Guest.Node is null).GroupBy(a => a.Guest.DatacenterId))
+            {
+                <a class="btn btn-outline-secondary btn-sm btn-cmd" href="@($"{AppLinks.Inventory(dc.Key)}&ids={string.Join(',', dc.Select(a => a.Guest.VmId.ToString(CultureInfo.InvariantCulture)))}&from=vulnerabilities")">
+                    <i class="bi bi-list-ul" aria-hidden="true"></i> @(report.Datacenters.Count > 1 ? T("Voir dans l'Inventaire ({0})", dc.First().Guest.DatacenterName) : T("Voir dans l'Inventaire"))
+                </a>
+            }
+        </div>
+    };
+
+    /// <summary>
+    ///     Tile of a count, clickable: a link that filters the list on what it counts ("?risk=…"); filter set, the tile
+    ///     is marked and a new click removes it. The counts remain those of the whole list (ignoring the tile filter).
+    /// </summary>
+    private RenderFragment Tile(int count, string one, string many, string tone, string icon, string filter, string? title = null) => __builder =>
+    {
+        var active = Risk == filter;
+        <a class="vr-tile vr-tile-link @(active ? "active" : "")" href="@_Nav.GetUriWithQueryParameter("risk", active ? null : filter)"
+           aria-current="@(active ? "true" : null)" title="@(title ?? (active ? T("Afficher toute la liste") : T("Filtrer la liste")))">
+            <strong class="@(count > 0 ? tone : "")">@count</strong>
+            <span><i class="bi @icon" aria-hidden="true"></i> @(count > 1 ? many : one)</span>
+        </a>
+    };
+
+    /// <summary>Database unreachable: since when, why, what stays up to date; never reached: vulnerabilities unknown.</summary>
+    private RenderFragment Banner(string title, string name, VulnerabilitySourceDto source) => __builder =>
+    {
+        if (source.Error is null)
+            return;
+        <div class="vr-banner" role="status">
+            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+            <span>
+                @if (source.LastSuccess is { } last)
+                {
+                    <strong>@T("{0} injoignable.", title)</strong>
+                    @(" " + T("{0} ne répond pas depuis le {1} ({2}). Dernière lecture du {3} gardée ; versions à jour.", name,
+                        DisplayFormat.DayAt(source.FailedAt ?? last), source.Error,
+                        DisplayFormat.DayAt(last)))
+                }
+                else
+                {
+                    <strong>@T("{0} jamais jointe.", title)</strong>
+                    @(" " + T("{0} : {1}. Versions seules ; le reste est inconnu.", name, source.Error))
+                }
+            </span>
+            <button type="button" class="btn btn-outline-secondary btn-sm btn-cmd" disabled="@_Retrying" @onclick="RetryAsync">
+                @if (_Retrying) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> } @T("Réessayer")
+            </button>
+        </div>
+    };
+
+    /// <summary>
+    ///     KEV or EPSS list unreachable: a dated grey line, the last reading kept, "Retry"; EPSS never
+    ///     reached: ordered by severity within each group.
+    /// </summary>
+    private RenderFragment Signals(VulnerabilityReportDto report) => __builder =>
+    {
+        if (report.Kev.Error is null && report.Epss.Error is null)
+            return;
+        <div class="vr-grays">
+            @if (report.Kev.Error is { } kev)
+            {
+                @Gray(report.Kev.LastSuccess is { } last
+                    ? T("Liste des attaques connues (KEV de la CISA) injoignable depuis le {0} ({1}). Dernière lecture du {2} gardée.", DisplayFormat.DayAt(report.Kev.FailedAt ?? last), kev, DisplayFormat.DayAt(last))
+                    : T("Liste des attaques connues (KEV de la CISA) jamais jointe ({0}) : aucune faille marquée « attaques connues ».", kev))
+            }
+            @if (report.Epss.Error is { } epss)
+            {
+                @Gray(report.Epss.LastSuccess is { } last
+                    ? T("Probabilités d'exploitation (FIRST, EPSS) injoignables depuis le {0} ({1}). Dernière lecture du {2} gardée.", DisplayFormat.DayAt(report.Epss.FailedAt ?? last), epss, DisplayFormat.DayAt(last))
+                    : T("Probabilités d'exploitation (FIRST, EPSS) jamais jointes ({0}) : rangées par gravité dans chaque groupe.", epss))
+            }
+        </div>
+    };
+
+    private RenderFragment Gray(string text) => __builder =>
+    {
+        <p class="vr-gray">
+            <i class="bi bi-info-circle" aria-hidden="true"></i>
+            <span>@text</span>
+            <button type="button" class="btn btn-outline-secondary btn-sm btn-cmd" disabled="@_Retrying" @onclick="RetryAsync">
+                @if (_Retrying) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> } @T("Réessayer")
+            </button>
+        </p>
+    };
+
+    /// <summary>Head of a group in the "Real risk" sort: its badge and its count.</summary>
+    private static RenderFragment RealHead(RealRiskGroup group, int count) => __builder =>
+    {
+        var n = Words.N(count, T("logiciel"), T("logiciels"));
+        @switch (group)
+        {
+            case RealRiskGroup.Exploited:
+                <ExploitChip Kind="ExploitChipKind.Kev" Text="@T("attaques connues")"/>
+                <span class="vr-group-count">@T("{0}, failles utilisées dans des attaques ailleurs d'après la CISA", n)</span>
+                break;
+            case RealRiskGroup.Exposed:
+                <ExploitChip Kind="ExploitChipKind.Exposed" Text="@T("exposé")"/>
+                <span class="vr-group-count">@T("{0}, sur un port ouvert", n)</span>
+                break;
+            case RealRiskGroup.Other:
+                <ExploitChip Kind="ExploitChipKind.Quiet" Text="@T("non exposé")"/>
+                <span class="vr-group-count">@n</span>
+                break;
+            default:
+                <span class="@VulnerabilityDisplay.Css(SoftwareRisk.EndOfLife)">@VulnerabilityDisplay.Label(SoftwareRisk.EndOfLife)</span>
+                <span class="vr-group-count">@n@T(", sans faille connue")</span>
+                break;
+        }
+    };
+
+    /// <summary>Listed VMs: the first ones as badges (linking to their page), the rest in "+N".</summary>
+    private static RenderFragment Guests(IReadOnlyList<GuestRefDto> guests) => __builder =>
+    {
+        <span class="vr-guests">
+            @foreach (var guest in guests.Take(ShownGuests))
+            {
+                <a class="vr-guest" href="@GuestHref(guest)" title="@guest.DatacenterName" @onclick:stopPropagation="true">
+                    @guest.Name
+                    @if (guest.Build is { } build)
+                    {
+                        <span class="vr-build">@build</span>
+                    }
+                </a>
+            }
+            @if (guests.Count > ShownGuests)
+            {
+                <span class="vr-more" title="@ObjectList.Lines(guests.Skip(ShownGuests).Select(g => g.Name))">+@(guests.Count - ShownGuests)</span>
+            }
+        </span>
+    };
+    /// <summary>
+    ///     By software: groups by severity, one row per software and version; "Real risk": exploited,
+    ///     exposed, the rest, then ends of support without a vulnerability, each by EPSS.
+    /// </summary>
+    private RenderFragment BySoftware(IReadOnlyList<VulnerableSoftwareDto> rows) => __builder =>
+    {
+        _CsvSoftware = rows;
+        var groups = _RealRisk
+            ? ExploitRules.ByRealRisk(rows).GroupBy(r => (int)ExploitRules.Group(r)).ToList()
+            : rows.GroupBy(r => (int)r.Risk).ToList();
+        var updatable = rows.Where(r => VulnerabilitiesReportRules.HasUpdate(r) && CanUpdateRow(r)).ToList();
+        var checkedSoftware = updatable.Where(r => _CheckedSoftware.Contains(RowKey(r))).ToList();
+        var allChecked = updatable.Count > 0 && checkedSoftware.Count == updatable.Count;
+        var allPlan = VulnerabilitiesReportRules.SoftwareUpdatePlan(updatable, _Access.IsViewingAs);
+        var colspan = CanUpdate ? 8 : 7;
+        @if (CanUpdate)
+        {
+            @* "Update everything": the rows shown (filters included) that have a fix. *@
+            <div class="vr-bar vr-updall">
+                <DisabledReason Reason="@allPlan.Blocked">
+                    <button type="button" class="btn btn-sm btn-cmd act-blue" disabled="@(allPlan.Blocked is not null)" @onclick="() => UpdateSoftwareAsync(updatable)"
+                            title="@(allPlan.Blocked ?? T("Installer ce qui corrige toutes les failles affichées, VM par VM ; snapshot avant"))">
+                        <i class="bi @CommandIcons.UpdatePackages" aria-hidden="true"></i> @T("Tout mettre à jour")
+                    </button>
+                </DisabledReason>
+            </div>
+        }
+        <section class="vr-card" aria-label="@T("Par logiciel")">
+            <div class="vr-table-wrap">
+                <table class="vr-table">
+                    <thead>
+                    <tr>
+                        @if (CanUpdate)
+                        {
+                            <th scope="col" class="vr-check">
+                                <input type="checkbox" class="form-check-input" aria-label="@T("Tout cocher")" checked="@allChecked" disabled="@(updatable.Count == 0)"
+                                       @onchange="e => { foreach (var r in updatable) CheckSoftware(RowKey(r), e.Value is true); }"/>
+                            </th>
+                        }
+                        <th scope="col" class="fd-chev-col"><span class="visually-hidden">@T("Ouvrir")</span></th>
+                        <th scope="col">@T("Logiciel")</th>
+                        <th scope="col" class="vr-hide-2">@T("Pire faille")</th>
+                        <th scope="col" class="vr-hide-1">@T("Exploitation")</th>
+                        <th scope="col" class="vr-hide-1">@T("Support")</th>
+                        <th scope="col">VM</th>
+                        <th scope="col">@T("Que faire")</th>
+                    </tr>
+                    </thead>
+                    @foreach (var group in groups)
+                    {
+                        <tbody>
+                        <tr class="vr-group">
+                            <td colspan="@colspan">
+                                @if (_RealRisk)
+                                {
+                                    @RealHead((RealRiskGroup)group.Key, group.Count())
+                                }
+                                else
+                                {
+                                    var risk = (SoftwareRisk)group.Key;
+                                    <span class="@VulnerabilityDisplay.Css(risk)">@VulnerabilityDisplay.Label(risk)</span>
+                                    <span class="vr-group-count">
+                                        @(Words.N(group.Count(), T("logiciel"), T("logiciels")))@(risk == SoftwareRisk.EndOfLife ? T(", sans faille connue") : "")
+                                    </span>
+                                }
+                            </td>
+                        </tr>
+                        @foreach (var row in group)
+                        {
+                            var (support, since, ended) = VulnerabilityDisplay.Support(row.Support);
+                            var open = _Open.Contains(RowKey(row));
+                            var hasUpdate = VulnerabilitiesReportRules.HasUpdate(row);
+                            var on = hasUpdate && _CheckedSoftware.Contains(RowKey(row));
+                            <tr class="fd-row @(open ? "fd-open" : "") @(on ? "vr-checked" : "")" @onclick="() => Toggle(row)">
+                                @if (CanUpdate)
+                                {
+                                    <td class="vr-check">
+                                        @if (hasUpdate && CanUpdateRow(row))
+                                        {
+                                            <input type="checkbox" class="form-check-input" aria-label="@T("Cocher {0}", $"{row.Name} {row.Version}")" checked="@on"
+                                                   @onchange="e => CheckSoftware(RowKey(row), e.Value is true)" @onclick:stopPropagation="true"/>
+                                        }
+                                    </td>
+                                }
+                                <td class="fd-chev-col">
+                                    <button type="button" class="fd-chev" aria-expanded="@(open ? "true" : "false")" aria-label="@T("Détail de {0} {1}", row.Name, row.Version)"
+                                            @onclick="() => Toggle(row)" @onclick:stopPropagation="true">
+                                        <i class="bi @(open ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
+                                    </button>
+                                </td>
+                                <td>
+                                    <span class="vr-cat">@VulnerabilityDisplay.Category(row.Category)</span>
+                                    <strong>@row.Name @row.Version</strong>
+                                </td>
+                                <td class="vr-worst vr-hide-2">
+                                    @if (row.Worst is { } worst)
+                                    {
+                                        <span class="vr-cve">@worst.Id</span>
+                                        <span class="vr-score">@VulnerabilityDisplay.Score(worst.Score)</span>
+                                        <span class="vr-sub-inline">· @VulnerabilityDisplay.Count(row.Count)</span>
+                                        @if (NewSince(row) is { } firstSeen)
+                                        {
+                                            <span class="vr-sub">@T("nouvelle depuis le {0}", DisplayFormat.Date(firstSeen))</span>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span class="risk-muted">@T("aucune connue")</span>
+                                    }
+                                </td>
+                                <td class="vr-exploit vr-hide-1"><ExploitCell Vulnerabilities="row.Vulnerabilities" Ports="row.Ports"/></td>
+                                <td class="vr-hide-1">
+                                    @if (ended)
+                                    {
+                                        <span class="@VulnerabilityDisplay.Css(SoftwareRisk.EndOfLife)">@support</span>
+                                        @if (since is not null)
+                                        {
+                                            <span class="vr-sub">@since</span>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span class="vr-support">@support</span>
+                                    }
+                                </td>
+                                <td>@Guests(row.Guests)</td>
+                                <td class="vr-advice">
+                                    @if (NoFixYet(row))
+                                    {
+                                        <span class="risk-muted">@T("Pas encore de correctif")</span>
+                                    }
+                                    else if (!(CanUpdateRow(row) && hasUpdate))
+                                    {
+                                        @row.Advice
+                                    }
+                                    @if (CanUpdateRow(row) && hasUpdate)
+                                    {
+                                        var blocked = UpdateBlocked(row);
+                                        var updateLabel = VulnerabilitiesReportRules.UpdateLabel(row, Targets(row.Guests).Count);
+                                        <div class="vr-advice-do" @onclick:stopPropagation="true">
+                                            <DisabledReason Reason="@blocked">
+                                                @* The button alone and large (40 px), the name in a tooltip and in aria-label, no "Update the package" text beside it. *@
+                                                <button type="button" class="btn btn-icon act-blue vr-upd" title="@updateLabel" aria-label="@updateLabel" disabled="@(blocked is not null)" @onclick="() => OpenPackageAsync(row, row.Fix!)">
+                                                    <i class="bi @CommandIcons.UpdatePackages" aria-hidden="true"></i>
+                                                </button>
+                                            </DisabledReason>
+                                        </div>
+                                    }
+                                </td>
+                            </tr>
+                            @if (open)
+                            {
+                                <tr class="fd-detail">
+                                    <td></td>
+                                    @if (CanUpdate)
+                                    {
+                                        <td></td>
+                                    }
+                                    <td colspan="6">
+                                        <VulnerabilityDetail Name="@row.Name" Version="@row.Version" Category="row.Category" Vulnerabilities="row.Vulnerabilities" Fix="row.Fix"
+                                                             Support="row.Support" Advice="@row.Advice" Target="@row.Target" AdviceUntil="row.AdviceUntil" Branch="@row.Branch"
+                                                             EndOfLifeLink="@row.EndOfLifeLink" SystemPackages="SystemPackages(rows, row)"
+                                                             OnUpdate="@(CanUpdateRow(row) ? EventCallback.Factory.Create<FixDto>(this, fix => OpenPackageAsync(row, fix)) : default)"
+                                                             UpdateBlocked="@UpdateBlocked(row)" UpdateGuests="@Targets(row.Guests).Count"
+                                                             Ports="row.Ports" ExposedOn="row.ExposedOn" Total="row.Count"
+                                                             Package="@(row.Fix?.Package)" OnMute="@(CanUpdate ? EventCallback.Factory.Create<(VulnerabilityDto, string?)>(this, MuteAsync) : default)"/>
+                                    </td>
+                                </tr>
+                            }
+                        }
+                        </tbody>
+                    }
+                </table>
+            </div>
+        </section>
+        @if (CanUpdate)
+        {
+            @* Grouped bar of the view by VM: the same action for the checked rows. *@
+            var plan = VulnerabilitiesReportRules.SoftwareUpdatePlan(checkedSoftware, _Access.IsViewingAs);
+            var datacenters = plan.Guests.Select(g => g.DatacenterName).Distinct(StringComparer.Ordinal).ToList();
+            <BulkBar Count="checkedSoftware.Count" Noun="@(checkedSoftware.Count == 1 ? T("logiciel") : T("logiciels"))" Where="@(datacenters.Count == 1 ? datacenters[0] : T("{0} datacenters", datacenters.Count))" OnClear="() => _CheckedSoftware.Clear()">
+                <Actions>
+                    <BulkButton Icon="@CommandIcons.UpdatePackages" Label="@T("Mettre à jour")" Tone="ActionTone.Blue" Disabled="@(plan.Blocked is not null)"
+                                Title="@(plan.Blocked ?? T("Installer ce qui corrige ces failles, VM par VM ; snapshot avant"))"
+                                OnClick="() => UpdateSoftwareAsync(checkedSoftware)"/>
+                </Actions>
+            </BulkBar>
+        }
+    };
+
+    /// <summary>By VM: each VM at risk, its worst severity, the software at fault.</summary>
+    private RenderFragment ByVm(VulnerabilityReportDto report, IReadOnlyList<VulnerableSoftwareDto> shown) => __builder =>
+    {
+        var search = _Search.Trim();
+        // Tile filter set: the VMs that carry a selected software.
+        var filtered = Risk is null ? null : shown.SelectMany(s => s.Guests).Select(g => (g.DatacenterId, g.VmId)).ToHashSet();
+        var guests = report.Guests.Where(g => Keeps(g.Guest))
+            .Where(g => filtered is null || filtered.Contains((g.Guest.DatacenterId, g.Guest.VmId)))
+            .Where(g => VulnerabilitiesReportRules.MatchesGuest(g, search))
+            .ToList();
+        _CsvVms = guests;
+        var checkedRows = guests.Where(g => _Checked.Contains((g.Guest.DatacenterId, g.Guest.VmId))).ToList();
+        var updatableGuests = guests.Count(g => CanUpdateGuest(g.Guest));
+        var allChecked = updatableGuests > 0 && checkedRows.Count == updatableGuests;
+        @if (CanUpdate)
+        {
+            var allBlocked = ResolveBlocked(guests);
+            <div class="vr-bar vr-updall">
+                <DisabledReason Reason="@allBlocked">
+                    <button type="button" class="btn btn-sm btn-cmd act-blue" disabled="@(allBlocked is not null)" @onclick="() => ResolveAsync(guests)"
+                            title="@(allBlocked ?? T("Installer ce qui corrige toutes les failles affichées, VM par VM ; snapshot avant"))">
+                        <i class="bi @CommandIcons.UpdatePackages" aria-hidden="true"></i> @T("Tout mettre à jour")
+                    </button>
+                </DisabledReason>
+            </div>
+        }
+        <section class="vr-card" aria-label="@T("Par VM")">
+            <div class="vr-table-wrap">
+                <table class="vr-table">
+                    <thead>
+                    <tr>
+                        @if (CanUpdate)
+                        {
+                            <th scope="col" class="vr-check">
+                                <input type="checkbox" class="form-check-input" aria-label="@T("Tout cocher")" checked="@allChecked" disabled="@(updatableGuests == 0)"
+                                       @onchange="e => { foreach (var g in guests.Where(g => CanUpdateGuest(g.Guest))) Check((g.Guest.DatacenterId, g.Guest.VmId), e.Value is true); }"/>
+                            </th>
+                        }
+                        <th scope="col">VM</th>
+                        <th scope="col">@T("Pire")</th>
+                        <th scope="col">@T("En attente@@faille")</th>
+                        <th scope="col">@T("À risque")</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var guest in guests)
+                    {
+                        var key = (guest.Guest.DatacenterId, guest.Guest.VmId);
+                        var on = _Checked.Contains(key);
+                        <tr class="@(on ? "vr-checked" : "")" @key="key">
+                            @if (CanUpdate)
+                            {
+                                <td class="vr-check">
+                                    @if (CanUpdateGuest(guest.Guest))
+                                    {
+                                        <input type="checkbox" class="form-check-input" aria-label="@T("Cocher {0}", guest.Guest.Name)" checked="@on" @onchange="e => Check(key, e.Value is true)"/>
+                                    }
+                                </td>
+                            }
+                            <td>
+                                <a class="vr-vm" href="@GuestHref(guest.Guest)">@guest.Guest.Name</a>
+                                <span class="vr-sub">@guest.Guest.DatacenterName@(guest.Guest.Os is { } os ? " · " + os : "") <OsSupportBadge Support="guest.Guest.OsSupport"/></span>
+                            </td>
+                            <td><span class="@VulnerabilityDisplay.Css(guest.Risk)">@VulnerabilityDisplay.Label(guest.Risk)</span></td>
+                            <td class="vr-waiting">
+                                @if (guest.Tally.AwaitingFix)
+                                {
+                                    <span class="vr-awaiting" title="@T("Tout ce qui se corrige est installé ; {0}", Words.N(guest.Tally.Waiting, T("faille attend un correctif"), T("failles attendent un correctif")))">
+                                        <i class="bi bi-hourglass-split" aria-hidden="true"></i> @guest.Tally.Waiting
+                                    </span>
+                                }
+                            </td>
+                            <td>
+                                <span class="vr-guests">
+                                    @foreach (var software in guest.Software)
+                                    {
+                                        <span class="vr-soft">@software</span>
+                                    }
+                                    <span class="vr-sub-inline">@Words.N(guest.Software.Count, T("logiciel"), T("logiciels"))</span>
+                                </span>
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        @if (CanUpdate)
+        {
+            @* The grouped bar, with this single action; the window sets aside the VMs that do not qualify, with their reason. *@
+            var datacenters = checkedRows.Select(g => g.Guest.DatacenterName).Distinct(StringComparer.Ordinal).ToList();
+            <BulkBar Count="checkedRows.Count" Noun="VM" Where="@(datacenters.Count == 1 ? datacenters[0] : T("{0} datacenters", datacenters.Count))" OnClear="() => _Checked.Clear()">
+                <Actions>
+                    <BulkButton Icon="@CommandIcons.UpdatePackages" Label="@T("Mettre à jour les paquets")" Tone="ActionTone.Blue" Disabled="@_Access.IsViewingAs"
+                                Title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : T("apt, dnf ou Windows Update par l'agent QEMU, VM par VM ; snapshot avant"))"
+                                OnClick="() => OpenPackagesAsync(checkedRows)"/>
+                    <BulkButton Icon="bi-bandaid" Label="@T("Résoudre")" Tone="ActionTone.Blue" Disabled="@(ResolveBlocked(checkedRows) is not null)"
+                                Title="@(ResolveBlocked(checkedRows) ?? T("Installer ce qui corrige leurs failles : paquets ou KB, VM par VM ; snapshot avant"))"
+                                OnClick="() => ResolveAsync(checkedRows)"/>
+                </Actions>
+            </BulkBar>
+        }
+    };
+
+    /// <summary>VMs read whose packages are not checked: one grey line per reason (SELinux, unsupported system, rpm error), with its VMs.</summary>
+    private static RenderFragment Unchecked(IReadOnlyList<UnreadGuestDto> items) => __builder =>
+    {
+        @foreach (var reason in items.GroupBy(u => u.Reason))
+        {
+            <p class="vr-unchecked">
+                <i class="bi bi-info-circle" aria-hidden="true"></i>
+                <span>
+                    @reason.Key
+                    @foreach (var item in reason)
+                    {
+                        <a class="vr-guest" href="@($"{AppLinks.Guest(item.Guest.DatacenterId, item.Guest.VmId)}?tab=software")" title="@item.Guest.DatacenterName">@item.Guest.Name</a>
+                    }
+                </span>
+            </p>
+        }
+    };
+
+    /// <summary>Running VMs not read: the reason, and where to fix it.</summary>
+    private static RenderFragment Unread(IReadOnlyList<UnreadGuestDto> unread) => __builder =>
+    {
+        <section class="vr-card" aria-label="@T("VM non lues")">
+            <div class="vr-unread-head">
+                <strong>@T("Non lues · {0}", unread.Count)</strong>
+                <span>@T("VM en marche seules ; les VM arrêtées ne sont pas lues")</span>
+            </div>
+            @foreach (var item in unread)
+            {
+                <div class="vr-unread">
+                    <a class="vr-vm" href="@AppLinks.Guest(item.Guest.DatacenterId, item.Guest.VmId)">@item.Guest.Name</a>
+                    <span class="vr-unread-dc">@item.Guest.DatacenterName</span>
+                    <span class="vr-unread-why">@item.Reason</span>
+                    @if (item.ExecBlocked)
+                    {
+                        <ExecBlockedHelp/>
+                        <a class="vr-unread-link" href="/help/rapports#services">@T("Comment l'autoriser")</a>
+                    }
+                    else
+                    {
+                        <a class="vr-unread-link" href="@AppLinks.Guest(item.Guest.DatacenterId, item.Guest.VmId)">@T("Fiche")</a>
+                    }
+                </div>
+            }
+        </section>
+    };
+}

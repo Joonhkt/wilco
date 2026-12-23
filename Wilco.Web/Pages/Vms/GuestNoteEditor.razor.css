@@ -1,0 +1,16 @@
+/* Note of a VM written in place: input, target and arming in production, buttons on the right. */
+.vm-note-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    margin-top: 0.75rem;
+    padding: 0.875rem 1rem;
+    border-radius: var(--radius-16);
+    background: var(--bg-secondary);
+}
+
+.vm-note-text { resize: vertical; min-height: 5.5rem; font-size: 0.8125rem; }
+
+.vm-note-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.625rem; }
+
+.vm-note-hint { flex: 1 1 auto; font-size: 0.75rem; color: var(--text-muted); }

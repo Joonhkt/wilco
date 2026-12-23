@@ -1,0 +1,98 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    "Migrate Uptime Kuma to Gatus": monitors read from Uptime Kuma (which is not modified), ready or left aside
+    (no equivalent), client deduced from the tag or the group and editable; "Write" adds them to Gatus and Wilco rewrites wilco.yaml.
+*@
+<DetailDialog @ref="_Dialog" Form="true" TitleIcon="bi-arrow-left-right" Title="@T("Migrer Uptime Kuma vers Gatus")" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Preview is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Preview is not null)
+        {
+            <p>@Words.Format(_Preview.Items.Count, T("{0} sonde lue dans Uptime Kuma, qui ne change pas."), T("{0} sondes lues dans Uptime Kuma, qui ne change pas.")) <strong>@T("{0} prêtes, {1} laissées dans Uptime Kuma.", ReadyCount, _Preview.Items.Count - ReadyCount)</strong></p>
+            <table class="table table-sm">
+                <thead><tr><th>@T("Sonde")</th><th>@T("Devient")</th><th>@T("Client")</th></tr></thead>
+                <tbody>
+                    @foreach (var item in _Preview.Items)
+                    {
+                        <tr class="@RowClass(item)">
+                            <td>@item.Name</td>
+                            <td>@Becomes(item)</td>
+                            <td><input hidden="@(!item.Ready)" class="form-control form-control-sm font-mono" aria-label="@T("Client")" value="@Client(item)" placeholder="@T("Client à choisir")"
+                                           @onchange="e => SetClient(item.MonitorId, e)"/></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            <p class="small text-muted">@(_Preview.CanWrite ? T("wilco.yaml est écrit sur l'hôte réglé : {0}.", _Preview.Path ?? "") : T("Aucun emplacement réglé : le YAML est à copier depuis la fiche du client."))</p>
+        }
+        <FormError Message="@_Error"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="WriteAsync" disabled="@(_Busy || _Preview is null || _Preview.Items.All(i => !i.Ready))">
+            <i class="bi bi-check-lg" aria-hidden="true"></i> @Words.Format(ReadyCount, T("Écrire {0} sonde dans Gatus"), T("Écrire {0} sondes dans Gatus"))
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog _Dialog = null!;
+    private ProbeMigrationPreview? _Preview;
+    private readonly Dictionary<int, string> _Clients = [];
+    private string? _Error;
+    private bool _Busy;
+
+    private static string Becomes(ProbeMigrationItem item) =>
+        item.Ready ? Wilco.Pages.Clients.ProbeDialog.TypeLabel(item.Type) + " : " + item.Target : T("sans équivalent : laissée dans Uptime Kuma");
+
+    private int ReadyCount => _Preview?.Items.Count(i => i.Ready) ?? 0;
+
+    private static string RowClass(ProbeMigrationItem item) => item.Ready ? "" : "text-muted";
+
+    private string Client(ProbeMigrationItem item) => _Clients.TryGetValue(item.MonitorId, out var chosen) ? chosen : item.ClientCode ?? "";
+
+    private void SetClient(int id, ChangeEventArgs e) => _Clients[id] = e.Value?.ToString() ?? "";
+
+    public async Task OpenAsync()
+    {
+        _Busy = false;
+        _Preview = null;
+        _Error = null;
+        _Clients.Clear();
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var response = await _Api.GetProbeMigrationAsync();
+        _Preview = response.Data;
+        _Error = response.Error?.Message;
+        StateHasChanged();
+    }
+
+    private async Task WriteAsync()
+    {
+        if (_Busy)
+            return;
+
+        var chosen = _Preview!.Items.Where(i => i.Ready).Select(i => new ProbeMigrationChoice(i.MonitorId, Client(i).Trim())).ToList();
+        if (chosen.Any(c => c.ClientCode.Length == 0))
+        {
+            _Error = Messages.Validation_Probe_Client;
+            return;
+        }
+
+        _Busy = true;
+        var response = await _Api.MigrateProbesAsync(new ProbeMigrationRequest { Items = chosen });
+        _Busy = false;
+        if (response.Error is not null)
+        {
+            _Error = response.Error.Message;
+            return;
+        }
+
+        _Toasts.ShowSuccess(Words.Format(response.Data, T("{0} sonde écrite dans Gatus"), T("{0} sondes écrites dans Gatus")));
+        await _Dialog.CloseAsync();
+    }
+}

@@ -1,0 +1,29 @@
+.br { display: flex; flex-direction: column; gap: 1rem; }
+.br-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 0.75rem; margin-bottom: 0; }
+.br-head > h1 { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-dot { color: var(--primary); }
+.br-where { display: flex; align-items: center; gap: 0.5rem; margin: -0.75rem 0 0; color: var(--text-secondary); }
+.bp-swatch-sm { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.bp-pill { padding: 0.15rem 0.625rem; border-radius: var(--radius-pill); background: var(--primary-light); color: var(--primary-dark); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.bp-pill-warning { background: var(--warning-bg); color: var(--warning-text); }
+.bp-pill-danger { background: var(--danger-bg); color: var(--danger-text); }
+.bp-pill-success { background: var(--success-bg); color: var(--success-text); }
+.bp-sub { font-size: 0.75rem; color: var(--text-muted); }
+.br-empty, .br-note { margin: 0; color: var(--text-secondary); }
+.br-section { display: flex; flex-direction: column; gap: 0.5rem; padding: 1rem; border-radius: var(--radius-16); background: var(--bg-card); box-shadow: var(--shadow-card); }
+.br-section h2 { margin: 0; font-size: 1rem; font-weight: 600; }
+.br-section-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.br-issue { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 0.125rem 0.625rem; padding: 0.625rem 0.75rem; border-radius: var(--radius-10); }
+.br-failed { background: var(--danger-bg); }
+.br-warning { background: var(--warning-bg); }
+.br-name { font-weight: 600; color: var(--text-primary); text-decoration: none; }
+.br-message { grid-column: 1 / -1; color: var(--text-secondary); font-size: 0.875rem; overflow-wrap: anywhere; }
+.br-names { margin: 0; color: var(--text-secondary); }
+.br-logs { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.br-stats ::deep .px-stat-card.tone-teal .px-stat-icon { color: var(--success); }
+.br-stats ::deep .px-stat-card.tone-yellow .px-stat-icon { color: var(--warning); }
+.br-stats ::deep .px-stat-card.tone-red .px-stat-icon { color: var(--danger); }
+
+/* Summary tiles: icon on the left, figure and word aligned left, like the Inventory. */
+.br-stats ::deep .px-stat-card { justify-content: flex-start; gap: 1rem; }
+.br-stats ::deep .px-stat-content { align-items: flex-start; text-align: left; }

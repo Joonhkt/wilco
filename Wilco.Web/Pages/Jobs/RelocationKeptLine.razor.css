@@ -1,0 +1,4 @@
+/* VMs kept from a relocation: the sentence, then its two actions side by side. */
+.rk-line { color: var(--text-primary); }
+.rk-line > span:first-of-type { flex: 1 1 22rem; }
+.rk-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }

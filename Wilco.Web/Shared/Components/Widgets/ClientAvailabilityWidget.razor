@@ -1,0 +1,75 @@
+@*
+    Client availability: the least available first (average of the days kept, each day the worst of their services), their curve
+    day by day and what is wrong (VPN, certificate) according to the client dashboard. Green, orange, red: thresholds of the operator view.
+*@
+@using Entities.Settings
+@inject PublicSettingsState _Settings
+<WidgetLoad Response="Board.Data.Support" Context="support">
+    @{
+        var count = WidgetContext.Integer(Widget, DashboardCatalog.CountKey, 4);
+        var summaries = Board.Data.Clients?.Data?.Clients.ToDictionary(c => c.Code, StringComparer.Ordinal) ?? [];
+        var rows = support.Clients.Select(c => (Client: c, Average: ClientSupport.Average(c.Days)))
+            .OrderBy(x => x.Average ?? 2).ThenBy(x => x.Client.Name, StringComparer.CurrentCultureIgnoreCase).Take(count).ToList();
+        var culture = CultureInfo.CurrentCulture;
+    }
+    @if (rows.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucun client.")</div>
+    }
+    else
+    {
+        <div class="ca">
+            @foreach (var (client, average) in rows)
+            {
+                var level = ClientAvailability.Level(average, _Good, _Fair);
+                var note = Note(summaries.GetValueOrDefault(client.Code));
+                <a class="ca-row" href="@AppLinks.Client(client.Code)">
+                    <span class="ca-name"><i class="ca-dot ca-@Tone(level)" aria-hidden="true"></i><strong>@client.Name</strong></span>
+                    <svg viewBox="0 0 160 26" class="ca-spark" preserveAspectRatio="none" role="img" aria-label="@T("{0} jour par jour", client.Name)">
+                        <polyline points="@Spark(client.Days)"/>
+                    </svg>
+                    <strong class="ca-value ca-text-@Tone(level)" title="@(average is null ? T("Pas de mesure") : null)">@(average is { } a ? (a * 100).ToString(a >= 0.9995 ? "0" : "0.0", culture) + DisplayFormat.PercentSign : "—")</strong>
+                    <span class="ca-note @(note is null ? "" : "ca-text-warning")" title="@(note is null ? T("Rien à signaler") : null)">@(note ?? "—")</span>
+                </a>
+            }
+        </div>
+        <a class="ca-all" href="/clients">@Words.Format(support.Clients.Count, T("Le client"), T("Les {0} clients"))</a>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    // Green and orange thresholds of a day (Settings, operator view), their defaults meanwhile.
+    private double _Good = SettingRules.AsDecimal(ClientsOperatorSettings.AvailabilityGoodPercent, ClientsOperatorSettings.AvailabilityGoodPercent.Default);
+    private double _Fair = SettingRules.AsDecimal(ClientsOperatorSettings.AvailabilityFairPercent, ClientsOperatorSettings.AvailabilityFairPercent.Default);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Good = SettingRules.AsDecimal(ClientsOperatorSettings.AvailabilityGoodPercent, await _Settings.GetTextAsync(ClientsOperatorSettings.AvailabilityGoodPercent));
+        _Fair = SettingRules.AsDecimal(ClientsOperatorSettings.AvailabilityFairPercent, await _Settings.GetTextAsync(ClientsOperatorSettings.AvailabilityFairPercent));
+    }
+
+    private static string Tone(ClientCheckLevel level) => SeverityTone.Bootstrap(SeverityTone.Of(level));
+
+    // What is wrong, according to the dashboard checks: VPN down, then expiring certificate.
+    private static string? Note(ClientSummaryDto? summary) => summary?.Checks switch
+    {
+        { } c when ClientCheckRules.VpnDown(c) => T("VPN en panne"),
+        { Certificate: ClientCheckLevel.Warning or ClientCheckLevel.Critical, CertificateDays: { } days } => T("certificat {0} j", days),
+        _ => null
+    };
+
+    // Curve of the days read, from 0 % (bottom) to 100 % (top), like every percentage in the application.
+    private static string Spark(IReadOnlyList<double?> days)
+    {
+        if (days.Count < 2)
+            return "";
+        return string.Join(' ', days.Select((d, i) => (d, i)).Where(x => x.d is not null).Select(x =>
+            string.Create(CultureInfo.InvariantCulture, $"{x.i * 160.0 / (days.Count - 1):0.#},{24 - Math.Clamp(x.d!.Value, 0, 1) * 22:0.#}")));
+    }
+}

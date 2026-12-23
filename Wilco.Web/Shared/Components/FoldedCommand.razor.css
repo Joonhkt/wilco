@@ -1,0 +1,14 @@
+.fcmd { margin: 0.5rem 0 0.75rem; }
+.fcmd-toggle { padding: 0; font-weight: 600; }
+.fcmd-pre {
+    margin: 0.375rem 0 0;
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-secondary);
+    /* Light background: the theme's text, not that of the dark code blocks (pre in theme.css), unreadable here. */
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}

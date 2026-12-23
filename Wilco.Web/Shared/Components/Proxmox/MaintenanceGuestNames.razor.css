@@ -1,0 +1,6 @@
+/* Names of the VMs of a check: readable pills, the why folded below. */
+.mw-guest-names { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.25rem; }
+.mw-guest-name { padding: 0 0.5rem; border: 1px solid var(--border-color); border-radius: 999px; background: var(--bg-secondary); color: var(--text-primary); font-size: 0.75rem; line-height: 1.5rem; white-space: nowrap; }
+.mw-why { margin-top: 0.25rem; font-size: 0.8125rem; }
+.mw-why summary { cursor: pointer; color: var(--primary-text); }
+.mw-why ul { margin: 0.25rem 0 0; padding-left: 1.25rem; color: var(--text-secondary); }

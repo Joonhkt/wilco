@@ -1,0 +1,32 @@
+@page "/no-access"
+@attribute [Authorize]
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+
+<PageTitle>@T("Accès refusé - {app}")</PageTitle>
+
+@* Page refused by authorization (Local mode): the home page sends everyone to their space; otherwise, say it. *@
+@if (_Checked)
+{
+    @* Redirection of Local mode: the refused page is in ReturnUrl, its roles name the permission to ask for. *@
+    <AccessDeniedScreen Roles="@PageRoles.ForPath(ReturnUrl)"/>
+}
+
+@code {
+    private bool _Checked;
+
+    [SupplyParameterFromQuery(Name = "ReturnUrl")]
+    public string? ReturnUrl { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        if (ReturnUrl is null or "/" && _Access.HomeSpace is Spaces.Labo or Spaces.Clients)
+        {
+            _Navigation.NavigateTo(AppLinks.SpaceHome(_Access.HomeSpace), replace: true);
+            return;
+        }
+
+        _Checked = true;
+    }
+}

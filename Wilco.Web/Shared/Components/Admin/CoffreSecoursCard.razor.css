@@ -1,0 +1,15 @@
+.csc-row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .75rem; padding: .75rem 1rem; margin-bottom: 1rem; border-radius: var(--radius-8); background: var(--bg-secondary); font-size: .85rem; }
+.csc-row > .bi { color: var(--primary); }
+.csc-label { font-weight: 600; }
+.csc-state, .csc-none { color: var(--text-muted); }
+.csc-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-left: auto; }
+::deep .csc-dialog { width: min(34rem, 92vw); }
+.csc-once { font-weight: 600; }
+.csc-code { display: flex; align-items: center; gap: .5rem; padding: .75rem; border-radius: var(--radius-8); background: var(--bg-secondary); }
+.csc-code code { font-family: var(--font-mono); font-size: 1rem; font-weight: 600; letter-spacing: .05em; overflow-wrap: anywhere; }
+.csc-note { color: var(--text-muted); font-size: .85rem; }
+.csc-warn { font-size: .85rem; color: var(--warning-text); }
+.csc-ok { color: var(--success); font-weight: 600; }
+.csc-err { color: var(--danger); }
+.csc-field { display: flex; flex-direction: column; gap: .25rem; font-size: .85rem; font-weight: 600; }
+.csc-input { font-family: var(--font-mono); }

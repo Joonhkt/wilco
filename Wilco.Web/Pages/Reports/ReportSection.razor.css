@@ -1,0 +1,48 @@
+/* Collapsible section of a report: rounded white card, without underline, chevron that turns on opening. */
+.rs-section {
+    min-width: 0;
+    margin-bottom: 1rem;
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    scroll-margin-top: 1rem;
+}
+
+.rs-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0.6rem;
+    padding: 1rem 1.25rem;
+    cursor: pointer;
+    list-style: none;
+}
+
+.rs-head::-webkit-details-marker { display: none; }
+.rs-head:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; border-radius: var(--radius-18); }
+.rs-chev { color: var(--text-muted); transition: transform var(--transition-fast); }
+details[open] > .rs-head .rs-chev { transform: rotate(90deg); }
+.rs-title { font-size: 1.05rem; font-weight: 600; color: var(--text-primary); }
+.rs-dot { color: var(--primary); }
+.rs-sub { color: var(--text-muted); font-size: 0.8125rem; }
+.rs-spacer { flex: 1; }
+
+.rs-pill {
+    padding: 0.15rem 0.7rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.rs-tone-ok { background: var(--success-bg); color: var(--success-text); }
+.rs-tone-warn { background: var(--warning-bg); color: var(--warning-text); }
+.rs-tone-bad { background: var(--danger-bg); color: var(--danger-text); }
+.rs-tone-muted { background: var(--badge-neutral-bg); color: var(--badge-neutral-text); }
+
+.rs-body { min-width: 0; padding: 0 1.25rem 1.25rem; }
+
+@media (max-width: 639px) {
+    .rs-head { padding: 0.85rem 0.9rem; }
+    .rs-body { padding: 0 0.9rem 0.9rem; }
+}

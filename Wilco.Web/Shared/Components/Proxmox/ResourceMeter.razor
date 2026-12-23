@@ -1,0 +1,80 @@
+@*
+    Compact CPU / RAM indicator of the Inventory: the configured value (vCPU, GB of RAM) and a fill according to
+    the usage read with the inventory (not live). A single component, three shapes chosen in Settings › Interface: thin bar (by default),
+    ring, half ring. Blue, orange and red according to the Health RAM thresholds; a stopped VM is greyed out, without fill. The computation
+    (level, fill, labels) is in ResourceMeterRules. Hover (Title) gives the exact usage.
+*@
+@{
+    var level = ResourceMeterRules.Level(Ratio, Active, Thresholds);
+    var fill = ResourceMeterRules.FillText(Ratio, Active);
+    var shape = MeterShapes.Effective(Shape);
+    var css = $"meter {MeterShapes.CssClass(shape)} {ResourceMeterRules.CssClass(level)}";
+}
+@switch (shape)
+{
+    case MeterShapes.Ring:
+        <span class="@css" role="img" aria-label="@Title" title="@Title">
+            <svg viewBox="0 0 36 36" aria-hidden="true">
+                <circle class="meter-track" cx="18" cy="18" r="15"></circle>
+                <circle class="meter-fill" cx="18" cy="18" r="15" pathLength="100" stroke-dasharray="@fill 100" transform="rotate(-90 18 18)"></circle>
+            </svg>
+            <b>@Value</b>
+        </span>
+        break;
+    case MeterShapes.Half:
+        <span class="@css" role="img" aria-label="@Title" title="@Title">
+            <svg viewBox="0 0 44 26" aria-hidden="true">
+                <path class="meter-track" d="M5 22A17 17 0 0 1 39 22" pathLength="100"></path>
+                <path class="meter-fill" d="M5 22A17 17 0 0 1 39 22" pathLength="100" stroke-dasharray="@fill 100"></path>
+            </svg>
+            <b>@Value</b>
+        </span>
+        break;
+    default:
+        <span class="@css" role="img" aria-label="@Title" title="@Title">
+            <b>@Value <small>@Unit</small></b>
+            <span class="meter-rail"><i style="width:@(fill)%"></i>
+                @if (Peak is { } peak && Active && peak > Ratio + 0.002)
+                {
+                    @* Max 24 h ("max 24 h" sort of the inventory): dotted from the current value to the max, then the max line, in the usual bar. *@
+                    <u class="meter-peak-trail" style="left:@CssLength.Percent(Ratio);width:@CssLength.Percent(peak - Math.Clamp(Ratio, 0, 1))" aria-hidden="true"></u>
+                    <u class="meter-peak-mark" style="left:@CssLength.Percent(peak)" aria-hidden="true"></u>
+                }
+            </span>
+        </span>
+        break;
+}
+
+@code {
+    /// <summary>Shape (<see cref="MeterShapes" />): bar, ring or half ring.</summary>
+    [Parameter]
+    public string? Shape { get; set; }
+
+    /// <summary>Configured value in the centre ("8", "0.5").</summary>
+    [Parameter, EditorRequired]
+    public string Value { get; set; } = "";
+
+    /// <summary>Unit after the value ("GB"), shown by the bar only.</summary>
+    [Parameter]
+    public string? Unit { get; set; }
+
+    /// <summary>Usage, fraction from 0 to 1 of the configured value.</summary>
+    [Parameter]
+    public double Ratio { get; set; }
+
+    /// <summary>Max of the period (fraction 0 to 1): dotted line and mark in the bar, shown beyond the current value; null by default (other uses unchanged).</summary>
+    [Parameter]
+    public double? Peak { get; set; }
+
+    /// <summary>Running: otherwise the indicator is greyed out and nothing fills.</summary>
+    [Parameter]
+    public bool Active { get; set; } = true;
+
+    /// <summary>Orange and red thresholds, in %.</summary>
+    [Parameter]
+    public (int Warning, int Critical) Thresholds { get; set; } = (80, 95);
+
+    /// <summary>Hover and screen reader: configured value and exact usage.</summary>
+    [Parameter]
+    public string Title { get; set; } = "";
+}

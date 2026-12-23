@@ -1,0 +1,832 @@
+@using System.Globalization
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IJSRuntime _Js
+@inject AuthenticationStateProvider _AuthState
+
+@*
+    "Files of dev-web-01" window, opened by the round "Browse files" button of a PBS backup:
+    the backup (date changeable at the top), the path, the tree of disks, partitions and folders, the list (name, size, date) with
+    boxes; "Download" (a single file as is, a folder or several items as a .zip, progress in the footer, traced under a no.);
+    "Restore into the VM" (a file of 60 KB at most, through the guest agent) moves to the next step in the same window: VM
+    folder, "alongside" by default or "in place of", target and arming at the bottom, then the end of the job. Phone: no tree, one line per item.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Fichiers de {0}", Guest.Summary.Name)" CssClass="@(_Step == Step.Browse ? $"vm-dialog vm-dialog-wide bf-dialog {(_OpeningSince is null && _Error is null ? "bf-browse" : "")}" : "vm-dialog bf-dialog")" OnClose="OnClosed">
+    <ChildContent>
+        @switch (_Step)
+        {
+            case Step.Restore when _RestoreEntry is { } file:
+                @RestoreForm(file)
+                break;
+            case Step.Done when _Result is { } result && _RestoreEntry is { } done:
+                @DonePanel(done, result)
+                break;
+            default:
+                @Browser()
+                break;
+        }
+    </ChildContent>
+    <Footer>
+        @switch (_Step)
+        {
+            case Step.Browse:
+                @BrowseFooter()
+                break;
+            case Step.Restore when _RestoreEntry is { } file:
+                <button type="button" class="btn btn-secondary vm-dialog-secondary" @onclick="BackToBrowse"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Précédent")</button>
+                <button type="button" class="btn btn-cmd bf-btn-restore vm-dialog-primary" disabled="@(_Busy || !_Ready || _Access.IsViewingAs || TargetError is not null)"
+                        title="@TargetError" @onclick="RestoreAsync">
+                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Restaurer {0}", file.Name)
+                </button>
+                break;
+            case Step.Done:
+                @if (_Result?.OperationNumber is not null)
+                {
+                    <button type="button" class="btn btn-secondary vm-dialog-secondary" @onclick="ShowTaskAsync"><i class="bi bi-terminal" aria-hidden="true"></i> @T("Voir la tâche")</button>
+                }
+                <button type="button" class="btn btn-secondary vm-dialog-secondary" @onclick="BackToBrowse"><i class="bi bi-folder2-open" aria-hidden="true"></i> @T("Autre fichier")</button>
+                break;
+        }
+    </Footer>
+</DetailDialog>
+
+<TaskLogDialog @ref="_TaskDialog"/>
+
+@code {
+    private enum Step
+    {
+        Browse,
+        Restore,
+        Done
+    }
+
+    private enum SortKey
+    {
+        Name,
+        Size,
+        Modified
+    }
+
+    private DetailDialog? _Dialog;
+    private TaskLogDialog? _TaskDialog;
+    private Timer? _Ticker;
+
+    private Step _Step;
+    private IReadOnlyList<BackupDto> _Backups = [];
+    private BackupDto? _Backup;
+    private string _Path = "/";
+    private IReadOnlyList<BackupFileEntry>? _Entries;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+
+    /// <summary>First reading of the backup: Proxmox starts its reading VM (about 30 s), steps displayed.</summary>
+    private DateTimeOffset? _OpeningSince;
+
+    private readonly Dictionary<string, IReadOnlyList<BackupFileEntry>> _Folders = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _Expanded = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _Selected = new(StringComparer.Ordinal);
+    private SortKey _Sort = SortKey.Name;
+    private bool _Descending;
+
+    private string _Query = "";
+    private BackupFileSearchDto? _Results;
+    private bool _Searching;
+
+    // Download handed to the browser: name of the file started, or refusal.
+    private string? _Downloaded;
+    private string? _DownloadError;
+
+    // Restore into the VM.
+    private BackupFileEntry? _RestoreEntry;
+    private string _TargetDirectory = "";
+    private BackupFileRestoreMode _Mode = BackupFileRestoreMode.Beside;
+    private ErrorDetail? _RestoreError;
+    private BackupFileRestoreResult? _Result;
+    private bool _Busy;
+    private bool _Ready;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Unreadable partition: "Restore to a new VM" (the window closes first, only one at a time).</summary>
+    [Parameter]
+    public EventCallback<BackupDto> OnRestoreToNew { get; set; }
+
+    private bool Windows => WindowsAt(_Path);
+
+    /// <summary>Windows VM: its OS type, or the root of the partition read ("Windows", "Program Files") when Proxmox does not say.</summary>
+    private bool WindowsAt(string path) =>
+        BackupFileRules.IsWindows(Guest.OsType)
+        || (BackupFileRules.FileSystemRoot(path) is { } root && _Folders.TryGetValue(root, out var names) && BackupFileRules.LooksLikeWindows(names.Select(n => n.Name)));
+
+    private bool Container => Guest.Summary.Type == GuestType.Lxc;
+
+    /// <summary>Opens the window on a backup; the other PBS backups of the VM are chosen at the top.</summary>
+    public async Task ShowAsync(BackupDto backup, IReadOnlyList<BackupDto> backups)
+    {
+        _Busy = false;
+        _Backups = backups.Where(BackupFileRules.IsBrowsable).OrderByDescending(b => b.Created).ToList();
+        _Step = Step.Browse;
+        SelectBackup(backup);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        await OpenFolderAsync("/");
+    }
+
+    private void SelectBackup(BackupDto backup)
+    {
+        _Load++;
+        _SearchSeq++;
+        _Backup = backup;
+        _Folders.Clear();
+        _Expanded.Clear();
+        _Selected.Clear();
+        (_Entries, _Error, _Results, _Query, _Path, _Searching) = (null, null, null, "", "/", false);
+        (_Downloaded, _DownloadError, _RestoreEntry, _Result) = (null, null, null, null);
+    }
+
+    private async Task ChangeBackupAsync(string volId)
+    {
+        if (_Backups.FirstOrDefault(b => b.VolId == volId) is not { } backup)
+            return;
+        // Same folder in the other backup (date chosen at the top); at the root if it is no longer there.
+        var path = _Path;
+        SelectBackup(backup);
+        await OpenFolderAsync(path);
+        if (_Error is not null && path != "/")
+            await OpenFolderAsync("/");
+    }
+
+    /// <summary>Opens a folder: its list, and the folders of its path expanded in the tree.</summary>
+    /// <summary>No. of the last opening (folder or backup): an older list that arrives afterwards is never applied.</summary>
+    private int _Load;
+
+    private async Task OpenFolderAsync(string path)
+    {
+        if (_Backup is not { } backup)
+            return;
+        var load = ++_Load;
+        _SearchSeq++;
+        (_Path, _Results, _Query, _Error, _Loading, _Searching) = (path, null, "", null, true, false);
+        _Selected.Clear();
+        _Downloaded = null;
+        _DownloadError = null;
+        var first = _Folders.Count == 0;
+        if (first)
+            StartOpening();
+        StateHasChanged();
+        var list = await LoadAsync(path, backup.VolId);
+        // Another folder or another backup opened during the reading: the most recent one keeps the screen.
+        if (load != _Load)
+            return;
+        StopOpening();
+        _Loading = false;
+        _Entries = list;
+        if (list is not null)
+        {
+            // Root: its disks; an opened disk also expands its partitions in the tree.
+            foreach (var parent in Ancestors(path))
+                _Expanded.Add(parent);
+            if (path == "/")
+                foreach (var disk in list.Where(e => e.Kind == BackupFileKind.Disk))
+                    await LoadTreeAsync(disk.Path, backup.VolId);
+        }
+
+        StateHasChanged();
+    }
+
+    /// <summary>Content of a folder (set aside for the tree); null on error (shown).</summary>
+    private async Task<IReadOnlyList<BackupFileEntry>?> LoadAsync(string path, string volId)
+    {
+        // Called right after the "++_Load" of the opening: this no. is the one of this reading.
+        var load = _Load;
+        if (_Folders.TryGetValue(path, out var known))
+            return known;
+        var response = await _Api.GetBackupFilesAsync(Datacenter.Id, Guest.Summary.VmId, volId, path);
+        // Backup changed during the reading: this list is not its own (neither set aside, nor error shown).
+        if (_Backup?.VolId != volId)
+            return null;
+        if (!response.Success || response.Data is null)
+        {
+            // An error that arrives after another folder was opened is not the one of the screen.
+            if (load == _Load)
+                _Error = response.Error;
+            return null;
+        }
+
+        _Folders[path] = response.Data.Entries;
+        return response.Data.Entries;
+    }
+
+    /// <summary>Children of a tree folder, read without changing the open folder; a lone "part" is skipped (disk → partitions).</summary>
+    private async Task LoadTreeAsync(string path, string volId)
+    {
+        if (_Folders.ContainsKey(path))
+            return;
+        var response = await _Api.GetBackupFilesAsync(Datacenter.Id, Guest.Summary.VmId, volId, path);
+        if (_Backup?.VolId != volId)
+            return;
+        if (response.Data is { } data)
+        {
+            _Folders[path] = data.Entries;
+            if (Skipped(path) is { } inner)
+                await LoadTreeAsync(inner, volId);
+        }
+    }
+
+    /// <summary>Intermediate "part" (or "lvm", "zpool") folder of a disk: the tree and the path show its partitions directly.</summary>
+    private string? Skipped(string path) =>
+        _Folders.TryGetValue(path, out var children) && BackupFileRules.Segments(path).Count == 1
+        && children is [{ Kind: BackupFileKind.Directory, Name: "part" or "lvm" or "zpool" } only] ? only.Path : null;
+
+    private IEnumerable<BackupFileEntry> TreeChildren(string path)
+    {
+        var inner = Skipped(path) ?? path;
+        return _Folders.TryGetValue(inner, out var children)
+            ? children.Where(c => c.Kind is BackupFileKind.Disk or BackupFileKind.Partition or BackupFileKind.Directory).OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase)
+            : [];
+    }
+
+    private async Task ToggleTreeAsync(BackupFileEntry entry)
+    {
+        if (!_Expanded.Remove(entry.Path))
+        {
+            _Expanded.Add(entry.Path);
+            await LoadTreeAsync(entry.Path, _Backup!.VolId);
+        }
+    }
+
+    private static IEnumerable<string> Ancestors(string path)
+    {
+        var segments = BackupFileRules.Segments(path);
+        for (var i = 1; i <= segments.Count; i++)
+            yield return "/" + string.Join('/', segments.Take(i));
+    }
+
+    /// <summary>Breadcrumb: one segment per folder, without the "part" of a disk.</summary>
+    private IReadOnlyList<(string Path, string Label)> Crumbs() =>
+        Ancestors(_Path).Where(p => !(BackupFileRules.Segments(p) is { Count: 2 } s && s[1] is "part" or "lvm" or "zpool"))
+            .Select(p => (p, BackupFileRules.ShortLabel(p))).ToList();
+
+    private IEnumerable<BackupFileEntry> Shown()
+    {
+        var entries = (IEnumerable<BackupFileEntry>?)_Results?.Results ?? _Entries ?? [];
+        var folders = entries.OrderBy(e => e.Kind == BackupFileKind.File ? 1 : 0);
+        IOrderedEnumerable<BackupFileEntry> sorted = _Sort switch
+        {
+            SortKey.Size => _Descending ? folders.ThenByDescending(e => e.Size ?? 0) : folders.ThenBy(e => e.Size ?? 0),
+            SortKey.Modified => _Descending ? folders.ThenByDescending(e => e.Modified) : folders.ThenBy(e => e.Modified),
+            _ => _Descending ? folders.ThenByDescending(e => e.Name, StringComparer.CurrentCultureIgnoreCase) : folders.ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)
+        };
+        return sorted;
+    }
+
+    private void SortBy(SortKey key)
+    {
+        _Descending = _Sort == key && !_Descending;
+        _Sort = key;
+    }
+
+    private IReadOnlyList<BackupFileEntry> Selection =>
+        ((IEnumerable<BackupFileEntry>?)_Results?.Results ?? _Entries ?? []).Where(e => _Selected.Contains(e.Path)).ToList();
+
+    private void Toggle(BackupFileEntry entry)
+    {
+        if (!_Selected.Remove(entry.Path))
+            _Selected.Add(entry.Path);
+        _Downloaded = null;
+        _DownloadError = null;
+    }
+
+    private void ToggleAll()
+    {
+        var shown = Shown().Where(Selectable).Select(e => e.Path).ToList();
+        if (shown.All(_Selected.Contains))
+            _Selected.Clear();
+        else
+            _Selected.UnionWith(shown);
+    }
+
+    /// <summary>What can be downloaded: files and folders (a whole disk or partition is restored to a new VM).</summary>
+    private static bool Selectable(BackupFileEntry entry) => entry.Kind is BackupFileKind.File or BackupFileKind.Directory;
+
+    private async Task OpenAsync(BackupFileEntry entry)
+    {
+        if (entry.Kind == BackupFileKind.File)
+        {
+            Toggle(entry);
+            return;
+        }
+
+        if (entry.Kind is not (BackupFileKind.Disk or BackupFileKind.Partition or BackupFileKind.Directory))
+            return;
+        if (entry.Kind == BackupFileKind.Disk)
+            await LoadTreeAsync(entry.Path, _Backup!.VolId);
+        await OpenFolderAsync(Inner(entry.Path));
+    }
+
+    /// <summary>A disk opens on its partitions (its "part").</summary>
+    private string Inner(string path) => Skipped(path) ?? path;
+
+    /// <summary>No. of the last search, folder or backup opened: an older response that arrives afterwards is never applied.</summary>
+    private int _SearchSeq;
+
+    private string? _SearchKey;
+
+    private async Task SearchAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_Query) || _Backup is null)
+        {
+            (_Results, _Searching) = (null, false);
+            _SearchSeq++;
+            return;
+        }
+
+        // Enter triggers both the key and the search event: the same search already under way is not launched again.
+        var key = $"{_Backup.VolId}|{_Path}|{_Query.Trim()}";
+        if (_Searching && _SearchKey == key)
+            return;
+        _SearchKey = key;
+        var seq = ++_SearchSeq;
+        _Searching = true;
+        _Selected.Clear();
+        StateHasChanged();
+        var response = await _Api.SearchBackupFilesAsync(Datacenter.Id, Guest.Summary.VmId, _Backup.VolId, _Path, _Query.Trim());
+        if (seq != _SearchSeq)
+            return;
+        _Searching = false;
+        (_Results, _Error) = response.Success ? (response.Data, (ErrorDetail?)null) : ((BackupFileSearchDto?)null, response.Error);
+    }
+
+    private Task OpenRootAsync() => OpenFolderAsync("/");
+
+    private void ClearSearch()
+    {
+        _SearchSeq++;
+        (_Query, _Results, _Searching) = ("", null, false);
+        _Selected.Clear();
+    }
+
+    private string? RestoreRefusal => Selection is { Count: > 0 } selection
+        ? BackupFileRules.RestoreRefusal(selection, Container, Guest.Summary.IsRunning, Guest.Agent == true)
+        : null;
+
+    // --- Download: relayed by the interface, written to disk by the browser as it arrives ---
+    // The browser shows the progress itself and lets the user cancel: no more whole file kept in the tab's memory (folder
+    // of several GB: tab crashed at the end). An API refusal then shows up in the browser's download list.
+
+    private async Task DownloadAsync()
+    {
+        if (_Backup is not { } backup || Selection is not { Count: > 0 } selection)
+            return;
+        var name = BackupFileRules.DownloadName(selection, _Path);
+        (_Downloaded, _DownloadError) = (null, null);
+        var url = BackupFilesDownloadEndpoint.Url(Datacenter.Id, Guest.Summary.VmId, backup.VolId, selection.Select(e => (e.Path, e.Kind != BackupFileKind.File)));
+        if (await _Js.TryAsync(false, "downloadNative", url, name))
+            _Downloaded = name;
+        else
+            _DownloadError = T("Téléchargement impossible depuis cette page : rechargez-la puis réessayez.");
+    }
+
+    // --- Restore into the VM ---
+
+    private void StartRestore()
+    {
+        if (Selection is not [{ Kind: BackupFileKind.File } file])
+            return;
+        _RestoreEntry = file;
+        _TargetDirectory = BackupFileRules.TargetDirectory(WindowsAt(file.Path), BackupFileRules.Parent(file.Path));
+        (_Mode, _RestoreError, _Result, _Busy, _Step) = (BackupFileRestoreMode.Beside, null, null, false, Step.Restore);
+    }
+
+    private void BackToBrowse()
+    {
+        _Step = Step.Browse;
+        _Result = null;
+    }
+
+    private string? TargetError => BackupFileRules.TargetDirectoryError(_TargetDirectory);
+
+    private string Written(BackupFileEntry file) =>
+        _Mode == BackupFileRestoreMode.Beside ? file.Name + BackupFileRules.BesideSuffix : file.Name;
+
+    private async Task RestoreAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Backup is not { } backup || _RestoreEntry is not { } file)
+            return;
+        _Busy = true;
+        _RestoreError = null;
+        var request = new BackupFileRestoreRequest { Volume = backup.VolId, Path = file.Path, TargetDirectory = _TargetDirectory.Trim(), Mode = _Mode };
+        var result = await _Runner.RunClientInFormAsync(() => _Api.RestoreBackupFileAsync(Datacenter.Id, Guest.Summary.VmId, request),
+            T("Restaurer {0} — {1}", file.Name, Guest.Summary.Name), T("{0} remis dans {1}", file.Name, Guest.Summary.Name), error => _RestoreError = error);
+        _Busy = false;
+        if (result is not null)
+        {
+            _Result = result;
+            _Step = Step.Done;
+        }
+    }
+
+    /// <summary>"View the task": the Task window of the operation (no Proxmox log: the guest agent does the writing); this one closes first.</summary>
+    private async Task ShowTaskAsync()
+    {
+        if (_Result is not { } result || _RestoreEntry is not { } file)
+            return;
+        var user = (await _AuthState.GetAuthenticationStateAsync()).User;
+        var task = new TaskDto
+        {
+            RequestedBy = user.FindFirst("preferred_username")?.Value ?? user.Identity?.Name,
+            Upid = "", DatacenterId = Datacenter.Id, DatacenterName = Datacenter.Name, Node = Guest.Summary.Node, Type = "agent-file-write",
+            TargetId = Guest.Summary.VmId.ToString(CultureInfo.InvariantCulture), TargetName = Guest.Summary.Name,
+            Description = T("Restauration de {0} dans {1}", file.Name, Guest.Summary.Name), StartedAt = DateTimeOffset.UtcNow, EndedAt = DateTimeOffset.UtcNow,
+            State = result.Verified ? TaskState.Ok : TaskState.Warning, ExitStatus = result.Verified ? "OK" : T("relu différent"),
+            OperationNumber = result.OperationNumber
+        };
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        if (_TaskDialog is not null)
+            await _TaskDialog.ShowAsync(task);
+    }
+
+    private async Task RestoreToNewAsync()
+    {
+        if (_Backup is not { } backup)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnRestoreToNew.InvokeAsync(backup);
+    }
+
+    // --- Opening: timer of the "Reading VM starting" step ---
+
+    private void StartOpening()
+    {
+        _OpeningSince = DateTimeOffset.UtcNow;
+        _Ticker?.Dispose();
+        _Ticker = new Timer(_ => _ = InvokeAsync(StateHasChanged), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    private void StopOpening()
+    {
+        _OpeningSince = null;
+        _Ticker?.Dispose();
+        _Ticker = null;
+    }
+
+    private void OnClosed()
+    {
+        StopOpening();
+        _Step = Step.Browse;
+    }
+
+    public void Dispose() => _Ticker?.Dispose();
+
+    private static string Icon(BackupFileEntry entry) => entry.Kind switch
+    {
+        BackupFileKind.Disk => "bi-device-hdd",
+        BackupFileKind.Partition => "bi-pie-chart",
+        BackupFileKind.Directory => "bi-folder-fill",
+        BackupFileKind.Link => "bi-link-45deg",
+        _ => System.IO.Path.GetExtension(entry.Name).ToLowerInvariant() switch
+        {
+            ".png" or ".jpg" or ".jpeg" or ".gif" or ".ico" or ".svg" => "bi-file-earmark-image",
+            ".config" or ".json" or ".xml" or ".conf" or ".yml" or ".yaml" or ".asax" or ".js" or ".css" or ".html" => "bi-file-earmark-code",
+            ".zip" or ".gz" or ".7z" => "bi-file-earmark-zip",
+            _ => "bi-file-earmark-text"
+        }
+    };
+
+    private static string When(DateTimeOffset? at) => at is { } value ? value.ToLocalTime().ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture) : "";
+
+    private string Label(BackupFileEntry entry) => entry.Kind is BackupFileKind.Disk or BackupFileKind.Partition ? BackupFileRules.Label(entry.Path) : entry.Name;
+
+    private string Summary(IReadOnlyList<BackupFileEntry> selection) => selection switch
+    {
+        [{ Kind: BackupFileKind.File } file] => T("{0} · {1}, modifié le {2}", file.Name, DisplayFormat.Bytes(file.Size ?? 0), file.Modified is { } m ? DisplayFormat.DayAt(m) : "—"),
+        [var folder] => T("{0} · dossier", folder.Name),
+        _ => T("{0} éléments · en .zip", selection.Count)
+    };
+
+    private string BackupLine(BackupDto backup) =>
+        T("{0} · {1}", backup.Storage, DisplayFormat.Bytes(backup.Size)) + (BackupStatusRules.Verification(backup) == BackupVerification.Ok ? T(" · vérifiée") : "");
+
+    private string BackupOption(BackupDto backup, int index) =>
+        backup.Created.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture) + (index == 0 ? T(" (la plus récente)") : "");
+}
+
+@code {
+    /// <summary>Step 1: the backup at the top, the path and the search, the tree on the left, the list on the right.</summary>
+    private RenderFragment Browser() => @<text>
+        @if (_Backup is { } backup)
+        {
+            <div class="bf-backup">
+                <i class="bi bi-archive" aria-hidden="true"></i>
+                <span class="bf-backup-text"><strong>@T("Sauvegarde du {0}", DisplayFormat.DateAt(backup.Created))</strong> <small>@BackupLine(backup)</small></span>
+                @if (_Backups.Count > 1)
+                {
+                    <SingleSelect TValue="string" AriaLabel="@T("Date de la sauvegarde")" Options="_Backups.Select((b, i) => new SelectOption<string>(b.VolId, BackupOption(b, i))).ToList()"
+                                  Value="@backup.VolId" ValueChanged="ChangeBackupAsync" CssClass="w-auto bf-backup-pick"/>
+                }
+            </div>
+        }
+        <div class="bf-bar">
+            <nav class="bf-crumbs" aria-label="@T("Chemin dans la sauvegarde")">
+                <button type="button" class="bf-crumb" @onclick="OpenRootAsync" title="@T("Disques de la sauvegarde")"><i class="bi bi-hdd-stack" aria-hidden="true"></i><span class="visually-hidden">@T("Disques")</span></button>
+                @foreach (var (path, label) in Crumbs())
+                {
+                    <i class="bi bi-chevron-right bf-crumb-sep" aria-hidden="true"></i>
+                    @if (path == _Path)
+                    {
+                        <strong class="bf-crumb-here">@label</strong>
+                    }
+                    else
+                    {
+                        <button type="button" class="bf-crumb" @onclick="() => OpenFolderAsync(path)">@label</button>
+                    }
+                }
+            </nav>
+            <label class="bf-search">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input type="search" class="form-control" placeholder="@T("Chercher dans ce dossier")" aria-label="@T("Chercher dans ce dossier et ses sous-dossiers")"
+                       @bind="_Query" @bind:event="oninput" maxlength="@BackupFileLimits.MaxQueryLength" data-own-enter @onkeydown="@(e => e.Key == "Enter" ? SearchAsync() : Task.CompletedTask)"
+                       @onsearch="SearchAsync" disabled="@(_Entries is null)"/>
+                @if (_Results is not null)
+                {
+                    <button type="button" class="bf-search-clear" title="@T("Effacer la recherche")" aria-label="@T("Effacer la recherche")" @onclick="ClearSearch"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                }
+            </label>
+        </div>
+        <div class="bf-body">
+            <aside class="bf-tree" aria-label="@T("Disques et dossiers")">
+                @if (_Folders.TryGetValue("/", out var disks))
+                {
+                    <ul>
+                        @foreach (var disk in disks.Where(d => d.Kind == BackupFileKind.Disk))
+                        {
+                            @TreeNode(disk, 0)
+                        }
+                    </ul>
+                }
+            </aside>
+            <section class="bf-main">
+                @if (_OpeningSince is { } since)
+                {
+                    @Opening(since)
+                }
+                else if (_Error is { } error && error.Code == ApiErrorCodes.BackupFilesUnreadable)
+                {
+                    <div class="bf-state">
+                        <i class="bi bi-shield-lock bf-state-icon bf-state-warn" aria-hidden="true"></i>
+                        <strong>@T("Partition chiffrée ou illisible")</strong>
+                        <p>@error.Message</p>
+                        @if (OnRestoreToNew.HasDelegate)
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="RestoreToNewAsync"><i class="bi bi-copy" aria-hidden="true"></i> @T("Restaurer vers une nouvelle VM")</button>
+                        }
+                    </div>
+                }
+                else if (_Error is not null)
+                {
+                    <ApiErrorAlert Error="_Error" OnRetry="() => OpenFolderAsync(_Path)"/>
+                }
+                else if (_Loading || _Searching)
+                {
+                    <LoadingSpinner/>
+                }
+                else if (_Results is { Results.Count: 0 })
+                {
+                    <div class="bf-state">
+                        <i class="bi bi-search bf-state-icon" aria-hidden="true"></i>
+                        <strong>@T("Rien trouvé")</strong>
+                        <p>@T("Aucun nom ne contient « {0} » dans ce dossier et ses sous-dossiers.", _Query.Trim())</p>
+                    </div>
+                }
+                else if (_Results is null && _Entries is { Count: 0 })
+                {
+                    <div class="bf-state">
+                        <i class="bi bi-folder2 bf-state-icon" aria-hidden="true"></i>
+                        <strong>@T("Dossier vide dans cette sauvegarde")</strong>
+                        <p>@T("{0} ne contenait rien le {1}. Une sauvegarde plus ancienne peut l'avoir : changez de date en haut.", BackupFileRules.Label(_Path), _Backup is { } b ? DisplayFormat.DayAt(b.Created) : "")</p>
+                    </div>
+                }
+                else if (_Entries is not null)
+                {
+                    @List()
+                }
+            </section>
+        </div>
+    </text>;
+
+    private RenderFragment TreeNode(BackupFileEntry entry, int depth) => @<li @key="entry.Path">
+        @{
+            var open = _Expanded.Contains(entry.Path);
+            var here = Inner(entry.Path) == _Path || entry.Path == _Path;
+        }
+        <div class="bf-node @(here ? "bf-node-here" : "")" style="--bf-depth: @depth">
+            <button type="button" class="bf-node-toggle" aria-expanded="@(open ? "true" : "false")" title="@(open ? T("Replier") : T("Déplier"))"
+                    aria-label="@(open ? T("Replier") : T("Déplier"))" @onclick="() => ToggleTreeAsync(entry)">
+                <i class="bi @(open ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="bf-node-name" @onclick="() => OpenAsync(entry)">
+                <i class="bi @(entry.Kind == BackupFileKind.Directory ? "bi-folder" : Icon(entry))" aria-hidden="true"></i> @Label(entry)
+            </button>
+            @if (entry.Kind is BackupFileKind.Disk or BackupFileKind.Partition && entry.Size is { } size)
+            {
+                <small class="bf-node-size">@DisplayFormat.Bytes(size)</small>
+            }
+        </div>
+        @if (open && TreeChildren(entry.Path).ToList() is { Count: > 0 } children)
+        {
+            <ul>
+                @foreach (var child in children)
+                {
+                    @TreeNode(child, depth + 1)
+                }
+            </ul>
+        }
+    </li>;
+
+    /// <summary>List of the folder (or search results, with the folder of each): boxes, name, size, date.</summary>
+    private RenderFragment List() => @<div class="bf-list @(_Results is null ? "" : "bf-list-search")" role="table" aria-label="@T("Contenu du dossier")">
+        @{
+            var shown = Shown().ToList();
+            var selectable = shown.Where(Selectable).ToList();
+        }
+        <div class="bf-row bf-head" role="row">
+            <span class="bf-check" role="columnheader">
+                @if (selectable.Count > 0)
+                {
+                    <input type="checkbox" class="form-check-input" aria-label="@T("Tout choisir")" checked="@(selectable.All(e => _Selected.Contains(e.Path)))" @onchange="ToggleAll"/>
+                }
+            </span>
+            <button type="button" class="bf-sort" role="columnheader" @onclick="() => SortBy(SortKey.Name)">@T("Nom") @SortMark(SortKey.Name)</button>
+            @if (_Results is not null)
+            {
+                <span class="bf-col-folder" role="columnheader">@T("Dossier")</span>
+            }
+            <button type="button" class="bf-sort bf-col-size" role="columnheader" @onclick="() => SortBy(SortKey.Size)">@T("Taille") @SortMark(SortKey.Size)</button>
+            <button type="button" class="bf-sort bf-col-date" role="columnheader" @onclick="() => SortBy(SortKey.Modified)">@T("Modifié") @SortMark(SortKey.Modified)</button>
+        </div>
+        @foreach (var entry in shown)
+        {
+            var selected = _Selected.Contains(entry.Path);
+            var folder = entry.Kind != BackupFileKind.File;
+            <div class="bf-row @(selected ? "bf-row-selected" : "")" role="row" @key="entry.Path">
+                <span class="bf-check">
+                    @if (Selectable(entry))
+                    {
+                        <input type="checkbox" class="form-check-input" aria-label="@T("Choisir {0}", entry.Name)" checked="@selected" @onchange="() => Toggle(entry)"/>
+                    }
+                </span>
+                <button type="button" class="bf-name" @onclick="() => OpenAsync(entry)" title="@(folder ? T("Ouvrir {0}", Label(entry)) : T("Choisir {0}", entry.Name))">
+                    <i class="bi @Icon(entry) @(entry.Kind == BackupFileKind.Directory ? "bf-folder-icon" : "")" aria-hidden="true"></i>
+                    <span class="bf-name-text">@Label(entry)</span>
+                    <small class="bf-sub">@(folder ? T("dossier") : $"{DisplayFormat.Bytes(entry.Size ?? 0)} · {When(entry.Modified)}")</small>
+                </button>
+                @if (_Results is not null)
+                {
+                    <span class="bf-col-folder text-muted">@BackupFileRules.RelativeFolder(_Path, entry.Path, Windows)</span>
+                }
+                <span class="bf-col-size">@(folder ? (entry.Size is { } s && entry.Kind != BackupFileKind.Directory ? DisplayFormat.Bytes(s) : "—") : DisplayFormat.Bytes(entry.Size ?? 0))</span>
+                <span class="bf-col-date">@When(entry.Modified)</span>
+                @if (folder)
+                {
+                    <i class="bi bi-chevron-right bf-row-go" aria-hidden="true"></i>
+                }
+            </div>
+        }
+        @if (_Results is { Truncated: true })
+        {
+            <p class="bf-truncated"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Recherche arrêtée au plafond : précisez le nom ou ouvrez un sous-dossier.")</p>
+        }
+    </div>;
+
+    private RenderFragment SortMark(SortKey key) => @<text>@if (_Sort == key)
+    {
+        <i class="bi @(_Descending ? "bi-caret-down-fill" : "bi-caret-up-fill") bf-sort-mark" aria-hidden="true"></i>
+    }</text>;
+
+    /// <summary>Opening: Proxmox starts its reading VM the first time (about 30 s), step by step.</summary>
+    private RenderFragment Opening(DateTimeOffset since) => @<div class="bf-state bf-opening" role="status">
+        @{
+            var seconds = (int)(DateTimeOffset.UtcNow - since).TotalSeconds;
+        }
+        <LoadingSpinner Inline="true" AdditionalClass="bf-state-spin"/>
+        <strong>@T("Ouverture de la sauvegarde")</strong>
+        <p>@T("Proxmox démarre une petite VM de lecture sur {0} : 30 s environ la première fois, immédiat ensuite (elle reste ouverte 10 min).", Guest.Summary.Node)</p>
+        <ul class="bf-steps">
+            <li class="bf-step-done"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Sauvegarde trouvée sur {0}", _Backup?.Storage ?? "")</li>
+            <li class="bf-step-now"><LoadingSpinner Inline="true"/> @T("VM de lecture en démarrage") <small>@T("{0} s", seconds)</small></li>
+            <li><i class="bi bi-circle" aria-hidden="true"></i> @T("Disques et partitions lus")</li>
+        </ul>
+    </div>;
+
+    /// <summary>Footer of step 1: what is selected (or the download progress), "Restore into the VM" and "Download".</summary>
+    private RenderFragment BrowseFooter() => @<text>
+        @{
+            var selection = Selection;
+            var refusal = RestoreRefusal;
+            var zip = selection.Count > 1 || selection is [{ Kind: not BackupFileKind.File }];
+        }
+        <div class="bf-foot-info vm-dialog-start">
+            @if (_Downloaded is { } done)
+            {
+                <span class="bf-foot-ok"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> <strong>@T("{0} : téléchargement lancé", done)</strong> · @T("suivi dans votre navigateur")</span>
+            }
+            else if (_DownloadError is { } downloadError)
+            {
+                <span class="bf-foot-error"><i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i> @downloadError</span>
+            }
+            else if (selection.Count > 0)
+            {
+                <span><i class="bi @Icon(selection[0])" aria-hidden="true"></i> @Summary(selection)</span>
+                @if (refusal is not null && selection is [{ Kind: BackupFileKind.File, Size: > BackupFileRules.AgentWriteLimit }])
+                {
+                    <span class="bf-foot-error"><i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i> @refusal</span>
+                }
+            }
+        </div>
+        @if (_OpeningSince is not null || _Error is not null)
+        {
+            @* Opening, unreadable partition, error: "Close" only. *@
+        }
+        else
+        {
+            <DisabledReason Reason="@(selection.Count == 0 ? T("Choisissez un fichier") : refusal)" Above="true">
+                <button type="button" class="btn btn-cmd bf-btn-restore-soft" disabled="@(selection.Count == 0 || refusal is not null || _Access.IsViewingAs)"
+                        title="@(selection.Count == 0 ? T("Choisissez un fichier") : refusal)" @onclick="StartRestore">
+                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Restaurer dans la VM")
+                </button>
+            </DisabledReason>
+            <DisabledReason Reason="@(selection.Count == 0 ? T("Choisissez un fichier ou un dossier") : null)" Above="true">
+                <button type="button" class="btn btn-primary" disabled="@(selection.Count == 0 || _Access.IsViewingAs)"
+                        title="@(selection.Count == 0 ? T("Choisissez un fichier ou un dossier") : null)" @onclick="DownloadAsync">
+                    <i class="bi bi-download" aria-hidden="true"></i> @(zip ? T("Télécharger en .zip") : T("Télécharger"))
+                </button>
+            </DisabledReason>
+        }
+    </text>;
+
+    /// <summary>Step 2: where to put the file back, what to do if it exists, then the target and the arming.</summary>
+    private RenderFragment RestoreForm(BackupFileEntry file) => @<text>
+        <div class="vmx-recall bf-recall">
+            <i class="bi @Icon(file)" aria-hidden="true"></i>
+            <span>
+                <strong>@file.Name</strong>
+                <small>@T("{0} · sauvegarde du {1} · {2}", DisplayFormat.Bytes(file.Size ?? 0), _Backup is { } b ? DisplayFormat.DateAt(b.Created) : "", BackupFileRules.TargetDirectory(WindowsAt(file.Path), BackupFileRules.Parent(file.Path)))</small>
+            </span>
+            <button type="button" class="btn btn-link btn-sm bf-change" @onclick="BackToBrowse">@T("Changer")</button>
+        </div>
+        <div class="vmx-section">
+            <label class="vmx-label" for="bf-target">@T("Remettre dans")</label>
+            <input id="bf-target" class="form-control bf-target" @bind="_TargetDirectory" @bind:event="oninput" spellcheck="false" autocomplete="off"/>
+            <small class="@(TargetError is null ? "text-muted" : "text-danger")">@(TargetError ?? T("Son dossier d'origine ; un autre dossier de la VM est possible."))</small>
+        </div>
+        <div class="vmx-section">
+            <span class="vmx-label" id="bf-mode">@T("Si le fichier existe déjà dans la VM")</span>
+            <PickSquares LabelledBy="bf-mode" CssClass="vmx-squares">
+                <PickSquare Name="@T("À côté")" Hint="@T("{0}{1} ; l'actuel ne bouge pas", file.Name, BackupFileRules.BesideSuffix)"
+                            Selected="@(_Mode == BackupFileRestoreMode.Beside)" OnClick="() => _Mode = BackupFileRestoreMode.Beside"/>
+                <PickSquare Name="@T("À la place")" Hint="@T("l'actuel est d'abord copié en {0}{1}", file.Name, BackupFileRules.BeforeSuffix)"
+                            Selected="@(_Mode == BackupFileRestoreMode.Replace)" OnClick="() => _Mode = BackupFileRestoreMode.Replace"/>
+            </PickSquares>
+        </div>
+        <ul class="bf-plan">
+            <li><i class="bi bi-archive" aria-hidden="true"></i> @T("Lu dans la sauvegarde, {0}", DisplayFormat.Bytes(file.Size ?? 0))</li>
+            <li><i class="bi bi-cpu" aria-hidden="true"></i> @T("Écrit par l'agent invité : {0}", Written(file))</li>
+            <li><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Relu et comparé ; tracé sous un n° d'opération")</li>
+        </ul>
+        <ApiErrorAlert Error="_RestoreError"/>
+        <OperationTargetCard Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.BackupFileRestore))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </text>;
+
+    /// <summary>Step 3: the file written, read back and compared.</summary>
+    private RenderFragment DonePanel(BackupFileEntry file, BackupFileRestoreResult result) => @<text>
+        <div class="bf-done @(result.Verified ? "" : "bf-done-warn")" role="status">
+            <i class="bi @(result.Verified ? "bi-check-circle-fill" : "bi-exclamation-triangle-fill")" aria-hidden="true"></i>
+            <span>
+                <strong>@T("{0} est remis dans {1}", file.Name, Guest.Summary.Name)</strong>
+                <small>@result.WrittenPath · @DisplayFormat.Bytes(result.Size)@(result.Verified ? T(", contenu vérifié") : T(", relu différent : à vérifier dans la VM"))</small>
+            </span>
+            <OperationNo Number="@result.OperationNumber"/>
+        </div>
+        <ul class="bf-plan bf-plan-done">
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Lu dans la sauvegarde du {0}", _Backup is { } b ? DisplayFormat.DayAt(b.Created) : "")</li>
+            @if (result.KeptPath is { } kept)
+            {
+                <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Fichier actuel gardé : {0}", kept)</li>
+            }
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Écrit par l'agent invité de {0}", Guest.Summary.Name)</li>
+            <li><i class="bi @(result.Verified ? "bi-check-circle-fill" : "bi-exclamation-triangle-fill")" aria-hidden="true"></i> @T("Relu et comparé au fichier de la sauvegarde")</li>
+        </ul>
+    </text>;
+}

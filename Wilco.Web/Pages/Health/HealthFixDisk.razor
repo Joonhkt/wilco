@@ -1,0 +1,115 @@
+@*
+    Disk actions in the "Set up" window: degraded ZFS pool (the pool tree, the faulty disk named,
+    "Bring back online" or "Replace" among the free disks, greyed out and why); worn disk outside Ceph (three attributes, estimated
+    end of life, what "Prepare the replacement" will do). The choice goes up to the window, which sends it to the API ("shown").
+*@
+@if (Zfs is { } zfs)
+{
+    <div class="dk">
+        <div class="dk-tree">
+            @foreach (var device in zfs.Devices)
+            {
+                <div class="dk-row @(device.Name == zfs.Faulted ? "dk-bad" : "")" style="padding-left: @(CssLength.Number(device.Depth * 1.1 + 0.6))rem">
+                    <span class="dk-name" title="@device.Name">@if (device.Depth >= 2) { <i class="bi bi-device-hdd" aria-hidden="true"></i> } @device.Name</span>
+                    <span class="dk-state">@device.State</span>
+                    <span class="dk-note">@(device.Errors > 0 ? Words.N(device.Errors, T("erreur"), T("erreurs")) : null) @device.Detail</span>
+                </div>
+            }
+        </div>
+        @if (zfs.Faulted is { } faulted)
+        {
+            @if (zfs.CanOnline)
+            {
+                <label class="dk-choice @(Choice == DiskFixRules.Online ? "dk-on" : "")">
+                    <input type="radio" name="dk-choice" checked="@(Choice == DiskFixRules.Online)" @onchange="() => PickAsync(DiskFixRules.Online)"/>
+                    <span><strong>@T("Remettre {0} en ligne", Short(faulted))</strong>
+                        <small>@T("Si la panne était passagère (câble, alimentation) : le pool se resynchronise seul.")</small></span>
+                </label>
+            }
+            <div class="dk-choice @(DiskFixRules.ReplacePath(Choice) is not null ? "dk-on" : "")">
+                <span><strong>@T("Remplacer {0} par un disque libre", Short(faulted))</strong>
+                    <small>@T("Le pool copie ses données sur le disque neuf.")</small></span>
+                <div class="dk-spares">
+                    @if (zfs.Spares.Count == 0)
+                    {
+                        <small class="text-muted">@T("Aucun disque libre sur ce nœud.")</small>
+                    }
+                    @foreach (var spare in zfs.Spares)
+                    {
+                        var choice = spare.Path is { } path ? DiskFixRules.Replace(path) : null;
+                        <label class="dk-spare @(spare.Refusal is null ? "" : "dk-off") @(choice is not null && choice == Choice ? "dk-on" : "")" title="@spare.Refusal">
+                            <input type="radio" name="dk-choice" disabled="@(spare.Refusal is not null)" checked="@(choice is not null && choice == Choice)"
+                                   @onchange="() => PickAsync(choice)"/>
+                            <i class="bi @(spare.Refusal is null ? "bi-device-hdd" : "bi-lock")" aria-hidden="true"></i>
+                            <strong>@spare.Name</strong>
+                            <small>@(spare.Size is { } size ? DisplayFormat.Bytes(size) : "?") · @(spare.Refusal ?? T("libre"))</small>
+                        </label>
+                    }
+                </div>
+            </div>
+        }
+    </div>
+}
+@if (Wear is { } wear)
+{
+    <div class="dk">
+        <div class="dk-tiles" data-row-fit="kpi">
+            <div class="dk-tile @(wear.Life is <= 10 ? "dk-tile-bad" : "dk-tile-warn")">
+                <span><i class="bi bi-battery-half" aria-hidden="true"></i> @T("Vie restante")</span><strong>@(wear.Life is { } life ? DisplayFormat.WholePercentOf100(life) : "?")</strong>
+            </div>
+            <div class="dk-tile @(wear.Reallocated is > 0 ? "dk-tile-warn" : "")">
+                <span><i class="bi bi-grid-3x3" aria-hidden="true"></i> @T("Secteurs réalloués")</span><strong>@(wear.Reallocated?.ToString(CultureInfo.CurrentCulture) ?? "?")</strong>
+            </div>
+            <div class="dk-tile">
+                <span><i class="bi bi-pencil-square" aria-hidden="true"></i> @T("Écritures totales")</span><strong>@(wear.Written is { } written ? DisplayFormat.Bytes(written) : "?")</strong>
+            </div>
+        </div>
+        @if (wear.EndOfLife is { } end)
+        {
+            <div class="dk-eol">
+                <i class="bi bi-calendar-event" aria-hidden="true"></i>
+                <span><strong>@T("Fin de vie estimée vers le {0}", end.ToString("d MMMM yyyy", CultureInfo.CurrentCulture))</strong>
+                    <small>@T("au rythme moyen d'usure depuis la mise en service")</small></span>
+            </div>
+        }
+        @if (wear.Steps.Count > 0)
+        {
+            <div class="dk-prep">
+                <span class="form-label">@T("Ce que « Préparer le remplacement » fait")</span>
+                @foreach (var step in wear.Steps)
+                {
+                    <div class="dk-step @(step.Refusal is null ? "" : "dk-off")">
+                        <i class="bi @(step.Kind == DiskFixRules.KindZfs ? "bi-device-hdd" : "bi-arrow-left-right")" aria-hidden="true"></i>
+                        <span>
+                            <strong>@(step.Kind == DiskFixRules.KindZfs ? T("Pool ZFS « {0} »", step.Name) : T("Volume LVM sur {0}", step.Name))</strong>
+                            <small>@(step.Refusal ?? T("{0} mis hors ligne, le pool continue sur son double", Short(wear.Disk)))</small>
+                        </span>
+                    </div>
+                }
+                <small class="text-muted">@T("Rien n'est effacé ni arrêté : les VM continuent.")</small>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    /// <summary>Degraded ZFS pool, otherwise null.</summary>
+    [Parameter]
+    public HealthFixZfsDto? Zfs { get; set; }
+
+    /// <summary>Worn disk outside Ceph, otherwise null.</summary>
+    [Parameter]
+    public HealthFixWearDto? Wear { get; set; }
+
+    /// <summary>Current choice ("online", "replace:…").</summary>
+    [Parameter]
+    public string? Choice { get; set; }
+
+    [Parameter]
+    public EventCallback<string?> ChoiceChanged { get; set; }
+
+    private Task PickAsync(string? choice) => ChoiceChanged.InvokeAsync(choice);
+
+    /// <summary>"/dev/sdb" → "sdb"; a by-id name stays whole.</summary>
+    private static string Short(string device) => device.StartsWith("/dev/", StringComparison.Ordinal) ? device[5..] : device;
+}

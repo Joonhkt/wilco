@@ -1,0 +1,606 @@
+/* Tools page: title and datacenter on one line, large navy tile of the maintenance wizard, one tile per
+   tool, reports, jobs (JobsPanel, as a list), then the web links (embedded WebLinksPage, styles in proxmox.css › Liens web). An
+   open tool: its wizard in numbered steps (.tw-*, below).
+   All colors are tokens: those of the theme, and the --tools-* set here, light then dark. The tool-card class stays
+   on each tile: the icon before the name is intended there (ButtonIconsTests). */
+
+.tools-page {
+    /* Wizard tile and icon background: navy in both themes, like the slide of the sign-in page. */
+    --tools-hero-bg: var(--hero-bg);
+    --tools-hero-border: var(--hero-bg);
+    --tools-hero-shape: var(--hero-shape);
+    --tools-hero-shape-deep: var(--hero-shape-deep);
+    --tools-hero-text: var(--hero-text);
+    --tools-hero-muted: var(--hero-muted);
+    --tools-hero-accent: var(--login-shape-blue);
+    --tools-icon-bg: var(--hero-bg);
+    --tools-tile-border: var(--border-color);
+    --tools-report-dot: color-mix(in srgb, var(--primary) 50%, var(--bg-card));
+
+    display: flex;
+    flex-direction: column;
+    gap: 2rem;
+}
+
+/* Dark: the navy tile stands out from the page background (same navy) by a thin line. */
+[data-theme="dark"] .tools-page {
+    --tools-hero-border: var(--border-color);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .tools-page {
+        --tools-hero-border: var(--border-color);
+    }
+}
+
+/* ------------------------------------------------------------------ Titre, datacenter, armement */
+
+.tools-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.875rem;
+}
+
+.tools-title {
+    margin: 0;
+    font-size: var(--page-title-size);
+    font-weight: 600;
+    line-height: 1.1;
+    color: var(--text-primary);
+}
+
+.tools-title-dot { color: var(--primary); }
+
+/* ------------------------------------------------------------------ Tool tiles */
+
+
+/* Group of tools (Nodes, Bulk VMs, Plan): title with a dot, indented number of tools, then the grid. */
+.tools-group {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.tools-count {
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+/* All cards of the page at the same height (that of the maintenance wizard), from one group to another: 120, 85 and 105 px before. */
+.tool-card {
+    min-height: 8rem;
+    font: inherit;
+    text-align: left;
+    border: 1px solid var(--tools-tile-border);
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    text-decoration: none;
+    cursor: pointer;
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.tool-card:hover {
+    border-color: var(--primary);
+    box-shadow: var(--shadow-lg);
+    color: var(--text-primary);
+}
+
+.tool-card:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+}
+
+/* Maintenance wizard: large navy tile, two round shapes in the background, "Open →" button. */
+.tools-hero {
+    position: relative;
+    grid-column: span 2;
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+    padding: 1.375rem 1.5rem;
+    overflow: hidden;
+    border-color: var(--tools-hero-border);
+    background: var(--tools-hero-bg);
+    color: var(--tools-hero-text);
+}
+
+.tools-hero:hover { color: var(--tools-hero-text); }
+
+.tools-hero-shape {
+    position: absolute;
+    border-radius: 50%;
+    pointer-events: none;
+}
+
+.tools-hero-shape-top {
+    top: -70px;
+    right: -50px;
+    width: 200px;
+    height: 200px;
+    background: var(--tools-hero-shape);
+}
+
+.tools-hero-shape-bottom {
+    right: 60px;
+    bottom: -60px;
+    width: 110px;
+    height: 110px;
+    background: var(--tools-hero-shape-deep);
+}
+
+.tools-hero-icon {
+    position: relative;
+    display: grid;
+    flex: 0 0 3.75rem;
+    height: 3.75rem;
+    place-items: center;
+    border-radius: var(--radius-18);
+    background: var(--tools-hero-accent);
+    /* Blue background in both themes: icon always light (--hero-text follows the theme, it would be dark on this blue). */
+    color: var(--login-hero-text);
+    font-size: 1.844rem;
+}
+
+.tools-hero-body {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.375rem;
+    min-width: 0;
+}
+
+.tools-hero-name { font-size: 1.125rem; font-weight: 600; }
+
+.tools-hero-desc {
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    color: var(--tools-hero-muted);
+}
+
+.tools-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+}
+
+.tools-pill {
+    padding: 0.2rem 0.55rem;
+    border-radius: var(--radius-pill);
+    background: var(--tools-hero-shape);
+    color: var(--tools-hero-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.tools-pill-accent { background: var(--tools-hero-shape-deep); }
+
+.tools-hero-open {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 44px;
+    padding: 0 1.125rem;
+    border-radius: var(--radius-7);
+    background: var(--primary-fill);
+    color: var(--on-primary);
+    font-size: 0.875rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.tools-hero-open i,
+.tools-report-arrow { transition: transform var(--transition-fast); }
+
+.tools-hero:hover .tools-hero-open { background: var(--primary-fill-hover); }
+
+.tools-hero:hover .tools-hero-open i,
+.tools-report:hover .tools-report-arrow { transform: translateX(3px); }
+
+/* Ordinary tool: icon on a navy square on the left, short name and short description on the right, triangle (on hover) if it migrates,
+   stops or moves; the equivalent commands and the detail stay on hover. */
+.tools-tile {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: 0.875rem;
+    padding: 1rem 1.125rem;
+}
+
+.tools-tile-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1875rem;
+    min-width: 0;
+}
+
+.tools-tile-icon {
+    display: grid;
+    flex: 0 0 2.5rem;
+    width: 2.5rem;
+    height: 2.5rem;
+    place-items: center;
+    border-radius: var(--radius-14);
+    background: var(--tools-icon-bg);
+    color: var(--tools-accent, var(--tools-hero-accent));
+    font-size: 1.312rem;
+}
+
+/* Colors of the three spaces (sign-in), blue and orange: enough to tell the tools apart at a glance. */
+.tools-accent-red { --tools-accent: var(--login-accent-clients); }
+.tools-accent-teal { --tools-accent: var(--login-accent-infra); }
+.tools-accent-yellow { --tools-accent: var(--login-accent-labo); }
+.tools-accent-orange { --tools-accent: var(--login-warning); }
+.tools-accent-blue { --tools-accent: var(--brand-accent-light); }
+
+.tools-tile-danger {
+    position: absolute;
+    top: 0.5rem;
+    right: 0.625rem;
+    color: var(--text-muted);
+    font-size: 0.95rem;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+}
+
+.tool-card:hover .tools-tile-danger,
+.tool-card:focus-visible .tools-tile-danger { opacity: 1; }
+
+.tools-tile-name { font-size: 0.9375rem; font-weight: 600; line-height: 1.25; }
+
+.tools-tile-desc {
+    font-size: 0.8125rem;
+    line-height: 1.35;
+    color: var(--text-muted);
+}
+
+.tools-tile-count {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--pill-active-text, var(--primary));
+}
+
+/* "New" badge next to the name of the action planner. */
+.tools-new {
+    margin-left: 0.375rem;
+    padding: 0.05rem 0.375rem;
+    border-radius: var(--radius-7);
+    background: var(--primary-light);
+    color: var(--pill-active-text, var(--primary));
+    font-size: 0.75rem;
+    font-weight: 600;
+    vertical-align: 0.125rem;
+}
+
+/* ------------------------------------------------------------------ Rapports */
+
+.tools-reports {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.tools-subtitle {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.tools-subtitle-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--tools-report-dot);
+}
+
+/* "Reports" cards: the common .tile-grid grid (fixed size, never stretched). */
+
+.tools-report {
+    display: flex;
+    align-items: center;
+    gap: 0.875rem;
+    padding: 0.875rem 1rem;
+    border-radius: var(--radius-14);
+    font-size: 0.9375rem;
+    font-weight: 600;
+}
+
+.tools-report-arrow { color: var(--primary); }
+
+.tools-report-name {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.tools-report-arrow { margin-left: auto; }
+
+/* Danger zone: at the bottom, in red, one definitive action per tile. */
+.tools-danger-title { color: var(--danger-text); }
+
+.tools-danger-dot { background: var(--danger); }
+
+.tools-danger { border-color: var(--danger); color: var(--danger-text); }
+
+.tools-danger:hover { border-color: var(--danger); background: var(--danger-bg); color: var(--danger-text); }
+
+.tools-danger .tools-report-arrow { color: var(--danger); }
+
+/* Same icon square as the other tools (.tools-tile-icon), in red for the danger zone. */
+.tools-danger .tools-tile-icon { background: var(--danger-bg); color: var(--danger); }
+
+/* ------------------------------------------------------------------ Tool as a wizard (numbered steps)
+
+   Same space as the maintenance wizard (.mw, .mw-choice, .mw-title, .mw-card of proxmox.css): title with an orange dot, then a vertical
+   list of steps linked by a track. The open step is a rounded white card; a filled step collapses into one line
+   (number on a blue background, summary, "Edit"); a step not yet accessible is greyed out. */
+
+.tw-head { flex-wrap: nowrap; }
+
+.tw-head-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    min-width: 0;
+}
+
+.tw-lead {
+    max-width: 75ch;
+    margin: -0.5rem 0 0;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+}
+
+.tw-steps {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+/* Track behind the numbers, from the first step to the last (always visible). */
+.tw-steps::before {
+    content: "";
+    position: absolute;
+    top: 1.5rem;
+    bottom: 1.5rem;
+    left: calc(1.25rem + 17px);
+    width: 3px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--primary) 25%, var(--bg-card));
+}
+
+.tw-step {
+    position: relative;
+    min-width: 0;
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+/* The open step: .mw-card card, a bit less tall than those of maintenance. */
+.tw-step.mw-card { gap: 1rem; padding: 1rem 1.25rem 1.25rem; }
+
+.tw-step-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem 0.875rem;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+}
+
+.tw-step:not(.mw-card) .tw-step-head { padding: 0.75rem 1.25rem; }
+
+button.tw-step-head { cursor: pointer; border-radius: var(--radius-16); }
+button.tw-step-head:hover .tw-edit { color: var(--primary); }
+button.tw-step-head:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+.tw-num {
+    display: grid;
+    flex: 0 0 36px;
+    width: 36px;
+    height: 36px;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--bg-secondary);
+    box-shadow: 0 0 0 4px var(--bg-card);
+    color: var(--text-muted);
+    font-size: 0.9375rem;
+    font-weight: 600;
+}
+
+.tw-step-current .tw-num { background: var(--primary-fill); color: var(--on-primary); }
+.tw-step-done .tw-num { background: var(--primary-light); color: var(--primary-text); }
+
+.tw-step-title { font-size: 0.9375rem; font-weight: 600; }
+.tw-step-current .tw-step-title { font-size: 1.0625rem; font-weight: 600; }
+
+.tw-summary {
+    flex: 1 1 12rem;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tw-edit {
+    margin-left: auto;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.tw-step-locked { box-shadow: none; background: var(--bg-secondary); }
+.tw-step-locked .tw-step-head { opacity: 0.6; }
+
+.tw-step-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+    padding-left: calc(36px + 0.875rem);
+}
+
+/* Options: one checkbox per line (what it will do in small), parallelism as a grey badge. */
+.tw-options {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+}
+
+.tw-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.625rem;
+    max-width: 75ch;
+    margin: 0;
+    cursor: pointer;
+}
+
+.tw-option .form-check-input { flex: 0 0 auto; margin-top: 0.2rem; }
+.tw-option-disabled { cursor: not-allowed; }
+.tw-option-disabled .tw-option-label { color: var(--text-muted); }
+
+.tw-option-text { display: flex; flex-direction: column; gap: 0.125rem; }
+.tw-option-label { font-size: 0.875rem; font-weight: 500; }
+.tw-option-hint { color: var(--text-muted); font-size: 0.75rem; }
+
+/* Exclusive choice as two circles (reboot or not, OS type): like the maintenance wizard timeline, the chosen one in blue. */
+.tw-rounds {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 2rem;
+}
+
+.tw-round {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.375rem;
+    width: 13rem;
+    margin: 0;
+    text-align: center;
+    color: var(--text-primary);
+    cursor: pointer;
+}
+
+.tw-dot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    background: var(--bg-secondary);
+    box-shadow: 0 0 0 4px var(--bg-card);
+    color: var(--text-muted);
+    font-size: 1.375rem;
+    transition: background var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.tw-round-on .tw-dot { background: var(--primary-fill); color: var(--on-primary); }
+.tw-round:not(.tw-round-on):hover .tw-dot { box-shadow: 0 0 0 4px var(--bg-card), 0 0 0 9px color-mix(in srgb, var(--primary) 25%, transparent); }
+.tw-round:focus-within .tw-dot { outline: 2px solid var(--border-focus); outline-offset: 6px; }
+
+.tw-round b { font-size: 0.875rem; font-weight: 600; }
+.tw-round:not(.tw-round-on) b { color: var(--text-muted); font-weight: 500; }
+.tw-round-sub { color: var(--text-muted); font-size: 0.75rem; }
+
+.tw-parallel {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 38px;
+    margin: 0;
+    padding: 0 0.375rem 0 0.875rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.tw-parallel input {
+    width: 3.25rem;
+    height: 28px;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 600;
+    text-align: center;
+}
+
+.tw-actions { display: flex; justify-content: flex-end; }
+
+.tw-step-body .tool-note { margin-top: 0; }
+.tw-step-body .bulk-bar { margin-top: 0 !important; }
+
+/* ------------------------------------------------------------------ Jobs (JobsPanel): a list in a card, one line per job */
+
+
+
+
+
+
+
+
+
+/* ------------------------------------------------------------------ Narrow screens */
+
+@media (max-width: 640px) {
+    .tools-hero { grid-column: auto; flex-wrap: wrap; }
+    
+    .tw-head { flex-wrap: wrap; }
+    .tw-step-body { padding-left: 0; }
+    .tw-edit { margin-left: 0; }
+
+    /* Preview on phone: the table scrolls in width, without breaking VM, node or values on three lines. */
+    .tool-table th, .tool-table td:not(:last-child) { white-space: nowrap; }
+    .tool-table td:last-child { min-width: 14rem; }
+}
+
+/* Link to the job history. */
+
+/* Header of Configure Ceph: in dark mode, the navy square of the icon stands out from the background by a thin line. */
+[data-theme="dark"] .tw-head-icon { box-shadow: inset 0 0 0 1px var(--border-color); }
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .tw-head-icon { box-shadow: inset 0 0 0 1px var(--border-color); }
+}
+
+.mw-seg { display: inline-flex; margin-left: auto; border-radius: var(--radius-pill); background: var(--bg-primary); padding: 2px; }
+.mw-seg button { border: 0; background: transparent; color: var(--text-secondary); padding: 0.125rem 0.75rem; border-radius: var(--radius-pill); cursor: pointer; }
+.mw-seg button.on { background: var(--primary-fill, var(--primary)); color: var(--text-inverse); }
+.mw-seg button:disabled { cursor: default; opacity: 0.6; }
+
+/* Ceph tile: the actions as cards (PickSquare), the action that commits marked with the shield; "Continue" under the cards. */
+.tools-ceph-shield {
+    margin-left: 0.35rem;
+    color: var(--danger-text);
+    font-size: 0.8em;
+}
+
+.tools-ceph-go { margin-top: 0.75rem; }

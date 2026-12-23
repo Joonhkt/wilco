@@ -1,0 +1,73 @@
+@*
+    Incidents: a calendar of the days kept (one column per week), each day at the worst availability of all the clients
+    (ClientSupport.WorstDays): red below the orange threshold (incident), orange below the green threshold (short alert). On hover, the clients
+    involved that day; a red square leads to the clients with an incident.
+*@
+@using Entities.Settings
+@inject PublicSettingsState _Settings
+<WidgetLoad Response="Board.Data.Support" Context="support">
+    @{
+        var worst = ClientSupport.WorstDays(support.Clients);
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        var first = today.AddDays(1 - worst.Count);
+        // Calendar aligned on Mondays: empty boxes before the first day.
+        var offset = ((int)first.DayOfWeek + 6) % 7;
+        var culture = CultureInfo.CurrentCulture;
+        var incidents = worst.Count(d => ClientAvailability.Level(d, _Good, _Fair) == ClientCheckLevel.Critical);
+    }
+    @if (worst.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucune disponibilité gardée.")</div>
+    }
+    else
+    {
+        <div class="ci" role="img" aria-label="@T("{0}, {1} d'incident", Words.N(worst.Count, T("jour"), T("jours")), Words.N(incidents, T("jour"), T("jours")))">
+            @for (var i = 0; i < offset; i++)
+            {
+                <span class="ci-cell ci-none"></span>
+            }
+            @for (var i = 0; i < worst.Count; i++)
+            {
+                var day = first.AddDays(i);
+                var level = ClientAvailability.Level(worst[i], _Good, _Fair);
+                var title = $"{day.ToString("ddd d MMM", culture)} : {(worst[i] is { } v ? T("{0} % au pire", (v * 100).ToString("0.0", culture)) : T("pas lu"))}"
+                            + string.Concat(ClientStateLinks.Culprits(support.Clients, i, _Good / 100).Select(c => $"\n{c.Name} : {(c.Availability * 100).ToString("0.0", culture)} %"));
+                @if (level == ClientCheckLevel.Critical)
+                {
+                    <a class="ci-cell ci-@Tone(level)" data-tone="none" href="@ClientStateLinks.Link(ClientCheckLevel.Critical)" title="@title"
+                       aria-label="@T("Clients en incident")"></a>
+                }
+                else
+                {
+                    <span class="ci-cell ci-@Tone(level)" data-tone="none" title="@title"></span>
+                }
+            }
+        </div>
+        <span class="wa-caption">@(incidents == 0 ? T("Aucun incident") + " · " : "")@T("rouge : incident · orange : alerte courte")</span>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private double _Good = SettingRules.AsDecimal(ClientsOperatorSettings.AvailabilityGoodPercent, ClientsOperatorSettings.AvailabilityGoodPercent.Default);
+    private double _Fair = SettingRules.AsDecimal(ClientsOperatorSettings.AvailabilityFairPercent, ClientsOperatorSettings.AvailabilityFairPercent.Default);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Good = SettingRules.AsDecimal(ClientsOperatorSettings.AvailabilityGoodPercent, await _Settings.GetTextAsync(ClientsOperatorSettings.AvailabilityGoodPercent));
+        _Fair = SettingRules.AsDecimal(ClientsOperatorSettings.AvailabilityFairPercent, await _Settings.GetTextAsync(ClientsOperatorSettings.AvailabilityFairPercent));
+    }
+
+    private static string Tone(ClientCheckLevel level) => level switch
+    {
+        ClientCheckLevel.Critical => "danger",
+        ClientCheckLevel.Warning => "warning",
+        ClientCheckLevel.Ok => "ok",
+        _ => "muted"
+    };
+}

@@ -1,0 +1,172 @@
+@inject IJSRuntime _Js
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    "What it changes": a role or a scope chosen in the list is only saved here. Before →
+    after, then the people who already came through the group and what they lose (effective rights computed by the API, like "Test an
+    account"). Towards Blocked: the window in red, "Block". A single window: "Save" acts from here; "Cancel" restores the previous value.
+*@
+<dialog @ref="_DialogRef" class="form-dialog lgc-dialog" @onclose="OnNativeCloseAsync" data-esc-text="@T("Échap encore pour abandonner la saisie")">
+    @if (_Change is { } change)
+    {
+        var blocks = change.ToProfile == Profiles.Bloque;
+        <header class="dialog-header @(blocks ? "dialog-header-danger" : "")">
+            <h3>
+                <i class="bi @(blocks ? "bi-slash-circle" : change.Scope ? "bi-globe2" : "bi-shield-fill-check")" aria-hidden="true"></i>
+                @FrenchText.Elide(blocks ? T("Bloquer les membres de {0} ?", change.Group.Name) : change.Scope ? T("Changer le périmètre de {0} ?", change.Group.Name) : T("Changer le rôle de {0} ?", change.Group.Name))
+            </h3>
+            <button type="button" class="dialog-close-btn" @onclick="() => CloseAsync(false)" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+        </header>
+        <div class="dialog-content">
+            <div class="lgc-change">
+                <span class="lgc-from">@($"{RoleName(change.FromProfile)} · {change.FromScopeLabel}")</span>
+                <span class="lgc-arrow" aria-hidden="true">→</span>
+                <strong class="@(blocks ? "lgc-bad" : "")">@($"{RoleName(change.ToProfile)} · {change.ToScopeLabel}")</strong>
+            </div>
+            @if (change is { ToProfile: Profiles.AdminInfra, Request.ScopeType: ScopeType.All })
+            {
+                <p class="text-warning small mb-0"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Admin infra donne tout, y compris Droits et Paramètres.")</p>
+            }
+            <p class="lgc-title">@T("Ce que ça change")</p>
+            <FormError Message="@_Error"/>
+            @if (_Preview is null)
+            {
+                @if (_Error is null)
+                {
+                    <LoadingSpinner/>
+                }
+            }
+            else
+            {
+                var people = _Preview.People;
+                <p class="lgc-text">@Strong(Sentence(change, people.Count))</p>
+                @if (people.Count > 0)
+                {
+                    <ul class="lgc-members">
+                        @foreach (var person in people.Take(8))
+                        {
+                            <li><strong>@person.DisplayName</strong><span>@($"{(person.Local ? T("Compte local") : person.SourceLabel)} · {Status(person)}")</span></li>
+                        }
+                    </ul>
+                }
+                <p class="lgc-hint">@(people.Count > 8 ? T("Et {0} autres.", people.Count - 8) + " " : "")@(blocks ? T("Celles pas encore venues le seront à leur 1re connexion. Vaut au prochain chargement de chaque personne.") : T("Celles pas encore venues l'auront à leur 1re connexion. Vaut au prochain chargement de chaque personne."))</p>
+            }
+        </div>
+        <footer class="dialog-footer">
+            <button type="button" class="btn btn-secondary dialog-close-action" @onclick="() => CloseAsync(false)"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+            <button type="button" class="btn @(blocks ? "btn-danger" : "btn-primary")" disabled="@(_Busy || _Preview is null)" @onclick="SaveAsync">
+                <i class="bi @(blocks ? "bi-slash-circle" : "bi-check-lg")" aria-hidden="true"></i> @(blocks ? T("Bloquer") : T("Enregistrer"))
+            </button>
+        </footer>
+    }
+</dialog>
+
+@code {
+    private ElementReference _DialogRef;
+    private LinkedGroupChange? _Change;
+    private LinkedGroupChangeDto? _Preview;
+    private string? _Error;
+    private bool _Busy;
+    private bool _Closing;
+    private int _Opening;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<RoleDto> Roles { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<DatacenterRef> Datacenters { get; set; } = [];
+
+    /// <summary>True: saved; false: cancelled (the list goes back to the previous value).</summary>
+    [Parameter]
+    public EventCallback<bool> OnClosed { get; set; }
+
+    /// <summary>
+    ///     Role or scope changed in the list, not saved yet: where we start from, where we go (<see cref="Request" />, sent as is
+    ///     to the preview then to the save).
+    /// </summary>
+    public sealed record LinkedGroupChange(LinkedGroupDto Group, bool Scope, string FromProfile, string FromScopeLabel, ScopeType FromScopeType, string ToProfile,
+        string ToScopeLabel, LinkGroupRequest Request);
+
+    public async Task OpenAsync(LinkedGroupChange change)
+    {
+        (_Change, _Preview, _Error, _Busy, _Closing) = (change, null, null, false, false);
+        var opening = ++_Opening;
+        StateHasChanged();
+        await _Js.InvokeVoidAsync("dialogHelper.showModal", _DialogRef);
+        var response = await _Api.PreviewLinkedGroupChangeAsync(change.Group.GroupId, change.Request);
+        // Window closed or reopened on another change in the meantime: that preview is discarded.
+        if (opening != _Opening || _Closing)
+            return;
+        if (response.Success)
+            _Preview = response.Data ?? new LinkedGroupChangeDto();
+        else
+            _Error = response.Error?.Message ?? T("Aperçu indisponible.");
+        StateHasChanged();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Change is not { } change || _Preview is null || _Busy)
+            return;
+        (_Busy, _Error) = (true, null);
+        var response = await _Api.UpdateLinkedGroupAsync(change.Group.GroupId, change.Request);
+        _Busy = false;
+        if (response.Error?.Code == ApiErrorCodes.AdminConfirmationPending)
+        {
+            _Toasts.ShowSuccess(response.Error.Message);
+            await CloseAsync(true);
+            return;
+        }
+
+        if (!response.Success)
+        {
+            _Error = response.Error?.Message ?? T("{0} non modifié.", change.Group.Name);
+            return;
+        }
+
+        await CloseAsync(true);
+    }
+
+    private async Task CloseAsync(bool saved)
+    {
+        if (_Closing)
+            return;
+        _Closing = true;
+        await _Js.InvokeVoidAsync("dialogHelper.close", _DialogRef);
+        await OnClosed.InvokeAsync(saved);
+    }
+
+    // Escape closes the <dialog> natively: it is a cancellation.
+    private async Task OnNativeCloseAsync()
+    {
+        if (_Closing)
+            return;
+        _Closing = true;
+        await OnClosed.InvokeAsync(false);
+    }
+
+    private string Sentence(LinkedGroupChange change, int count)
+    {
+        if (count == 0)
+            return T("Aucune personne déjà venue par ce groupe.");
+        if (change.ToProfile == Profiles.Bloque)
+            return T(Words.Of(count, "{0} personne déjà venue est **bloquée** : plus aucun droit, quels que soient ses autres groupes.",
+                "{0} personnes déjà venues sont **bloquées** : plus aucun droit, quels que soient leurs autres groupes."), count);
+        if (!change.Scope)
+            return T(Words.Of(count, "{0} personne déjà venue passe de **{1}** à **{2}** :", "{0} personnes déjà venues passent de **{1}** à **{2}** :"), count,
+                RoleName(change.FromProfile), RoleName(change.ToProfile));
+        return LinkedGroupChangeRules.Narrows(change.FromScopeType, change.Request.ScopeType)
+            ? T(Words.Of(count, "{0} personne déjà venue ne garde **{1}** que sur **{2}** :", "{0} personnes déjà venues ne gardent **{1}** que sur **{2}** :"), count,
+                RoleName(change.ToProfile), change.ToScopeLabel)
+            : T(Words.Of(count, "{0} personne déjà venue a désormais **{1}** sur **{2}** :", "{0} personnes déjà venues ont désormais **{1}** sur **{2}** :"), count,
+                RoleName(change.ToProfile), change.ToScopeLabel);
+    }
+
+    private string Status(LinkedGroupChangePersonDto person) => LinkedGroupChangeTexts.Status(person, RoleName, Datacenters);
+
+    private string RoleName(string id) => Roles.FirstOrDefault(r => r.Id == id)?.Name ?? id;
+}

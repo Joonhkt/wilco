@@ -1,0 +1,7 @@
+/* Disks under the storages. */
+.node-subtitle { margin: 1.5rem 0 0.75rem; font-size: 1rem; font-weight: 600; }
+
+
+/* Outdated SSH key script: orange pill that leads to the "SSH key" line. */
+.node-chip-ssh { background: var(--warning-bg); color: var(--warning-text); text-decoration: none; }
+.node-chip-ssh:hover { color: var(--warning-text); text-decoration: none; }

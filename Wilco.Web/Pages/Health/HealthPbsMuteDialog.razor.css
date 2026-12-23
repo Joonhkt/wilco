@@ -1,0 +1,15 @@
+.hp-alert { display: flex; flex-direction: column; gap: 0.125rem; margin-bottom: 0.5rem; }
+.hp-cat { color: var(--text-muted); font-size: 0.8125rem; }
+.hp-causes { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.375rem; margin-bottom: 0.75rem; }
+.hp-causes > div { display: flex; flex-direction: column; gap: 0.125rem; padding: 0.375rem 0.5rem; border-radius: var(--radius-8); background: var(--bg-secondary); font-size: 0.8125rem; }
+.hp-causes > div span { color: var(--text-muted); }
+.hp-causes > div.hp-on { background: var(--danger-bg); color: var(--danger-text); }
+.hp-causes > div.hp-on span { color: inherit; }
+.hp-form { display: grid; grid-template-columns: 7rem minmax(0, 1fr); align-items: center; gap: 0.5rem; margin: 0.5rem 0; }
+.hp-power { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+.hp-led { width: 0.625rem; height: 0.625rem; border-radius: var(--radius-pill); background: var(--text-muted); }
+.hp-led-off { background: var(--danger-text); }
+.hp-led-on { background: var(--success-text); }
+.hp-fl { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 0.25rem 0.5rem; margin-bottom: 0.5rem; }
+.hp-fl > span:nth-child(odd) { color: var(--text-muted); font-size: 0.8125rem; }
+.hp-cmd { margin: 0 0 0.5rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-8); background: var(--bg-secondary); color: var(--text-primary); font-size: 0.8125rem; }

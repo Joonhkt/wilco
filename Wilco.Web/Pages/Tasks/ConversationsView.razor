@@ -1,0 +1,153 @@
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject PublicSettingsState _Settings
+@using Entities.Settings
+
+@*
+    "Conversations" tab of the Tasks page: each "Explain" of the person, their "It doesn't work" and the
+    action run, most recent first; a row reopens the conversation as a page. Visible to their author only, deleted after
+    "ia.conversations.jours".
+*@
+<section class="tasks-card conv" aria-label="@T("Conversations")">
+    <div class="filters-bar conv-bar" data-row-fit="filters">
+        <div class="search-wrapper">
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input class="form-control form-control-sm search-input" placeholder="@T("Sujet, VM, datacenter")" aria-label="@T("Rechercher une conversation")"
+                   @bind="_Search" @bind:event="oninput"/>
+        </div>
+        <CsvExportButton FileName="conversations" Build="BuildCsv"/>
+        @if (_Rows is { Count: > 0 })
+        {
+            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="DeleteAllAsync"><i class="bi bi-trash" aria-hidden="true"></i> @T("Tout supprimer")</button>
+        }
+    </div>
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_Rows is null && _Error is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (_Rows is not null)
+    {
+        var rows = AiConversationRules.ByCause(Filtered(_Rows));
+        @if (rows.Count == 0)
+        {
+            <p class="conv-empty">@(string.IsNullOrWhiteSpace(_Search) ? T("Aucune explication demandée pour l'instant : « Expliquer » sous un journal ou une alerte.") : T("Aucune conversation ne répond à la recherche."))</p>
+        }
+        else
+        {
+            <ul class="conv-list">
+                @foreach (var group in rows)
+                {
+                    var row = group.Latest;
+                    <li @key="row.Id" class="conv-row">
+                        <span class="conv-date">@DisplayFormat.DateAt(row.CreatedAt)</span>
+                        <a class="conv-subject" href="@($"/tasks/conversations/{row.Id}")">
+                            <strong>@row.Subject</strong>
+                            @if (row.Kind is { Length: > 0 } kind)
+                            {
+                                <small>@kind@(group.Count > 1 ? $" · × {group.Count}" : "")</small>
+                            }
+                            else if (group.Count > 1)
+                            {
+                                <small>× @group.Count</small>
+                            }
+                        </a>
+                        <span class="conv-object">
+                            @if (row.TargetName is { Length: > 0 } target)
+                            {
+                                <i class="bi bi-display" aria-hidden="true"></i> @target
+                            }
+                        </span>
+                        <span class="conv-dc">@row.DatacenterName</span>
+                        <span class="conv-retries" title="@T("« Ça ne marche pas » utilisés")"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @row.Retries</span>
+                        <span class="conv-gesture">
+                            @if (row.Gesture is { } gesture)
+                            {
+                                <span class="conv-badge @AiSolutionRunner.ButtonCss(gesture)"><i class="bi @AiSolutionRunner.ButtonIcon(gesture)" aria-hidden="true"></i> @AiSolutionRunner.Label(gesture)</span>
+                            }
+                            else
+                            {
+                                <small>@T("aucun geste lancé")</small>
+                            }
+                        </span>
+                        <span class="conv-tools">
+                            <a class="btn btn-icon btn-sm" href="@($"/tasks/conversations/{row.Id}")" title="@T("Ouvrir en page")" aria-label="@T("Ouvrir en page")"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>
+                            <button type="button" class="btn btn-icon btn-sm" title="@T("Supprimer")" aria-label="@T("Supprimer")" @onclick="() => DeleteAsync(group)"><i class="bi bi-trash" aria-hidden="true"></i></button>
+                        </span>
+                    </li>
+                }
+            </ul>
+        }
+        <p class="conv-note"><i class="bi bi-lock" aria-hidden="true"></i> @T("Visibles par vous seul, gardées {0} puis effacées.", Words.N(_Days, T("jour"), T("jours")))</p>
+    }
+</section>
+
+@code {
+    private List<AiConversationSummaryDto>? _Rows;
+    private ErrorDetail? _Error;
+    private string? _Search;
+    private long _Days = 30;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Days = await _Settings.GetIntegerAsync(AiSettings.ConversationDays);
+        await LoadAsync();
+    }
+
+    public async Task LoadAsync()
+    {
+        _Error = null;
+        var response = await _Api.GetAiConversationsAsync();
+        if (response is { Success: true, Data: { } rows })
+            _Rows = rows;
+        else
+            _Error = response.Error;
+    }
+
+    private List<AiConversationSummaryDto> Filtered(List<AiConversationSummaryDto> rows) =>
+        string.IsNullOrWhiteSpace(_Search)
+            ? rows
+            : [.. rows.Where(r => $"{r.Subject} {r.Kind} {r.TargetName} {r.DatacenterName}".Contains(_Search.Trim(), StringComparison.CurrentCultureIgnoreCase))];
+
+    /// <summary>CSV of what is displayed: the conversations of the current search.</summary>
+    private string BuildCsv() => CsvExport.Build(AiConversationRules.ByCause(Filtered(_Rows ?? [])),
+    [
+        new CsvColumn<ConversationGroup>(T("Date"), g => DisplayFormat.DateTime(g.Latest.CreatedAt)),
+        new(T("Sujet"), g => g.Latest.Subject),
+        new(T("Type"), g => g.Latest.Kind),
+        new(T("VM"), g => g.Latest.TargetName),
+        new(T("Datacenter"), g => g.Latest.DatacenterName),
+        new(T("Demandes"), g => g.Count),
+        new(T("« Ça ne marche pas » utilisés"), g => g.Latest.Retries),
+        new(T("Geste lancé"), g => g.Latest.Gesture is { } gesture ? AiSolutionRunner.Label(gesture) : T("aucun"))
+    ]);
+
+    /// <summary>Deletes the cause: all the conversations it gathers.</summary>
+    private async Task DeleteAsync(ConversationGroup group)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Supprimer cette conversation ?"), T("L'explication, ses solutions et les gestes notés sont effacés."), T("Supprimer"), danger: true))
+            return;
+        foreach (var id in group.Ids)
+        {
+            var response = await _Api.DeleteAiConversationAsync(id);
+            if (!response.Success)
+            {
+                _Error = response.Error;
+                return;
+            }
+
+            _Rows?.RemoveAll(r => r.Id == id);
+        }
+    }
+
+    private async Task DeleteAllAsync()
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Supprimer toutes vos conversations ?"), T("Les explications, leurs solutions et les gestes notés sont effacés."), T("Tout supprimer"), danger: true))
+            return;
+        var response = await _Api.DeleteAiConversationsAsync();
+        if (response.Success)
+            _Rows = [];
+        else
+            _Error = response.Error;
+    }
+}

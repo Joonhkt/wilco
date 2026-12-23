@@ -1,0 +1,40 @@
+/* Body of a stats card (stats page and panel of the pages): header, legend, min / avg / max. */
+/* Header: the name never shrinks below its content; two curves = both values go on their own line, under the title. */
+.stats-card-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.3rem 0.7rem; }
+.stats-icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.125rem;
+    height: 2.125rem; font-size: 1.062rem;
+    border-radius: var(--radius-pill);
+    background: var(--primary-light);
+    color: var(--primary-text);
+}
+.stats-card-name { display: flex; flex-direction: column; flex: 1 1 8rem; min-width: min-content; }
+.stats-card-name small { color: var(--text-muted); font-size: 0.78rem; }
+.stats-current { margin-left: auto; font-size: 1.3rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stats-current.stats-current-multi { flex: 1 1 100%; margin-left: 0; font-size: 1.05rem; white-space: normal; }
+.stats-legend { display: flex; flex-wrap: wrap; gap: 0.8rem; font-size: 0.78rem; color: var(--text-secondary); }
+.stats-swatch { display: inline-block; width: 8px; height: 8px; margin-right: 0.3rem; border-radius: 50%; background: var(--series-1); }
+.stats-swatch.stats-tone-1 { background: var(--series-2); }
+.stats-swatch.stats-tone-2 { background: var(--series-3); }
+/* Summary: min / avg / max grid (one row per curve, the color badge in front when there are two); nowrap, never truncated text. */
+.stats-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.15rem 0.5rem; font-size: 0.75rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.stats-summary.stats-summary-multi { grid-template-columns: auto repeat(3, minmax(0, 1fr)); }
+.stats-summary.stats-summary-multi::before { content: ""; }
+.stats-summary > * { white-space: nowrap; }
+.stats-summary-head { font-weight: 400; }
+.stats-summary b { color: var(--text-primary); font-weight: 600; }
+.stats-summary .stats-swatch { margin: 0; align-self: center; }
+.stats-summary .stats-summary-none { grid-column: 1 / -1; }
+.stats-summary-multi .stats-summary-none { grid-column: 2 / -1; }
+.stats-empty { color: var(--text-muted); }
+
+/* Cluster: one curve per node, shades 4 to 8 of the palette. */
+.stats-swatch.stats-tone-3 { background: var(--series-4); }
+.stats-swatch.stats-tone-4 { background: var(--series-5); }
+.stats-swatch.stats-tone-5 { background: var(--series-6); }
+.stats-swatch.stats-tone-6 { background: var(--series-7); }
+.stats-swatch.stats-tone-7 { background: var(--series-8); }

@@ -1,0 +1,57 @@
+@* Lab RAM: reserved by the environments, ceiling (configured, or RAM of the Lab cluster minus the other VMs), remaining. *@
+<WidgetLoad Response="Board.Data.Pilotage" Context="pilotage">
+    @{ var labo = pilotage.Labo; }
+    @if (!labo.Configured && labo.CeilingSource != CeilingSource.Setting)
+    {
+        <div class="chart-empty">@T("Le labo n'a pas encore de datacenter (réglages du labo).")</div>
+    }
+    else
+    {
+        <div class="dash-hero">
+            <div>
+                <strong class="dash-hero-value">@Format.Gb(labo.ReservedGb)</strong>
+                <span class="dash-hero-label">@T("réservés par {0} de {1}", Words.N(labo.Environments, T("environnement"), T("environnements")), Words.N(labo.People, T("personne"), T("personnes")))</span>
+            </div>
+            @if (labo.RemainingGb is { } remaining)
+            {
+                <div>
+                    <strong class="dash-hero-value">@Format.Gb(remaining)</strong>
+                    <span class="dash-hero-label">@T("restants")</span>
+                </div>
+            }
+        </div>
+        @if (labo.CeilingGb is { } ceiling && labo.UsedFraction is { } used)
+        {
+            <div class="dash-meter dash-meter-lg" role="img" aria-label="@T("{0} du plafond de {1}", DisplayFormat.Percent(used), Format.Gb(ceiling))">
+                <span class="dash-meter-fill @DisplayFormat.UsageLevel(used)" style="width:@CssLength.Percent(used)"></span>
+            </div>
+            <p class="dash-foot">
+                @Strong(T("**{0}** du plafond de {1}", DisplayFormat.Percent(used), Format.Gb(ceiling)))
+                @if (labo.CeilingSource == CeilingSource.Cluster)
+                {
+                    <text>@T(" : RAM du cluster du labo ({0}) moins celle des autres VM en marche ({1}).", Format.Gb(labo.ClusterRamGb ?? 0), Format.Gb(labo.OtherVmsRamGb ?? 0))</text>
+                }
+                else if (labo.CeilingSource == CeilingSource.LaboSettings)
+                {
+                    @(" " + T("réglé dans les réglages du labo (« RAM totale max du labo »), appliqué à chaque création."))
+                }
+                else
+                {
+                    @(" " + T("réglé dans les Paramètres (« Plafond de RAM du labo »)."))
+                }
+            </p>
+        }
+        else
+        {
+            <p class="dash-foot">@T("Plafond inconnu : cluster du labo injoignable. Réglez « Plafond de RAM du labo » dans les Paramètres pour le fixer.")</p>
+        }
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

@@ -1,0 +1,43 @@
+.ring-gauge {
+    flex-shrink: 0;
+    display: block;
+}
+
+.ring-track {
+    fill: none;
+    stroke: var(--bar-track);
+    stroke-width: 4;
+}
+
+.ring-fill {
+    fill: none;
+    stroke-width: 4;
+    stroke-linecap: round;
+}
+
+.ring-ok { stroke: var(--primary); }
+.ring-warning { stroke: var(--warning); }
+.ring-critical { stroke: var(--danger); }
+.ring-io { stroke: var(--series-7); }
+
+.ring-label {
+    fill: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 6px;
+    text-anchor: middle;
+}
+
+/* Long label ("IO delay"): smaller, it no longer touches the ring. */
+.ring-label-long { font-size: 4.8px; }
+
+.ring-value {
+    fill: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 8px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-anchor: middle;
+}
+
+/* "%" of a share, smaller than the figure (every ring in % says its unit). */
+.ring-unit { font-size: 0.6em; font-weight: 600; }

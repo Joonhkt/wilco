@@ -1,0 +1,86 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    "In progress" notifications: the events the engine sees right now, since when, and why each one was sent or not
+    (sent at such time, waiting for its threshold, muted, node in maintenance or offline, no system). Reads
+    GET /notification-rules/pending, nothing is modified.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Notifications en cours")" TitleIcon="bi-bell" CssClass="vm-dialog">
+    <ChildContent>
+        @if (_Items.Count == 0)
+        {
+            <p class="text-muted">@T("Aucun événement en cours : rien n'attend d'être envoyé.")</p>
+        }
+        else
+        {
+            <ul class="npd-list">
+                @foreach (var item in _Items)
+                {
+                    <li class="npd-item">
+                        <div class="npd-main">
+                            <strong>@item.Label</strong>
+                            @if (Where(item) is { Length: > 0 } where)
+                            {
+                                <span class="text-muted small">@where</span>
+                            }
+                            <div class="text-muted small">@T("Depuis {0}", DisplayFormat.ShortDateTime(item.Since))</div>
+                        </div>
+                        <span class="npd-state @Tone(item.Reason)">@Text(item)</span>
+                    </li>
+                }
+            </ul>
+        }
+    </ChildContent>
+</DetailDialog>
+
+@code {
+    /// <summary>"sent at 07:46" on the same day, "sent on 06/11 at 07:46" on another day (never "at 06/11 07:46").</summary>
+    private static string SentText(DateTimeOffset when) =>
+        when.ToLocalTime().Date == DateTimeOffset.Now.Date
+            ? T("envoyé à {0}", DisplayFormat.Time(when))
+            : T("envoyé le {0} à {1}", DisplayFormat.ShortDate(when), DisplayFormat.Time(when));
+
+    private DetailDialog? _Dialog;
+    private IReadOnlyList<NotificationPendingItemDto> _Items = [];
+
+    /// <summary>Reads the ongoing events again then opens the window.</summary>
+    public async Task ShowAsync()
+    {
+        var response = await _Api.GetNotificationPendingAsync();
+        if (response is { Success: true, Data: { } data })
+            _Items = data.Items;
+        else
+        {
+            _Toasts.ShowError(response.Error, T("Événements en cours illisibles."));
+            return;
+        }
+
+        // The component has no parameter: without this render, the window keeps its first (empty) list while the badge counts the events.
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private static string Where(NotificationPendingItemDto item) =>
+        string.Join(" · ", new[] { item.Datacenter, item.Subject ?? "" }.Where(p => p.Length > 0));
+
+    private static string Tone(NotificationPendingReason reason) => reason switch
+    {
+        NotificationPendingReason.Sent => "ok",
+        NotificationPendingReason.NotImmediate or NotificationPendingReason.NoSystem => "warn",
+        _ => "wait"
+    };
+
+    private static string Text(NotificationPendingItemDto item) => item.Reason switch
+    {
+        NotificationPendingReason.Sent => SentText(item.SentAt ?? item.Since),
+        NotificationPendingReason.DatacenterCut => T("coupé : datacenter, jusqu'à {0}", DisplayFormat.ShortDateTime(item.Until ?? item.Since)),
+        NotificationPendingReason.NotImmediate => T("« Dès qu'il arrive » décoché"),
+        NotificationPendingReason.NoSystem => T("aucun système"),
+        NotificationPendingReason.Maintenance => T("coupé : maintenance"),
+        NotificationPendingReason.NodeOffline => T("coupé : nœud hors ligne"),
+        NotificationPendingReason.WaitingDuration => T("attend son seuil : {0} min sur {1}", item.Minutes ?? 0, item.ThresholdMinutes ?? 0),
+        _ => T("part au prochain passage")
+    };
+}

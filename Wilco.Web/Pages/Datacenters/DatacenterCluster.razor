@@ -1,0 +1,175 @@
+@inject ContextMenuService _Menu
+
+@*
+    Cluster of a datacenter page: name and quorum, then one card per node, linking to its page (no
+    button inside): name, state, text tags (HA master, promised RAM, kernel to reboot), three rings CPU, RAM and IO delay (scale
+    0–10 %) with the period maximum as a dashed line and "max N" below, then the bar of each local storage. State shown by the whole
+    border and the icon, never by an edge stripe.
+*@
+@{
+    var dc = Overview.Datacenter;
+    var nodes = (Nodes?.Nodes ?? Overview.Nodes.Select(n => new NodeOverviewDto { Summary = n }).ToList())
+        .OrderBy(n => n.Summary.Name, StringComparer.Ordinal).ToList();
+}
+<section class="np-card dcl" aria-label="@T("Cluster")">
+    <div class="dcl-head">
+        <i class="bi bi-diagram-3-fill dcl-head-icon" aria-hidden="true"></i>
+        <strong class="dcl-name">@(Overview.Health.ClusterName ?? dc.Name)</strong>
+        @if (Overview.Health.ClusterName is null)
+        {
+            <span class="dcl-muted">@T("nœud isolé")</span>
+        }
+        @if (Overview.Health.Quorate is { } quorate)
+        {
+            <span class="@(quorate ? "dcl-ok" : "dcl-bad")" title="@(quorate ? T("Quorum gardé") : T("Quorum perdu"))">
+                <i class="bi @(quorate ? "bi-check-circle-fill" : "bi-x-circle-fill")" aria-hidden="true"></i>
+                @T("nœuds en ligne {0}/{1}", Overview.Totals.NodesOnline, Overview.Totals.NodesTotal)
+            </span>
+        }
+        @* "42 VM · 6 LXC", each leading to the datacenter inventory limited to its type. *@
+        @if (Guests.Count > 0)
+        {
+            var (vms, lxc) = DatacenterSheetRules.GuestCounts(Guests);
+            <span class="dcl-counts">
+                <a href="@AppLinks.Inventory(dc.Id, InventoryType.Vm)" title="@T("Les VM du datacenter dans l'inventaire")">@Words.N(vms, "VM", T("VM@@pluriel"))</a>
+                @if (lxc > 0)
+                {
+                    <span aria-hidden="true">·</span>
+                    <a href="@AppLinks.Inventory(dc.Id, InventoryType.Lxc)" title="@T("Les conteneurs LXC du datacenter dans l'inventaire")">@T("{0} LXC", lxc)</a>
+                }
+            </span>
+        }
+        <a class="np-more" href="@AppLinks.Datacenter(dc.Id, DatacenterOverview.NodesTab)">@T("Onglet Nœuds")</a>
+    </div>
+    @* Live: under each ring, its curve of the last 5 minutes; the rings follow the readings. Click: the detail. *@
+    <LiveScope Targets="_LiveTargets" Context="live">
+    @{
+        var samples = live.Samples(dc.Id);
+        var end = live.End(dc.Id);
+        var frozen = live.DownSince(dc.Id) is not null;
+    }
+    <div class="dcl-nodes">
+        @foreach (var node in nodes)
+        {
+            var s = node.Summary;
+            var cpuLine = LivePlot.Node(samples, s.Name, m => m.Cpu);
+            var memLine = LivePlot.Node(samples, s.Name, LivePlot.MemoryRatio);
+            var ioLine = LivePlot.Node(samples, s.Name, m => m.IoWait);
+            var shows = s.Online && cpuLine.Any(p => p.Value is not null);
+            var request = new LiveDetailRequest(LiveTarget.ForNode(dc.Id, s.Name), s.Name, dc.Name, AppLinks.Node(dc.Id, s.Name), T("Ouvrir la fiche du nœud"));
+            var tags = DatacenterSheetRules.NodeTags(node, Promised.TryGetValue(s.Name, out var promised) ? promised : null);
+            var tone = DatacenterSheetRules.NodeTone(node, tags);
+            var memory = (shows && !frozen ? LivePlot.Last(memLine) : null) ?? DisplayFormat.Ratio(s.MemUsed, s.MemTotal);
+            var cpu = DatacenterSheetRules.Ring((shows && !frozen ? LivePlot.Last(cpuLine) : null) ?? s.CpuUsage, s.CpuPeak);
+            var ram = DatacenterSheetRules.Ring(memory, s.MemPeak);
+            // Not read yet: "—", not "0.0" (GetValueOrDefault would return 0). Live: the fraction read.
+            var liveWait = shows && !frozen ? LivePlot.Last(ioLine) : null;
+            var io = DatacenterSheetRules.IoRing(liveWait ?? (IoWait.TryGetValue(s.Name, out var wait) ? wait : null), s.IoWaitPeak);
+            <a class="dcl-node @ToneCss(tone)" href="@AppLinks.Node(dc.Id, s.Name)" title="@(T("Fiche de {0}", s.Name))"
+               @oncontextmenu="e => _Menu.ShowNode(e, dc.Id, s.Name)" @oncontextmenu:preventDefault="true">
+                <span class="dcl-node-head">
+                    <span class="dcl-node-icon" aria-hidden="true"><i class="bi bi-hdd-rack"></i></span>
+                    <span class="dcl-node-id">
+                        <strong>@s.Name</strong>
+                        <small>@(s.Online ? T("en ligne") : T("hors ligne"))</small>
+                    </span>
+                    <span class="dcl-tags">
+                        @foreach (var tag in tags)
+                        {
+                            <span class="dcl-tag dcl-tag-@tag.Tone.ToString().ToLowerInvariant()"><i class="bi @tag.Icon" aria-hidden="true"></i>@tag.Text</span>
+                        }
+                        <i class="bi bi-circle-fill @(s.Online ? "dcl-dot-on" : "dcl-dot-off")" role="img" aria-label="@(s.Online ? T("En ligne") : T("Hors ligne"))"></i>
+                    </span>
+                </span>
+                @if (s.Online)
+                {
+                    <span class="dcl-rings">
+                        <span class="dcl-ring">
+                            <RingGauge Fraction="cpu.Fraction" Peak="cpu.Peak" Label="CPU" Size="70" Title="@RingTitle("CPU", cpu, DisplayFormat.PercentSign)"/>
+                            @if (shows)
+                            {
+                                <LiveSpark Points="cpuLine" End="end" Top="1" Label="CPU" Frozen="frozen" CssClass="dcl-spark" OnOpen="() => live.OpenAsync(request)"/>
+                            }
+                            <em>@cpu.PeakText</em>
+                        </span>
+                        <span class="dcl-ring">
+                            <RingGauge Fraction="ram.Fraction" Peak="ram.Peak" Label="RAM" Size="70" Title="@RingTitle("RAM", ram, DisplayFormat.PercentSign)"/>
+                            @if (shows)
+                            {
+                                <LiveSpark Points="memLine" End="end" Top="1" Label="RAM" Frozen="frozen" CssClass="dcl-spark" OnOpen="() => live.OpenAsync(request)"/>
+                            }
+                            <em>@(ram.PeakText is { } max ? T("utilisée · {0}", max) : T("utilisée"))</em>
+                        </span>
+                        <span class="dcl-ring">
+                            <RingGauge Fraction="io.Fraction" Peak="io.Peak" Label="@T("IO delay")" Text="@io.Value" Tone="ring-io" PeakLevel="usage-io" Size="70"
+                                       Title="@RingTitle(T("IO delay (attente des disques)"), io, DisplayFormat.PercentSign)"/>
+                            @if (shows)
+                            {
+                                <LiveSpark Points="ioLine" End="end" Top="1" Label="@T("attente E/S")" Frozen="frozen" CssClass="dcl-spark dcl-spark-io" OnOpen="() => live.OpenAsync(request)"/>
+                            }
+                            <em>@io.PeakText</em>
+                        </span>
+                    </span>
+                    @foreach (var storage in DatacenterPlanRules.LocalStorages(Overview.Storages, s.Name).Where(st => st.Total > 0))
+                    {
+                        var used = DisplayFormat.Ratio(storage.Used, storage.Total);
+                        <span class="dcl-storage" title="@T("{0} : {1}", $"{storage.Storage} ({storage.Type})", DatacenterPlanRules.UsedOfTotal(storage.Used, storage.Total))">
+                            <span class="dcl-storage-name">@storage.Storage</span>
+                            <span class="usage-bar-mini"><span class="usage-bar-fill @UsagePeak.BlueLevel(used)" style="width:@CssLength.Percent(used)"></span></span>
+                            <em>@DisplayFormat.CompactPercent(used)</em>
+                        </span>
+                    }
+                }
+                else
+                {
+                    <span class="dcl-offline"><i class="bi bi-x-octagon-fill" aria-hidden="true"></i> @T("Hors ligne")</span>
+                }
+            </a>
+        }
+    </div>
+    </LiveScope>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatacenterOverviewDto Overview { get; set; } = null!;
+
+    // Live subscription: the datacenter, if it responds (its nodes are in it).
+    private IReadOnlyList<LiveTarget> _LiveTargets = [];
+
+    protected override void OnParametersSet()
+    {
+        var target = LiveTarget.ForDatacenter(Overview.Datacenter.Id);
+        _LiveTargets = Overview.Partial || !Overview.Health.Reachable ? [] : _LiveTargets is [var current] && current == target ? _LiveTargets : [target];
+    }
+
+    /// <summary>Nodes with HA master and reboot required (null before their reading: those of the inventory).</summary>
+    [Parameter]
+    public DatacenterNodesDto? Nodes { get; set; }
+
+    /// <summary>VMs and containers of the datacenter: "42 VM · 6 LXC" near the quorum (empty: nothing is shown).</summary>
+    [Parameter]
+    public IReadOnlyList<GuestSummary> Guests { get; set; } = [];
+
+    /// <summary>Current I/O delay of each node (status read in the background by the summary), absent as long as it is not read.</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, double> IoWait { get; set; } = new Dictionary<string, double>();
+
+    /// <summary>Promised RAM of the nodes flagged by Health (current rate).</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, double> Promised { get; set; } = new Dictionary<string, double>();
+
+    /// <summary>Period of the maxima (setting "interface.maxima.heures"), for the hovers.</summary>
+    [Parameter]
+    public int PeakHours { get; set; } = 24;
+
+    private string RingTitle(string label, SheetRing ring, string unit) =>
+        T("{0} : {1}", label, $"{ring.Value}{(ring.Value == "—" ? "" : unit)}{(ring.PeakText is null ? "" : $", {ring.PeakText.Replace("max", $"max {PeakHours} h", StringComparison.Ordinal)}{unit}")}");
+
+    private static string ToneCss(OverviewTone tone) => tone switch
+    {
+        OverviewTone.Alert => "dcl-node-bad",
+        OverviewTone.Warning => "dcl-node-warn",
+        _ => ""
+    };
+}

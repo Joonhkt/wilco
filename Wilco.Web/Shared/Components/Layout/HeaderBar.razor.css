@@ -1,0 +1,91 @@
+/* Top bar (HeaderBar): menu button on phones, free space, then the actions (search, pills, person) and the theme
+   at the far right. */
+
+.header-bar {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    min-height: 60px;
+    padding: 0.75rem 1.5rem;
+    background-color: var(--bg-card);
+    border-bottom: 1px solid var(--border-color);
+    transition: background-color 0.2s, border-color 0.2s;
+}
+
+.header-spacer { flex: 1; }
+
+.mobile-menu-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.25rem;
+    color: var(--text-muted);
+    background: none;
+    border: none;
+    font-size: 1.5rem;
+    cursor: pointer;
+}
+
+.mobile-menu-btn:hover { color: var(--text-primary); }
+
+/* The actions stay on a single line and are not crushed by the theme (the page header rule, which wraps,
+   does not apply here). */
+.header-actions { display: flex; flex-shrink: 0; flex-wrap: nowrap; align-items: center; gap: 1rem; }
+
+/* Theme choice: last element, stuck to the right. */
+.header-theme { display: flex; flex-shrink: 0; align-items: center; }
+
+.user-badge {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    color: var(--primary-text);
+    background-color: var(--primary-light);
+    border-radius: var(--radius-pill);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    transition: background-color 0.2s;
+}
+
+.user-badge i { font-size: 1.25rem; }
+
+/* Search: 240 px as long as there is room, and it is the first to shrink (768 px, collapsed sidebar). */
+@media (min-width: 768px) {
+    .palette-trigger { flex-shrink: 1; width: 240px; min-width: 0; }
+}
+
+/* Sidebar open between 768 and 1010 px: "Search" no longer fits in full (it read "Searc"); only the
+   icon is kept, the name moves to the tooltip. Beyond that, the field gets its 240 px back. */
+@media (min-width: 768px) and (max-width: 1010px) {
+    .palette-trigger { flex-shrink: 0; width: auto; min-width: 0; }
+    .palette-trigger .palette-label,
+    .palette-trigger .palette-kbd { display: none !important; }
+}
+
+@media (max-width: 768px) {
+    .header-bar { padding: 0.75rem 1rem; }
+}
+
+/* Phone: everything on one line, the pills keep only their icon (their state stays in the tooltip and in the search). */
+@media (max-width: 575px) {
+    .header-bar { gap: 0.5rem; min-height: 52px; padding: 0.5rem 0.75rem; }
+    .header-actions { gap: 0.375rem; }
+    .header-actions ::deep .infra-count,
+    .header-actions ::deep .infra-kind { display: none; }
+}
+
+/* From 768 px, with no instance banner above: the bar becomes translucent and floats over the content area, which scrolls underneath and
+   can be made out through the blur. With a banner, it stays in the flow. MainLayout.razor.css keeps its height at the top of the area. */
+@media (min-width: 768px) {
+    :global(.main-content:not(:has(.instance-banner))) .header-bar {
+        position: absolute;
+        inset: 0 0 auto 0;
+        z-index: 40;
+        height: var(--header-h);
+        min-height: 0;
+        background-color: color-mix(in srgb, var(--bg-card) 72%, transparent);
+        -webkit-backdrop-filter: blur(14px) saturate(1.15);
+        backdrop-filter: blur(14px) saturate(1.15);
+    }
+}

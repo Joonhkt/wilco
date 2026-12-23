@@ -1,0 +1,146 @@
+@page "/tools/firewall-profiles"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IDialogService _Dialogs
+
+<PageTitle>@T("Profils de pare-feu - {app}")</PageTitle>
+
+@*
+    Firewall profiles (Tools › Bulk VMs): one profile per tile (shipped or created template), with
+    Edit, Duplicate, Delete; "New profile" and "Restore templates". A profile is applied from the VM page, the datacenter
+    page (datacenter and nodes) or the Inventory; editing it updates all its targets (arming asked on save).
+*@
+<div class="fwl">
+    <div class="page-header fwl-head" data-row-fit="actions">
+        <h1>@T("Profils de pare-feu")<span class="fwl-title-dot" aria-hidden="true">.</span></h1>
+        @if (CanEdit)
+        {
+            <span class="fwl-actions">
+                <button type="button" class="btn btn-outline-secondary btn-cmd" @onclick="RestoreAsync"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Restaurer les modèles")</button>
+                <button type="button" class="btn btn-primary btn-cmd" @onclick="() => _Editor!.ShowAsync(null)"><i class="bi bi-pencil-square" aria-hidden="true"></i> @T("Nouveau profil")</button>
+                <TrashLink Kind="@TrashKinds.FirewallProfile" Watch="@_Profiles?.Count"/>
+            </span>
+        }
+    </div>
+    <p class="fwl-crumb"><a href="/tools">@T("Outils")</a> › @T("VM en masse")</p>
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_Profiles is null && _Error is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (_Profiles is { Count: 0 })
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Aucun profil. Créez-en un, ou restaurez les modèles.")" AdditionalClass="empty-state-compact"/>
+    }
+    else if (_Profiles is { } profiles)
+    {
+        <div class="tile-grid">
+            @foreach (var profile in profiles)
+            {
+                var current = profile;
+                var (shownName, shownDescription) = FirewallProfileRules.Display(profile);
+                <article class="fwl-card">
+                    <header class="fwl-card-head">
+                        <i class="bi @(profile.Rules.All(r => r.Type == "out") ? "bi-box-arrow-up-right" : "bi-shield-lock")" aria-hidden="true"></i>
+                        <strong>@shownName</strong>
+                        @if (profile.BuiltinKey is not null)
+                        {
+                            <span class="badge badge-secondary">@T("modèle")</span>
+                        }
+                    </header>
+                    @if (shownDescription is { } description)
+                    {
+                        <p class="fwl-desc">@description</p>
+                    }
+                    <p class="fwl-meta">@T("{0} · entrée {1} · sortie {2}", Words.N(profile.Rules.Count, T("règle"), T("règles")), FirewallProfileUi.PolicyOf(profile.PolicyIn), FirewallProfileUi.PolicyOf(profile.PolicyOut))</p>
+                    <p class="fwl-meta">@(profile.TargetCount == 0 ? T("Posé nulle part") : T("Posé sur {0}", Words.N(profile.TargetCount, T("cible"), T("cibles"))))@(profile.Variables.Count > 0 ? T(" · demande {0}", ObjectList.Values(profile.Variables.Select(v => FirewallProfileRules.VariableLabel(profile, v)))) : "")</p>
+                    @if (CanEdit)
+                    {
+                        <footer class="fwl-card-actions">
+                            <button type="button" class="btn btn-sm btn-cmd act-blue" @onclick="() => _Editor!.ShowAsync(current)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                            <button disabled="@_Sending" type="button" class="btn btn-sm btn-cmd" data-tone="none" @onclick="() => DuplicateAsync(current)"><i class="bi bi-copy" aria-hidden="true"></i> @T("Dupliquer")</button>
+                            <button type="button" class="btn btn-sm btn-cmd act-red" @onclick="() => DeleteAsync(current)"><i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")</button>
+                        </footer>
+                    }
+                </article>
+            }
+        </div>
+        <p class="fwl-hint">@T("Pour appliquer un profil : fiche d'une VM › Pare-feu, fiche d'un datacenter › Pare-feu, ou plusieurs VM cochées dans l'Inventaire › Pare-feu.")</p>
+    }
+</div>
+
+<FirewallProfileEditorDialog @ref="_Editor" OnSaved="LoadAsync"/>
+
+@code {
+    private IReadOnlyList<FirewallProfileDto>? _Profiles;
+    private ErrorDetail? _Error;
+    private FirewallProfileEditorDialog? _Editor;
+
+    /// <summary>Manage the profiles: the "Node maintenance" function on the whole infrastructure (the API checks it again), never in "view as".</summary>
+    private bool CanEdit => !_Access.IsViewingAs && _Access.Allows(Capabilities.NodesMaintenance, ScopeType.All, null);
+
+    /// <summary>The page shows right away; the profiles are read after the first render, with their spinner.</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetFirewallProfilesAsync();
+        _Profiles = response.Data;
+        _Error = response.Success ? null : response.Error;
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task DuplicateAsync(FirewallProfileDto profile)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var copy = await _Runner.RunValueInFormAsync(() => _Api.DuplicateFirewallProfileAsync(profile.Key), T("Dupliquer"), T("Copie de {0} créée", profile.Name),
+                error => _Error = error);
+            if (copy is not null)
+                await LoadAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task DeleteAsync(FirewallProfileDto profile)
+    {
+        var message = profile.TargetCount > 0
+            ? T("Le profil part dans la corbeille. Ses règles restent en place ({0}), sans mise à jour.", Words.N(profile.TargetCount, T("cible"), T("cibles")))
+            : T("Le profil part dans la corbeille. Rien ne change dans Proxmox.");
+        if (!await _Dialogs.ConfirmAsync(T("Supprimer le profil {0} ?", profile.Name), message, T("Mettre à la corbeille"), danger: true, icon: "bi-trash"))
+            return;
+        var response = await _Api.DeleteFirewallProfileAsync(profile.Key);
+        await LoadAsync();
+        // Refusal kept: re-reading the list does not erase it (otherwise the click "does nothing").
+        if (!response.Success)
+            _Error = response.Error;
+    }
+
+    private async Task RestoreAsync()
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Restaurer les modèles ?"), T("Les modèles supprimés reviennent ; ceux présents, même modifiés, ne changent pas."), T("Restaurer"),
+                icon: "bi-arrow-counterclockwise"))
+            return;
+        var response = await _Api.RestoreFirewallProfileBuiltinsAsync();
+        await LoadAsync();
+        if (!response.Success)
+            _Error = response.Error;
+    }
+}

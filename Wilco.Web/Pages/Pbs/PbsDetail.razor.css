@@ -1,0 +1,24 @@
+/* Page of a PBS server: header and buttons shared with the host page (proxmox.css, sheet-head and na-*);
+   here, the token badge that opens the rights diagnostics, the datastores as pills and the small colored buttons of the content. */
+
+/* Token badge: a button that looks like the state badges of the header. */
+.pbs-token-chip { cursor: pointer; }
+.pbs-token-chip:hover { filter: brightness(0.97); }
+.pbs-token-chip:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.pbs-chip-warn { background: var(--warning-bg); color: var(--warning-text); }
+
+/* Datastores of the Content tab, as pills like the nodes of a host page. */
+.pbs-store-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin-bottom: 0.75rem; }
+
+.pbs-store-label { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); }
+
+
+.pbs-text-ok { color: var(--pbs-ok-text); font-weight: 600; }
+.pbs-text-warn { color: var(--pbs-warn-text); font-weight: 600; }
+.pbs-text-crit { color: var(--pbs-crit-text); font-weight: 600; }
+
+.pbs-icon-ok { color: var(--pbs-ok); }
+.pbs-icon-crit { color: var(--pbs-crit); }
+.pbs-icon-muted { color: var(--text-muted); }
+
+.pbs-empty { margin: 0; }

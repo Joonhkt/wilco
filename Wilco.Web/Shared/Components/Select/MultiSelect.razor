@@ -1,0 +1,141 @@
+@namespace Wilco.Shared.Components
+@typeparam TValue where TValue : notnull
+
+@*
+    <MultiSelect>: checkbox list. By default a filter (nothing checked = no filter, everything checked = no filter, the button sums it up
+    as "Status: 2 of 4" and is highlighted); with Choice, a real multiple-choice value (nothing checked = nothing chosen).
+    For a single value: <SingleSelect>.
+*@
+<SelectMenu TValue="TValue"
+            Options="Shown"
+            Multiple="true"
+            IsChecked="v => Selected.Contains(v)"
+            OnChoose="ChooseAsync"
+            AllText="@(Choice ? null : AllRowText)"
+            AllStateOf="AllRowState"
+            OnAll="AllAsync"
+            OnCheckAll="CheckAllCallback"
+            OnUncheckAll="UncheckAllCallback"
+            CanClear="Selected.Count > 0"
+            OnClear="ClearCallback"
+            Foot="@FootText"
+            Searchable="Searchable"
+            ShowCounts="ShowCounts ?? true"
+            Text="@ButtonText"
+            Tip="@ButtonTip"
+            Icon="@Icon"
+            Count="@(Compact && Selected.Count > 0 ? Selected.Count : null)"
+            Highlight="@(Selected.Count > 0)"
+            Disabled="Disabled"
+            Id="@Id"
+            AriaLabel="@(AriaLabel is null ? LabelText : T(AriaLabel))"
+            CssClass="@CssClass"/>
+
+@code {
+    /// <summary>Filtered criterion ("Status") or name of the chosen value, repeated in the button.</summary>
+    [Parameter]
+    public string Label { get; set; } = "";
+
+    /// <summary>Choice list: the selection is the value itself, never "all" by default.</summary>
+    [Parameter]
+    public bool Choice { get; set; }
+
+    /// <summary>Text of the button without a filter ("All statuses") and of the "All" row of the menu.</summary>
+    [Parameter]
+    public string? AllLabel { get; set; }
+
+    /// <summary>Checking everything remains a filter (a single offered value that must be able to filter).</summary>
+    [Parameter]
+    public bool KeepAll { get; set; }
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<SelectOption<TValue>> Options { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlySet<TValue> Selected { get; set; } = new HashSet<TValue>();
+
+    [Parameter]
+    public EventCallback<IReadOnlySet<TValue>> SelectedChanged { get; set; }
+
+    /// <summary>Search in the menu: forced, forbidden, or (null) depending on the number of values and the setting.</summary>
+    [Parameter]
+    public bool? Searchable { get; set; }
+
+    /// <summary>Counter to the right of each value, when the options have one (yes by default).</summary>
+    [Parameter]
+    public bool? ShowCounts { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? AriaLabel { get; set; }
+
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    /// <summary>Short button: the criterion and a badge with the number checked; details on hover.</summary>
+    [Parameter]
+    public bool Compact { get; set; }
+
+    // A checked value that nothing offers any more stays in the menu, so that it can be unchecked.
+    private IReadOnlyList<SelectOption<TValue>> Shown => SelectionRules.WithRetained(Options, Selected);
+
+    // The fixed texts of the pages ("Nodes", "All nodes") are written in French: translated here, once for all pages.
+    private string LabelText => T(Label);
+
+    private string? AllLabelText => AllLabel is null ? null : T(AllLabel);
+
+    private string ButtonText => Compact ? LabelText : SelectionRules.Summary(LabelText, Choice ? null : AllLabelText, Options, Selected);
+
+    private string ButtonTip => SelectionRules.SelectedLabels(Options, Selected) ?? AllLabelText ?? LabelText;
+
+    // Head row of a filter: all the values, or all those the search found.
+    private string AllRowText(SelectView<TValue> view) => view.Searching
+        ? T("Toutes les valeurs trouvées ({0})", view.Shown.Count(o => !o.Disabled))
+        : AllLabelText ?? T("Toutes les valeurs");
+
+    // Menu footer: what the selection means.
+    private string FootText => Selected.Count switch
+    {
+        0 when Choice => T("Rien de coché"),
+        0 => T("Aucun filtre"),
+        1 => T("1 valeur cochée"),
+        var n => T("{0} valeurs cochées", n)
+    };
+
+    private CheckState AllRowState(SelectView<TValue> view) => SelectionRules.AllState(Selected, view.Shown, view.Searching);
+
+    private Task ChooseAsync(TValue value) => ApplyAsync(Choice
+        ? SelectionRules.ToggleChoice(Selected, value)
+        : SelectionRules.Toggle(Selected, value, Shown, KeepAll));
+
+    private Task AllAsync(SelectView<TValue> view) => ApplyAsync(SelectionRules.ToggleAll(Selected, view.Shown, Shown, view.Searching, KeepAll));
+
+    // Choice list: "Check all" / "Uncheck all" at the top, no "Clear"; filter: the head row and "Clear".
+    private EventCallback<SelectView<TValue>> CheckAllCallback => Choice ? EventCallback.Factory.Create<SelectView<TValue>>(this, CheckAllAsync) : default;
+
+    private EventCallback<SelectView<TValue>> UncheckAllCallback => Choice ? EventCallback.Factory.Create<SelectView<TValue>>(this, UncheckAllAsync) : default;
+
+    private EventCallback ClearCallback => Choice ? default : EventCallback.Factory.Create(this, ClearAsync);
+
+    private Task CheckAllAsync(SelectView<TValue> view) => ApplyAsync(SelectionRules.CheckAllChoice(Selected, view.Shown));
+
+    private Task UncheckAllAsync(SelectView<TValue> view) => ApplyAsync(SelectionRules.UncheckAllChoice(Selected, view.Shown, view.Searching));
+
+    private Task ClearAsync() => ApplyAsync(new HashSet<TValue>());
+
+    private async Task ApplyAsync(IReadOnlySet<TValue> next)
+    {
+        if (next.SetEquals(Selected))
+            return;
+        Selected = next;
+        await SelectedChanged.InvokeAsync(next);
+    }
+}

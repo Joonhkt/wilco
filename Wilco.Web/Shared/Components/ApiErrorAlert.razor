@@ -1,0 +1,53 @@
+@* Error banner placed where the call failed: what is wrong, what to do, and the technical details (Proxmox response, tracking no.)
+   in a separate window. Nothing is shown without an error. *@
+
+@if (Error is { } error)
+{
+    <div class="api-error-alert @CssClass">
+        <i class="bi bi-exclamation-triangle-fill"></i>
+        <div class="aea-text">
+            <span class="aea-what">@if (error.Code == ApiErrorCodes.ProxmoxError) { <ProxmoxMessage Raw="@error.Message"/> } else { @error.Message }</span>
+            @if (ErrorAdvice.For(error.Code, error.Message) is { } advice)
+            {
+                @* In order: what broke, then what can be done about it; "Retry" goes to the right when reading again makes sense. *@
+                <span class="aea-advice">@advice</span>
+            }
+            @if (HasDetails(error))
+            {
+                <button type="button" class="aea-more" @onclick="OpenDetailsAsync">@T("Détails techniques")</button>
+            }
+        </div>
+        @if (CanRetry(error))
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnRetry"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @(RetryLabel ?? T("Réessayer"))</button>
+        }
+    </div>
+
+    <ErrorDetailModal @ref="_Details"/>
+}
+
+@code {
+    private ErrorDetailModal? _Details;
+
+    /// <summary>Error to show; null: nothing is displayed.</summary>
+    [Parameter]
+    public ErrorDetail? Error { get; set; }
+
+    /// <summary>Classes added to the banner (margins specific to the page).</summary>
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    /// <summary>Reads again what failed; if given, it makes "Retry" appear (except for a missing or forbidden page, where reading again would change nothing).</summary>
+    [Parameter]
+    public EventCallback OnRetry { get; set; }
+
+    /// <summary>Text of the reread button; null: "Retry" ("Reload" when it is the page to read again that has changed).</summary>
+    [Parameter]
+    public string? RetryLabel { get; set; }
+
+    private static bool HasDetails(ErrorDetail error) => !string.IsNullOrWhiteSpace(error.TechnicalDetails) || !string.IsNullOrWhiteSpace(error.Context);
+
+    private bool CanRetry(ErrorDetail error) => OnRetry.HasDelegate && error.Code is not (ApiErrorCodes.NotFound or ApiErrorCodes.Forbidden);
+
+    private Task OpenDetailsAsync() => Error is { } error && _Details is { } window ? window.ShowAsync(Messages.Label_Error, error) : Task.CompletedTask;
+}

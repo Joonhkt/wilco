@@ -1,0 +1,17 @@
+.tkr-choices { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .5rem; flex-basis: 100%; }
+.tkr-choices legend { width: 100%; }
+.tkr-choice { display: grid; grid-template-columns: auto 1fr; column-gap: .5rem; padding: .5rem .75rem; border-radius: var(--radius-md, 8px); background: var(--bg-secondary); cursor: pointer; }
+.tkr-choice.on { background: var(--bg-hover); }
+.tkr-choice input { grid-row: span 2; align-self: center; }
+.tkr-choice-label { font-weight: 600; }
+.tkr-choice-hint, .tkr-note { color: var(--text-muted); font-size: .85rem; }
+.tkr-note { flex-basis: 100%; margin: .25rem 0 0; }
+.tkr-advanced { flex-basis: 100%; display: flex; flex-direction: column; gap: .15rem; margin-top: .5rem; }
+.tkr-group { margin: .5rem 0 .1rem; font-weight: 600; color: var(--text-muted); font-size: .85rem; }
+.tkr-row { display: grid; grid-template-columns: 1fr calc(3 * 6.5rem + 4px); align-items: center; padding: .1rem 0; }
+.tkr-tool .tkr-row-name { padding-left: 1rem; }
+.tkr-seg { --w: 6.5rem; justify-self: end; }
+
+.tkr-tools-head .btn-outline-secondary { justify-self: end; }
+.tkr-tools-toggle { padding-left: 0; color: var(--text); text-decoration: none; }
+.tkr-tools-count { color: var(--text-muted); font-size: 0.75rem; margin-left: 0.25rem; }

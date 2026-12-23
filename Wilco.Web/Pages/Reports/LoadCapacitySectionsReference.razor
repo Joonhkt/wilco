@@ -1,0 +1,87 @@
+@* Capacity › Before / after: the active reference of the datacenter against the current one (cluster, then each node in one click); an admin saves or removes it. *@
+@{
+    var reference = Capacity.Reference;
+}
+<LoadCapacitySectionsBox Title="@T("Avant / après")" Sub="@T("mesurer le gain d'un changement")">
+    @if (reference is null)
+    {
+        <EmptyState Icon="bi-inbox" Title="@T("Aucune référence : enregistrez-en une avant un changement pour en mesurer le gain.")" AdditionalClass="empty-state-compact"/>
+    }
+    else
+    {
+        <p class="lr-note" title="@T("Période {0}, {1}", LoadReportDisplay.TimeframeLabel(reference.Timeframe), LoadReportDisplay.CfLabel(reference.Cf))">@T("Référence du {0}, par {1}.", LoadReportDisplay.At(reference.SavedAt), reference.SavedBy)</p>
+        @if (Edit is not null && LoadReportDisplay.ReferencePeriodWarning(reference.Timeframe, reference.Cf, Edit.Timeframe, Edit.Cf) is { } periodWarning)
+        {
+            <p class="lr-warning">@periodWarning</p>
+        }
+        <table class="lcs-ref">
+            <thead><tr><th>@T("Mesure")</th><th class="lr-num">@T("Référence")</th><th class="lr-num">@T("Courant")</th><th class="lr-num">@T("Écart")</th></tr></thead>
+            <tbody>
+                @foreach (var row in reference.Rows.Where(r => r.Node is null))
+                {
+                    <LoadCapacitySectionsReferenceRow Row="row"/>
+                }
+            </tbody>
+        </table>
+        @if (reference.Rows.Any(r => r.Node is not null))
+        {
+            <details class="lcs-ref-nodes">
+                <summary>@T("Par nœud")</summary>
+                <table class="lcs-ref">
+                    <thead><tr><th>@T("Nœud")</th><th>@T("Mesure")</th><th class="lr-num">@T("Référence")</th><th class="lr-num">@T("Courant")</th><th class="lr-num">@T("Écart")</th></tr></thead>
+                    <tbody>
+                        @foreach (var row in reference.Rows.Where(r => r.Node is not null))
+                        {
+                            <LoadCapacitySectionsReferenceRow Row="row" ShowNode="true"/>
+                        }
+                    </tbody>
+                </table>
+            </details>
+        }
+    }
+    @if (Edit is not null)
+    {
+        <AuthorizeView Roles="@UserRoles.ManageCapacityPlan">
+            <div class="lcs-ref-actions">
+                <button type="button" class="btn btn-outline-secondary btn-sm lcs-ref-button" disabled="@_Busy" @onclick="SaveAsync"><i class="bi bi-bookmark" aria-hidden="true"></i> @T("Enregistrer comme référence")</button>
+                @if (reference is not null)
+                {
+                    <button type="button" class="btn btn-outline-danger btn-sm" disabled="@_Busy" @onclick="RemoveAsync"><i class="bi bi-trash" aria-hidden="true"></i> @T("Retirer")</button>
+                }
+            </div>
+        </AuthorizeView>
+    }
+    @if (_Error is not null)
+    {
+        <p class="lr-error">@_Error</p>
+    }
+</LoadCapacitySectionsBox>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadCapacityDto Capacity { get; set; } = null!;
+
+    [CascadingParameter]
+    public LoadCapacityEdit? Edit { get; set; }
+
+    private bool _Busy;
+    private string? _Error;
+
+    private Task SaveAsync() => RunAsync(async () => (await Edit!.Api.SaveLoadReferenceAsync(Edit!.DatacenterId, Edit.Timeframe, Edit.Cf)).Error?.Message);
+    private Task RemoveAsync() => RunAsync(async () => (await Edit!.Api.RemoveLoadReferenceAsync(Edit!.DatacenterId)).Error?.Message);
+
+    private async Task RunAsync(Func<Task<string?>> send)
+    {
+        (_Busy, _Error) = (true, null);
+        try
+        {
+            _Error = await send();
+            if (_Error is null)
+                await Edit!.ReloadAsync();
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+}

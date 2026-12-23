@@ -1,0 +1,159 @@
+@*
+    In progress (home): what is running right now, operations (progress: current subtask out of the number of subtasks, or finished
+    steps) and Proxmox tasks, most recent first; recent failures as a single link to the Tasks page. An operation leads to its
+    page; a task opens its log.
+*@
+@inject IProxmoxApiClient _Api
+@inject HiddenOperationsState _Hidden
+@implements IDisposable
+
+<WidgetLoad Response="Board.Data.RecentJobs" Context="jobs">
+    @{
+        var count = WidgetContext.Integer(Widget, DashboardCatalog.CountKey, 6);
+        var hours = WidgetContext.Integer(Widget, DashboardCatalog.HoursKey, 24);
+        var tasks = Board.Data.Tasks?.Data ?? [];
+        // What the person has hidden (an operation, or a kind such as PBS verifications) is not there; failures are counted over all the tasks.
+        var (visibleTasks, visibleJobs) = _Hidden.Hiding.Filter(tasks, jobs);
+        var items = OngoingWork.Items(visibleJobs, visibleTasks, count);
+        // The Health count (live and archive over the whole window); without it, the loaded tasks.
+        var failures = _Failures is { } counted && _FailuresHours == hours ? counted : OngoingWork.Failures(tasks, DateTimeOffset.UtcNow.AddHours(-hours));
+        var guests = Board.Data.Dashboard(null)?.Data?.Guests ?? [];
+    }
+    @if (items.Count == 0)
+    {
+        <p class="ongoing-empty"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Rien en cours.")</p>
+    }
+    else
+    {
+        <ul class="ongoing-list">
+            @foreach (var item in items)
+            {
+                <li class="ongoing-line">
+                    @if (item.Job is { } job)
+                    {
+                        var progress = OngoingWork.Progress(job);
+                        <a class="ongoing-item" href="@JobRules.PagePath(job.Id)" title="@JobTip(item, job)">
+                            <span class="ongoing-row">
+                                <i class="bi @(item.Kind == OngoingKind.Waiting ? "bi-hourglass-split ongoing-warning" : "bi-tools ongoing-primary")" aria-hidden="true"></i>
+                                <strong class="ongoing-name">@job.Title</strong>
+                                @if (progress.Total > 0)
+                                {
+                                    <span class="ongoing-meta">@progress.Current/@progress.Total</span>
+                                }
+                            </span>
+                            <span class="ongoing-track" role="img" aria-label="@T("Avancement : {0} sur {1}", progress.Current, progress.Total)">
+                                <span class="ongoing-fill @(item.Kind == OngoingKind.Waiting ? "ongoing-fill-waiting" : "")"
+                                      style="width:@CssLength.Percent(OngoingWork.Fraction(progress))"></span>
+                            </span>
+                        </a>
+                        @* Hide: like the Operations menu, not a job that is waiting for a person. *@
+                        @if (!job.IsWaiting)
+                        {
+                            <HideOperationMenu Job="job"/>
+                        }
+                    }
+                    else if (item.Task is { } task)
+                    {
+                        var label = TaskLabel(task, OngoingWork.TargetName(task, guests));
+                        <button type="button" class="ongoing-item ongoing-task" @onclick="() => OpenLogAsync(task)"
+                                title="@T("{0} ({1}, {2}) depuis {3} : ouvrir le journal", label, task.DatacenterName, task.Node, When(item.At))">
+                            <span class="ongoing-row">
+                                <RunningIcon AdditionalClass="ongoing-primary" />
+                                <strong class="ongoing-name">@label</strong>
+                                <span class="ongoing-meta">@When(item.At)</span>
+                            </span>
+                        </button>
+                        <HideOperationMenu RunningTask="task"/>
+                    }
+                </li>
+            }
+        </ul>
+    }
+    @if (failures > 0)
+    {
+        <a data-tone="none" class="btn btn-outline-danger btn-sm ongoing-failures" href="@AppLinks.FailedTasks" title="@T("Voir les tâches en erreur")">
+            <i class="bi bi-x-circle-fill" aria-hidden="true"></i> @T("{0} en {1} h", failures == 1 ? T("1 échec") : T("{0} échecs", failures), hours) <i class="bi bi-arrow-right" aria-hidden="true"></i>
+        </a>
+    }
+</WidgetLoad>
+
+<TaskLogDialog @ref="_LogDialog"/>
+
+@code {
+    private static CultureInfo _Culture => CultureInfo.CurrentCulture;
+
+    private TaskLogDialog? _LogDialog;
+
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private int? _Failures;
+    private int _FailuresHours;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hidden.Changed += OnHiddenChanged;
+        await _Hidden.EnsureAsync();
+    }
+
+    private void OnHiddenChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => _Hidden.Changed -= OnHiddenChanged;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var hours = WidgetContext.Integer(Widget, DashboardCatalog.HoursKey, 24);
+        if ((await _Api.GetTaskFailuresAsync(hours)).Data is { } count)
+            (_Failures, _FailuresHours) = (count, hours);
+    }
+
+    private async Task OpenLogAsync(TaskDto task)
+    {
+        if (_LogDialog is not null)
+            await _LogDialog.ShowAsync(task);
+    }
+
+    /// <summary>Time only on the same day, otherwise date and time.</summary>
+    private static string When(DateTimeOffset at)
+    {
+        var local = at.ToLocalTime();
+        return local.Date == DateTimeOffset.Now.Date ? local.ToString("HH:mm", _Culture) : local.ToString("dd/MM HH:mm", _Culture);
+    }
+
+    private static string JobTip(OngoingItem item, JobDto job)
+    {
+        var state = item.Kind switch
+        {
+            OngoingKind.Waiting => T("attend une personne"),
+            OngoingKind.Running => JobPhases.Current(job)?.Label is { } phase ? T("en cours : {0}", phase) : T("en cours"),
+            _ => T("en cours")
+        };
+        return T("{0} ({1}) · {2} · lancée par {3} à {4}", job.Title, job.DatacenterName, state, job.RequestedBy, When(job.StartedAt));
+    }
+
+    /// <summary>Label of a Proxmox task: its own (task launched here), otherwise its type in plain words and its target ("Backup of sql-prod-02").</summary>
+    internal static string TaskLabel(TaskDto task, string? target)
+    {
+        if (task.Description is { Length: > 0 } description)
+            return description;
+        var kind = task.Type switch
+        {
+            "vzdump" => T("Sauvegarde"),
+            "qmigrate" or "vzmigrate" => T("Migration"),
+            "qmstart" or "vzstart" => T("Démarrage@@tâche"),
+            "qmshutdown" or "vzshutdown" => T("Éteindre"),
+            "qmstop" or "vzstop" => T("Forcer l'arrêt"),
+            "qmreboot" or "vzreboot" => T("Redémarrage"),
+            "qmsnapshot" or "vzsnapshot" => "Snapshot",
+            "qmrollback" or "vzrollback" => T("Retour au snapshot"),
+            "qmclone" or "vzclone" => T("Clonage"),
+            "qmcreate" or "vzcreate" => T("Création"),
+            "qmdestroy" or "vzdestroy" => T("Suppression"),
+            _ => task.Type
+        };
+        return target is null ? kind : T("{0} de {1}", kind, target);
+    }
+}

@@ -1,0 +1,17 @@
+@*
+    "in maintenance" pill of a node (wrench, orange): Proxmox HA maintenance or maintenance running in the application
+    (NodeSummary.Maintenance, NodeReceiveRules). The node then receives no VM; the reason is on hover. Nothing if it is not in it.
+*@
+@if (!string.IsNullOrEmpty(Reason))
+{
+    <span class="node-maintenance-badge" role="img" aria-label="@(T("Nœud {0} : il ne reçoit aucune VM", Reason))"
+          title="@(T("Nœud {0} : il ne reçoit aucune VM (migration, évacuation, rééquilibrage, clone, labo)", Reason))">
+        <i class="bi bi-wrench-adjustable" aria-hidden="true"></i> @T("en maintenance")
+    </span>
+}
+
+@code {
+    /// <summary>Reason for the maintenance (NodeSummary.Maintenance); null or empty: no pill.</summary>
+    [Parameter]
+    public string? Reason { get; set; }
+}

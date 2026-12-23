@@ -1,0 +1,5 @@
+.srd-list { list-style: none; margin: 0 0 0.75rem; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+.srd-row { display: grid; grid-template-columns: minmax(0, 1fr) 11rem 12rem; align-items: center; gap: 0.5rem; }
+.srd-name { display: flex; flex-direction: column; min-width: 0; }
+.srd-name > span { font-size: 0.8125rem; color: var(--text-muted); }
+.srd-note { margin: 0.75rem 0 0; font-size: 0.8125rem; color: var(--text-muted); }

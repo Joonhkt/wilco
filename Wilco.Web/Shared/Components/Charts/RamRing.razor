@@ -1,0 +1,80 @@
+@*
+    RAM ring of a migration plan: dark line = the part kept, then the part that changes at the same place and with
+    the same thickness (RamRingArcs): added in the verdict color on the node where the VM arrives, freed in green hatching on the one
+    it leaves; the legend on hover. Figure = after in %. Common to the "Migrate…" window (one VM, several VMs), to the
+    creation of a VM and to the RAM rebalancing plan.
+*@
+@{
+    var arcs = RamRingArcs.Of(Before, After);
+}
+<svg class="mig-ring" viewBox="0 0 36 36" role="img" aria-label="@AriaLabel">
+    @if (Legend(arcs) is { } legend)
+    {
+        <title>@legend</title>
+    }
+    @if (arcs.Freed > 0)
+    {
+        <defs>
+            <pattern id="@_HatchId" patternUnits="userSpaceOnUse" width="2" height="2" patternTransform="rotate(45)">
+                <rect class="mig-ring-hatch-bg" width="2" height="2"/>
+                <rect class="mig-ring-hatch-line" width="1" height="2"/>
+            </pattern>
+        </defs>
+    }
+    <circle class="mig-ring-track" cx="18" cy="18" r="15.9155"/>
+    @if (arcs.Added > 0)
+    {
+        <circle class="mig-ring-after mig-tone-@Tone" cx="18" cy="18" r="15.9155" transform="rotate(-90 18 18)" stroke-dasharray="@CssLength.Dash(arcs.Added)"
+                stroke-dashoffset="@CssLength.Number(-arcs.ChangeFrom * 100, 1)"/>
+    }
+    @if (arcs.Freed > 0)
+    {
+        <circle class="mig-ring-freed" cx="18" cy="18" r="15.9155" transform="rotate(-90 18 18)" stroke="url(#@_HatchId)" stroke-dasharray="@CssLength.Dash(arcs.Freed)"
+                stroke-dashoffset="@CssLength.Number(-arcs.ChangeFrom * 100, 1)"/>
+    }
+    @if (arcs.Kept > 0)
+    {
+        <circle class="mig-ring-before" cx="18" cy="18" r="15.9155" transform="rotate(-90 18 18)" stroke-dasharray="@CssLength.Dash(arcs.Kept)"/>
+    }
+    <text x="18" y="21" text-anchor="middle">@if (Text is { Length: > 0 } text){@text}else{@((int)Math.Round(Math.Clamp(After, 0, 9.99) * 100))<tspan font-size="0.6em">%</tspan>}</text>
+</svg>
+
+@code {
+    /// <summary>RAM avant (fraction 0..1).</summary>
+    [Parameter]
+    public double Before { get; set; }
+
+    /// <summary>RAM after (fraction 0..1).</summary>
+    [Parameter]
+    public double After { get; set; }
+
+    /// <summary>Tint: ok, warn, unknown or refused (mig-tone-* classes).</summary>
+    [Parameter]
+    public string Tone { get; set; } = "ok";
+
+    [Parameter]
+    public string AriaLabel { get; set; } = "";
+
+    /// <summary>Capacity in bytes: the legend also says the RAM added or freed ("−6,4 % libérés (4 Go)"); 0: in % only.</summary>
+    [Parameter]
+    public long TotalBytes { get; set; }
+
+    /// <summary>Hatching of the freed part: one pattern per ring (several rings on the page).</summary>
+    private readonly string _HatchId = "ram-freed-" + Guid.NewGuid().ToString("N")[..8];
+
+    /// <summary>"+3,1 % ajoutés (2 Go)" or "−6,4 % libérés (4 Go)"; nothing if the RAM does not change.</summary>
+    private string? Legend(RamRingArcs arcs)
+    {
+        if (arcs.Added <= 0 && arcs.Freed <= 0)
+            return null;
+        var bytes = arcs.ChangeBytes(TotalBytes);
+        var size = bytes > 0 ? $" ({DisplayFormat.Bytes(bytes)})" : "";
+        return arcs.Freed > 0
+            ? T("−{0} libérés{1}", DisplayFormat.Percent(arcs.Freed), size)
+            : T("+{0} ajoutés{1}", DisplayFormat.Percent(arcs.Added), size);
+    }
+
+    /// <summary>Text in the center instead of the % ("×2,4": vCPU per core at creation).</summary>
+    [Parameter]
+    public string? Text { get; set; }
+}

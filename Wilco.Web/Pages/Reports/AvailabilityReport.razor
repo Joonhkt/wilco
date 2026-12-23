@@ -1,0 +1,151 @@
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+
+@*
+    Reports › Availability (SLA): hosts, clusters and PBS over 30 days, 90 days and 12 months, with the number and duration of outages
+    over 30 days. Three tiles at the top (on target, below target, below the red threshold) filter the table. The detail of a cell (outages,
+    maintenance excluded, time without measurement, start of measurement) is on hover. Everything comes from background readings: nothing
+    is read from Proxmox.
+*@
+<div class="av">
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (_Report is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else if (_Report.Rows.Count == 0)
+    {
+        <div class="empty-state"><i class="bi bi-heart-pulse"></i><p>@T("Pas encore de mesure : la disponibilité se relève à chaque vérification de la connexion.")</p></div>
+    }
+    else
+    {
+        var report = _Report;
+        var (ok, warn, bad) = Counts(report);
+        <section class="av-tiles" data-row-fit="kpi" aria-label="@T("Disponibilité sur 30 jours")">
+            <StatCard Icon="bi-check-circle" Value="@ok.ToString(CultureInfo.CurrentCulture)" Label="@T("À l'objectif ({0})", AvailabilityRules.Format(report.Objective))"
+                      CssClass="avail-ok" Title="@T("Disponibilité sur 30 jours à l'objectif ou au-dessus")" Pressed="@(_Level == "ok")" OnClick="@(() => Toggle("ok"))"/>
+            <StatCard Icon="bi-exclamation-circle" Value="@warn.ToString(CultureInfo.CurrentCulture)" Label="@T("Sous l'objectif")"
+                      CssClass="@(warn > 0 ? "avail-warn" : "avail-muted")" Title="@T("Sous l'objectif, au-dessus du seuil rouge")" Pressed="@(_Level == "warn")"
+                      OnClick="@(() => Toggle("warn"))"/>
+            <StatCard Icon="bi-x-circle" Value="@bad.ToString(CultureInfo.CurrentCulture)" Label="@T("Sous {0}", AvailabilityRules.Format(report.Critical))"
+                      CssClass="@(bad > 0 ? "avail-bad" : "avail-muted")" Title="@T("Sous le seuil rouge")" Pressed="@(_Level == "bad")" OnClick="@(() => Toggle("bad"))"/>
+        </section>
+
+        <section class="av-card" aria-label="@T("Disponibilité")">
+            <SortableTable TItem="AvailabilityRowDto" Items="Shown(report)" ExportFileName="disponibilite" ColumnCount="8" OnRowClick="Open"
+                           FitColumns="TableColumns.Availability" FitId="disponibilite">
+                <HeaderTemplate Context="sort">
+                    @sort.Header("Nom", r => r.Node ?? r.Name, ColumnFit.Style(TableColumns.Availability, "Nom"))
+                    @sort.Header("Type", r => KindLabel(r.Kind), ColumnFit.Style(TableColumns.Availability, "Type"))
+                    @sort.Header("Datacenter", r => r.Kind == AvailabilityKind.Node ? r.Name : "", ColumnFit.Style(TableColumns.Availability, "Datacenter"))
+                    @sort.Header("30 j", r => r.Days30.Percent ?? -1, ColumnFit.Style(TableColumns.Availability, "30 j"), r => AvailabilityRules.Format(r.Days30.Percent))
+                    @sort.Header("90 j", r => r.Days90.Percent ?? -1, ColumnFit.Style(TableColumns.Availability, "90 j"), r => AvailabilityRules.Format(r.Days90.Percent))
+                    @sort.Header("12 mois", r => r.Months12.Percent ?? -1, ColumnFit.Style(TableColumns.Availability, "12 mois"), r => AvailabilityRules.Format(r.Months12.Percent))
+                    @sort.Header("Coupures", r => r.Days30.Outages, ColumnFit.Style(TableColumns.Availability, "Coupures"))
+                    @sort.Header("Durée", r => r.Days30.DownSeconds, ColumnFit.Style(TableColumns.Availability, "Durée"), r => Durations.Format(TimeSpan.FromSeconds(r.Days30.DownSeconds)))
+                </HeaderTemplate>
+                <RowTemplate Context="row">
+                    <td class="fw-semibold">
+                        <a href="@Href(row)" @onclick:stopPropagation="true"><i class="bi @KindIcon(row.Kind) av-kind" aria-hidden="true"></i> @(row.Node ?? row.Name)</a>
+                    </td>
+                    <td>@KindLabel(row.Kind)</td>
+                    <td class="text-muted">@(row.Kind == AvailabilityKind.Node ? row.Name : "")</td>
+                    @Cell(T("30 jours"), row.Days30, report)
+                    @Cell(T("90 jours"), row.Days90, report)
+                    @Cell(T("12 mois"), row.Months12, report)
+                    <td title="@T("Coupures sur 30 jours")">@(row.Days30.Outages == 0 ? "—" : row.Days30.Outages.ToString(CultureInfo.CurrentCulture))</td>
+                    <td title="@T("Durée cumulée des coupures sur 30 jours")">@(row.Days30.DownSeconds == 0 ? "—" : Durations.Format(TimeSpan.FromSeconds(row.Days30.DownSeconds)))</td>
+                </RowTemplate>
+            </SortableTable>
+        </section>
+        <p class="av-note">
+            <i class="bi bi-info-circle" aria-hidden="true"></i>
+            @T("Une maintenance lancée par l'application est exclue, une période sans mesure (application arrêtée) ne compte ni pour ni contre : le détail est au survol d'une case.")
+        </p>
+    }
+</div>
+
+@code {
+    private AvailabilityReportDto? _Report;
+    private ErrorDetail? _Error;
+    private int _LoadedKey = -1;
+
+    /// <summary>Filter set by a tile ("ok", "warn", "bad"); null: everything.</summary>
+    private string? _Level;
+
+    /// <summary>Changes at each "Read now" of the Reports page.</summary>
+    [Parameter]
+    public int RefreshKey { get; set; }
+
+    /// <summary>New reading announced in the header: in progress, then finished with the computation time.</summary>
+    [Parameter]
+    public EventCallback<ReportReading> Reading { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == RefreshKey)
+            return;
+        _LoadedKey = RefreshKey;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            var response = await _Api.GetAvailabilityAsync();
+            (_Report, _Error) = response.Success ? (response.Data, null) : (_Report, response.Error);
+        }
+        finally
+        {
+            await Reading.InvokeAsync(new ReportReading(false, _Report?.At));
+        }
+    }
+
+    private (int Ok, int Warn, int Bad) Counts(AvailabilityReportDto report)
+    {
+        var levels = report.Rows.Select(r => AvailabilityRules.Level(r.Days30.Percent, report.Objective, report.Critical)).ToList();
+        return (levels.Count(l => l == "ok"), levels.Count(l => l == "warn"), levels.Count(l => l == "bad"));
+    }
+
+    private IEnumerable<AvailabilityRowDto> Shown(AvailabilityReportDto report) => _Level is null
+        ? report.Rows
+        : report.Rows.Where(r => AvailabilityRules.Level(r.Days30.Percent, report.Objective, report.Critical) == _Level);
+
+    private void Toggle(string level) => _Level = _Level == level ? null : level;
+
+    private void Open(AvailabilityRowDto row) => _Navigation.NavigateTo(Href(row));
+
+    private static string Href(AvailabilityRowDto row) => row.Kind switch
+    {
+        AvailabilityKind.Node => AppLinks.Node(row.Id, row.Node!),
+        AvailabilityKind.Pbs => AppLinks.Pbs(row.Id),
+        _ => AppLinks.Datacenter(row.Id)
+    };
+
+    private static string KindLabel(AvailabilityKind kind) => kind switch
+    {
+        AvailabilityKind.Node => T("Nœud"),
+        AvailabilityKind.Pbs => "PBS",
+        _ => T("Cluster")
+    };
+
+    private static string KindIcon(AvailabilityKind kind) => kind switch
+    {
+        AvailabilityKind.Node => "bi-hdd-rack",
+        AvailabilityKind.Pbs => "bi-archive",
+        _ => "bi-diagram-3"
+    };
+
+    private static RenderFragment Cell(string period, AvailabilityFiguresDto figures, AvailabilityReportDto report) => __builder =>
+    {
+        <td class="avail-cell avail-cell-@AvailabilityRules.Level(figures.Percent, report.Objective, report.Critical)"
+            title="@AvailabilityDisplay.Detail(period, figures, report.Objective)">
+            @AvailabilityRules.Format(figures.Percent)
+        </td>
+    };
+}

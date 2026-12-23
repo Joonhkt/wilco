@@ -1,0 +1,640 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject HubService _Hub
+
+@*
+    "Add a node", Cluster step: join the cluster (pvecm add, root password of a member, never
+    kept), then each action on the new host: Ceph OSDs on its free NVMe and SSD disks, PBS storages, firewall of the model host,
+    root 2FA (TOTP shown only once as a QR code, never kept), HA test (a VM migrated to it then back), and through the SSH key: accounts
+    of the @pam users, Prometheus exporter, governor (NTP is set in Checks). Each action done has its "Cancel", in
+    reverse order (only the last one can be cancelled).
+*@
+@if (_State is null && _Error is null)
+{
+    <div class="nw-hint"><LoadingSpinner Inline/> @T("Lecture du cluster")</div>
+}
+else if (_State is null)
+{
+    @* First reading failed: its error, with "Retry", rather than an endless spinner. *@
+    <ApiErrorAlert Error="_Error" OnRetry="ReadAsync"/>
+}
+else
+{
+    var state = _State;
+    var joined = Wizard.Joined;
+    <div class="nw-card">
+        <div class="nw-row">
+            <span class="nw-dot @(joined ? "ok" : "todo")" aria-hidden="true"></span>
+            <b>@T("Rejoindre le cluster")</b>
+            @if (joined)
+            {
+                <span class="nw-msg">@T("pvecm add : fait")</span>
+            }
+            else if (_JobId is not null && _Running == Join)
+            {
+                <span class="nw-msg"><LoadingSpinner Inline/> @T("pvecm add en cours")</span>
+            }
+            else
+            {
+                <span class="nw-msg">
+                    <input type="password" class="form-control form-control-sm nw-password" @bind="_Password" @bind:event="oninput" autocomplete="new-password"
+                           placeholder="@T("Mot de passe root de {0}", state.Member ?? T("un nœud du cluster"))" aria-label="@T("Mot de passe root du cluster")"/>
+                </span>
+                <button type="button" class="btn btn-primary btn-sm" @onclick="JoinAsync" disabled="@(_Sending || Busy || !Ready || string.IsNullOrEmpty(_Password))"><i class="bi bi-box-arrow-in-right" aria-hidden="true"></i> @T("Rejoindre")</button>
+            }
+        </div>
+
+        @if (state.Ceph)
+        {
+            var osds = Wizard.Find(Osd);
+            <div class="nw-row">
+                <span class="nw-dot @(osds is not null || state.Osds.Count > 0 ? "ok" : "todo")" aria-hidden="true"></span>
+                <b>@T("OSD Ceph")</b>
+                @if (osds is not null)
+                {
+                    <span class="nw-msg">@Words.N(osds.Osds.Count, T("disque ajouté"), T("disques ajoutés"))</span>
+                    <NodeUndoButton Wizard="Wizard" Code="@Osd" Busy="Busy || !Ready" OnUndo="UndoOsdsAsync"/>
+                }
+                else if (_Running == Osd)
+                {
+                    <span class="nw-msg"><LoadingSpinner Inline/> @T("création en cours")</span>
+                }
+                else if (state.Osds.Count > 0)
+                {
+                    <span class="nw-msg">@T("{0} OSD sur {1}", state.Osds.Count, state.Node)</span>
+                }
+                else if (state.Disks.Count == 0)
+                {
+                    <span class="nw-msg">@(joined ? T("aucun disque NVMe ou SSD libre") : T("après l'ajout"))</span>
+                }
+                else
+                {
+                    <span class="nw-msg">@T("{0} ({1})", Words.N(state.Disks.Count, T("disque libre"), T("disques libres")), ObjectList.Values(state.Disks.Select(d => d.DevPath.Replace("/dev/", ""))))</span>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="AddOsdsAsync" disabled="@(_Sending || Busy || !Ready || !joined)"><i class="bi bi-device-hdd" aria-hidden="true"></i> @T("Ajouter")</button>
+                }
+            </div>
+        }
+
+        @if (state is { Ceph: true, CephSite: { } site })
+        {
+            @* CRUSH: the new host placed in the site (and zone) of the model host, once its OSDs are created ("Ceph sites", pools unchanged). *@
+            var crush = Wizard.Find(Crush);
+            var place = state.CephZone is { } zone ? $"{site} / {zone}" : site;
+            <div class="nw-row">
+                <span class="nw-dot @(state.NodeCephSite == site ? "ok" : "todo")" aria-hidden="true"></span>
+                <b>@T("Site Ceph")</b>
+                @if (crush is not null)
+                {
+                    <span class="nw-msg">@T("rangé dans {0}", place)</span>
+                    <NodeUndoButton Wizard="Wizard" Code="@Crush" Busy="Busy || !Ready" OnUndo="UndoCrushAsync"/>
+                }
+                else if (_Running == Crush)
+                {
+                    <span class="nw-msg"><LoadingSpinner Inline/> @T("rangement en cours")</span>
+                }
+                else if (state.NodeCephSite == site)
+                {
+                    <span class="nw-msg">@T("rangé dans {0}", place)</span>
+                }
+                else
+                {
+                    <span class="nw-msg">@(state.Osds.Count == 0 ? T("après les OSD") : T("{0}, comme {1}", place, state.Member ?? ""))</span>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="PlaceAsync" disabled="@(_Sending || Busy || !Ready || state.Osds.Count == 0)"><i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Ranger")</button>
+                }
+            </div>
+        }
+
+        <div class="nw-row">
+            @{ var pbs = Wizard.Find(Pbs); }
+            <span class="nw-dot @(pbs is not null || state.PbsMissing.Count == 0 ? "ok" : "todo")" aria-hidden="true"></span>
+            <b>@T("Stockage PBS")</b>
+            @if (pbs is not null)
+            {
+                <span class="nw-msg">@T("{0} ajouté", ObjectList.Values(pbs.Pbs!.Storages))</span>
+                <NodeUndoButton Wizard="Wizard" Code="@Pbs" Busy="Busy || !Ready" OnUndo="UndoPbsAsync"/>
+            }
+            else if (state.PbsMissing.Count > 0)
+            {
+                <span class="nw-msg">@T("{0} réservé à d'autres nœuds", ObjectList.Values(state.PbsMissing))</span>
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="AddPbsAsync" disabled="@(_Sending || Busy || !Ready || !joined)"><i class="bi bi-database-add" aria-hidden="true"></i> @T("Ajouter")</button>
+            }
+            else
+            {
+                <span class="nw-msg">@(state.Pbs.Count == 0 ? T("aucun PBS") : T("{0} disponible sur tous les nœuds", ObjectList.Values(state.Pbs)))</span>
+            }
+        </div>
+
+        <div class="nw-row">
+            @{ var firewall = Wizard.Find(Firewall); }
+            <span class="nw-dot @(firewall is not null ? "ok" : "todo")" aria-hidden="true"></span>
+            <b>@T("Pare-feu")</b>
+            @if (firewall is not null)
+            {
+                <span class="nw-msg">@T("règles de {0} recopiées ({1})", state.Member ?? "", firewall.Firewall!.Rules)</span>
+                <NodeUndoButton Wizard="Wizard" Code="@Firewall" Busy="Busy || !Ready" OnUndo="UndoFirewallAsync"/>
+            }
+            else
+            {
+                <span class="nw-msg">@(joined ? T("règles de {0} ({1}) et du cluster", state.Member ?? "", state.FirewallRules) : T("après l'ajout"))</span>
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="CopyFirewallAsync" disabled="@(_Sending || Busy || !Ready || !joined || state.Member is null)"><i class="bi bi-copy" aria-hidden="true"></i> @T("Recopier")</button>
+            }
+        </div>
+
+        <div class="nw-row">
+            @{ var totp = Wizard.Find(Totp); }
+            <span class="nw-dot @(totp is not null || state.RootTotp == true ? "ok" : "todo")" aria-hidden="true"></span>
+            <b>@T("2FA root")</b>
+            @if (totp is not null)
+            {
+                <span class="nw-msg">@T("TOTP posé, code scanné")</span>
+                <NodeUndoButton Wizard="Wizard" Code="@Totp" Busy="Busy || !Ready" OnUndo="UndoTotpAsync"/>
+            }
+            else if (state.RootTotp == true)
+            {
+                <span class="nw-msg">@T("TOTP déjà en place sur le cluster")</span>
+            }
+            else if (_Secret is null)
+            {
+                <span class="nw-msg">@(joined ? T("aucun second facteur pour root@pam") : T("après l'ajout"))</span>
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="StartTotp" disabled="@(Busy || !joined)"><i class="bi bi-pin-angle" aria-hidden="true"></i> @T("Poser")</button>
+            }
+        </div>
+        @if (_Secret is { } secret && _Uri is { } uri)
+        {
+            <div class="nw-totp">
+                <div class="nw-qr">@((MarkupString)(QrCode.Encode(uri)?.ToSvg() ?? ""))</div>
+                <div class="nw-totp-side">
+                    <span>@T("À scanner maintenant : le code n'est montré qu'une fois et n'est gardé nulle part.")</span>
+                    <code class="nw-secret">@string.Join(" ", secret.Chunk(4).Select(c => new string(c)))</code>
+                    <span class="nw-chips">
+                        <input class="form-control form-control-sm nw-code" @bind="_Code" @bind:event="oninput" inputmode="numeric" maxlength="6"
+                               placeholder="123456" aria-label="@T("Code à 6 chiffres")" autocomplete="one-time-code"/>
+                        <button type="button" class="btn btn-link btn-sm" @onclick="ForgetTotp" disabled="@Busy">@T("Laisser")</button>
+                        <button type="button" class="btn btn-primary btn-sm" @onclick="AddTotpAsync" disabled="@(_Sending || Busy || !Ready || _Code?.Length != 6)"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Valider")</button>
+                    </span>
+                </div>
+            </div>
+        }
+
+        <div class="nw-row">
+            <span class="nw-dot @(_HaDone ? "ok" : "todo")" aria-hidden="true"></span>
+            <b>@T("Test HA")</b>
+            @if (_HaDone)
+            {
+                <span class="nw-msg">@T("{0} migrée et revenue", _HaName ?? "")</span>
+            }
+            else if (_Running == Ha)
+            {
+                <span class="nw-msg"><LoadingSpinner Inline/> @T("{0} en route", _HaName ?? "")</span>
+            }
+            else if (state.HaCandidates.Count == 0)
+            {
+                <span class="nw-msg">@T("aucune VM en marche à migrer")</span>
+            }
+            else
+            {
+                <span class="nw-msg">
+                    <SingleSelect TValue="int" Icon="bi-pc-display" CssClass="nw-select" AriaLabel="@T("VM du test HA")" Disabled="@(!joined)" @bind-Value="_HaVm"
+                                  Options="HaOptions(state)"/>
+                </span>
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="HaTestAsync" disabled="@(_Sending || Busy || !Ready || !joined)"><i class="bi bi-send-check" aria-hidden="true"></i> @T("Lancer le test")</button>
+            }
+        </div>
+
+        <div class="nw-row">
+            @{ var extras = Wizard.Find(Host); }
+            <span class="nw-dot @(extras is not null ? "ok" : "todo")" aria-hidden="true"></span>
+            <b>@T("NTP, comptes, Prometheus")</b>
+            @if (extras is not null)
+            {
+                <span class="nw-msg">@ExtrasText(extras.Extras!)</span>
+                <NodeUndoButton Wizard="Wizard" Code="@Host" Busy="Busy || !Ready" OnUndo="UndoExtrasAsync"/>
+            }
+            else
+            {
+                <span class="nw-msg">@(joined ? T("par la clé SSH, comme {0}", state.Member ?? "") : T("après l'ajout"))</span>
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="AddExtrasAsync" disabled="@(_Sending || Busy || !Ready || !joined)"><i class="bi bi-pin-angle" aria-hidden="true"></i> @T("Poser")</button>
+            }
+        </div>
+    </div>
+    <ApiErrorAlert Error="_Error"/>
+    <p class="nw-hint">@T("Chaque étape faite s'annule d'un clic, dans l'ordre inverse.")</p>
+}
+
+@code {
+    private static IReadOnlyList<SelectOption<int>> HaOptions(NodeClusterStateDto state) =>
+        [.. state.HaCandidates.Select(g => new SelectOption<int>(g.VmId, $"{g.Name} ({g.VmId}) · {g.Node}"))];
+
+    private const string Join = "join";
+    private const string Osd = "osd";
+    private const string Pbs = "pbs";
+    private const string Crush = "crush";
+    private const string Firewall = "firewall";
+    private const string Totp = "totp";
+    private const string Ha = "ha";
+    private const string Host = "host";
+
+    private static readonly TimeSpan _Poll = TimeSpan.FromSeconds(5);
+    private readonly CtsSlot _Stop = new();
+    private NodeClusterStateDto? _State;
+    private ErrorDetail? _Error;
+    private string? _Password;
+    private string? _Running;
+    private string? _JobId;
+    private TaskCompletionSource<JobDto>? _JobDone;
+    private string? _Secret;
+    private string? _Uri;
+    private string? _Code;
+    private int _HaVm;
+    private string? _HaName;
+    private bool _HaDone;
+    private bool _Acting;
+
+    [Parameter, EditorRequired]
+    public NodeWizard Wizard { get; set; } = null!;
+
+    [Parameter]
+    public bool Ready { get; set; }
+
+    [Parameter]
+    public EventCallback Changed { get; set; }
+
+    public bool Busy => _Acting || _Running is not null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.JobUpdated += OnJobUpdated;
+        await ReadAsync();
+    }
+
+    private async Task ReadAsync()
+    {
+        var response = await _Api.GetNodeClusterStateAsync(Wizard.Datacenter.Id, Wizard.StepRequest);
+        // Error of an action kept; that of a first reading falls as soon as the reading succeeds.
+        (_State, _Error) = (response.Data ?? _State, response.Error ?? (_State is null ? null : _Error));
+        if (_State is { } state)
+        {
+            Wizard.Joined = state.Joined;
+            if (_HaVm == 0 || state.HaCandidates.All(c => c.VmId != _HaVm))
+                _HaVm = state.HaCandidates.FirstOrDefault()?.VmId ?? 0;
+        }
+
+        await Changed.InvokeAsync();
+    }
+
+    // ------------------------------------------------------------------ jobs
+
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.Id == _JobId && job.IsFinished)
+            _JobDone?.TrySetResult(job);
+    }
+
+    /// <summary>Job started (pvecm add, Ceph, HA test): awaited until it ends (task banner, then reading the job as a fallback).</summary>
+    private async Task<JobDto?> WaitAsync(JobDto job)
+    {
+        (_JobId, _JobDone) = (job.Id, new TaskCompletionSource<JobDto>(TaskCreationOptions.RunContinuationsAsynchronously));
+        await Changed.InvokeAsync();
+        try
+        {
+            while (!_Stop.Token.IsCancellationRequested)
+            {
+                var finished = await Task.WhenAny(_JobDone.Task, Task.Delay(_Poll, _Stop.Token));
+                if (finished == _JobDone.Task)
+                    return await _JobDone.Task;
+                if ((await _Api.GetJobAsync(job.Id, _Stop.Token)).Data is { IsFinished: true } read)
+                    return read;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Window closed: the job continues, followed in the banner.
+        }
+        finally
+        {
+            (_JobId, _JobDone) = (null, null);
+        }
+
+        return null;
+    }
+
+    private async Task<bool> RunJobAsync(string code, Func<Task<ApiResponse<JobDto>>> call, string label)
+    {
+        (_Acting, _Error) = (true, null);
+        await Changed.InvokeAsync();
+        var job = await _Runner.RunClientInFormAsync(call, label, null, error => _Error = error);
+        _Acting = false;
+        if (job is null)
+        {
+            await Changed.InvokeAsync();
+            return false;
+        }
+
+        _Running = code;
+        var done = await WaitAsync(job);
+        _Running = null;
+        // Wizard closed during the wait: no re-reading nor callback to a closed window (the job continues, followed in the banner).
+        if (_Stop.Token.IsCancellationRequested)
+            return false;
+        await ReadAsync();
+        return done is { State: JobState.Ok };
+    }
+
+    /// <summary>An action through the API (PBS, firewall, TOTP, SSH key): arming, toast, error shown here.</summary>
+    private async Task<TResult?> ActAsync<TResult>(Func<Task<ApiResponse<TResult>>> call, string label, string done) where TResult : class
+    {
+        (_Acting, _Error) = (true, null);
+        await Changed.InvokeAsync();
+        var result = await _Runner.RunClientInFormAsync(call, label, done, error => _Error = error);
+        _Acting = false;
+        await Changed.InvokeAsync();
+        return result;
+    }
+
+    // ------------------------------------------------------------------ gestes
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task JoinAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var request = Wizard.Request with { Password = _Password };
+            _Password = null;
+            await RunJobAsync(Join, () => _Api.JoinNodeAsync(Wizard.Datacenter.Id, request), T("Ajouter {0}", Wizard.Name.Trim()));
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task AddOsdsAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (_State is not { } state)
+                return;
+            var disks = state.Disks.Select(d => new CephDiskRef { Node = state.Node, DevPath = d.DevPath }).ToList();
+            var ok = await RunJobAsync(Osd, () => state.CephInstall
+                    ? _Api.StartCephSetupAsync(Wizard.Datacenter.Id, new CephSetupRequest { Install = [state.Node], Disks = disks })
+                    : _Api.AddCephOsdsAsync(Wizard.Datacenter.Id, new CephOsdBatchRequest { Disks = disks }),
+                T("OSD sur {0}", state.Node));
+            if (ok && _State is { Osds.Count: > 0 } after)
+                Wizard.Done.Add(new NodeWizardDone(Osd) { Osds = after.Osds });
+            await Changed.InvokeAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>"Cancel" the OSDs: each removed through the Ceph page (out, drained, stopped, deleted), one after the other.</summary>
+    private async Task UndoOsdsAsync()
+    {
+        if (Wizard.Find(Osd) is not { } done)
+            return;
+        foreach (var id in done.Osds.ToList())
+        {
+            var removed = await RunJobAsync(Osd, () => _Api.RemoveCephOsdAsync(Wizard.Datacenter.Id, id, new CephOsdRemoveRequest { Confirm = $"osd.{id}" }),
+                T("Retirer osd.{0}", id));
+            if (!removed)
+                return;
+            // Removed: no longer in the list, so that a new "Cancel" does not retry it ("not found").
+            var index = Wizard.Done.IndexOf(done);
+            done = done with { Osds = [.. done.Osds.Where(o => o != id)] };
+            if (index >= 0)
+                Wizard.Done[index] = done;
+        }
+
+        Wizard.Done.Remove(done);
+        await Changed.InvokeAsync();
+    }
+
+    /// <summary>"Ceph sites" for the new host only: the site of the model host, without touching the pool rules.</summary>
+    private async Task PlaceAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (_State is not { CephSite: { } site } state)
+                return;
+            var request = new CephSitesRequest { Nodes = [new CephSiteAssignment { Node = state.Node, Site = site, Zone = state.CephZone }], SpreadPools = false };
+            if (await RunJobAsync(Crush, () => _Api.SetCephSitesAsync(Wizard.Datacenter.Id, request), T("Ranger {0} dans {1}", state.Node, site)))
+                Wizard.Done.Add(new NodeWizardDone(Crush));
+            await Changed.InvokeAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task UndoCrushAsync()
+    {
+        if (Wizard.Find(Crush) is not { } done || _State is not { } state)
+            return;
+        var request = new CephSitesRequest { Nodes = [new CephSiteAssignment { Node = state.Node }], SpreadPools = false };
+        if (await RunJobAsync(Crush, () => _Api.SetCephSitesAsync(Wizard.Datacenter.Id, request), T("Sortir {0} de son site", state.Node)))
+            Wizard.Done.Remove(done);
+        await Changed.InvokeAsync();
+    }
+
+    private async Task AddPbsAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (await ActAsync(() => _Api.AddNodePbsAsync(Wizard.Datacenter.Id, Wizard.StepRequest), T("Stockages PBS de {0}", Wizard.Name.Trim()),
+                    T("Stockages PBS ouverts à {0}", Wizard.Name.Trim())) is { } result)
+                Wizard.Done.Add(new NodeWizardDone(Pbs) { Pbs = result });
+            await ReadAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task UndoPbsAsync()
+    {
+        if (Wizard.Find(Pbs) is not { Pbs: { } pbs } done)
+            return;
+        var request = new NodePbsUndoRequest { Name = Wizard.Name.Trim(), Storages = pbs.Storages };
+        if (await ActAsync(async () => NodeNetworkStep.Boxed(await _Api.UndoNodePbsAsync(Wizard.Datacenter.Id, request)), T("Annuler les stockages PBS"),
+                T("Stockages PBS de {0} retirés", Wizard.Name.Trim())) is not null)
+            Wizard.Done.Remove(done);
+        await ReadAsync();
+    }
+
+    private async Task CopyFirewallAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (await ActAsync(() => _Api.CopyNodeFirewallAsync(Wizard.Datacenter.Id, Wizard.StepRequest), T("Pare-feu de {0}", Wizard.Name.Trim()),
+                    T("Pare-feu recopié sur {0}", Wizard.Name.Trim())) is { } result)
+                Wizard.Done.Add(new NodeWizardDone(Firewall) { Firewall = result });
+            await ReadAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task UndoFirewallAsync()
+    {
+        if (Wizard.Find(Firewall) is not { Firewall: { } firewall } done)
+            return;
+        var request = new NodeFirewallUndoRequest { Name = Wizard.Name.Trim(), Rules = firewall.Rules, WasEnabled = firewall.WasEnabled, Previous = firewall.Previous };
+        if (await ActAsync(async () => NodeNetworkStep.Boxed(await _Api.UndoNodeFirewallAsync(Wizard.Datacenter.Id, request)), T("Annuler le pare-feu"),
+                T("Pare-feu de {0} remis", Wizard.Name.Trim())) is not null)
+            Wizard.Done.Remove(done);
+        await ReadAsync();
+    }
+
+    /// <summary>New secret, drawn here: shown once (QR and text), never sent anywhere but to the host, forgotten as soon as it is set.</summary>
+    private void StartTotp()
+    {
+        _Secret = TotpRules.NewSecret();
+        _Uri = TotpRules.Uri($"{T("{app}")} {Wizard.Datacenter.Name}", "root@pam", _Secret);
+        _Code = null;
+    }
+
+    private void ForgetTotp() => (_Secret, _Uri, _Code) = (null, null, null);
+
+    private async Task AddTotpAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (_Secret is not { } secret || _Uri is not { } uri)
+                return;
+            var code = _Code?.Trim();
+            if (!TotpRules.Accepts(secret, code, DateTimeOffset.UtcNow))
+            {
+                _Error = new ErrorDetail { Code = "VALIDATION_ERROR", Message = T("Code incorrect : celui affiché par l'application, 6 chiffres.") };
+                return;
+            }
+
+            var request = new NodeTotpRequest { Name = Wizard.Name.Trim(), Address = Wizard.Address.Trim(), Uri = uri, Code = code! };
+            if (await ActAsync(() => _Api.AddRootTotpAsync(Wizard.Datacenter.Id, request), T("2FA de root"), T("TOTP de root@pam posé")) is { } result)
+            {
+                Wizard.Done.Add(new NodeWizardDone(Totp) { Totp = result });
+                ForgetTotp();
+            }
+
+            await ReadAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task UndoTotpAsync()
+    {
+        if (Wizard.Find(Totp) is not { Totp: { } totp } done)
+            return;
+        var request = new NodeTotpUndoRequest { Name = Wizard.Name.Trim(), Address = Wizard.Address.Trim(), Id = totp.Id };
+        if (await ActAsync(async () => NodeNetworkStep.Boxed(await _Api.UndoRootTotpAsync(Wizard.Datacenter.Id, request)), T("Annuler la 2FA de root"),
+                T("TOTP de root@pam retiré")) is not null)
+            Wizard.Done.Remove(done);
+        await ReadAsync();
+    }
+
+    private async Task HaTestAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            _HaName = _State?.HaCandidates.FirstOrDefault(c => c.VmId == _HaVm)?.Name ?? _HaVm.ToString(CultureInfo.CurrentCulture);
+            _HaDone = await RunJobAsync(Ha, () => _Api.StartNodeHaTestAsync(Wizard.Datacenter.Id, new NodeHaTestRequest { Name = Wizard.Name.Trim(), VmId = _HaVm }),
+                T("Test HA de {0}", Wizard.Name.Trim()));
+            await Changed.InvokeAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task AddExtrasAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            if (await ActAsync(() => _Api.AddNodeHostExtrasAsync(Wizard.Datacenter.Id, Wizard.StepRequest), T("Comptes et exporteur de {0}", Wizard.Name.Trim()),
+                    T("Comptes, exporteur et governor posés sur {0}", Wizard.Name.Trim())) is { } result)
+                Wizard.Done.Add(new NodeWizardDone(Host) { Extras = result });
+            await ReadAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private async Task UndoExtrasAsync()
+    {
+        if (Wizard.Find(Host) is not { Extras: { } extras } done)
+            return;
+        var request = new NodeHostExtrasUndoRequest
+        {
+            Name = Wizard.Name.Trim(), Address = Wizard.Address.Trim(), Accounts = extras.Accounts, Exporter = extras.Exporter, GovernorBefore = extras.GovernorBefore
+        };
+        if (await ActAsync(async () => NodeNetworkStep.Boxed(await _Api.UndoNodeHostExtrasAsync(Wizard.Datacenter.Id, request)), T("Annuler les comptes et l'exporteur"),
+                T("Comptes et exporteur de {0} retirés", Wizard.Name.Trim())) is not null)
+            Wizard.Done.Remove(done);
+        await ReadAsync();
+    }
+
+    private static string ExtrasText(NodeHostExtrasDto extras)
+    {
+        var parts = new List<string>
+        {
+            extras.Ntp ? T("NTP actif") : T("NTP absent"),
+            extras.Accounts.Count == 0 ? T("comptes déjà là") : T("{0} comptes", extras.Accounts.Count),
+            extras.Exporter ? T("exporteur posé") : T("exporteur inchangé")
+        };
+        if (extras.Governor is { } governor)
+            parts.Add(T("governor {0}", governor));
+        return ObjectList.Values(parts);
+    }
+
+    public void Dispose()
+    {
+        _Hub.JobUpdated -= OnJobUpdated;
+        _Stop.Dispose();
+    }
+}

@@ -1,0 +1,731 @@
+@page "/tasks"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@implements IDisposable
+@inject RouteResolver _Routes
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject PublicSettingsState _Settings
+@inject IJSRuntime _Js
+@inject AuthenticationStateProvider _AuthState
+@inject AccessState _Access
+@inject AiStatusState _Ai
+@using Entities.Settings
+
+@*
+    Tasks page: "{app} jobs" tab first (default: the history of the jobs started from the application), then "Proxmox tasks" in two views,
+    "List" by default (key figures that filter in one click, then the list) and "Timeline" in "⋯" (one row per node, over 1 h, 6 h or 24 h,
+    log of the chosen task below), choice kept by the browser; "Proxmox tasks" tab: the filters (search, state, type, node,
+    datacenter, started from the application) apply to both views.
+*@
+<PageTitle>@T("Tâches - {app}")</PageTitle>
+
+@* Header on a single line: title, tabs ("⋯" then icons only, tab-fit.js), then the commands
+   grouped together on the right (go to a number, "⋯", Refresh), never alone in the middle of empty space; the timeline buttons collapse (row-fit.js). *@
+<div class="page-header tasks-head" data-row-fit="actions">
+    <h1>@T("Tâches")<span class="title-dot" aria-hidden="true">.</span></h1>
+    <nav class="dashboard-tabs tasks-tabs" aria-label="@T("Onglets")" data-tab-fit>
+        @foreach (var t in TabList)
+        {
+            var on = t.Key == CurrentTabKey;
+            <button type="button" class="tab-btn task-tab @(on ? "tab-active" : "")" aria-current="@(on ? "page" : null)" title="@T(t.Label)" aria-label="@T(t.Label)" @onclick="() => Navigate(t.Key)" data-fit-item><i class="bi @t.Icon" aria-hidden="true"></i> <span class="tab-fit-label">@T(t.Label)</span></button>
+        }
+        <TabFitMore Items="TabList" Current="@CurrentTabKey" OnSelect="@((string k) => Navigate(k))"/>
+    </nav>
+    @if (IsTimeline && !IsJobs && !IsConversations && !IsMine)
+    {
+        <button type="button" class="btn btn-outline-secondary btn-sm tasks-cmd" title="@T("Revenir à la liste")" @onclick="() => SetViewAsync(ListView)"><i class="bi bi-list-ul" aria-hidden="true"></i> @T("Liste")</button>
+        <div class="tasks-switch" role="group" aria-label="@T("Période")" data-rf-keep>
+            @foreach (var period in TaskTimeline.Periods)
+            {
+                <button type="button" class="period-btn @(period == _Period ? "active" : "")" aria-pressed="@(period == _Period ? "true" : "false")"
+                        @onclick="() => SetPeriodAsync(period)">@PeriodLabel(period)</button>
+            }
+        </div>
+        <button type="button" class="btn btn-outline-secondary btn-sm btn-icon tasks-filter-toggle @(_ShowFilters ? "active" : "")"
+                aria-pressed="@(_ShowFilters ? "true" : "false")" aria-label="@T("Filtres")" title="@T("Filtres : état, type, nœud, datacenter, origine")"
+                @onclick="() => _ShowFilters = !_ShowFilters">
+            <i class="bi bi-funnel@(HasFilters ? "-fill" : "")" aria-hidden="true"></i>
+        </button>
+    }
+    <div class="tasks-commands" data-rf-keep>
+        @if (IsJobs)
+        {
+            <RefreshButton OnClick="RefreshJobsAsync" Loading="@(_JobsLoading)" />
+        }
+        else if (IsConversations)
+        {
+            <RefreshButton OnClick="() => _Conversations?.LoadAsync() ?? Task.CompletedTask" />
+        }
+        else if (IsMine)
+        {
+            <RefreshButton OnClick="LoadAsync" Loading="@(_Loading)" />
+        }
+        else
+        {
+            @if (!IsTimeline)
+            {
+                <PageMoreMenu Commands="_Commands">
+                    <button type="button" class="vm-more-item" role="menuitem" @onclick="() => SetViewAsync(TimelineView)" title="@T("Une ligne par nœud, sur 1 h, 6 h ou 24 h")">
+                        <i class="bi bi-graph-up" aria-hidden="true"></i> @T("Frise par nœud")
+                    </button>
+                </PageMoreMenu>
+            }
+            <RefreshButton OnClick="LoadAsync" Loading="@_Loading" Title="@T("Rafraîchir (relu toutes les {0} s)", _RefreshSeconds)" />
+        }
+    </div>
+</div>
+
+@if (IsJobs)
+{
+    @* Wrapper: the tiles and card of this page (isolated styles) also apply to the tab. *@
+    <div class="tasks-jobs">
+        @* The scheduled ones (maintenances, evacuations, action sequences) are seen in the action planner. *@
+        <p class="tasks-planned"><i class="bi bi-clock" aria-hidden="true"></i> @T("Programmées : voir le") <a href="@AppLinks.ActionPlanner">@T("planificateur d'actions")</a></p>
+        <JobHistoryTab @ref="_JobsTab" JobId="@Job" InitialState="InitialJobState" InitialTool="@ToolQuery" InitialDatacenter="@LogDatacenter"
+                       LoadingChanged="loading => _JobsLoading = loading"/>
+    </div>
+}
+else if (IsConversations)
+{
+    <div class="tasks-jobs">
+        <ConversationsView @ref="_Conversations"/>
+    </div>
+}
+else if (IsMine)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_Tasks is null && _Error is null)
+    {
+        <LoadingSpinner/>
+    }
+    else
+    {
+        @* Same wrapper as the Jobs tab: the white card of the page also applies to "My actions". *@
+        <div class="tasks-jobs">
+            <MyActionsView Tasks="@(_Tasks ?? [])" Jobs="_Jobs" User="@_User" ClientRuns="_ClientRuns"/>
+        </div>
+    }
+}
+else
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_Tasks is null && _Error is null)
+    {
+        <LoadingSpinner/>
+    }
+    else if (_Tasks is not null)
+    {
+        @if (IsTimeline)
+        {
+            @if (_ShowFilters)
+            {
+                <section class="tasks-card tasks-filters-card" aria-label="@T("Filtres")">@Filters</section>
+            }
+            <TaskTimelineView Tasks="Filtered" Jobs="_Jobs" Period="@_Period"/>
+        }
+        else
+        {
+            var counts = TaskDisplay.Count(Apply(StateKey));
+            var longer = TaskDisplay.Longer(Apply(StateKey), DateTimeOffset.UtcNow, _LongerPercent, _LongerMinSamples).Count;
+            var waiting = _Jobs.Count(j => j.IsWaiting);
+            <section class="task-kpis" aria-label="@T("Filtres rapides par état")" data-row-fit="kpi">
+                <button type="button" class="task-kpi task-kpi-running @(IsOnly(TaskState.Running) ? "active" : "")" aria-pressed="@(IsOnly(TaskState.Running) ? "true" : "false")"
+                        title="@T("Afficher les tâches en cours")" @onclick="() => ToggleStates(TaskState.Running)">
+                    <span class="task-kpi-icon">@if (counts.Running > 0) { <RunningIcon /> } else { <i class="bi bi-arrow-repeat" aria-hidden="true"></i> }</span>
+                    <span class="task-kpi-text"><b>@DisplayFormat.Count(counts.Running)</b><span>@T("En cours")</span>
+                        @if (longer > 0)
+                        {
+                            <span class="task-kpi-long">@T("dont {0} {1}", longer, Words.Of(longer, T("plus longue"), T("plus longues")))</span>
+                        }
+                    </span>
+                </button>
+                <a class="task-kpi task-kpi-waiting @(waiting > 0 ? "task-kpi-alert" : "")" href="@WaitingJobsHref"
+                   title="@(waiting > 0 ? T("Une opération attend une personne (action manuelle, décision) : onglet Opérations") : T("Aucune opération n'attend de personne : onglet Opérations"))">
+                    <span class="task-kpi-icon"><i class="bi bi-person-raised-hand" aria-hidden="true"></i></span>
+                    <span class="task-kpi-text"><b>@waiting</b><span>@T("Action attendue")</span></span>
+                </a>
+                <button type="button" class="task-kpi task-kpi-error @(IsOnly(TaskState.Error) ? "active" : "")"
+                        aria-pressed="@(IsOnly(TaskState.Error) ? "true" : "false")"
+                        title="@T("Afficher les tâches en erreur")" @onclick="() => ToggleStates(TaskState.Error)">
+                    <span class="task-kpi-icon"><i class="bi bi-x-octagon-fill" aria-hidden="true"></i></span>
+                    <span class="task-kpi-text"><b>@DisplayFormat.Count(counts.Error)</b><span>@T("Erreurs")</span></span>
+                </button>
+                <button type="button" class="task-kpi task-kpi-warning @(IsOnly(TaskState.Warning) ? "active" : "")"
+                        aria-pressed="@(IsOnly(TaskState.Warning) ? "true" : "false")"
+                        title="@T("Afficher les tâches terminées avec avertissements")" @onclick="() => ToggleStates(TaskState.Warning)">
+                    <span class="task-kpi-icon"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i></span>
+                    <span class="task-kpi-text"><b>@DisplayFormat.Count(counts.Warning)</b><span>@T("Avertissements")</span></span>
+                </button>
+                <button type="button" class="task-kpi task-kpi-ok @(IsOnly(TaskState.Ok) ? "active" : "")" aria-pressed="@(IsOnly(TaskState.Ok) ? "true" : "false")"
+                        title="@T("Afficher les tâches terminées OK")" @onclick="() => ToggleStates(TaskState.Ok)">
+                    <span class="task-kpi-icon"><i class="bi bi-check-circle-fill" aria-hidden="true"></i></span>
+                    <span class="task-kpi-text"><b>@DisplayFormat.Count(counts.Ok)</b><span>OK</span></span>
+                </button>
+            </section>
+
+            <section class="tasks-card" aria-label="@T("Tâches Proxmox")">
+                <TaskTable Tasks="Filtered" Reference="Apply(StateKey).ToList()" Flat Toolbar="Filters" EmptyText="@T("Aucune tâche ne répond aux filtres.")"/>
+                @* Tasks kept by wilco beyond what Proxmox keeps: in slices ("taches.liste.max"). *@
+                <OlderTasksButton Visible="@(_OlderCursor is not null)" OnLoad="LoadOlderAsync"/>
+            </section>
+        }
+    }
+}
+<TaskLogDialog @ref="_LogDialog"/>
+
+@code {
+    /// <summary>Enter in the search with an operation number (26A-42, full or short) opens the operation page; otherwise the list stays filtered.</summary>
+    private void SearchKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && OperationNumber.PagePath(_Search) is { } path)
+            _Navigation.NavigateTo(path);
+    }
+
+    private const string JobsTab = "jobs";
+    private const string ProxmoxTab = "proxmox";
+
+    /// <summary>"My actions" tab: my operations, one row each, searchable.</summary>
+    private const string MineTab = "mine";
+    private const string ConversationsTab = "conversations";
+    private ConversationsView? _Conversations;
+    private bool _AiAvailable;
+
+    /// <summary>"Explain" history: for those who can explain, AI available.</summary>
+    private bool _CanExplain;
+
+    /// <summary>Tabs of the page, in order (bar and "⋯" menu).</summary>
+    private IReadOnlyList<SheetTab> TabList =>
+    [
+        new(JobsTab, "Opérations {app}", "bi-gear-wide-connected"),
+        new(ProxmoxTab, "Tâches Proxmox", "bi-list-task"),
+        new(MineTab, "Mes actions", "bi-person-check"),
+        .. _CanExplain ? [new SheetTab(ConversationsTab, "Conversations", "bi-chat-square-text")] : Array.Empty<SheetTab>(),
+    ];
+
+    private string CurrentTabKey => IsJobs ? JobsTab : IsProxmox ? ProxmoxTab : IsMine ? MineTab : IsConversations ? ConversationsTab : "";
+    private bool IsConversations => Tab == ConversationsTab;
+
+    private bool IsMine => Tab == MineTab;
+
+    private bool IsProxmox => !IsJobs && !IsMine && !IsConversations;
+
+    // Account of the person ("My actions"), read on loading.
+    private string? _User;
+    private const string ListView = "liste";
+    private const string TimelineView = "frise";
+    private const string ViewPreference = "taches.vue";
+    private const string PeriodPreference = "taches.frise.periode";
+
+    private static IReadOnlyList<(string, string)> _Commands =>
+    [
+        ("pvesh get /cluster/tasks", T("Tâches récentes de tous les nœuds du cluster.")),
+        ("pvesh get /nodes/<nœud>/tasks/<UPID>/log", T("Journal d'une tâche (UPID).")),
+        ("pvesh delete /nodes/<nœud>/tasks/<UPID>", T("Interrompre une tâche en cours."))
+    ];
+
+    private IReadOnlyList<TaskDto>? _Tasks;
+
+    // First slice (re-read on refresh) and older slices loaded by "Show older tasks", kept.
+    private IReadOnlyList<TaskDto> _First = [];
+    private IReadOnlyList<TaskDto> _Older = [];
+    private TaskCursor? _OlderCursor;
+    private IReadOnlyList<JobDto> _Jobs = [];
+
+    // Client tasks started by the person ("My actions"), read only with the Clients space.
+    private IReadOnlyList<ClientRunDto>? _ClientRuns;
+    private ErrorDetail? _Error;
+    private bool _Loading;
+    private string _Search = "";
+    private IReadOnlySet<TaskState> _States = new HashSet<TaskState>();
+    private IReadOnlySet<string> _Types = new HashSet<string>(StringComparer.Ordinal);
+    private IReadOnlySet<string> _Nodes = new HashSet<string>(StringComparer.Ordinal);
+    private IReadOnlySet<string> _Datacenters = new HashSet<string>(StringComparer.Ordinal);
+    // Origin: all, from the application or from Proxmox; kept in the address ("?origin=app").
+    private string _Origin = "";
+
+    [SupplyParameterFromQuery(Name = "origin")]
+    public string? OriginQuery { get; set; }
+
+    private string OriginFilter
+    {
+        get => _Origin;
+        set
+        {
+            _Origin = value ?? "";
+            _Navigation.NavigateTo(_Navigation.GetUriWithQueryParameter("origin", _Origin.Length > 0 ? _Origin : null), replace: true);
+        }
+    }
+
+    private IReadOnlyList<SelectOption<string>> OriginOptions =>
+    [
+        new("", T("Toutes les origines")), new(TaskDisplay.OriginApp, T("Lancées depuis l'application")),
+        new(TaskDisplay.OriginProxmox, T("Lancées depuis Proxmox (hors de l'application)"))
+    ];
+    private bool _ShowService;
+    private bool _ShowFilters;
+    private string _View = ListView;
+    private string _Period = TaskTimeline.DefaultPeriod;
+    private long _RefreshSeconds = 20;
+    private Timer? _Timer;
+    // Re-read after a status change: only one for a burst, never two at the same time.
+    private readonly CtsSlot _ReloadDelay = new();
+    private int _ReloadDelayMs = 1000;
+    private bool _Reloading;
+    private bool _ReloadAgain;
+
+    /// <summary>Tab: "jobs" for the job history, otherwise the Proxmox tasks.</summary>
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
+    /// <summary>Job whose detail opens from the start (Jobs tab).</summary>
+    [SupplyParameterFromQuery(Name = "job")]
+    public string? Job { get; set; }
+
+    /// <summary>
+    ///     Datacenter of the link: alone (grouped action of the Operations button), the list is filtered on it; with a UPID (link copied from the
+    ///     log window), that log opens from the start.
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "dc")]
+    public string? LogDatacenter { get; set; }
+
+    /// <summary>"?dc=" by name ("?dc=labo") or id: the datacenter is found before any loading.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        LogDatacenter = await _Routes.DatacenterQueryAsync(LogDatacenter);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    [SupplyParameterFromQuery(Name = "upid")]
+    public string? LogUpid { get; set; }
+
+    /// <summary>Search set by the link ("?tab=proxmox&amp;q=compta2": "See all" of a VM's operations), once per link.</summary>
+    [SupplyParameterFromQuery(Name = "q")]
+    public string? SearchQuery { get; set; }
+
+    private string? _LinkedSearch;
+    /// <summary>VM of the link ("?tab=proxmox&amp;vmid=104": "See all" of a VM's operations): its tasks only, by its exact VMID.</summary>
+    [SupplyParameterFromQuery(Name = "vmid")]
+    public int? VmIdQuery { get; set; }
+
+    private int? _VmId;
+    private int? _LinkedVmId;
+
+    /// <summary>Client of the link ("?tab=proxmox&amp;client=acme"): the tasks of its VMs only, like the "Client" filter.</summary>
+    [SupplyParameterFromQuery(Name = "client")]
+    public string? ClientQuery { get; set; }
+
+    private string? _LinkedClient;
+
+    // Client filter: visible with the Clients space; the VMs of the chosen client (datacenter and VMID) are read when it is chosen.
+    private IReadOnlyList<ClientChoiceDto> _ClientChoices = [];
+    private string _Client = "";
+    private string? _ClientDatacenter;
+    private IReadOnlySet<string> _ClientVms = new HashSet<string>(StringComparer.Ordinal);
+
+    private string ClientFilter
+    {
+        get => _Client;
+        set
+        {
+            _Client = value ?? "";
+            _ = LoadClientVmsAsync();
+        }
+    }
+
+    private IReadOnlyList<SelectOption<string>> ClientOptions =>
+        [new SelectOption<string>("", T("Tous les clients")), .. _ClientChoices.OrderBy(c => c.Name, StringComparer.CurrentCulture).Select(c => new SelectOption<string>(c.Code, c.Name))];
+
+    private async Task LoadClientVmsAsync()
+    {
+        var client = _Client;
+        (_ClientDatacenter, _ClientVms) = (null, new HashSet<string>(StringComparer.Ordinal));
+        var detail = client.Length > 0 ? (await _Api.GetClientAsync(client)).Data : null;
+        // Another client chosen during the reading: the previous one's VMs never filter the next one's list.
+        if (client != _Client)
+            return;
+        if (detail is not null)
+            (_ClientDatacenter, _ClientVms) = (detail.Datacenter.Id, detail.Vms.Select(v => v.VmId.ToString(CultureInfo.InvariantCulture)).ToHashSet(StringComparer.Ordinal));
+        await InvokeAsync(StateHasChanged);
+    }
+
+
+    private TaskLogDialog? _LogDialog;
+    private string? _OpenedLog;
+    private string? _LinkedDatacenter;
+    private string? _LinkedState;
+    private JobHistoryTab? _JobsTab;
+    private bool _JobsLoading;
+
+    /// <summary>Job state filtered from the start (Jobs tab: "Waiting" from the "Action expected" tile).</summary>
+    [SupplyParameterFromQuery(Name = "state")]
+    public string? StateQuery { get; set; }
+
+    /// <summary>Job tool filtered from the start (link "?tab=jobs&amp;tool=…" of a tool's history).</summary>
+    [SupplyParameterFromQuery(Name = "tool")]
+    public string? ToolQuery { get; set; }
+
+    // wilco jobs first: default tab, "?dc=" alone included (jobs of this datacenter), except a link to a task (upid).
+    // "?tab=zzz" (unknown tab): the default tab, as without "tab", not the Proxmox tasks.
+    private bool KnownTab => Tab is JobsTab or ProxmoxTab or MineTab or ConversationsTab;
+
+    private bool IsJobs => Tab == JobsTab || (!KnownTab && LogUpid is null);
+    private bool IsTimeline => _View == TimelineView;
+
+    private JobState? InitialJobState => Enum.TryParse<JobState>(StateQuery, ignoreCase: true, out var state) ? state : null;
+
+    private const string StateKey = "state";
+    private const string TypeKey = "type";
+    private const string NodeKey = "node";
+    private const string DatacenterKey = "datacenter";
+
+    // Per instance: a static field kept the language of the first visitor.
+    private readonly IReadOnlyList<SelectOption<TaskState>> _StateChoices =
+        [.. new[] { TaskState.Running, TaskState.Ok, TaskState.Warning, TaskState.Error }.Select(s => new SelectOption<TaskState>(s, ClipboardText.TaskStateText(s)))];
+
+    private string WaitingJobsHref => _Navigation.GetUriWithQueryParameters(_Navigation.ToAbsoluteUri("/tasks").ToString(), new Dictionary<string, object?>
+    {
+        ["tab"] = JobsTab, ["job"] = null, ["state"] = nameof(JobState.Waiting)
+    });
+
+    private bool HasFilters => !string.IsNullOrWhiteSpace(_Search) || _VmId is not null || _States.Count > 0 || _Types.Count > 0 || _Nodes.Count > 0 || _Datacenters.Count > 0 || _Origin.Length > 0 || _Client.Length > 0;
+
+    private int _LongerPercent = 150;
+    private int _LongerMinSamples = 3;
+
+    private IReadOnlyList<TaskDto> Filtered => Apply(null).ToList();
+
+    /// <summary>Tasks kept by the search and filters, except <paramref name="except" /> (the values of a filter are counted without it).</summary>
+    private IEnumerable<TaskDto> Apply(string? except) => (_Tasks ?? [])
+        .Where(t => except == StateKey || SelectionRules.Matches(_States, t.State))
+        .Where(t => except == TypeKey || SelectionRules.Matches(_Types, t.Type))
+        .Where(t => except == NodeKey || SelectionRules.Matches(_Nodes, NodeValue(t)))
+        .Where(t => except == DatacenterKey || SelectionRules.Matches(_Datacenters, t.DatacenterId))
+        .Where(t => TaskDisplay.MatchesOrigin(_Origin, t.RequestedBy))
+        .Where(t => _ShowService || _Types.Contains(t.Type) || !TaskDisplay.IsServiceNoise(t.Type, t.RequestedBy, t.State))
+        .Where(t => _VmId is not { } vm || t.TargetId == vm.ToString(CultureInfo.InvariantCulture))
+        .Where(t => _Client.Length == 0 || (t.DatacenterId == _ClientDatacenter && t.TargetId is { } target && _ClientVms.Contains(target)))
+        .Where(t => string.IsNullOrWhiteSpace(_Search) || MatchesSearch(t));
+
+    /// <summary>Search: an operation number ("26A-42" or full) finds that operation only; otherwise the text, number included.</summary>
+    private bool MatchesSearch(TaskDto t) =>
+        OperationNumber.SearchKey(_Search) is { } number
+            ? OperationNumber.Matches(t.OperationNumber, number)
+            : $"{t.OperationNumber} {t.Type} {TaskDisplay.TypeLabel(t.Type)} {t.TargetId} {t.TargetName} {t.Description} {t.RequestedBy} {t.ProxmoxUser} {TaskTable.UserName(t)} {t.Node} {t.DatacenterName}"
+                .Contains(_Search.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private IReadOnlyList<SelectOption<TaskState>> StateOptions => SelectionRules.WithCounts(_StateChoices, Apply(StateKey), t => [t.State]);
+
+    // Proxmox types (qmstart, qmigrate, vzdump…) of the displayed tasks, with their label when known.
+    private IReadOnlyList<SelectOption<string>> TypeOptions =>
+        SelectionRules.WithCounts(
+            [.. SelectionRules.FromValues((_Tasks ?? []).Select(t => t.Type)).Select(o => o with { Hint = TaskDisplay.TypeLabel(o.Value) })],
+            Apply(TypeKey), t => [t.Type]);
+
+    // One node per datacenter (two clusters may have a node with the same name); the datacenter as a precision when there are several.
+    private IReadOnlyList<SelectOption<string>> NodeOptions
+    {
+        get
+        {
+            var tasks = _Tasks ?? [];
+            var several = tasks.Select(t => t.DatacenterId).Distinct().Skip(1).Any();
+            var nodes = tasks.DistinctBy(NodeValue)
+                .Select(t => new SelectOption<string>(NodeValue(t), t.Node) { Hint = several ? t.DatacenterName : null })
+                .OrderBy(o => o.Label, StringComparer.CurrentCulture).ThenBy(o => o.Hint, StringComparer.CurrentCulture)
+                .ToList();
+            return SelectionRules.WithCounts(nodes, Apply(NodeKey), t => [NodeValue(t)]);
+        }
+    }
+
+    private IReadOnlyList<SelectOption<string>> DatacenterOptions =>
+        SelectionRules.WithCounts(
+            [.. (_Tasks ?? []).DistinctBy(t => t.DatacenterId).Select(t => new SelectOption<string>(t.DatacenterId, t.DatacenterName))
+                .OrderBy(o => o.Label, StringComparer.CurrentCulture)],
+            Apply(DatacenterKey), t => [t.DatacenterId]);
+
+    /// <summary>Filter bar: above the list (to the left of the CSV export), or above the timeline when it is opened.</summary>
+    private RenderFragment Filters => @<div class="filters-bar task-filters @(_ShowFilters ? "task-filters-open" : "")" data-row-fit="filters">
+        @* Phone: the filters collapsed behind this button, the list first. *@
+        <button type="button" class="btn btn-outline-secondary btn-sm task-filters-toggle" aria-expanded="@(_ShowFilters ? "true" : "false")"
+                @onclick="() => _ShowFilters = !_ShowFilters"><i class="bi bi-funnel" aria-hidden="true"></i> @T("Filtres")@(HasFilters ? " ●" : "")</button>
+        <div class="search-wrapper">
+            <i class="bi bi-search"></i>
+            <input class="form-control form-control-sm search-input" placeholder="@T("N° (26A-42), cible, utilisateur, nœud")" title="@T("Entrée sur un n° d'opération : ouvre sa page")" aria-label="@T("Rechercher (n° d'opération, type, cible, utilisateur, nœud)")"
+                   @bind="_Search" @bind:event="oninput" data-own-enter @onkeydown="SearchKeyDown"/>
+        </div>
+        @if (_VmId is { } vm)
+        {
+            @* Filter set by "See all" of a VM page: its tasks only (exact VMID), removed in one click. *@
+            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => _VmId = null" title="@T("Retirer le filtre sur cette VM")"><i class="bi bi-pc-display" aria-hidden="true"></i> VM @vm <i class="bi bi-x" aria-hidden="true"></i></button>
+        }
+        @if (_ClientChoices.Count > 0)
+        {
+            @* The tasks of a client (those of its VMs); the same filter comes from the "?client=code" link. *@
+            <SingleSelect TValue="string" Filter="true" AriaLabel="@T("Client")" Icon="bi-buildings" @bind-Value="ClientFilter" Options="ClientOptions"/>
+        }
+        @* Client and Origin as filters (content width): as form fields, full width, they pushed the last filter out of
+           the bar at 1400 px. Checkbox filters: counters computed on the tasks kept by the other filters. *@
+        <MultiSelect TValue="TaskState" Label="État" AllLabel="Tous les états" Icon="bi-flag" Options="StateOptions" @bind-Selected="_States"/>
+        <MultiSelect TValue="string" Label="Type" AllLabel="Tous les types" Icon="bi-gear" Options="TypeOptions" @bind-Selected="_Types"/>
+        <MultiSelect TValue="string" Label="Nœud" AllLabel="Tous les nœuds" Icon="bi-hdd-rack" Options="NodeOptions" @bind-Selected="_Nodes"/>
+        @if ((_Tasks ?? []).Select(t => t.DatacenterId).Distinct().Skip(1).Any() || _Datacenters.Count > 0)
+        {
+            <MultiSelect TValue="string" Label="Datacenter" AllLabel="Tous les datacenters" Icon="bi-buildings" Options="DatacenterOptions"
+                         @bind-Selected="_Datacenters"/>
+        }
+        <SingleSelect TValue="string" Filter="true" AriaLabel="@T("Origine")" Icon="bi-box-arrow-in-right" @bind-Value="OriginFilter" Options="OriginOptions"/>
+        <button type="button" class="facet-toggle @(_ShowService ? "on" : "")" aria-pressed="@(_ShowService ? "true" : "false")" data-rf-keep @onclick="() => _ShowService = !_ShowService"
+                title="@T("Rechargement, démarrage et arrêt d'un service de nœud, masqués d'office")"><i class="bi bi-wrench" aria-hidden="true"></i> @T("Tâches de service")</button>
+    </div>;
+
+    /// <summary>Link to a log ("?dc=…&amp;upid=…"): the log window opens once the tasks are read, even for an old task.</summary>
+    private async Task OpenLinkedLogAsync()
+    {
+        if (_LogDialog is null || _Tasks is null || LogUpid is not { Length: > 0 } upid || LogDatacenter is not { Length: > 0 } dc || _OpenedLog == upid)
+            return;
+        _OpenedLog = upid;
+        var name = _Tasks.FirstOrDefault(t => t.DatacenterId == dc)?.DatacenterName ?? dc;
+        if ((_Tasks.FirstOrDefault(t => t.Upid == upid && t.DatacenterId == dc) ?? TaskLinks.FromUpid(dc, name, upid)) is { } task)
+            await _LogDialog.ShowAsync(task);
+    }
+
+    private static string NodeValue(TaskDto task) => $"{task.DatacenterId}/{task.Node}";
+
+    private static string PeriodLabel(string period) => period switch
+    {
+        "1h" => "1 h",
+        "24h" => "24 h",
+        _ => "6 h"
+    };
+
+    private bool IsOnly(params TaskState[] states) => _States.Count == states.Length && states.All(_States.Contains);
+
+    /// <summary>Key figure tile: filters the list on these states, or removes the filter if it is already set.</summary>
+    private void ToggleStates(params TaskState[] states) => _States = IsOnly(states) ? new HashSet<TaskState>() : states.ToHashSet();
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await _AuthState.GetAuthenticationStateAsync();
+        _User = state.User.FindFirst("preferred_username")?.Value ?? state.User.Identity?.Name;
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        _AiAvailable = await _Ai.IsAvailableAsync();
+        _CanExplain = _AiAvailable && !_Access.IsViewingAs && UserRoles.ExplainAlerts.Split(',').Any(r => state.User.IsInRole(r.Trim()));
+
+        _Hub.TaskUpdated += OnTaskUpdated;
+        _Hub.JobUpdated += OnJobUpdated;
+        _Hub.Reconnected += OnReconnected;
+        // Proxmox tasks re-read at the configured interval ("taches.liste.rafraichissement"), only when their tab is displayed.
+        _RefreshSeconds = Math.Max(1, await _Settings.GetIntegerAsync(TasksSettings.ListRefreshSeconds));
+        _LongerPercent = (int)await _Settings.GetIntegerAsync(TasksSettings.LongerPercent);
+        _LongerMinSamples = (int)await _Settings.GetIntegerAsync(TasksSettings.LongerMinSamples);
+        _ReloadDelayMs = (int)Math.Max(100, await _Settings.GetIntegerAsync(TasksSettings.ListChangeDelayMilliseconds));
+        var period = TimeSpan.FromSeconds(_RefreshSeconds);
+        _Timer = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            if (!IsJobs)
+                await LoadAsync();
+        }), null, period, period);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        // "?tab=proxmox&dc=": the list filtered on this datacenter, once per link (the filter is then removed by hand); an
+        // unknown identifier (old link, typed by hand) filters nothing.
+        if (!IsJobs && LogUpid is not { Length: > 0 } && LogDatacenter is { Length: > 0 } dc && dc != _LinkedDatacenter
+            && ((await _Api.GetDatacentersAsync()).Data ?? []).Any(d => d.Id == dc))
+            _Datacenters = new HashSet<string>(StringComparer.Ordinal) { dc };
+        _LinkedDatacenter = LogUpid is { Length: > 0 } ? null : LogDatacenter;
+        // "?tab=proxmox&state=error" (failure counters of the Dashboard): the list filtered on this state, once per link.
+        if (!IsJobs && StateQuery != _LinkedState && Enum.TryParse<TaskState>(StateQuery, ignoreCase: true, out var linkedState))
+            _States = new HashSet<TaskState> { linkedState };
+        _LinkedState = StateQuery;
+        if (!IsJobs && SearchQuery is { Length: > 0 } linkedSearch && linkedSearch != _LinkedSearch)
+            _Search = linkedSearch;
+        _LinkedSearch = SearchQuery;
+        if (!IsJobs && VmIdQuery is { } linkedVm && linkedVm != _LinkedVmId)
+            _VmId = linkedVm;
+        _LinkedVmId = VmIdQuery;
+        if (!IsJobs && ClientQuery is { Length: > 0 } linkedClient && linkedClient != _LinkedClient)
+            ClientFilter = linkedClient;
+        _LinkedClient = ClientQuery;
+        _Origin = OriginQuery is TaskDisplay.OriginApp or TaskDisplay.OriginProxmox ? OriginQuery : "";
+        if (!IsJobs && _Tasks is null)
+            await LoadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        await OpenLinkedLogAsync();
+        if (!firstRender)
+            return;
+        // View and period kept by the browser (local storage, absent in private browsing: the default view).
+        var view = await ReadPreferenceAsync(ViewPreference);
+        var periodChoice = await ReadPreferenceAsync(PeriodPreference);
+        var changed = false;
+        if (view == TimelineView && _View != TimelineView)
+            (_View, changed) = (TimelineView, true);
+        if (periodChoice is not null && TaskTimeline.Normalize(periodChoice) != _Period)
+            (_Period, changed) = (TaskTimeline.Normalize(periodChoice), true);
+        if (changed)
+            StateHasChanged();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Loading = true;
+        var tasks = _Api.GetTaskPageAsync();
+        var jobs = _Api.GetJobsAsync();
+        await _Access.EnsureLoadedAsync();
+        var runs = _Access.Has(Capabilities.ClientsView) ? _Api.GetMyClientRunsAsync() : null;
+        var choices = _Access.Has(Capabilities.ClientsView) ? _Api.GetVisibleClientsAsync() : null;
+        var response = await tasks;
+        var jobsResponse = await jobs;
+        if (runs is not null && (await runs).Data is { } mine)
+            _ClientRuns = mine;
+        if (choices is not null && (await choices).Data is { } visible)
+            _ClientChoices = visible;
+        _Loading = false;
+        if (response is { Success: true, Data: { } page })
+        {
+            _First = page.Tasks;
+            if (_Older.Count == 0)
+                _OlderCursor = page.Older;
+            (_Tasks, _Error) = (TaskArchiveRules.Combine(_First, _Older), null);
+        }
+        else
+            _Error = response.Error;
+        if (jobsResponse.Data is { } recentJobs)
+            _Jobs = recentJobs;
+        StateHasChanged();
+    }
+
+    /// <summary>"Show older tasks": the next slice is added below the list, and stays across refreshes.</summary>
+    private async Task LoadOlderAsync()
+    {
+        if (_OlderCursor is not { } cursor)
+            return;
+        var response = await _Api.GetTaskPageAsync(cursor);
+        if (response is { Success: true, Data: { } page })
+        {
+            _Older = [.. _Older, .. page.Tasks];
+            _OlderCursor = page.Older;
+            (_Tasks, _Error) = (TaskArchiveRules.Combine(_First, _Older), null);
+        }
+        else
+            _Error = response.Error;
+        StateHasChanged();
+    }
+
+    private async Task SetViewAsync(string view)
+    {
+        _View = view;
+        await WritePreferenceAsync(ViewPreference, view);
+    }
+
+    private async Task SetPeriodAsync(string period)
+    {
+        _Period = TaskTimeline.Normalize(period);
+        await WritePreferenceAsync(PeriodPreference, _Period);
+    }
+
+    private async Task<string?> ReadPreferenceAsync(string key)
+    {
+        try
+        {
+            return await _Js.InvokeAsync<string?>("uiPrefs.get", key);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            return null;
+        }
+    }
+
+    private async Task WritePreferenceAsync(string key, string value)
+    {
+        try
+        {
+            await _Js.TryVoidAsync("uiPrefs.set", key, value);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // Choice not kept: it applies to this page only.
+        }
+    }
+
+    /// <summary>Real time back after an outage: the page is read again (what was pushed in the meantime is lost).</summary>
+    private void OnReconnected() => _ = InvokeAsync(() => IsJobs ? RefreshJobsAsync() : LoadAsync());
+
+    // An end, or a running task not yet in the list (started outside wilco, pushed by the re-read of running tasks): re-read.
+    private void OnTaskUpdated(TaskDto task)
+    {
+        if (!IsJobs && (task.IsFinished || _Tasks?.Any(t => t.Upid == task.Upid) != true))
+            _ = InvokeAsync(ReloadAfterDelayAsync);
+    }
+
+    /// <summary>Re-reads the list once the delay since the last status change has passed ("taches.liste.delai-changement"); one re-read at a time.</summary>
+    private async Task ReloadAfterDelayAsync()
+    {
+        var delay = _ReloadDelay.Renew();
+        try
+        {
+            await Task.Delay(_ReloadDelayMs, delay);
+        }
+        catch (OperationCanceledException)
+        {
+            // A more recent change restarted the delay (or the page is closing).
+            return;
+        }
+        if (_Reloading)
+        {
+            _ReloadAgain = true;
+            return;
+        }
+        _Reloading = true;
+        try
+        {
+            do
+            {
+                _ReloadAgain = false;
+                await LoadAsync();
+            } while (_ReloadAgain);
+        }
+        finally
+        {
+            _Reloading = false;
+        }
+    }
+
+    // Jobs followed live: "Action expected" tile and operation frames of the timeline.
+    private void OnJobUpdated(JobDto job) => _ = InvokeAsync(() =>
+    {
+        _Jobs = [job, .. _Jobs.Where(j => j.Id != job.Id)];
+        StateHasChanged();
+    });
+
+    private async Task RefreshJobsAsync()
+    {
+        if (_JobsTab is not null)
+            await _JobsTab.RefreshAsync();
+    }
+
+    private void Navigate(string? tab) =>
+        _Navigation.NavigateTo(_Navigation.GetUriWithQueryParameters(_Navigation.ToAbsoluteUri("/tasks").ToString(), new Dictionary<string, object?>
+        {
+            ["tab"] = tab, ["job"] = null, ["state"] = null, ["tool"] = null
+        }), replace: true);
+
+    public void Dispose()
+    {
+        _Hub.TaskUpdated -= OnTaskUpdated;
+        _Hub.JobUpdated -= OnJobUpdated;
+        _Hub.Reconnected -= OnReconnected;
+        _Timer?.Dispose();
+        _ReloadDelay.Dispose();
+    }
+}

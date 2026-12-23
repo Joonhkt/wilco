@@ -1,0 +1,147 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Add a remote" (PBS Jobs tab): a single window. Name, server, user, remote token secret;
+    the certificate fingerprint is read by the application, to compare with the remote PBS screen. The secret never comes back (neither response nor audit).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="pbj" Title="@T("Ajouter un remote")" TitleIcon="bi-hdd-network" OnClose="() => (_Open, _Password) = (false, string.Empty)">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Open)
+        {
+            <div class="pbj-grid">
+                <label>
+                    <span class="form-label">@T("Nom")</span>
+                    <input type="text" class="form-control" maxlength="@PbsConfigRules.MaxJobIdLength" @bind="_Name" @bind:event="oninput"/>
+                </label>
+                <label>
+                    <span class="form-label">@T("Serveur")</span>
+                    <input type="text" class="form-control" maxlength="253" placeholder="10.9.1.40" @bind="_Host" @bind:event="oninput" @bind:after="ForgetFingerprint"/>
+                </label>
+                <label>
+                    <span class="form-label">@T("Port")</span>
+                    <input type="number" class="form-control" min="1" max="65535" @bind="_Port" @bind:event="oninput" @bind:after="ForgetFingerprint"/>
+                </label>
+                <label>
+                    <span class="form-label">@T("Utilisateur ou jeton")</span>
+                    <input type="text" class="form-control" maxlength="128" placeholder="sync@pbs!sync" @bind="_AuthId" @bind:event="oninput"/>
+                </label>
+                <label>
+                    <span class="form-label">@T("Secret")</span>
+                    <input type="password" class="form-control" maxlength="1024" autocomplete="new-password" @bind="_Password" @bind:event="oninput"/>
+                </label>
+            </div>
+            <label class="d-block">
+                <span class="form-label">@T("Empreinte du certificat")</span>
+                <span class="pbj-inline">
+                    <input type="text" class="form-control font-mono" maxlength="95" @bind="_Fingerprint" @bind:event="oninput"/>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_Reading || StorageAddRules.Server(_Host) is not null)" @onclick="ReadFingerprintAsync">
+                        <i class="bi bi-fingerprint" aria-hidden="true"></i> @T("Lire")
+                    </button>
+                </span>
+                <small class="pbj-hint">@FingerprintHint</small>
+            </label>
+            @* No red error on opening; the refusal is said as soon as something is typed, "Create" stays grayed out with its reason. *@
+            <FormError Message="@(_Name.Length > 0 || _Host.Length > 0 ? Refusal : null)"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(new DatacenterRef(Server.Id, Server.Name, Server.Protection), T("remote {0}", _Name), EndpointKind.Pbs, Passkey: PasskeyPlan.ForAudits([AuditActions.PbsRemote], count: 1, kind: EndpointKind.Pbs)))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Refusal is not null)" Title="@Refusal" OnClick="RunAsync">
+            <i class="bi bi-hdd-network" aria-hidden="true"></i> @T("Ajouter")
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private ErrorDetail? _Error;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _Reading;
+    private string _Name = "";
+    private string _Host = "";
+    private int _Port = 8007;
+    private string _AuthId = "";
+    private string _Password = "";
+    private string _Fingerprint = "";
+    private PbsRemoteFingerprintDto? _Read;
+
+    [Parameter, EditorRequired]
+    public DatacenterDto Server { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public PbsConfigDto Config { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private PbsRemoteRequest Request => new()
+    {
+        Name = _Name.Trim(), Host = _Host.Trim(), Port = _Port == 8007 ? null : _Port, AuthId = _AuthId.Trim(), Password = _Password,
+        Fingerprint = TextRules.NullIfBlank(_Fingerprint)
+    };
+
+    private string? Refusal => PbsConfigRules.RemoteRefusal(Request, Config.Remotes);
+
+    private string FingerprintHint => _Read switch
+    {
+        { FromWilco: true } => T("Celle du PBS déclaré dans {app}, vérifiée à chaque appel."),
+        { Error: { } error } => T("Lecture impossible : {0}", error),
+        { Fingerprint: not null } => T("Lue sur le serveur ; comparer avec celle de l'écran du PBS distant."),
+        _ => T("« Lire » la relève sur le serveur ; vide si son certificat est reconnu.")
+    };
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_Open, _Busy, _Ready, _Error, _Read) = (true, false, false, null, null);
+        (_Name, _Host, _Port, _AuthId, _Password, _Fingerprint) = ("", "", 8007, "", "", "");
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    // The host or port changes: the fingerprint read on the old server is no longer this one's (a fingerprint typed by hand stays).
+    private void ForgetFingerprint()
+    {
+        if (_Read?.Fingerprint is { } read && string.Equals(_Fingerprint, read, StringComparison.Ordinal))
+            _Fingerprint = "";
+        _Read = null;
+    }
+
+    private async Task ReadFingerprintAsync()
+    {
+        _Reading = true;
+        var response = await _Api.GetPbsRemoteFingerprintAsync(Server.Id, _Host.Trim(), _Port);
+        _Reading = false;
+        _Read = response.Data;
+        _Error = response.Error;
+        if (_Read?.Fingerprint is { } fingerprint)
+            _Fingerprint = fingerprint;
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (Refusal is not null)
+            return;
+        var request = Request;
+        _Busy = true;
+        var done = await _Runner.RunInFormAsync(() => _Api.AddPbsRemoteAsync(Server.Id, request), T("Ajouter un remote"), T("Remote {0} ajouté.", request.Name),
+            error => _Error = error);
+        _Busy = false;
+        if (done is null)
+            return;
+        _Password = "";
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+}

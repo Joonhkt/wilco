@@ -1,0 +1,2 @@
+/* One object per line: each line of the text as a block, without a bullet. */
+.obj-line { display: block; overflow-wrap: anywhere; }

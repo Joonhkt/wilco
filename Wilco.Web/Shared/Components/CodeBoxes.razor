@@ -1,0 +1,98 @@
+@implements IAsyncDisposable
+@inject IJSRuntime _Js
+
+@*
+    Input of a digit code in separate boxes (one box per digit) (root 2FA). The behavior
+    (typing → next box, Backspace on an empty box → previous one, arrows, pasting a whole code, letters ignored) is in
+    wwwroot/js/code-boxes.js; each box sends its content up through oninput, Value receives the string of typed digits.
+    Valid: true = green boxes, false = red boxes, null = neutral.
+*@
+<div class="code-boxes" id="@Id" role="group" @ref="_Root">
+    @for (var i = 0; i < Length; i++)
+    {
+        var index = i;
+        <input type="text" class="code-box @(Valid == true ? "is-valid" : Valid == false ? "is-invalid" : "")" value="@DigitAt(index)"
+               @oninput="e => OnDigit(index, e.Value?.ToString())" inputmode="numeric" maxlength="1" pattern="[0-9]"
+               autocomplete="@(index == 0 ? "one-time-code" : "off")" aria-label="@T("Chiffre {0} sur {1}", index + 1, Length)"
+               disabled="@Disabled"/>
+    }
+</div>
+
+@code {
+    private ElementReference _Root;
+    private char[] _Digits = [];
+    private bool _Ready;
+
+    /// <summary>The typed digits, joined end to end (fewer than <see cref="Length"/> as long as the code is not complete).</summary>
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+    [Parameter] public int Length { get; set; } = 6;
+    [Parameter] public bool? Valid { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string Id { get; set; } = "code-boxes";
+
+    protected override void OnParametersSet()
+    {
+        if (_Digits.Length != Length)
+        {
+            _Digits = new char[Length];
+        }
+
+        // The parent changes the value (reset): take it; otherwise the local state prevails (an empty box in the middle stays empty).
+        if ((Value ?? "") != Joined())
+        {
+            Array.Clear(_Digits);
+            foreach (var (c, i) in (Value ?? "").Where(char.IsAsciiDigit).Take(Length).Select((c, i) => (c, i)))
+            {
+                _Digits[i] = c;
+            }
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            await _Js.TryVoidAsync("codeBoxes.init", _Root);
+            _Ready = true;
+        }
+        catch (JSException)
+        {
+            // Without the script, the boxes can still be filled one by one.
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+
+    private string DigitAt(int index) => _Digits[index] == '\0' ? "" : _Digits[index].ToString();
+
+    private string Joined() => new(_Digits.Where(c => c != '\0').ToArray());
+
+    private Task OnDigit(int index, string? text)
+    {
+        _Digits[index] = text?.LastOrDefault(char.IsAsciiDigit) ?? '\0';
+        return ValueChanged.InvokeAsync(Joined());
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (!_Ready)
+        {
+            return;
+        }
+
+        try
+        {
+            await _Js.TryVoidAsync("codeBoxes.dispose", _Root);
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or InvalidOperationException)
+        {
+        }
+    }
+}

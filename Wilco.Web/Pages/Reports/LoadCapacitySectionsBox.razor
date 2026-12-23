@@ -1,0 +1,26 @@
+@* A collapsible section of the capacity: title, discreet subtitle, body. Collapsed by default unless Open. *@
+<details class="lcs-sec" open="@Open">
+    <summary class="lcs-head">
+        <i class="bi bi-chevron-right lcs-chev" aria-hidden="true"></i>
+        <h3>@Title</h3>
+        @if (!string.IsNullOrEmpty(Sub))
+        {
+            <span class="lcs-sub">@Sub</span>
+        }
+    </summary>
+    <div class="lcs-body">@ChildContent</div>
+</details>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    [Parameter]
+    public string? Sub { get; set; }
+
+    [Parameter]
+    public bool Open { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

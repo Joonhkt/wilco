@@ -1,0 +1,56 @@
+@*
+    Who takes the RAM: treemap of the running VMs with the most RAM (DashboardCharts.RamHolders and Treemap computations), the others
+    grouped in grey (number of named VMs: widget setting); a click on a VM opens its page.
+*@
+<WidgetLoad Response="Board.Data.Dashboard(Board.DatacenterOf(Widget))" Context="dashboard">
+    @{
+        var top = WidgetContext.Integer(Widget, DashboardCatalog.CountKey, 5);
+        var holders = DashboardCharts.RamHolders(dashboard.Guests, top);
+        var tiles = DashboardCharts.Treemap(holders.Select(h => h.Bytes).ToList(), Aspect);
+    }
+    @if (holders.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucune VM en marche.")</div>
+    }
+    else
+    {
+        <div class="tm" role="img" aria-label="@ObjectList.Values(holders.Select(h => $"{Name(h)} {DisplayFormat.Bytes(h.Bytes)}"))">
+            @foreach (var tile in tiles)
+            {
+                var holder = holders[tile.Index];
+                var style = string.Create(CultureInfo.InvariantCulture,
+                    $"left:{tile.X * 100:0.##}%;top:{tile.Y * 100:0.##}%;width:{tile.Width * 100:0.##}%;height:{tile.Height * 100:0.##}%");
+                var small = tile.Width * tile.Height < 0.04;
+                var title = T("{0} : {1}", Name(holder), DisplayFormat.Bytes(holder.Bytes));
+                @if (holder.IsRest)
+                {
+                    <span class="tm-tile tm-rest" style="@style" title="@title">
+                        <strong>@Name(holder)</strong><span>@DisplayFormat.Bytes(holder.Bytes)</span>
+                    </span>
+                }
+                else
+                {
+                    <a data-tone="none" class="tm-tile tm-@(tile.Index % 5 + 1)" style="@style" title="@title" href="@AppLinks.Guest(holder.DatacenterId!, holder.VmId!.Value)">
+                        @if (!small)
+                        {
+                            <strong>@holder.Name</strong><span>@DisplayFormat.Bytes(holder.Bytes)</span>
+                        }
+                    </a>
+                }
+            }
+        </div>
+    }
+</WidgetLoad>
+
+@code {
+    // Area twice as wide as it is high (fixed height of the widget).
+    private const double Aspect = 2;
+
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private static string Name(RamHolder holder) => holder.IsRest ? holder.Count == 1 ? T("1 autre VM") : T("{0} autres VM", holder.Count) : holder.Name;
+}

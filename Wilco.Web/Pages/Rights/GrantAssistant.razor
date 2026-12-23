@@ -1,0 +1,333 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject AccessState _Access
+
+@*
+    "Give rights" assistant (Permissions): a single window, four steps readable at a glance. Who (a person or a group of
+    people), to do what (a role), where (existing object groups, or a VM pool to start from: the assistant suggests what it needs
+    to run, storages, networks and ISOs, and creates the group in the same action), summary in plain words then "Give". The suggestions come from
+    the API (GET rights/datacenters/{id}/pools/{pool}/suggestions, read-only); a right is always given on an object group.
+*@
+<DetailDialog @ref="_Dialog" Form="true" TitleIcon="bi-magic" CssClass="ga-dialog" CloseLabel="@T("Annuler")" Title="@T("Donner des droits")">
+    <ChildContent>
+        <p class="ga-step"><span class="ga-num">1</span> @T("Qui ?")</p>
+        <SingleSelect TValue="string" AriaLabel="@T("Qui ?")" Placeholder="Chercher une personne ou un groupe" Icon="bi-person" @bind-Value="_Who"
+                      Options="WhoOptions"/>
+
+        <p class="ga-step"><span class="ga-num">2</span> @T("Pour quoi faire ?")</p>
+        <div class="radio-cards" role="radiogroup" aria-label="@T("Pour quoi faire ?")">
+            @foreach (var role in _GrantableRoles)
+            {
+                var current = role;
+                var refusal = GrantCeilingRules.Reason(_Access.Current?.Grants, current.Id, current.Functions);
+                <label class="radio-card @(_Role == current.Id ? "selected" : "") @(refusal is null ? "" : "disabled")" title="@refusal">
+                    <span class="radio-card-head">
+                        <input type="radio" class="form-check-input" name="ga-role" checked="@(_Role == current.Id)" disabled="@(refusal is not null)"
+                               @onchange="() => _Role = current.Id"/>
+                        <strong>@current.Name</strong>
+                    </span>
+                    <span>@current.Description</span>
+                </label>
+            }
+        </div>
+
+        <p class="ga-step"><span class="ga-num">3</span> @T("Où ?")</p>
+        <div class="radio-cards" role="radiogroup" aria-label="@T("Où ?")">
+            <label class="radio-card @(_Where == AssistantWhere.Groups ? "selected" : "")">
+                <span class="radio-card-head">
+                    <input type="radio" class="form-check-input" name="ga-where" checked="@(_Where == AssistantWhere.Groups)" @onchange="() => _Where = AssistantWhere.Groups"/>
+                    <strong><i class="bi bi-folder2-open" aria-hidden="true"></i> @T("Un groupe d'objets existant")</strong>
+                </span>
+                <span>@Words.N(Groups.Count, T("groupe"), T("groupes"))</span>
+            </label>
+            <label class="radio-card @(_Where == AssistantWhere.Pool ? "selected" : "")">
+                <span class="radio-card-head">
+                    <input type="radio" class="form-check-input" name="ga-where" checked="@(_Where == AssistantWhere.Pool)" @onchange="ChoosePoolAsync"/>
+                    <strong><i class="bi bi-collection" aria-hidden="true"></i> @T("Partir d'un pool de VM")</strong>
+                </span>
+                <span>@T("Le pool propose ce qu'il lui faut pour tourner")</span>
+            </label>
+        </div>
+        @if (_Where == AssistantWhere.Groups)
+        {
+            <MultiSelect TValue="string" Choice="true" Label="Groupes d'objets" AllLabel="Choisir les groupes" AriaLabel="@T("Groupes d'objets")" Icon="bi-folder2-open"
+                         Options="GroupOptions" Selected="_GroupIds" SelectedChanged="@(s => _GroupIds = s)"/>
+            <p class="ga-hint">@T("Les groupes s'additionnent ; aucun n'interdit.")</p>
+        }
+        else
+        {
+            @if (_PoolsLoading)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else if (_Pools.Count == 0)
+            {
+                <EmptyState Icon="bi-collection" Title="@T("Aucun pool de VM trouvé.")" AdditionalClass="empty-state-compact"/>
+            }
+            else
+            {
+                <SingleSelect TValue="string" AriaLabel="@T("Pool de VM")" Placeholder="Choisir un pool de VM" Icon="bi-collection" Value="_PoolId"
+                              ValueChanged="PickPoolAsync" Options="PoolOptions"/>
+            }
+            <ApiErrorAlert Error="_PoolError" OnRetry="RetryPoolsAsync"/>
+            @if (_Suggest is { } suggest)
+            {
+                <p class="ga-sub">@T("Ce qu'il faut pour le faire tourner")</p>
+                <ul class="ga-items" aria-label="@T("Ce qu'il faut pour le faire tourner")">
+                    @foreach (var item in suggest.Items)
+                    {
+                        var current = item;
+                        var isPool = current.Reason == SuggestReason.Pool;
+                        <li>
+                            <label class="form-check ga-item">
+                                <input type="checkbox" class="form-check-input" checked="@(_Checked.Contains(current.Id))" disabled="@isPool"
+                                       @onchange="() => ToggleItem(current.Id)"/>
+                                <i class="bi @ObjectGroupViewRules.Icon(current.Type) ga-icon" aria-hidden="true"></i>
+                                <span>@ObjectGroupViewRules.TypeName(current.Type) <strong>@current.Label</strong></span>
+                                <span class="ga-item-hint">@GrantAssistantRules.ItemHint(current)</span>
+                            </label>
+                        </li>
+                    }
+                </ul>
+                <label class="form-label" for="ga-group-name">@T("Garder comme groupe d'objets")</label>
+                <input id="ga-group-name" class="form-control" @bind="_GroupName" @bind:event="oninput" maxlength="60" autocomplete="off"/>
+                <p class="ga-hint">@T("À redonner d'un clic à d'autres : le groupe est créé en même temps.")</p>
+            }
+        }
+
+        @if (Ready)
+        {
+            <p class="ga-step"><span class="ga-num">4</span> @T("Résumé")</p>
+            <div class="ga-summary" role="status">
+                <p>@GrantAssistantRules.Summary(WhoName, RoleName, SummaryGroups, _Where == AssistantWhere.Pool ? PoolMembers : null)</p>
+                @if (GrantAssistantRules.NotSeenSentence(WhoName, GrantAssistantRules.NotSeen([.. ReachedMembers, .. HeldMembers])) is { Length: > 0 } notSeen)
+                {
+                    <p class="ga-hint">@notSeen</p>
+                }
+            </div>
+        }
+
+        <FormError Message="@_Error"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="GiveAsync" disabled="@(_Busy || !Ready)"><i class="bi bi-person-check" aria-hidden="true"></i> @T("Donner")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog _Dialog = null!;
+    private string _Who = "";
+    private string _Role = "";
+    private AssistantWhere _Where = AssistantWhere.Groups;
+    private IReadOnlySet<string> _GroupIds = new HashSet<string>(StringComparer.Ordinal);
+    private IReadOnlyList<RoleDto> _GrantableRoles = [];
+    private IReadOnlyList<AssistantWho> _WhoList = [];
+    private IReadOnlyList<ObjectSearchResultDto> _Pools = [];
+    private bool _PoolsLoading;
+    private string _PoolId = "";
+    private SuggestionsDto? _Suggest;
+    private HashSet<string> _Checked = new(StringComparer.Ordinal);
+    private string _GroupName = "";
+    private ErrorDetail? _PoolError;
+    private string? _Error;
+    private bool _Busy;
+
+    /// <summary>Local accounts, people who came through OpenID or the directory, groups of people, roles, object groups, assignments: read by the page.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<UserDto> Users { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<ExternalPersonDto> People { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<GroupDto> PeopleGroups { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<RoleDto> Roles { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<ObjectGroupDto> Groups { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<AssignmentDto> Assignments { get; set; } = [];
+
+    /// <summary>Rights given (or request sent): the page re-reads itself.</summary>
+    [Parameter]
+    public EventCallback OnGiven { get; set; }
+
+    private AssistantWho? WhoItem => _WhoList.FirstOrDefault(w => w.Key == _Who);
+    private string WhoName => WhoItem?.Name ?? "";
+    private RoleDto? RoleItem => _GrantableRoles.FirstOrDefault(r => r.Id == _Role);
+    private string RoleName => RoleItem?.Name ?? "";
+
+    private IReadOnlyList<SelectOption<string>> WhoOptions =>
+        [.. _WhoList.Select(w => new SelectOption<string>(w.Key, w.Name) { Hint = w.Hint, Icon = w.Type == PrincipalType.Group ? "bi-people-fill" : "bi-person" })];
+
+    private IReadOnlyList<SelectOption<string>> GroupOptions =>
+        [.. Groups.Select(g => new SelectOption<string>(g.Id, g.Name)
+        {
+            Icon = g.BuiltIn ? "bi-buildings" : "bi-folder2-open",
+            Hint = g.BuiltIn ? T("tout le datacenter") : Words.N(g.Members.Count, T("objet"), T("objets"))
+        })];
+
+    private IReadOnlyList<SelectOption<string>> PoolOptions =>
+        [.. _Pools.Select(p => new SelectOption<string>(p.Id, string.IsNullOrEmpty(p.Detail) ? p.Label : $"{p.Detail} › {p.Label}") { Icon = "bi-collection" })];
+
+    private IReadOnlyList<ObjectGroupMemberDto> PoolMembers => _Suggest is null ? [] : GrantAssistantRules.PoolGroupMembers(_Suggest, _Checked);
+
+    /// <summary>The groups cited by the summary: those checked, or the group about to be created.</summary>
+    private IReadOnlyList<string> SummaryGroups => _Where == AssistantWhere.Pool
+        ? [_GroupName.Trim()]
+        : [.. Groups.Where(g => _GroupIds.Contains(g.Id)).Select(g => g.Name)];
+
+    /// <summary>What the role will reach: the objects of the checked groups (expanded), or those of the group to create.</summary>
+    private IReadOnlyList<ObjectGroupMemberDto> ReachedMembers
+    {
+        get
+        {
+            if (_Where == AssistantWhere.Pool)
+                return PoolMembers;
+            var all = Groups.ToDictionary(g => g.Id, StringComparer.Ordinal);
+            return [.. _GroupIds.SelectMany(id => ObjectGroupRules.Expand(all, id))];
+        }
+    }
+
+    /// <summary>What the person already reaches through their rights: the "will see neither" sentence does not mention it.</summary>
+    private IReadOnlyList<ObjectGroupMemberDto> HeldMembers => WhoItem is { } who
+        ? GrantAssistantRules.HeldMembers(who.Type, who.Id, Assignments, Groups.ToDictionary(g => g.Id, StringComparer.Ordinal))
+        : [];
+
+    private bool Ready => WhoItem is not null && RoleItem is not null
+                          && GrantAssistantRules.CanGive(_Who, _Role, _Where, _GroupIds.Count, _Suggest is not null && _GroupName.Trim().Length > 0);
+
+    /// <summary>Opens the assistant, with the person (<see cref="GrantAssistantRules.WhoKey" /> key) and the role already chosen if any.</summary>
+    public async Task OpenAsync(string? whoKey, string? roleId, IReadOnlySet<string>? groupIds = null)
+    {
+        _Busy = false;
+        _WhoList = GrantAssistantRules.Who(Users, People, PeopleGroups);
+        _GrantableRoles = GrantAssistantRules.GrantableRoles(Roles);
+        _Who = whoKey is not null && _WhoList.Any(w => w.Key == whoKey) ? whoKey : "";
+        _Role = GrantAssistantRules.StartRole(roleId, _GrantableRoles, _Access.Current?.Grants);
+        _Where = AssistantWhere.Groups;
+        _GroupIds = groupIds is null ? new HashSet<string>(StringComparer.Ordinal) : new HashSet<string>(groupIds.Where(id => Groups.Any(g => g.Id == id)), StringComparer.Ordinal);
+        (_PoolId, _Suggest, _GroupName, _PoolError, _Error, _Busy) = ("", null, "", null, null, false);
+        _Checked = [];
+        await _Dialog.ShowAsync();
+    }
+
+    /// <summary>"Start from a VM pool": the pools are read once, on first request.</summary>
+    private async Task ChoosePoolAsync()
+    {
+        _Where = AssistantWhere.Pool;
+        _Error = null;
+        if (_Pools.Count > 0 || _PoolsLoading)
+            return;
+        _PoolsLoading = true;
+        var response = await _Api.SearchObjectsAsync(null, ObjectMemberType.Pool);
+        _PoolsLoading = false;
+        _PoolError = response.Error;
+        _Pools = [.. (response.Data ?? []).Where(p => p.Type == ObjectMemberType.Pool).OrderBy(p => p.Detail, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(p => p.Label, StringComparer.CurrentCultureIgnoreCase)];
+    }
+
+    /// <summary>"Retry": re-reads the pools if their reading failed, otherwise the suggestions of the chosen pool.</summary>
+    private Task RetryPoolsAsync() => _Pools.Count == 0 ? ChoosePoolAsync() : PickPoolAsync(_PoolId);
+
+    private async Task PickPoolAsync(string poolId)
+    {
+        _PoolId = poolId;
+        (_Suggest, _PoolError, _Error) = (null, null, null);
+        if (GrantAssistantRules.SplitPool(poolId) is not var (datacenterId, pool))
+            return;
+        var response = await _Api.GetPoolSuggestionsAsync(datacenterId, pool);
+        // Another pool chosen during the reading: its suggestions are never shown under the next one.
+        if (_PoolId != poolId)
+            return;
+        _PoolError = response.Error;
+        _Suggest = response.Data;
+        _Checked = _Suggest is null ? [] : [.. GrantAssistantRules.CheckedByDefault(_Suggest)];
+        _GroupName = _Suggest?.GroupName ?? "";
+    }
+
+    private void ToggleItem(string id)
+    {
+        if (!_Checked.Remove(id))
+            _Checked.Add(id);
+    }
+
+    private async Task GiveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Busy || WhoItem is not { } who || RoleItem is not { } role)
+            return;
+        _Error = null;
+        var groups = Groups;
+        IReadOnlySet<string> ids = _GroupIds;
+        if (_Where == AssistantWhere.Pool)
+        {
+            if (GrantAssistantRules.PoolGroupError(_GroupName, Groups) is { } nameError)
+            {
+                _Error = nameError;
+                return;
+            }
+
+            _Busy = true;
+            var created = await _Api.CreateObjectGroupAsync(new ObjectGroupUpsertRequest { Name = _GroupName.Trim(), Members = PoolMembers });
+            if (!created.Success || created.Data is not { } group)
+            {
+                _Busy = false;
+                _Error = created.Error?.Message ?? T("Groupe non enregistré.");
+                return;
+            }
+
+            groups = [.. Groups, group];
+            ids = new HashSet<string>([group.Id], StringComparer.Ordinal);
+        }
+
+        var requests = GrantScopeRules.Requests(who.Type, who.Id, role.Id, ids.Select(GrantScopeRules.GroupKey), groups, [], Assignments);
+        if (requests.Count == 0)
+        {
+            _Busy = false;
+            _Error = T("Déjà donné : rien à ajouter.");
+            return;
+        }
+
+        foreach (var request in requests)
+            if (RightsValidator.Assignment(request, role.Functions, role.Name) is { } invalid)
+            {
+                _Busy = false;
+                _Error = invalid;
+                return;
+            }
+
+        _Busy = true;
+        var pending = false;
+        foreach (var request in requests)
+        {
+            var response = await _Api.GrantAsync(request);
+            if (response.Error?.Code == ApiErrorCodes.AdminConfirmationPending)
+            {
+                _Toasts.ShowSuccess(response.Error.Message);
+                pending = true;
+                continue;
+            }
+
+            if (!response.Success)
+            {
+                // The created group and the rights already given remain: the page re-reads and shows it.
+                _Busy = false;
+                _Error = response.Error?.Message;
+                await OnGiven.InvokeAsync();
+                return;
+            }
+        }
+
+        _Busy = false;
+        if (!pending)
+            _Toasts.ShowSuccess(T("Droits donnés à {0}", who.Name));
+        await _Dialog.CloseAsync();
+        await OnGiven.InvokeAsync();
+    }
+}

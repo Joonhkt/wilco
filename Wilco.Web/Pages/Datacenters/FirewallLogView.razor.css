@@ -1,0 +1,21 @@
+.flv {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 0.875rem;
+}
+
+.flv li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.flv-time {
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+}

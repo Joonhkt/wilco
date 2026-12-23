@@ -1,0 +1,285 @@
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject PublicSettingsState _Settings
+@using Entities.Settings
+
+@* Notification log: each email, Teams message or Odoo ticket, sent or not, with filters and pagination. *@
+<div class="notification-filters">
+    <div class="search-wrapper">
+        <i class="bi bi-search"></i>
+        <input class="form-control form-control-sm search-input" placeholder="@T("Destinataire, sujet, ticket, auteur")" @bind-value="_Search" @bind-value:event="oninput"
+               @bind-value:after="OnSearchChangedAsync" autocomplete="off" aria-label="@T("Rechercher")" maxlength="@HistoryValidator.MaxTextLength"/>
+    </div>
+    @* Checkbox filters, applied by the API (repeated parameters channels= and statuses=). *@
+    <MultiSelect TValue="NotificationChannel" Label="@T("Canal")" AllLabel="@T("Tous les canaux")" Icon="bi-send" Options="_ChannelOptions" @bind-Selected="_Channels"
+                 @bind-Selected:after="ReloadAsync"/>
+    <MultiSelect TValue="NotificationStatus" Label="@T("Statut")" AllLabel="@T("Tous les statuts")" Icon="bi-flag" Options="_StatusOptions" @bind-Selected="_Statuses"
+                 @bind-Selected:after="ReloadAsync"/>
+    <div class="notification-period">
+        <label class="notification-date">@T("Du")<input type="date" class="form-control form-control-sm" @bind="_From" @bind:format="yyyy-MM-dd" @bind:after="ReloadAsync"/></label>
+        <label class="notification-date">@T("au")<input type="date" class="form-control form-control-sm" @bind="_To" @bind:format="yyyy-MM-dd" @bind:after="ReloadAsync"/></label>
+    </div>
+    @if (HasFilters)
+    {
+        <button data-tone="none" class="btn btn-outline-secondary btn-sm" @onclick="ResetAsync"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Réinitialiser")</button>
+    }
+    <span class="ms-auto"></span>
+    @if (_Items.Count > 0)
+    {
+        <CopyButton GetText="CopyText" CssClass="btn-sm" Title="@T("Copier les notifications affichées, une par ligne (date, canal, destinataire, sujet, statut, référence, auteur, erreur), pour un ticket")"/>
+        <CsvExportButton FileName="notifications" Build="BuildCsv"/>
+    }
+    <RefreshButton OnClick="ReloadAsync" Loading="@(_Loading)" />
+</div>
+
+<FormError Message="@_Invalid"/>
+<ApiErrorAlert Error="_Error" OnRetry="ReloadAsync"/>
+
+@if (_Loading && _Items.Count == 0)
+{
+    <LoadingSpinner/>
+}
+else if (_Items.Count == 0 && _Error is null && _Invalid is null)
+{
+    <div class="empty-state"><i class="bi bi-envelope-open"></i><p>@(HasFilters ? T("Aucune notification pour ces filtres") : T("Aucune notification pour l'instant"))</p></div>
+}
+else if (_Items.Count > 0)
+{
+    <div class="table-responsive">
+        <table class="table table-sm notification-table">
+            <thead>
+            <tr>
+                <th>@T("Date")</th>
+                <th>@T("Canal")</th>
+                <th>@T("Destinataire")</th>
+                <th>@T("Sujet")</th>
+                <th>@T("Statut")</th>
+                <th>@T("Référence")</th>
+                <th>@T("Auteur")</th>
+                <th></th>
+            </tr>
+            </thead>
+            <tbody>
+            @foreach (var group in NotificationGrouping.Group(_Items))
+            {
+                var item = group[0];
+                var status = NotificationGrouping.Worst(group);
+                var reference = group.FirstOrDefault(n => n.Reference is not null) ?? item;
+                <tr>
+                    <td class="text-nowrap">@DisplayFormat.DateTime(item.CreatedAt)</td>
+                    <td class="text-nowrap" title="@ObjectList.Values(group.Select(n => ChannelLabel(n.Channel)))">
+                        @foreach (var sent in group)
+                        {
+                            <i class="bi @ChannelIcon(sent.Channel) me-1"></i>
+                        }
+                        @ObjectList.Values(group.Select(n => ChannelLabel(n.Channel)))
+                    </td>
+                    <td class="notification-recipient" title="@ObjectList.Values(group.Select(n => n.Recipient))">@ObjectList.Values(group.Select(n => Recipient(n.Recipient)))</td>
+                    <td class="notification-subject">
+                        @item.Subject
+                        @if (Entities.Services.JobRules.SafeOrigin(item.Link) is not null)
+                        {
+                            <a href="@item.Link" class="ms-1" title="@T("Ouvrir l'objet concerné")"><i class="bi bi-box-arrow-in-right"></i></a>
+                        }
+                    </td>
+                    <td><span class="badge rounded-pill @StatusBadge(status)" title="@string.Join(Words.Semicolon, group.Select(n => n.Error).OfType<string>())">@StatusLabel(status)</span>
+                        @if (status == NotificationStatus.Failed && group.Select(n => n.Error).OfType<string>().FirstOrDefault() is { Length: > 0 } cause)
+                        {
+                            <div class="small text-muted">@cause</div>
+                        }
+                    </td>
+                    <td>
+                        @if (reference.ReferenceUrl is { } url)
+                        {
+                            <a href="@url" target="_blank" rel="noopener">@T("n° {0}", reference.Reference) <i class="bi bi-box-arrow-up-right"></i></a>
+                        }
+                        else
+                        {
+                            @reference.Reference
+                        }
+                    </td>
+                    <td class="text-muted" title="@item.AuthorId">@Author(item.AuthorName)</td>
+                    <td><button class="btn btn-link btn-sm p-0 btn-icon" @onclick="() => ShowAsync(item)" title="@T("Voir le détail")" aria-label="@T("Voir le détail")"><i class="bi bi-eye"></i></button></td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+    @if (_NextCursor is not null)
+    {
+        <div class="text-center mt-2">
+            <button class="btn btn-link btn-sm" @onclick="LoadMoreAsync" disabled="@_Loading">@T("{0} notifications affichées — charger plus", _Items.Count)</button>
+        </div>
+    }
+}
+
+@code {
+    /// <summary>Entries read at a time (setting "notifications.journal.page"), read again at each reload.</summary>
+    private int _PageSize = (int)SettingRules.DefaultInteger(NotificationsSettings.JournalPageSize);
+    private readonly List<NotificationDto> _Items = [];
+
+    /// <summary>Rereads (filters changed quickly): only the answer of the last one is displayed.</summary>
+    private readonly RequestSequence _Requests = new();
+    private long? _NextCursor;
+    private ErrorDetail? _Error;
+    private string? _Invalid;
+    private bool _Loading;
+    private string _Search = "";
+    private IReadOnlySet<NotificationChannel> _Channels = new HashSet<NotificationChannel>();
+    private IReadOnlySet<NotificationStatus> _Statuses = new HashSet<NotificationStatus>();
+    private DateTime? _From;
+    private DateTime? _To;
+    private readonly CtsSlot _SearchDebounce = new();
+
+    private readonly IReadOnlyList<SelectOption<NotificationChannel>> _ChannelOptions =
+        [.. Enum.GetValues<NotificationChannel>().Select(c => new SelectOption<NotificationChannel>(c, ChannelLabel(c)) { Icon = ChannelIcon(c) })];
+
+    private readonly IReadOnlyList<SelectOption<NotificationStatus>> _StatusOptions =
+        [.. Enum.GetValues<NotificationStatus>().Select(s => new SelectOption<NotificationStatus>(s, StatusLabel(s)))];
+
+    private bool HasFilters => !string.IsNullOrWhiteSpace(_Search) || _Channels.Count > 0 || _Statuses.Count > 0 || _From.HasValue || _To.HasValue;
+
+    protected override async Task OnInitializedAsync() => await ReloadAsync();
+
+    // Empty selection: no filter (no parameter sent).
+    private NotificationQuery Query(long? before) => new()
+    {
+        Channels = _Channels.Count == 0 ? null : [.. _Channels.Order()],
+        Statuses = _Statuses.Count == 0 ? null : [.. _Statuses.Order()],
+        From = _From is { } from ? DayBoundRules.StartOfDay(from, TimeZoneInfo.Local) : null,
+        To = _To is { } to ? DayBoundRules.EndExclusive(to, TimeZoneInfo.Local) : null,
+        Search = TextRules.NullIfBlank(_Search),
+        Before = before,
+        PageSize = _PageSize
+    };
+
+    private async Task ReloadAsync()
+    {
+        var request = _Requests.Next();
+        _PageSize = (int)Math.Max(1, await _Settings.GetIntegerAsync(NotificationsSettings.JournalPageSize));
+        _Items.Clear();
+        _NextCursor = null;
+        await LoadPageAsync(null, request);
+    }
+
+    private async Task LoadMoreAsync() => await LoadPageAsync(_NextCursor, _Requests.Current);
+
+    private async Task LoadPageAsync(long? before, long request)
+    {
+        var query = Query(before);
+        // Same rule as the API (which revalidates): an inverted period is not sent.
+        _Invalid = HistoryValidator.Notifications(query);
+        if (_Invalid is not null)
+        {
+            // A previous read still running will not hand back control (stale answer): the page does not stay "loading".
+            _Loading = false;
+            return;
+        }
+
+        _Loading = true;
+        var response = await _Api.GetNotificationsAsync(query);
+        // Filters changed during the read: the answer of the next reread wins.
+        if (!_Requests.IsCurrent(request))
+            return;
+        _Loading = false;
+        if (response is { Success: true, Data: { } page })
+        {
+            _Items.AddRange(page.Items);
+            _NextCursor = page.NextCursor;
+            _Error = null;
+        }
+        else
+            _Error = response.Error;
+    }
+
+    // Search as you type: a single request after a 300 ms pause.
+    private async Task OnSearchChangedAsync()
+    {
+        var token = _SearchDebounce.Renew();
+        try
+        {
+            await Task.Delay(300, token);
+            await ReloadAsync();
+        }
+        catch (TaskCanceledException)
+        {
+            // Next keystroke: this search is replaced.
+        }
+    }
+
+    private async Task ResetAsync()
+    {
+        _Search = "";
+        _Channels = new HashSet<NotificationChannel>();
+        _Statuses = new HashSet<NotificationStatus>();
+        _From = null;
+        _To = null;
+        await ReloadAsync();
+    }
+
+    // Computed on click: the notifications displayed (loaded pages included), in the order of the table.
+    private string BuildCsv() => CsvExport.Build(_Items,
+    [
+        new CsvColumn<NotificationDto>(T("Date"), n => n.CreatedAt), new(T("Canal"), n => ChannelLabel(n.Channel)), new(T("Destinataire"), n => n.Recipient),
+        new(T("Sujet"), n => n.Subject), new(T("Statut"), n => StatusLabel(n.Status)), new(T("Référence"), n => n.Reference), new(T("Auteur"), n => n.AuthorName),
+        new(T("Erreur"), n => n.Error)
+    ]);
+
+    private string CopyText() => ClipboardText.Notifications(_Items, ChannelLabel, StatusLabel);
+
+    private async Task ShowAsync(NotificationDto n)
+    {
+        var lines = new List<string>
+        {
+            T("Date : {0}", DisplayFormat.DateTime(n.CreatedAt)),
+            T("Canal : {0}", ChannelLabel(n.Channel)),
+            T("Destinataire : {0}", n.Recipient),
+            T("Statut : {0}", StatusLabel(n.Status)),
+            T("Durée : {0} ms", n.DurationMs),
+            T("Auteur : {0} ({1})", n.AuthorName, n.AuthorId)
+        };
+        if (n.Reference is not null)
+            lines.Add(T("Référence : n° {0} {1}", n.Reference, n.ReferenceUrl));
+        if (n.EntityType is not null)
+            lines.Add(T("Objet : {0} {1} {2}", n.EntityType, n.EntityId, n.Link));
+        if (!string.IsNullOrWhiteSpace(n.Error))
+            lines.Add($"\n{(n.Status == NotificationStatus.Failed ? T("Erreur") : T("Raison"))} :\n{n.Error}");
+        lines.Add($"\nMessage :\n{n.Body}");
+        await _Dialogs.ShowDetailAsync($"{ChannelLabel(n.Channel)} — {n.Subject}", string.Join("\n", lines));
+    }
+
+    // Readable recipient: the host alone for Teams and Odoo (not the full address), email addresses as they are.
+    private static string Recipient(string recipient) => IntegrationOverview.Host(recipient);
+
+    private static string Author(string author) => IntegrationOverview.Author(author);
+
+    internal static string ChannelLabel(NotificationChannel channel) => channel switch
+    {
+        NotificationChannel.Email => T("Mail"),
+        NotificationChannel.Teams => "Teams",
+        NotificationChannel.Webhook => "Webhook",
+        _ => T("Ticket Odoo")
+    };
+
+    private static string ChannelIcon(NotificationChannel channel) => channel switch
+    {
+        NotificationChannel.Email => "bi-envelope",
+        NotificationChannel.Teams => "bi-microsoft-teams",
+        NotificationChannel.Webhook => "bi-broadcast",
+        _ => "bi-ticket-perforated"
+    };
+
+    internal static string StatusLabel(NotificationStatus status) => status switch
+    {
+        NotificationStatus.Sent => T("Envoyé"),
+        NotificationStatus.Failed => T("Échec"),
+        _ => T("Canal inactif")
+    };
+
+    private static string StatusBadge(NotificationStatus status) => status switch
+    {
+        NotificationStatus.Sent => "badge-success",
+        NotificationStatus.Failed => "badge-error",
+        _ => "badge-secondary"
+    };
+}

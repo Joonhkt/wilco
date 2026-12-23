@@ -1,0 +1,86 @@
+/* Detected clients: one line per CC no., its 3 VLANs as badges, what is missing. */
+.dc-detected {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.dc-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+/* Search and list at the height of the filter bars. */
+.dc-head .search-input, .dc-head ::deep .select-btn { height: var(--filter-h); min-height: var(--filter-h); }
+
+.dc-summary {
+    flex: 1 1 100%;
+    margin: 0;
+    color: var(--text-secondary);
+}
+
+.dc-muted {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+}
+
+.dc-warning {
+    margin: 0;
+    color: var(--warning-text);
+    font-size: 0.85rem;
+}
+
+.dc-cc {
+    font-family: var(--font-num, var(--font-mono)); font-variant-numeric: tabular-nums;
+    font-weight: 600;
+}
+
+.dc-name {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.dc-code {
+    margin-left: 0.4rem;
+    color: var(--text-muted);
+    font-size: 0.78rem;
+}
+
+.dc-vlan {
+    display: inline-block;
+    margin-right: 0.3rem;
+    padding: 0.05rem 0.45rem;
+    border-radius: var(--radius-pill);
+    background: var(--info-bg);
+    color: var(--info-text);
+    font-family: var(--font-num, var(--font-mono)); font-variant-numeric: tabular-nums;
+    font-size: 0.75rem;
+}
+
+.dc-vlan-off {
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+    opacity: 0.7;
+}
+
+.dc-pill {
+    padding: 0.1rem 0.55rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dc-pill-ok {
+    background: var(--success-bg);
+    color: var(--success-text);
+}
+
+.dc-pill-warning {
+    background: var(--warning-bg);
+    color: var(--warning-text);
+}
+

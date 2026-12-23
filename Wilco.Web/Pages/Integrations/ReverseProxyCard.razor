@@ -1,0 +1,63 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Proxies of the Reverse proxy page (Integrations): declared Traefik and HAProxy, "Add a proxy", "Edit"; their sites are read
+    on the Reverse proxy page.
+*@
+<article class="rp-card @(_Proxies is { Count: 0 } ? "off" : "")" aria-label="@T("Reverse proxy")">
+    <div class="rp-card-head">
+        <span class="rp-card-icon"><i class="bi bi-signpost-split" aria-hidden="true"></i></span>
+        <div>
+            <div class="rp-card-name">@T("Reverse proxy")</div>
+            <div class="rp-card-sub">@T("Traefik et HAProxy lus par {app} : nom de chaque site → IP:port")</div>
+        </div>
+    </div>
+
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @if (_Proxies is null)
+    {
+        @if (_Error is null)
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else if (_Proxies.Count == 0)
+    {
+        <p class="text-muted mb-0">@T("Aucun proxy déclaré.")</p>
+    }
+    else
+    {
+        <ul class="rp-card-list">
+            @foreach (var proxy in _Proxies)
+            {
+                <li @key="proxy.Id">
+                    <strong>@proxy.Name</strong>
+                    <span class="text-muted">@(proxy.Kind == ReverseProxyKind.Traefik ? "Traefik" : "HAProxy") · @ReverseProxySites.Host(proxy.Address)</span>
+                    <button type="button" class="btn btn-cmd btn-sm ms-auto act-blue" @onclick="() => _Dialog!.ShowAsync(proxy)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                </li>
+            }
+        </ul>
+    }
+
+    <div class="rp-card-foot" data-row-fit="actions">
+        <a class="rp-link" href="/reverse-proxy">@T("Voir les sites")</a>
+        <button type="button" class="btn btn-primary ms-auto" data-rf-keep @onclick="() => _Dialog!.ShowAsync(null)"><i class="bi bi-globe2" aria-hidden="true"></i> @T("Ajouter un proxy")</button>
+    </div>
+</article>
+
+<ReverseProxyDialog @ref="_Dialog" OnSaved="LoadAsync"/>
+
+@code {
+    private IReadOnlyList<ReverseProxyDto>? _Proxies;
+    private ErrorDetail? _Error;
+    private ReverseProxyDialog? _Dialog;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetReverseProxyConfigAsync();
+        _Error = response.Error;
+        _Proxies = response.Data ?? _Proxies;
+    }
+}

@@ -1,0 +1,93 @@
+@implements IDisposable
+@inject NavigationManager _Navigation
+@inject UiState _Ui
+
+<li class="nav-item @(IsActive ? "active" : "")">
+    <a href="@Href" class="nav-link" title="@Text" @onclick="() => _Ui.SetMobileMenuOpen(false)">
+        <i class="bi @Icon"></i>
+        @if (!_Ui.SidebarCollapsed)
+        {
+            <span class="nav-text">@Text</span>
+        }
+        @if (!string.IsNullOrEmpty(Badge))
+        {
+            <span class="nav-badge" title="@BadgeTitle">@Badge</span>
+        }
+    </a>
+</li>
+
+@code {
+    /// <summary>Label of the entry, repeated in the tooltip (the only thing visible when the bar is collapsed).</summary>
+    [Parameter]
+    public string Text { get; set; } = "";
+
+    /// <summary>Bootstrap Icons icon ("bi-hdd-stack"…).</summary>
+    [Parameter]
+    public string Icon { get; set; } = "";
+
+    /// <summary>Page opened by the entry.</summary>
+    [Parameter]
+    public string Href { get; set; } = "";
+
+    /// <summary>Sub-paths attached to this entry, "*" standing for one segment (e.g. "/datacenters/*/vms/", the VM pages under "Inventory").</summary>
+    [Parameter]
+    public string? Prefix { get; set; }
+
+    /// <summary>
+    ///     Sub-paths of the page that belong to another entry (e.g. the VM pages, under "/datacenters", go to the inventory);
+    ///     several patterns are separated by commas.
+    /// </summary>
+    [Parameter]
+    public string? Exclude { get; set; }
+
+    /// <summary>
+    ///     Active only on its page (and under <see cref="Prefix" />): "My environments" (/lab) does not light up on all the
+    ///     /lab/* pages.
+    /// </summary>
+    [Parameter]
+    public bool Exact { get; set; }
+
+    /// <summary>Badge to the right of the label (counter of pending requests…), nothing if empty.</summary>
+    [Parameter]
+    public string? Badge { get; set; }
+
+    [Parameter]
+    public string? BadgeTitle { get; set; }
+
+    private bool IsActive
+    {
+        get
+        {
+            var current = UriPathHelper.WithoutQueryOrFragment("/" + _Navigation.ToBaseRelativePath(_Navigation.Uri));
+            if (Exclude is not null && Exclude.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Any(e => NavPaths.StartsWith(current, e)))
+                return false;
+            // An entry's query parameter ("/help?espace=labo") does not count: only the page designates the active entry.
+            var href = UriPathHelper.WithoutQueryOrFragment(Href);
+            if (current.Equals(href, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (Exact)
+                return Prefix is not null && NavPaths.StartsWith(current, Prefix);
+            if (href != "/" && current.StartsWith(href + "/", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return Prefix is not null && NavPaths.StartsWith(current, Prefix);
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        _Navigation.LocationChanged += OnLocationChanged;
+        // Bar collapsed or expanded: the entry redraws itself (unchanged parameters, Blazor would not redraw it; the label stayed
+        // half visible to the right of the icons).
+        _Ui.Changed += OnUiChanged;
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => _ = InvokeAsync(StateHasChanged);
+
+    private void OnUiChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        _Navigation.LocationChanged -= OnLocationChanged;
+        _Ui.Changed -= OnUiChanged;
+    }
+}

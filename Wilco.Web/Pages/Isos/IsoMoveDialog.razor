@@ -1,0 +1,123 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Move to" of the ISO page: a single window, Move or Copy, target storage, list of ISOs (smallest
+    first) with what is skipped, ejected, downloaded again or refused, space against the total, target name typed again for "all",
+    target and arming. The plan is the API's (IsoMoveRules), which computes it again. Once started, the job follows one line per ISO (banner, Tasks).
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Files.Count > 0 && Library is { } lib)
+        {
+            <div class="vmx-section">
+                <span class="vmx-label">@T("Action")</span>
+                <div class="ism-seg" role="group" aria-label="@T("Action")">
+                    <button type="button" class="ism-seg-btn @(_Copy ? "" : "active")" aria-pressed="@(_Copy ? "false" : "true")" @onclick="() => _Copy = false">@T("Déplacer")</button>
+                    <button type="button" class="ism-seg-btn @(_Copy ? "active" : "")" aria-pressed="@(_Copy ? "true" : "false")" @onclick="() => _Copy = true">@T("Copier")</button>
+                </div>
+                <span class="text-muted small">@T("Déplacer : copie, vérification, puis suppression de l'original. Copier : les deux restent.")</span>
+            </div>
+
+            <div class="vmx-section">
+                <label class="vmx-label" for="ism-target">@T("Stockage cible")</label>
+                <SingleSelect TValue="string" Icon="bi-device-hdd" Id="ism-target" Options="TargetOptions" @bind-Value="_TargetKey" Placeholder="@T("Choisir un stockage")"/>
+                <span class="text-muted small">@T("Seuls les stockages qui acceptent les ISO sont proposés.")</span>
+            </div>
+
+            @if (Plan is { } plan)
+            {
+                var running = plan.Running;
+                var shown = running.Take(MaxShown).ToList();
+                <div class="vmx-section">
+                    <span class="vmx-label">@(_Copy ? T("ISO à copier") : T("ISO à déplacer"))</span>
+                    <div class="ism-list">
+                        @foreach (var step in shown)
+                        {
+                            <div class="ism-row">
+                                <span class="ism-name"><strong>@IsoNames.Describe(step.File.Name).Label</strong><span class="ism-mono">@step.File.Name@(step.File.Shared ? "" : $" · {step.File.Node}")</span>
+                                    @if (step.Eject.Count > 0)
+                                    {
+                                        <span class="ism-hint ism-hint-warn"><i class="bi bi-eject" aria-hidden="true"></i> @T("Dans le lecteur de {0} : éjectée avant le retrait de l'original.", ObjectList.Values(step.Eject.Select(v => v.Name)))</span>
+                                    }
+                                    @if (step.Route == IsoMoveRoute.Download)
+                                    {
+                                        <span class="ism-hint"><i class="bi bi-cloud-download" aria-hidden="true"></i> @T("Seulement sur {0} : téléchargée de nouveau depuis son adresse d'origine.", step.File.Node)</span>
+                                    }
+                                </span>
+                                <span class="ism-size">@DisplayFormat.Bytes(step.File.Size)</span>
+                            </div>
+                        }
+                        @if (running.Count > shown.Count)
+                        {
+                            <div class="ism-row ism-more"><span>@T("et {0} autres", running.Count - shown.Count)</span><span class="ism-size">@DisplayFormat.Bytes(running.Skip(MaxShown).Sum(s => s.File.Size))</span></div>
+                        }
+                        @foreach (var step in plan.Steps.Where(s => !s.Runs))
+                        {
+                            <div class="ism-row ism-off">
+                                <span class="ism-name"><strong>@IsoNames.Describe(step.File.Name).Label</strong><span class="ism-mono">@step.File.Name@(step.File.Shared ? "" : $" · {step.File.Node}")</span>
+                                    <span class="ism-hint @(step.Route == IsoMoveRoute.Refused ? "ism-hint-bad" : "")">@Why(step, plan.Target)</span>
+                                    @if (step.Route == IsoMoveRoute.Refused)
+                                    {
+                                        <span class="ism-hint">@T("À lancer à la main sur {0}, puis relire la page :", step.File.Node)</span>
+                                        <pre class="ism-cmd">@IsoMoveRules.ManualCommand(step.File, plan.Target, ManualNode(plan.Target))</pre>
+                                    }
+                                </span>
+                                <span class="ism-size">@DisplayFormat.Bytes(step.File.Size)</span>
+                            </div>
+                        }
+                        <div class="ism-row ism-total">
+                            <span>@Summary(plan)</span><span class="ism-size">@DisplayFormat.Bytes(plan.Bytes)</span>
+                        </div>
+                    </div>
+                </div>
+
+                @if (plan.Bytes > 0 && plan.Target.Total > 0)
+                {
+                    <div class="ism-room @(plan.Fits ? "" : "ism-room-bad")">
+                        <span>@T("Place sur {0}", plan.Target.Storage)</span><strong>@T("{0} libres", DisplayFormat.Bytes(plan.Target.Free))</strong>
+                        <span>@(_Copy ? T("À copier") : T("À déplacer"))</span><strong>@DisplayFormat.Bytes(plan.Bytes)</strong>
+                        @if (plan.Fits)
+                        {
+                            <span>@T("Après")</span><strong>@T("{0} libres", DisplayFormat.Bytes(plan.Target.Free - plan.Bytes))</strong>
+                        }
+                    </div>
+                    @if (!plan.Fits)
+                    {
+                        <div class="ism-note ism-note-bad" role="alert">
+                            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                            <span><strong>@T("Il manque {0}.", DisplayFormat.Bytes(plan.Missing))</strong> @T("Décochez des ISO ou choisissez un autre stockage. Une marge de {0} % reste libre sur la cible.", lib.MoveMarginPercent)</span>
+                        </div>
+                    }
+                }
+
+                @if (NeedsRetype && running.Count > 0)
+                {
+                    <div class="vmx-section">
+                        <label class="vmx-label" for="ism-confirm">@T("Pour confirmer")</label>
+                        <input id="ism-confirm" class="form-control ism-mono" @bind="_Confirm" @bind:event="oninput" autocomplete="off" placeholder="@plan.Target.Storage"/>
+                        <span class="text-muted small">@T("Retapez « {0} » pour traiter les {1}.", plan.Target.Storage, Isos(running.Count))</span>
+                    </div>
+                }
+
+                <span class="text-muted small">@(_Copy
+                    ? T("Chaque fichier est vérifié (taille et somme sha256) après la copie ; les originaux sont gardés. Les plus petites passent d'abord ; une ISO ratée n'arrête pas les suivantes.")
+                    : T("Chaque fichier est vérifié (taille et somme sha256) avant que l'original soit supprimé. Les plus petites passent d'abord ; une ISO ratée n'arrête pas les suivantes."))</span>
+                <OperationTargetCard @ref="_Card" Target="CardTarget(plan)" ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+
+            @if (_Failure is { } failure)
+            {
+                <ApiErrorAlert Error="failure"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (Plan is { } p)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@Blocked(p)" CssClass="vm-dialog-primary" OnClick="StartAsync">
+                <i class="bi @(_Copy ? "bi-copy" : "bi-arrow-right-square")" aria-hidden="true"></i> @(_Copy ? T("Copier {0}@@ISO", Isos(p.Running.Count)) : T("Déplacer {0}@@ISO", Isos(p.Running.Count)))
+            </ArmedSubmit>
+        }
+    </Footer>
+</DetailDialog>

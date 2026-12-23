@@ -1,0 +1,17 @@
+.fwp-crumb { color: var(--text-muted); margin-bottom: .5rem; }
+.fwp-muted { color: var(--text-muted); font-size: .85rem; font-weight: normal; }
+.fwp-targets, .fwp-profiles { border: 0; padding: 0; margin: 0 0 .75rem; }
+.fwp-targets legend, .fwp-profiles legend { font-size: .9rem; font-weight: 600; margin-bottom: .35rem; }
+.fwp-check { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; cursor: pointer; }
+.fwp-profile { padding: .4rem .6rem; border-radius: .5rem; }
+.fwp-chosen { background: var(--bg-hover); }
+.fwp-answers { display: grid; grid-template-columns: minmax(10rem, max-content) minmax(12rem, 22rem); gap: .35rem .75rem; align-items: center; margin: .4rem 0 .2rem 1.6rem; }
+.fwp-preview-head { margin: .5rem 0; }
+.fwp-target { margin-top: .75rem; }
+.fwp-target-name { font-size: 1rem; margin: 0 0 .35rem; display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; }
+.fwp-state { font-weight: 600; }
+.fwp-added .fwp-state { color: var(--success-text); }
+.fwp-replaced .fwp-state { color: var(--warning-text); }
+.fwp-same .fwp-state, .fwp-kept td { color: var(--text-muted); }
+.fwp-arming { display: grid; gap: .5rem; margin-top: .75rem; }
+.fwp-blocked { color: var(--text-muted); font-size: .85rem; margin-right: auto; }

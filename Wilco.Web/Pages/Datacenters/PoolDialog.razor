@@ -1,0 +1,222 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    New or edited pool, in a single window: name (locked when editing), comment, VMs of the pool
+    (MultiSelect; a VM of another pool leaves it, this is said), storages collapsed under "Advanced settings", then the target and arming.
+    Deletion refusal: the same window says what the pool contains and offers "Edit the pool". Rules: ProxmoxValidator.Pool.
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" TitleIcon="@(_Refusal ? "bi-trash" : _Editing is null ? "bi-collection" : "bi-pencil")" CssClass="pld"
+              CloseLabel="@(_Refusal ? T("Fermer") : T("Annuler"))">
+    <ChildContent>
+        @if (_Open && _Refusal && _Current is { } full)
+        {
+            <div class="alert alert-danger">
+                <i class="bi bi-x-octagon" aria-hidden="true"></i>
+                @T("Le pool {0} n'est pas vide : {1}. Proxmox refuse de supprimer un pool qui a des membres.", full.Id, MembersText(full))
+            </div>
+            <ul class="pld-members">
+                @foreach (var vm in full.Vms.Take(MembersShown))
+                {
+                    <li><i class="bi bi-display np-muted" aria-hidden="true"></i> <b>@vm.Name</b> <small>#@vm.VmId</small></li>
+                }
+                @foreach (var storage in full.Storages.Take(Math.Max(0, MembersShown - full.Vms.Count)))
+                {
+                    <li><i class="bi bi-hdd-stack np-muted" aria-hidden="true"></i> <b>@storage</b></li>
+                }
+                @if (full.Vms.Count + full.Storages.Count > MembersShown)
+                {
+                    <li class="pld-more">@T("et {0} de plus", full.Vms.Count + full.Storages.Count - MembersShown)</li>
+                }
+            </ul>
+            <p class="pld-hint">@T("À faire : retirer les membres du pool (ou les mettre dans un autre pool), puis supprimer.")</p>
+        }
+        else if (_Open)
+        {
+            <label class="pld-label" for="pld-name">@T("Nom")</label>
+            <input id="pld-name" class="form-control" value="@_Name" @oninput="e => _Name = e.Value?.ToString() ?? string.Empty" disabled="@(_Editing is not null)"
+                   maxlength="40" placeholder="@T("ex. alpha")"/>
+            <small class="pld-help">@(_Editing is null ? T("Lettres, chiffres, tiret et souligné.") : T("Le nom ne change plus après la création."))</small>
+
+            <label class="pld-label" for="pld-comment">@T("Commentaire (facultatif)")</label>
+            <input id="pld-comment" class="form-control" value="@_Comment" @oninput="e => _Comment = e.Value?.ToString() ?? string.Empty" maxlength="@ProxmoxValidator.MaxPveCommentLength"/>
+
+            <span class="pld-label">@T("VM du pool")</span>
+            <MultiSelect TValue="int" Icon="bi-display" Label="@T("VM du pool")" AllLabel="@T("Aucune VM")" Options="VmOptions" Selected="_Vms" Choice="true"
+                         SelectedChanged="v => _Vms = v.ToHashSet()" Id="pld-vms"/>
+            <small class="pld-help">@T("Une VM n'est que dans un pool : une VM déjà prise change de pool.")</small>
+            @foreach (var (vmId, from) in Moves)
+            {
+                <div class="pld-note"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("{0} est dans le pool « {1} » : elle en sort et entre dans « {2} ».", NameOf(vmId), from, PoolName)</div>
+            }
+            @if (_Editing is not null && Changes is { None: false } changes && (changes.Added.Count > 0 || changes.Removed.Count > 0))
+            {
+                <div class="pld-note">
+                    <i class="bi bi-arrow-left-right" aria-hidden="true"></i>
+                    @T("Les autres membres ne bougent pas.") <ObjectLines Text="@T("Changements : {0}", ObjectList.Below(changes.Added.Select(v => $"+ {NameOf(v)}").Concat(changes.Removed.Select(v => $"− {NameOf(v)}"))))"/>
+                </div>
+            }
+
+            <button type="button" class="pld-advanced" aria-expanded="@(_Advanced ? "true" : "false")" @onclick="() => _Advanced = !_Advanced">
+                <i class="bi @(_Advanced ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Réglages avancés")
+            </button>
+            @if (_Advanced)
+            {
+                <div class="pld-box">
+                    <span class="pld-label">@T("Stockages du pool (facultatif)")</span>
+                    <MultiSelect TValue="string" Icon="bi-hdd-stack" Label="@T("Stockages du pool")" AllLabel="@T("Aucun stockage")" Options="StorageOptions" Selected="_Storages"
+                                 Choice="true" SelectedChanged="v => _Storages = v.ToHashSet(StringComparer.Ordinal)" Id="pld-storages"/>
+                    <small class="pld-help">@T("Les stockages accessibles aux membres du pool.")</small>
+                </div>
+            }
+            <FormError Message="@Shown"/>
+            <ApiErrorAlert Error="_Error"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("pool {0}", PoolName), Passkey: PasskeyPlan.ForAudits([_Editing is null ? AuditActions.PoolCreate : AuditActions.PoolUpdate, AuditActions.GuestPool], count: Math.Max(1, OperationCount))))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Refusal)
+        {
+            <button type="button" class="btn btn-outline-primary btn-cmd" @onclick="EditFromRefusalAsync"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier le pool")</button>
+        }
+        else
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Invalid is not null || (_Editing is not null && Changes.None))" OnClick="SaveAsync">
+                @if (_Editing is null)
+                {
+                    <i class="bi @CommandIcons.Create" aria-hidden="true"></i> @T("Créer le pool")
+                }
+                else
+                {
+                    <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+                }
+            </ArmedSubmit>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    /// <summary>Members listed in the deletion refusal; beyond that, "and N more".</summary>
+    private const int MembersShown = 3;
+
+    /// <summary>Members counted, only those that exist: "1 VM", "1 storage" or "2 VMs and 1 storage" (never "0 VM").</summary>
+    private static string MembersText(ResourcePoolDto pool) =>
+        string.Join(T(" et "), new[]
+        {
+            pool.Vms.Count > 0 ? Words.N(pool.Vms.Count, T("VM"), T("VM@@pluriel")) : null,
+            pool.Storages.Count > 0 ? Words.N(pool.Storages.Count, T("stockage"), T("stockages")) : null
+        }.OfType<string>());
+
+    private DetailDialog? _Dialog;
+    private OperationTargetCard? _TargetCard;
+    private ResourcePoolsDto _State = new();
+    private ResourcePoolDto? _Current;
+    private string? _Editing;
+    private string _Name = "";
+    private string _Comment = "";
+    private HashSet<int> _Vms = [];
+    private HashSet<string> _Storages = new(StringComparer.Ordinal);
+    private bool _Advanced;
+    private bool _Refusal;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>VMs of the datacenter, with their current pool.</summary>
+    [Parameter]
+    public IReadOnlyList<GuestSummary> Guests { get; set; } = [];
+
+    /// <summary>Saved: the list read again and the affected pool.</summary>
+    [Parameter]
+    public EventCallback<(ResourcePoolsDto Pools, string Id)> OnSaved { get; set; }
+
+    private string Title => _Refusal ? T("Supprimer le pool {0}", _Editing ?? "") : _Editing is null ? T("Nouveau pool") : T("Modifier le pool {0}", _Editing);
+
+    private string PoolName => (_Editing ?? _Name).Trim();
+
+    private PoolRequest Request => new()
+    {
+        Id = PoolName, Comment = TextRules.NullIfBlank(_Comment), VmIds = [.. _Vms.Order()], Storages = [.. _Storages.Order(StringComparer.Ordinal)]
+    };
+
+    private PoolChanges Changes => PoolRules.Changes(_Current, Request);
+
+    private int OperationCount => 1 + Changes.Added.Count + Changes.Removed.Count;
+
+    private string? Invalid => ProxmoxValidator.Pool(Request, _Editing is null);
+
+    // The name not typed yet is not shown in error; the button stays greyed out meanwhile.
+    private string? Shown => string.IsNullOrWhiteSpace(_Name) ? null : Invalid;
+
+    private IReadOnlyList<(int VmId, string From)> Moves =>
+        PoolRules.Moves(Guests.GroupBy(g => g.VmId).ToDictionary(g => g.Key, g => g.First().Pool), PoolName, _Vms);
+
+    private IReadOnlyList<SelectOption<int>> VmOptions =>
+    [
+        .. Guests.Where(g => !g.IsTemplate || _Vms.Contains(g.VmId)).OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new SelectOption<int>(g.VmId, g.Name)
+            {
+                Icon = "bi-display", Hint = $"#{g.VmId} · {(string.IsNullOrEmpty(g.Pool) ? T("aucun pool") : T("pool {0}", g.Pool))}"
+            })
+    ];
+
+    private IReadOnlyList<SelectOption<string>> StorageOptions =>
+        [.. _State.Storages.Concat(_Storages).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(s => new SelectOption<string>(s, s) { Icon = "bi-hdd-stack" })];
+
+    private string NameOf(int vmId) => Guests.FirstOrDefault(g => g.VmId == vmId)?.Name ?? $"#{vmId}";
+
+    /// <summary>Opens the window: a new pool (<paramref name="editing" /> null), or this one.</summary>
+    public Task ShowAsync(ResourcePoolsDto state, ResourcePoolDto? editing) => OpenAsync(state, editing, refusal: false);
+
+    /// <summary>Deletion refusal of a pool that has members: what it contains and "Edit the pool".</summary>
+    public Task ShowRefusalAsync(ResourcePoolsDto state, ResourcePoolDto pool) => OpenAsync(state, pool, refusal: true);
+
+    private async Task OpenAsync(ResourcePoolsDto state, ResourcePoolDto? editing, bool refusal)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        (_State, _Current, _Editing, _Refusal) = (state, editing, editing?.Id, refusal);
+        (_Name, _Comment) = (editing?.Id ?? "", editing?.Comment ?? "");
+        _Vms = [.. editing?.Vms.Select(v => v.VmId) ?? []];
+        _Storages = new HashSet<string>(editing?.Storages ?? [], StringComparer.Ordinal);
+        (_Advanced, _Open, _Ready, _Busy, _Error) = (editing?.Storages.Count > 0, true, false, false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task EditFromRefusalAsync()
+    {
+        _Refusal = false;
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = Request;
+        var moved = Moves.Count;
+        (_Busy, _Error) = (true, null);
+        var saved = await _Runner.RunClientInFormAsync(() => _Api.SavePoolAsync(Datacenter.Id, _Editing, request), T("pool {0}", request.Id),
+            _Editing is null
+                ? moved > 0 ? T("Pool {0} créé : {1} VM y sont entrées, {2} ont changé de pool.", request.Id, request.VmIds.Count, moved) : T("Pool {0} créé", request.Id)
+                : T("Pool {0} enregistré", request.Id), error => _Error = error);
+        _Busy = false;
+        if (saved is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        _Open = false;
+        await OnSaved.InvokeAsync((saved, request.Id));
+    }
+}

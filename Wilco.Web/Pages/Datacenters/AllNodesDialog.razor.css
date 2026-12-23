@@ -1,0 +1,22 @@
+/* All nodes: one node per line, what will be done or why it is skipped. */
+.and-intro { margin: 0 0 0.75rem; color: var(--text-muted); font-size: 0.875rem; }
+.and-nodes { display: flex; flex-direction: column; gap: 0.375rem; margin: 0 0 1rem; padding: 0; list-style: none; }
+
+.and-node {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-10);
+    background: var(--bg-card);
+}
+
+/* Plan: neutral icon and "to do" (green only once done, in the job). */
+.and-icon { color: var(--text-secondary); }
+.and-skip .and-icon { color: var(--text-muted); }
+.and-todo { color: var(--text-secondary); font-size: 0.8125rem; white-space: nowrap; }
+.and-skip .and-text strong { color: var(--text-muted); }
+.and-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.and-text small { color: var(--text-muted); font-size: 0.8125rem; }
+.and-date { color: var(--text-muted); font-size: 0.8125rem; white-space: nowrap; }

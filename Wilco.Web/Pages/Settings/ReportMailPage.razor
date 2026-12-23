@@ -1,0 +1,452 @@
+@page "/settings/report-mail"
+@attribute [Authorize(Roles = UserRoles.ManageSettings)]
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject IJSRuntime _Js
+@inject IDialogService _Dialogs
+
+<PageTitle>@T("Mail de rapport - {app}")</PageTitle>
+
+@*
+    Report mail: at the top the sending (day and time, recipients,
+    datacenters, short version), "Preview", "Send a test" and "Save"; below, two tabs. "Layout": the objects
+    on the left, dragged into the mail in the center (or added with one click), the properties of the chosen object on the right.
+    "Keywords": the provided ones and the created ones, with their value on the last figures read.
+*@
+<div class="rm-head">
+    <a class="rm-back" href="/settings?g=notifications"><i class="bi bi-arrow-left" aria-hidden="true"></i> Notifications</a>
+    <h1 class="rm-title">@T("Mail de rapport")<span class="rm-dot">.</span></h1>
+    <span class="rm-pills" role="tablist" aria-label="@T("Partie du mail")">
+        <button type="button" role="tab" class="rm-pill @(!_KeywordsTab ? "on" : "")" aria-selected="@(!_KeywordsTab ? "true" : "false")" @onclick="() => _KeywordsTab = false">@T("Mise en page")</button>
+        <button type="button" role="tab" class="rm-pill @(_KeywordsTab ? "on" : "")" aria-selected="@(_KeywordsTab ? "true" : "false")" @onclick="OpenKeywordsAsync">@T("Mots-clés")</button>
+    </span>
+</div>
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+<NavigationLock ConfirmExternalNavigation="Dirty" OnBeforeInternalNavigation="ConfirmLeaveAsync"/>
+
+@if (_Config is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    <section class="rm-panel rm-send" aria-label="@T("Envoi@@mail")">
+        <label class="rm-field rm-on">
+            <span class="rm-lbl">@T("Activé")</span>
+            <input type="checkbox" class="form-check-input" checked="@(Setting(RapportMailSettings.Enabled) == "true")"
+                   @onchange="e => SetSetting(RapportMailSettings.Enabled, Flag(e.Value))"/>
+        </label>
+        <div class="rm-field">
+            <span class="rm-lbl">@T("Quand")</span>
+            <span class="rm-when">
+                <SingleSelect Icon="bi-calendar-week" TValue="string" AriaLabel="Jour" Options="DayOptions" Value="@Setting(RapportMailSettings.Day)" ValueChanged="v => SetSetting(RapportMailSettings.Day, v)" CssClass="w-auto"/>
+                <span>@T("à@@moment")</span>
+                <input type="number" class="form-control form-control-sm rm-hour" min="0" max="23" value="@Setting(RapportMailSettings.Hour)" aria-label="@T("Heure")"
+                       @onchange="e => SetSetting(RapportMailSettings.Hour, e.Value?.ToString())"/>
+                <span>h</span>
+            </span>
+        </div>
+        <label class="rm-field rm-grow">
+            <span class="rm-lbl">@T("Destinataires")</span>
+            <input type="text" class="form-control form-control-sm" value="@Setting(RapportMailSettings.Recipients)" placeholder="@T("Destinataires de la messagerie")"
+                   maxlength="1000" @onchange="e => SetSetting(RapportMailSettings.Recipients, e.Value?.ToString())"/>
+        </label>
+        <div class="rm-field">
+            <span class="rm-lbl">Datacenters</span>
+            <details class="rm-dcs">
+                <summary class="form-select form-select-sm">@DatacentersText(MailDatacenters)</summary>
+                <div class="rm-dcs-menu">
+                    @foreach (var dc in Places.Where(p => !p.Pbs))
+                    {
+                        <label><input type="checkbox" class="form-check-input" checked="@MailDatacenters.Contains(dc.Id)" @onchange="() => ToggleMailDatacenter(dc.Id)"/> @dc.Name</label>
+                    }
+                    <span class="rm-hint">@T("Aucun coché : tous.")</span>
+                </div>
+            </details>
+        </div>
+        <label class="rm-field rm-on">
+            <span class="rm-lbl">@T("Version courte")</span>
+            <input type="checkbox" class="form-check-input" checked="@(Setting(RapportMailSettings.Short) == "true")"
+                   @onchange="e => SetSetting(RapportMailSettings.Short, Flag(e.Value))"/>
+        </label>
+        <span class="rm-send-actions">
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Busy || Refusal is not null)" @onclick="PreviewAsync"><i class="bi bi-eye" aria-hidden="true"></i> @T("Aperçu")</button>
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Busy || Refusal is not null)" @onclick="TestAsync"><i class="bi bi-send" aria-hidden="true"></i> @T("Envoyer un essai")</button>
+            <button type="button" class="btn btn-primary btn-sm" disabled="@(_Busy || !Dirty || Refusal is not null)" @onclick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+        </span>
+    </section>
+    <div class="rm-status">
+        @if (Refusal is { } refusal)
+        {
+            <span class="rm-refusal" role="alert">@refusal</span>
+        }
+        <span class="rm-hint">
+            @(_Config.ReadAt is { } read ? T("Chiffres lus le {0:dd/MM à HH:mm}", read.ToLocalTime()) : T("Chiffres en cours de lecture"))
+            @if (_Config.LastSend is { } last)
+            {
+                <span> · @T("dernier créneau : {0}", last)</span>
+            }
+        </span>
+    </div>
+
+    @if (!_KeywordsTab)
+    {
+        <div class="rm-grid">
+            <section class="rm-panel" aria-label="@T("Objets")">
+                <b>@T("Objets")</b>
+                <span class="rm-hint">@T("glissez un objet dans le mail, ou cliquez pour l'ajouter à la fin")</span>
+                @foreach (var kind in _Palette)
+                {
+                    <button type="button" class="rm-obj" draggable="true" @ondragstart="() => StartNew(kind)" @ondragend="EndDrag" @onclick="() => Add(kind, _Blocks.Count)">
+                        <span class="rm-grip" aria-hidden="true">⋮⋮</span>@ReportMailRender.Name(kind)
+                        @if (PaletteHint(kind) is { } hint)
+                        {
+                            <small>@hint</small>
+                        }
+                    </button>
+                }
+            </section>
+
+            <section class="rm-panel rm-canvas-box" aria-label="@T("Mise en page")">
+                <div class="rm-canvas">
+                    <div class="rm-mail-head">@AppIdentity.Name</div>
+                    @for (var i = 0; i < _Blocks.Count; i++)
+                    {
+                        var index = i;
+                        var block = _Blocks[index];
+                        <div class="rm-drop @(_DragOver == index ? "over" : "")" @ondragover:preventDefault @ondragenter="() => _DragOver = index"
+                             @ondrop="() => DropAt(index)"></div>
+                        @if (block.Kind == ReportBlockKind.TwoColumns)
+                        {
+                            <div class="rm-slot rm-cols @(IsSelected(index, null) ? "sel" : "")" draggable="true" @ondragstart="() => StartMove(index)" @ondragend="EndDrag"
+                                 tabindex="0" role="group" aria-label="@Label(block)" aria-current="@(IsSelected(index, null) ? "true" : null)"
+                                 @onclick="() => Select(index, null)" data-own-space data-own-enter @onkeydown="e => SelectByKey(e, index, null)">
+                                <span class="rm-tag">@ReportMailRender.Name(block.Kind)@(IsSelected(index, null) ? T(" · sélectionné") : "")</span>
+                                <button type="button" class="rm-x" title="@T("Retirer")" aria-label="@T("Retirer")" @onclick="() => Remove(index, null)" @onclick:stopPropagation @onkeydown:stopPropagation><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                                @foreach (var left in new[] { true, false })
+                                {
+                                    var side = left;
+                                    var child = side ? block.Left : block.Right;
+                                    @if (child is null)
+                                    {
+                                        <div class="rm-drop rm-drop-col" @ondragover:preventDefault @ondrop="() => DropInto(index, side)" @ondrop:stopPropagation @onclick:stopPropagation>
+                                            @T("déposez un objet ici")
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <div class="rm-slot rm-child @(IsSelected(index, side) ? "sel" : "")" tabindex="0" role="group" aria-label="@Label(child)" aria-current="@(IsSelected(index, side) ? "true" : null)"
+                                             @onclick="() => Select(index, side)" @onclick:stopPropagation data-own-space data-own-enter @onkeydown="e => SelectByKey(e, index, side)" @onkeydown:stopPropagation>
+                                            <span class="rm-tag">@Label(child)</span>
+                                            <button type="button" class="rm-x" title="@T("Retirer")" aria-label="@T("Retirer")" @onclick="() => Remove(index, side)" @onclick:stopPropagation @onkeydown:stopPropagation><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                                            @SlotBody(child)
+                                        </div>
+                                    }
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="rm-slot @(IsSelected(index, null) ? "sel" : "")" draggable="true" @ondragstart="() => StartMove(index)" @ondragend="EndDrag"
+                                 tabindex="0" role="group" aria-label="@Label(block)" aria-current="@(IsSelected(index, null) ? "true" : null)"
+                                 @onclick="() => Select(index, null)" data-own-space data-own-enter @onkeydown="e => SelectByKey(e, index, null)">
+                                <span class="rm-tag">@Label(block)@(IsSelected(index, null) ? T(" · sélectionné") : "")</span>
+                                <button type="button" class="rm-x" title="@T("Retirer")" aria-label="@T("Retirer")" @onclick="() => Remove(index, null)" @onclick:stopPropagation @onkeydown:stopPropagation><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                                @SlotBody(block)
+                            </div>
+                        }
+                    }
+                    <div class="rm-drop rm-drop-end @(_DragOver == _Blocks.Count ? "over" : "")" @ondragover:preventDefault @ondragenter="() => _DragOver = _Blocks.Count"
+                         @ondrop="() => DropAt(_Blocks.Count)">@T("déposez un objet ici")</div>
+                </div>
+                <span class="rm-hint">@T("chaque objet se déplace en le glissant, se retire par sa croix ; « Deux colonnes » met deux objets côte à côte")</span>
+            </section>
+
+            <section class="rm-panel" aria-label="@T("Propriétés")">
+                @if (SelectedBlock is not { } selected)
+                {
+                    <b>@T("Propriétés")</b>
+                    <span class="rm-hint">@T("Cliquez un objet du mail pour le régler.")</span>
+                }
+                else
+                {
+                    <b>@ReportMailRender.Name(selected.Kind)</b>
+                    @if (selected.Kind is not (ReportBlockKind.TwoColumns or ReportBlockKind.Rings or ReportBlockKind.Html))
+                    {
+                        <label class="rm-field">
+                            <span class="rm-lbl">@(selected.Kind == ReportBlockKind.Button ? T("Libellé") : T("Titre"))</span>
+                            <input type="text" class="form-control form-control-sm" value="@selected.Title" placeholder="@DefaultTitle(selected)" maxlength="200"
+                                   @onchange="e => Update(b => b with { Title = TextRules.NullIfBlank(e.Value?.ToString()) })"/>
+                        </label>
+                    }
+                    @switch (selected.Kind)
+                    {
+                        case ReportBlockKind.AboveThreshold:
+                            <label class="rm-field">
+                                <span class="rm-lbl">@T("Seuil (CPU ou RAM au pic)")</span>
+                                <span class="rm-when"><input type="number" class="form-control form-control-sm rm-hour" min="1" max="100" value="@selected.Threshold"
+                                                             @onchange="e => Update(b => b with { Threshold = Int(e.Value, 80) })"/> %</span>
+                            </label>
+                            @DatacentersField(selected)
+                            break;
+                        case ReportBlockKind.Hungry:
+                            <div class="rm-field">
+                                <span class="rm-lbl">@T("Grouper")</span>
+                                <span class="rm-seg">
+                                    <button type="button" class="@(selected.ByDatacenter ? "on" : "")" @onclick="() => Update(b => b with { ByDatacenter = true })">@T("par datacenter")</button>
+                                    <button type="button" class="@(!selected.ByDatacenter ? "on" : "")" @onclick="() => Update(b => b with { ByDatacenter = false })">@T("tout le parc")</button>
+                                </span>
+                            </div>
+                            <div class="rm-field">
+                                <span class="rm-lbl">@(selected.ByDatacenter ? T("VM par datacenter") : "VM")</span>
+                                <span class="rm-seg">
+                                    @foreach (var count in new[] { 1, 2, 3, 5, 10 })
+                                    {
+                                        var n = count;
+                                        <button type="button" class="@(selected.Count == n ? "on" : "")" @onclick="() => Update(b => b with { Count = n })">@n</button>
+                                    }
+                                </span>
+                            </div>
+                            <div class="rm-field">
+                                <span class="rm-lbl">@T("Trier par")</span>
+                                <span class="rm-seg">
+                                    @foreach (var (sort, label) in new[] { (ReportSort.Cpu, "CPU"), (ReportSort.Ram, "RAM"), (ReportSort.Disk, T("disque")) })
+                                    {
+                                        var s = sort;
+                                        <button type="button" class="@(selected.Sort == s ? "on" : "")" @onclick="() => Update(b => b with { Sort = s })">@label</button>
+                                    }
+                                </span>
+                            </div>
+                            @PeriodField(selected)
+                            @DatacentersField(selected)
+                            break;
+                        case ReportBlockKind.Capacity:
+                            @DatacentersField(selected)
+                            break;
+                        case ReportBlockKind.UsageByDatacenter:
+                            @PeriodField(selected)
+                            @DatacentersField(selected)
+                            break;
+                        case ReportBlockKind.Rings:
+                            @for (var r = 0; r < selected.Rings.Count; r++)
+                            {
+                                var ri = r;
+                                var ring = selected.Rings[ri];
+                                <div class="rm-ring-row">
+                                    <SingleSelect Icon="bi-tag" TValue="string" AriaLabel="Mot-clé du cercle" Options="KeywordOptions" Value="@ring.Keyword" ValueChanged="v => SetRing(ri, ring with { Keyword = v })"/>
+                                    <input type="text" class="form-control form-control-sm" value="@ring.Label" placeholder="@T("Libellé")" maxlength="60" aria-label="@T("Libellé du cercle")"
+                                           @onchange="e => SetRing(ri, ring with { Label = Text(e.Value) })"/>
+                                    <button type="button" class="rm-x rm-x-inline" title="@T("Retirer le cercle")" aria-label="@T("Retirer le cercle")" @onclick="() => RemoveRing(ri)"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                                </div>
+                            }
+                            @if (selected.Rings.Count < ReportMailRender.MaxRings)
+                            {
+                                <button type="button" class="btn btn-secondary btn-sm rm-start" @onclick="AddRing"><i class="bi bi-circle" aria-hidden="true"></i> @T("Ajouter un cercle")</button>
+                            }
+                            break;
+                        case ReportBlockKind.Text or ReportBlockKind.Html:
+                            <label class="rm-field">
+                                <span class="rm-lbl">@(selected.Kind == ReportBlockKind.Html ? "HTML" : T("Texte"))</span>
+                                <textarea class="form-control form-control-sm rm-text" rows="8" maxlength="@ReportMailRender.MaxText"
+                                          @onchange="e => Update(b => b with { Text = e.Value?.ToString() })">@selected.Text</textarea>
+                            </label>
+                            <span class="rm-hint">@T("Mots-clés :") @foreach (var name in KeywordNames.Take(8))
+                                                               {
+                                                                   <button type="button" class="rm-kw rm-kw-btn" title="@T("Ajouter à la fin")" @onclick="() => AppendKeyword(name)">{{@name}}</button>
+                                                               } @T("et les autres dans l'onglet Mots-clés.")</span>
+                            break;
+                        case ReportBlockKind.Button:
+                            <label class="rm-field">
+                                <span class="rm-lbl">@T("Lien")</span>
+                                <input type="text" class="form-control form-control-sm" value="@selected.Url" placeholder="@T("/ (accueil de {app}), /health, https://example.org/etat")" maxlength="500"
+                                       @onchange="e => Update(b => b with { Url = TextRules.NullIfBlank(e.Value?.ToString()) })"/>
+                            </label>
+                            break;
+                        case ReportBlockKind.TwoColumns:
+                            <span class="rm-hint">@T("Glissez un objet dans chaque colonne ; un clic sur l'un d'eux le règle.")</span>
+                            break;
+                    }
+                    <div class="rm-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@(!CanMove(-1))" @onclick="() => MoveSelected(-1)"><i class="bi bi-arrow-up" aria-hidden="true"></i> @T("Monter")</button>
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@(!CanMove(1))" @onclick="() => MoveSelected(1)"><i class="bi bi-arrow-down" aria-hidden="true"></i> @T("Descendre")</button>
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Selected?.Side is not null)" @onclick="Duplicate"><i class="bi bi-copy" aria-hidden="true"></i> @T("Dupliquer")</button>
+                        <button type="button" class="btn btn-secondary btn-sm rm-danger" @onclick="() => Remove(_Selected!.Value.Index, _Selected!.Value.Side)"><i class="bi bi-dash-circle" aria-hidden="true"></i> @T("Retirer")</button>
+                    </div>
+                    <span class="rm-hint">@T("L'aperçu montre le mail sur les chiffres de la dernière semaine.")</span>
+                }
+            </section>
+        </div>
+    }
+    else
+    {
+        <div class="rm-grid rm-grid-kw">
+            <section class="rm-panel" aria-label="@T("Mots-clés")">
+                <div class="rm-kw-head">
+                    <span class="rm-hint">@T("Un mot-clé est un chiffre ou un texte calculé à chaque envoi. On le place dans un objet Texte, dans un cercle ou dans le HTML libre.")</span>
+                    <span class="rm-spacer"></span>
+                    <CsvExportButton FileName="rapport-mots-cles" Build="BuildKeywordsCsv"/>
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@(_Keywords.Count >= ReportKeywordRules.MaxCreated)" @onclick="NewKeywordAsync"><i class="bi bi-tag" aria-hidden="true"></i> @T("Nouveau mot-clé")</button>
+                </div>
+                <div class="rm-table-box">
+                    <table class="rm-table">
+                        <thead><tr><th>@T("Mot-clé")</th><th>@T("Ce qu'il donne")</th><th>@T("Cette semaine")</th><th></th></tr></thead>
+                        <tbody>
+                        @foreach (var value in ShownValues.Where(v => _AllProvided || !v.Provided || ReportKeywordRules.Main.Contains(v.Name)))
+                        {
+                            var created = _Keywords.FindIndex(k => k.Name == value.Name);
+                            <tr class="@(created >= 0 && created == _KeywordIndex ? "sel" : "") @(created >= 0 ? "rm-click" : "")" @onclick="() => SelectKeyword(created)">
+                                <td><span class="rm-kw">{{@value.Name}}</span></td>
+                                <td>@value.Description</td>
+                                <td>@value.Text</td>
+                                <td><span class="rm-badge @(value.Provided ? "" : "mine")">@(value.Provided ? T("fourni") : T("créé"))</span></td>
+                            </tr>
+                        }
+                        @if (!_AllProvided)
+                        {
+                            <tr class="rm-click" @onclick="() => _AllProvided = true">
+                                <td colspan="4" class="rm-more">@T("et {0} autres fournis : périodes, datacenters, PBS, sauvegardes, certificats, labo", ReportKeywordRules.Provided.Count - ReportKeywordRules.Main.Count)</td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="rm-panel" aria-label="@T("Mot-clé choisi")">
+                @if (SelectedKeyword is not { } keyword)
+                {
+                    <b>@T("Mot-clé")</b>
+                    <span class="rm-hint">@T("Cliquez un mot-clé créé pour le régler, ou créez-en un.")</span>
+                }
+                else
+                {
+                    <b class="rm-mono">{{@keyword.Name}}</b>
+                    <label class="rm-field">
+                        <span class="rm-lbl">@T("Nom")</span>
+                        <input type="text" class="form-control form-control-sm rm-mono" value="@keyword.Name" maxlength="@ReportKeywordRules.MaxName"
+                               @onchange="e => UpdateKeywordAsync(k => k with { Name = Text(e.Value).Trim() })"/>
+                    </label>
+                    <div class="rm-field">
+                        <span class="rm-lbl">@T("Mesure")</span>
+                        <SingleSelect Icon="bi-speedometer2" TValue="ReportMeasure" AriaLabel="Mesure" Options="MeasureOptions" Value="keyword.Measure" ValueChanged="v => UpdateKeywordAsync(k => k with { Measure = v })"/>
+                    </div>
+                    @if (ReportKeywordRules.UsesPlace(keyword.Measure))
+                    {
+                        <div class="rm-field">
+                            <span class="rm-lbl">@T("Où")</span>
+                            <SingleSelect Icon="bi-geo-alt" TValue="string" AriaLabel="Où" Options="PlaceOptions(keyword.Measure)" Value="@(keyword.Where ?? "")" ValueChanged="v => UpdateKeywordAsync(k => k with { Where = TextRules.NullIfBlank(v) })"/>
+                        </div>
+                    }
+                    <div class="rm-field">
+                        <span class="rm-lbl">@T("Calcul")</span>
+                        <span class="rm-seg">
+                            @foreach (var (calc, label) in _Calcs)
+                            {
+                                var c = calc;
+                                <button type="button" class="@(keyword.Calc == c ? "on" : "")" @onclick="() => UpdateKeywordAsync(k => k with { Calc = c })">@label</button>
+                            }
+                        </span>
+                    </div>
+                    <div class="rm-field">
+                        <span class="rm-lbl">@T("Période")</span>
+                        <span class="rm-seg">
+                            @foreach (var (period, label) in _Periods)
+                            {
+                                var p = period;
+                                <button type="button" class="@(keyword.Period == p ? "on" : "")" @onclick="() => UpdateKeywordAsync(k => k with { Period = p })">@T(label)</button>
+                            }
+                        </span>
+                    </div>
+                    <div class="rm-field">
+                        <span class="rm-lbl">@T("Afficher")</span>
+                        <span class="rm-seg">
+                            @foreach (var (display, label) in _Displays)
+                            {
+                                var d = display;
+                                <button type="button" class="@(keyword.Display == d ? "on" : "")" @onclick="() => UpdateKeywordAsync(k => k with { Display = d })">@T(label)</button>
+                            }
+                        </span>
+                    </div>
+                    <div class="rm-value"><span class="rm-hint">@T("cette semaine")</span><b>@(_Values.FirstOrDefault(v => v.Name == keyword.Name)?.Text ?? "—")</b></div>
+                    @if (KeywordRefusal is { } refusalKw)
+                    {
+                        <span class="rm-refusal" role="alert">@refusalKw</span>
+                    }
+                    <div class="rm-actions">
+                        <button type="button" class="btn btn-secondary btn-sm act-red" @onclick="DeleteKeyword"><i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")</button>
+                        <button type="button" class="btn btn-primary btn-sm" disabled="@(_Busy || !Dirty || Refusal is not null)" @onclick="SaveAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+                    </div>
+                }
+            </section>
+        </div>
+    }
+}
+
+@if (_Preview is not null)
+{
+    <DetailDialog @ref="_PreviewDialog" Title="@_Preview.Subject" CssClass="rm-preview-dialog" CloseLabel="Fermer" OnClose="() => _Preview = null">
+        <ChildContent>
+            <iframe class="rm-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" title="@T("Aperçu du mail de rapport")" srcdoc="@PreviewHtml"></iframe>
+        </ChildContent>
+    </DetailDialog>
+}
+
+<DetailDialog @ref="_TestDialog" Title="@T("Destinataire d'essai")" Form="true" CssClass="rm-test-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        <p class="form-text">@(_TestMessage ?? T("Où envoyer l'essai ?"))</p>
+        <label class="form-label" for="rm-test-to">@T("Adresse mail")</label>
+        <input id="rm-test-to" type="email" class="form-control" maxlength="254" autocomplete="off" @bind="_TestTo" @bind:event="oninput"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary" disabled="@(_Busy || string.IsNullOrWhiteSpace(_TestTo))" @onclick="SendTestToAsync">
+            <i class="bi bi-send" aria-hidden="true"></i> @T("Envoyer l'essai")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private RenderFragment SlotBody(ReportBlockDto block) => block.Kind == ReportBlockKind.Rings
+        ? @<span class="rm-desc rm-rings-desc">
+              <span class="rm-mini">
+                  @foreach (var ring in block.Rings)
+                  {
+                      <span class="rm-ring @RingCss(ring.Keyword)" title="@ring.Label"></span>
+                  }
+              </span>
+              @foreach (var ring in block.Rings)
+              {
+                  <span class="rm-kw">{{@ring.Keyword}}</span>
+              }
+          </span>
+        : @<span class="rm-desc">@Describe(block)</span>;
+
+    private RenderFragment PeriodField(ReportBlockDto block) =>
+        @<div class="rm-field">
+            <span class="rm-lbl">@T("Période")</span>
+            <span class="rm-seg">
+                @foreach (var (period, label) in _Periods)
+                {
+                    var p = period;
+                    <button type="button" class="@(block.Period == p ? "on" : "")" @onclick="() => Update(b => b with { Period = p })">@label</button>
+                }
+            </span>
+        </div>;
+
+    private RenderFragment DatacentersField(ReportBlockDto block) =>
+        @<div class="rm-field">
+            <span class="rm-lbl">Datacenters</span>
+            <span class="rm-chips">
+                @foreach (var dc in Places.Where(p => !p.Pbs))
+                {
+                    var id = dc.Id;
+                    <button type="button" class="rm-chip @(block.Datacenters.Contains(id) ? "on" : "")" @onclick="() => ToggleDatacenter(id)">@dc.Name</button>
+                }
+            </span>
+            <span class="rm-hint">@(block.Datacenters.Count == 0 ? T("Comme le mail") : T("Ceux choisis seulement"))</span>
+        </div>;
+}

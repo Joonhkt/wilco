@@ -1,0 +1,10 @@
+.gp { position: relative; display: inline-block; }
+.gp-name { background: none; border: 0; padding: 0; font: inherit; font-weight: inherit; color: inherit; cursor: pointer; position: relative; z-index: 1061; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.gp-name:hover, .gp-name[aria-expanded="true"] { color: var(--text-primary); }
+/* Above the sidebar (z-index 1050): a click anywhere closes it. */
+.gp-backdrop { position: fixed; inset: 0; z-index: 1060; }
+.gp-pop { position: absolute; left: 0; top: 100%; margin-top: 0.25rem; z-index: 1061; min-width: 15rem; max-width: 22rem; display: flex; flex-direction: column; gap: 0.375rem; padding: 0.75rem; border-radius: var(--radius-8); background: var(--bg-primary); border: 1px solid var(--border-color); box-shadow: var(--shadow-peek); font-weight: 400; font-size: 0.875rem; color: var(--text-primary); }
+.gp-list { display: grid; grid-template-columns: auto 1fr; gap: 0.125rem 0.75rem; margin: 0; }
+.gp-list dt { color: var(--text-muted); font-weight: 400; }
+.gp-list dd { margin: 0; }
+.gp-open { color: var(--text-muted); }

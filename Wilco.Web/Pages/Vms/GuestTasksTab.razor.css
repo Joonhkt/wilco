@@ -1,0 +1,12 @@
+/* Tasks tab of a VM, on phone: state, start, task and duration (node, target and user in the log). */
+@media (max-width: 639px) {
+    .vm-tasks ::deep .data-table th:nth-child(4),
+    .vm-tasks ::deep .data-table td:nth-child(4),
+    .vm-tasks ::deep .data-table th:nth-child(5),
+    .vm-tasks ::deep .data-table td:nth-child(5),
+    .vm-tasks ::deep .data-table th:nth-child(6),
+    .vm-tasks ::deep .data-table td:nth-child(6) { display: none; }
+    .vm-tasks ::deep .task-title-cell { min-width: 0; }
+    .vm-tasks ::deep .data-table th,
+    .vm-tasks ::deep .data-table td { padding: 0.6rem 0.5rem; }
+}

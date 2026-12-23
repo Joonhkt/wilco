@@ -1,0 +1,74 @@
+/* Page of a deleted VM: tombstone screen, timeline of its life, what is left of it. Theme tokens only. */
+.vgo { display: flex; flex-direction: column; gap: 0.875rem; }
+.vgo-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.875rem;
+    padding: 1.25rem;
+    border-radius: var(--radius-16);
+    background: var(--bg-card);
+    color: var(--text-primary);
+}
+.vgo-card-head { display: flex; align-items: center; gap: 0.625rem; }
+.vgo-hint { font-size: 0.75rem; color: var(--text-muted); }
+.vgo-muted { color: var(--text-muted); }
+
+/* Header: the tombstone on the left, identity, sentence and buttons on the right. */
+.vgo-head { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 1.5rem; }
+.vgo-tomb { flex: none; }
+.vgo-stone { fill: var(--bg-secondary); stroke: var(--border-color); }
+.vgo-screen { fill: var(--bg-hover); stroke: var(--text-disabled); }
+.vgo-engrave { fill: none; stroke: var(--text-disabled); }
+.vgo-tomb-text { fill: var(--text-disabled); }
+.vgo-ground { stroke: var(--border-color); }
+.vgo-grass { fill: none; stroke: var(--health-healthy); }
+.vgo-identity { display: flex; flex: 1 1 20rem; flex-direction: column; gap: 0.375rem; min-width: 0; }
+.vgo-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; }
+.vgo-name { margin: 0; font-size: 1.5rem; font-weight: 600; color: var(--text-disabled); overflow-wrap: anywhere; }
+.vgo-dot { color: var(--primary); }
+.vgo-when { font-size: 0.9375rem; font-weight: 600; }
+.vgo-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.25rem; }
+
+/* Restore in progress (in place of the "Restore" button): title, operation no., Log, bar and "38% · 401.7 MB/s · 1 disk left"; in red with the reason if it fails. */
+.vgo-restoring { display: flex; flex-direction: column; gap: 0.5rem; width: min(100%, 36rem); padding: 0.75rem 1rem; border: 1px solid var(--border-color); border-radius: var(--radius-12); background: var(--bg-secondary); }
+.vgo-restoring-head { display: flex; align-items: center; gap: 0.5rem; }
+.vgo-restoring-head > .bi { color: var(--primary); }
+.vgo-restoring-no { font-family: var(--font-num, var(--font-mono)); font-variant-numeric: tabular-nums; font-size: 0.75rem; color: var(--pill-active-text, var(--primary)); }
+.vgo-restoring-bad { border-color: var(--danger); background: var(--danger-bg); color: var(--danger-text); }
+.vgo-restoring-bad .vgo-restoring-head > .bi { color: var(--danger-text); }
+.vgo-restoring-reason { font-size: 0.8125rem; overflow-wrap: anywhere; }
+.vgo-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.vgo-pill-bad { background: var(--danger-bg); color: var(--danger-text); }
+
+/* Timeline: one dot per step (green created, blue migrated and backed up, red deleted), lines between them, dotted before the end. */
+.vgo-line { display: flex; align-items: center; margin: 0.25rem 0; }
+.vgo-step { flex: none; width: 14px; height: 14px; border-radius: 50%; background: var(--primary); }
+.vgo-step-created { background: var(--health-healthy); }
+.vgo-step-deleted { background: var(--health-critical); }
+.vgo-seg { flex: 1; height: 3px; background: var(--border-color); }
+.vgo-seg-end { background: repeating-linear-gradient(90deg, var(--border-color) 0 6px, transparent 6px 10px); }
+.vgo-labels { display: flex; justify-content: space-between; gap: 0.75rem; font-size: 0.75rem; color: var(--text-muted); }
+.vgo-labels > span:last-child { text-align: right; }
+
+/* What is left: one line per leftover, icon, text, button. */
+.vgo-rest { display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem 0.875rem; border-radius: var(--radius-14); background: var(--bg-secondary); }
+.vgo-ico { display: flex; flex: none; align-items: center; justify-content: center; width: 2.375rem; height: 2.375rem; border-radius: var(--radius-12); background: var(--bg-card); font-size: 1.125rem; }
+.vgo-ico-blue { color: var(--primary); }
+.vgo-ico-warn { color: var(--health-warning); }
+.vgo-rest-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.vgo-clean { display: flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--success-text); }
+
+/* No. never seen (no deletion in the log, nothing left): a sentence and the Inventory, without a tombstone. */
+.vgo-missing { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1rem; }
+.vgo-spacer { flex: 1; }
+.vgo-reason { align-self: center; }

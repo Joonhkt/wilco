@@ -1,0 +1,65 @@
+/* Confirmation window (ConfirmDialog). Three bands: the title, the explanation (with, depending on the action, the shutdown fields, the name to
+   retype and the target card), then the buttons. Wider when a name must be retyped. */
+
+.confirm-dialog {
+    width: 90vw;
+    max-width: 600px;
+    padding: 0;
+    color: var(--text-primary);
+    background-color: var(--bg-card);
+    border: none;
+    border-radius: var(--radius-12);
+    box-shadow: var(--shadow-dialog);
+}
+
+.confirm-dialog.confirm-dialog-named { max-width: 680px; }
+.confirm-dialog::backdrop { background: var(--backdrop-color); }
+
+/* ── Bandes ─────────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.dialog-header { padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); }
+
+.dialog-header h3 {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 1.125rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+}
+
+/* Action that cuts or erases: red title, preceded by the warning triangle. */
+.dialog-header-danger h3 { display: flex; align-items: center; gap: 0.5rem; color: var(--danger); }
+
+.dialog-content { padding: 1.25rem; color: var(--text-secondary); line-height: 1.5; }
+
+.dialog-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.75rem;
+    padding: 1rem 1.25rem;
+    border-top: 1px solid var(--border-color);
+}
+
+/* Line breaks count in the sentence only; those of the markup do not open a gap between the cards and the input. */
+.confirm-message { margin: 0 0 0.75rem; overflow-wrap: anywhere; white-space: pre-line; }
+
+/* ── Name to retype (action with no way back) ──────────────────────────────────────────────────────────────────────────── */
+
+.confirm-name-label {
+    display: block;
+    margin: 1rem 0 0.5rem;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+}
+
+.confirm-name-label strong { color: var(--text-primary); }
+.confirm-name-input { width: 100%; }
+
+/* ── Shut down: delay left to the system and forced power-off, under the sentence ──────────────────────────────── */
+
+.confirm-shutdown { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.75rem; }
+.confirm-shutdown-row { display: flex; align-items: center; gap: 0.5rem; margin: 0; }
+.confirm-shutdown-row .form-control { width: 6rem; }
+.confirm-shutdown-error { margin: 0; color: var(--danger); }

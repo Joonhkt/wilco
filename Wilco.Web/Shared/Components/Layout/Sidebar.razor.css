@@ -1,0 +1,165 @@
+/* Left navigation bar (Sidebar): header (logo, name, edition, version, collapse button), scrolling menus, footer
+   (Administration). 250 px open, 70 px collapsed; on a phone, it slides out from the left above an overlay. */
+
+.sidebar {
+    position: fixed;
+    inset: 0 auto auto 0;
+    z-index: 1050;
+    display: flex;
+    flex-direction: column;
+    width: 250px;
+    height: var(--vh100);
+    background: var(--sidebar-bg);
+    /* Dark bar in both themes: on a dark page, the rule is what separates it. */
+    border-right: 1px solid var(--sidebar-border);
+    box-shadow: var(--sidebar-shadow);
+    transition: width 0.3s ease, transform 0.3s ease, background 0.2s ease;
+}
+
+.sidebar.collapsed { width: 70px; }
+
+/* ── Header ─────────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.sidebar-header {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 70px;
+    padding: 16px 0 16px 16px;
+    border-bottom: 1px solid var(--sidebar-border);
+}
+
+.sidebar.collapsed .sidebar-header { justify-content: center; padding: 16px; }
+
+.brand-link {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    overflow: hidden;
+    color: var(--sidebar-text-active);
+    text-decoration: none;
+}
+
+.sidebar-logo { flex-shrink: 0; width: 36px; height: 36px; object-fit: contain; }
+.brand-stack { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.brand-text { font-size: 1rem; font-weight: 600; white-space: nowrap; }
+
+/* Edition pill (Ui:Edition, demo instance): it cannot be mistaken for production. */
+.brand-edition {
+    align-self: flex-start;
+    margin: 0.125rem 0;
+    padding: 0.05rem 0.5rem;
+    color: var(--warning-text);
+    background: var(--warning-bg);
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.brand-build {
+    overflow: hidden;
+    color: var(--sidebar-text);
+    font-size: 0.75rem;
+    font-weight: 500;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* Collapse button. Collapsed bar: it becomes a tab straddling the right edge. */
+.collapse-btn {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    color: var(--sidebar-text);
+    background: var(--sidebar-hover);
+    border: none;
+    border-radius: var(--radius-6);
+    cursor: pointer;
+    transition: background-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
+}
+
+.collapse-btn:hover { color: var(--on-primary); background: var(--primary-fill); }
+
+.sidebar.collapsed .collapse-btn {
+    position: absolute;
+    top: 21px;
+    right: -18px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    box-shadow: var(--sidebar-collapse-shadow);
+}
+
+/* ── Menus ───────────────────────────────────────────────────────────────────────────────────────────────────────
+   The two lists share a single scroll: with one scroll each, the end of the space menu disappeared without any cue on a
+   900 px high screen or a phone. Help stays stuck to the footer when there is room, otherwise it follows the menu. */
+
+.sidebar-menus {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden auto;
+}
+
+.nav-list { flex: 1 0 auto; margin: 0; padding: 1rem 0; }
+.nav-list-bottom { flex: 0 0 auto; padding: 0 0 0.5rem; }
+
+.nav-section {
+    padding: 1.5rem 1rem 0.5rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    list-style: none;
+}
+
+/* Short screen (900 px laptop, phone): tighter menus, everything fits without scrolling. */
+@media (max-height: 900px) {
+    .nav-list { padding: 0.5rem 0; }
+}
+
+/* ── Footer: Administration button, lit on all the pages of the Administration menu ─────────────────────────────── */
+
+.sidebar-footer { padding: 1rem; border-top: 1px solid var(--sidebar-border); }
+
+.admin-btn {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 0.25rem;
+    padding: 0.5rem;
+    color: var(--sidebar-text);
+    border-radius: var(--radius-7);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    text-decoration: none;
+    transition: background-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
+}
+
+.admin-btn i { width: 1.5rem; font-size: 1.1rem; text-align: center; }
+.admin-btn:hover { color: var(--sidebar-text-active); background: var(--sidebar-hover); text-decoration: none; }
+.admin-btn.active, .admin-btn.active:hover { color: var(--sidebar-text-active); background: var(--sidebar-active-bg); font-weight: 600; }
+.admin-btn.active i { color: var(--sidebar-active-icon); }
+
+/* ── Phone: bar off screen, slid out above an overlay ──────────────────────────────────────────────── */
+
+.sidebar-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1040;
+    background: var(--backdrop-color);
+    backdrop-filter: blur(2px);
+}
+
+@media (max-width: 768px) {
+    .sidebar,
+    .sidebar.collapsed { width: 250px; transform: translateX(-100%); }
+
+    .sidebar.mobile-open,
+    .sidebar.collapsed.mobile-open { transform: translateX(0); }
+}

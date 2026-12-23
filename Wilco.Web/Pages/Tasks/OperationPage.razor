@@ -1,0 +1,303 @@
+@page "/operations/{Number}"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    An operation by its number: "/operations/26A-42", a link to share (support pastes the number and lands on it).
+    At the top: number, state, "Copy the link" and "Copy the number"; five markers read from the number (object, function, datacenter, month, number in the month);
+    the target, who, when, duration, node; the sequence (arming, start, Proxmox task, outcome) read from the audit entries. A failure carries its
+    reason at the top and "Explain", and "Retry" when it can be run again as is (OperationRetryRules). A batch (job) keeps a single number: its
+    steps, three first. An unknown or not visible number: the same "not found" screen, nothing is revealed. An operation without a number never gets here.
+*@
+<PageTitle>@T("Opération {0} - {app}", Number)</PageTitle>
+
+@if (_Loading)
+{
+    @* Page opened right away: the number known from the address in the header, the operation loads below with its spinner. *@
+    <SheetShellHeader Name="@Number" Icon="bi-gear-wide-connected" Label="@T("Opération")" BackHref="/tasks" BackLabel="@T("Retour aux Tâches")"/>
+    <LoadingSpinner/>
+}
+else if (_Error is not null)
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+}
+else if (_Operation is null)
+{
+    @* Unknown operation or outside one's rights: the same "not found" as any address, without the number. *@
+    <NotFoundScreen/>
+}
+else
+{
+    var op = _Operation;
+    var parsed = OperationNumber.TryParse(op.Number, out var n) ? n : (OperationNumber?)null;
+    var main = Main;
+    var job = op.Job;
+    var task = main is null ? null : AuditDisplay.TaskOf(main);
+    var error = main is null ? null : AuditDisplay.TaskError(main);
+    var failed = job is null ? State is TaskState.Error : job.IsFinished && job.Failed > 0;
+    <div class="opn-page">
+        <section class="opn-card">
+            <header class="opn-head">
+                <h1>@T("Opération") <span class="opn-no">@(parsed?.Short ?? Number)</span><span class="title-accent">.</span></h1>
+                @if (job is not null)
+                {
+                    <JobStateBadge State="job.State" Failed="job.Failed" Outcome="true"/>
+                }
+                else
+                {
+                    <TaskStateBadge State="State" ExitStatus="@(error ?? main?.TaskStatus)" Outcome="true"/>
+                }
+                <span class="opn-spacer"></span>
+                <CopyButton Text="@Link" Label="@T("Copier le lien")" CssClass="btn-sm"/>
+                <CopyButton Text="@op.Number" Label="@T("Copier le n°")" CssClass="btn-sm"/>
+            </header>
+
+            @if (op.Truncated)
+            {
+                <p class="text-muted small opn-truncated" role="status"><i class="bi bi-info-circle" aria-hidden="true"></i> @T("Opération très longue : les entrées d'audit les plus anciennes ne sont pas affichées.")</p>
+            }
+
+            @if (job is { Steps.Count: > 1 })
+            {
+                <p class="opn-lot">@T("Un seul n° pour tout le lot : ses {0}, leurs tâches et leurs entrées d'audit.", Words.N(job.Steps.Count, T("étape"), T("étapes")))</p>
+                @foreach (var step in job.Steps.Take(_AllSteps ? int.MaxValue : 3))
+                {
+                    <div class="opn-step">
+                        <i class="bi bi-pc-display" aria-hidden="true"></i>
+                        <strong>@step.Label</strong>
+                        @if (!string.IsNullOrWhiteSpace(step.Message))
+                        {
+                            <span class="text-muted small">@step.Message</span>
+                        }
+                        <span class="opn-spacer"></span>
+                        <JobStateBadge State="step.State"/>
+                    </div>
+                }
+                @if (!_AllSteps && job.Steps.Count > 3)
+                {
+                    <button type="button" class="btn btn-link btn-sm" @onclick="() => _AllSteps = true"><i class="bi bi-arrow-right" aria-hidden="true"></i> @T("Voir les {0} autres étapes", job.Steps.Count - 3)</button>
+                }
+                @if (failed && OperationRetryRules.MissingReason(op) is { } lotMissing)
+                {
+                    <p class="text-muted small opn-no-retry">@lotMissing</p>
+                }
+                <a class="btn btn-secondary btn-sm opn-job-link" href="/jobs/@Uri.EscapeDataString(job.Id)"><i class="bi bi-gear-wide-connected" aria-hidden="true"></i> @T("Ouvrir le lot")</a>
+            }
+            else
+            {
+                @if (parsed is { } p)
+                {
+                    <div class="opn-facts">
+                        <div class="opn-fact"><span class="opn-fact-k"><i class="bi bi-box" aria-hidden="true"></i> @T("Objet")</span><strong>@p.Code.Object</strong><span>@(OperationCatalog.ObjectLabel(p.Code.Object) ?? "—")</span></div>
+                        <div class="opn-fact"><span class="opn-fact-k"><i class="bi bi-lightning" aria-hidden="true"></i> @T("Fonction")</span><strong>@p.Code.Function</strong><span>@(OperationCatalog.FunctionLabel(p.Code) is { } fl ? OperationCatalog.Capitalized(fl) : "—")</span></div>
+                        <div class="opn-fact"><span class="opn-fact-k"><i class="bi bi-buildings" aria-hidden="true"></i> @T("Datacenter")</span><strong>@p.Datacenter</strong><span>@(main?.DatacenterName ?? "—")</span></div>
+                        <div class="opn-fact"><span class="opn-fact-k"><i class="bi bi-calendar3" aria-hidden="true"></i> @T("Mois@@durée")</span><strong>@($"{p.Year % 100:00}{p.Month:X}")</strong><span>@(new DateTime(2000 + p.Year, Math.Clamp(p.Month, 1, 12), 1).ToString("MMMM yyyy", System.Globalization.CultureInfo.CurrentCulture))</span></div>
+                        <div class="opn-fact"><span class="opn-fact-k"><i class="bi bi-hash" aria-hidden="true"></i> @T("N°")</span><strong>@p.Sequence</strong><span>@T("du mois")</span></div>
+                    </div>
+                }
+
+                @if (failed && error is not null)
+                {
+                    <div class="opn-fail" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <span><strong>@T("Échec en {0} :", AuditDisplay.Duration(OperationRetryRules.DurationMsOf(_Operation)))</strong> <ProxmoxMessage Raw="@error"/></span></div>
+                }
+
+                @if (main is not null)
+                {
+                    <div class="opn-body">
+                        <dl class="opn-facts">
+                            <dt>@T("Cible")</dt><dd>@(AuditDisplay.EntityName(main) ?? main.EntityId)@(main.EntityType is AuditEntityTypes.VirtualMachine or AuditEntityTypes.Container ? $" (VM {main.EntityId})" : "")</dd>
+                            <dt>@T("Lancée par")</dt><dd>@PersonNames.Display(main.UserEmail)</dd>
+                            <dt>@T("Quand")</dt><dd>@DisplayFormat.DateTime(main.Timestamp)</dd>
+                            <dt>@T("Durée")</dt><dd>@AuditDisplay.Duration(OperationRetryRules.DurationMsOf(_Operation), AuditDisplay.Status(main) == AuditEntryStatus.Running)</dd>
+                            @if (task is not null)
+                            {
+                                <dt>@T("Nœud")</dt><dd>@task.Node</dd>
+                            }
+                        </dl>
+                        <ol class="opn-timeline" aria-label="@T("Déroulé")">
+                            @foreach (var step in Timeline())
+                            {
+                                <li class="opn-t-@step.Tone">@if (step.Icon == "bi-arrow-repeat") { <RunningIcon /> } else { <i class="bi @step.Icon" aria-hidden="true"></i> }<span class="opn-t-text"><strong>@step.Title</strong><span class="text-muted small">@step.Sub</span></span><span class="text-muted small">@step.Time</span></li>
+                            }
+                        </ol>
+                    </div>
+                    <div class="opn-actions">
+                        @if (_Retry is { } retry)
+                        {
+                            @* "Retry": the same action on the same VM, a new operation through the usual window (arming included). *@
+                            var why = OperationRetryRules.Refusal(retry, _RetryGuest, _Access.IsViewingAs);
+                            <button type="button" class="btn btn-sm btn-cmd act-blue" disabled="@(why is not null || _Retrying)" @onclick="RetryAsync"
+                                    title="@OperationRetryRules.Title(retry, why, _RetryArming)">
+                                <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")
+                            </button>
+                        }
+                        @if (_Retry is null && failed && job is null && OperationRetryRules.MissingReason(op) is { } missing)
+                        {
+                            <span class="text-muted small opn-no-retry">@missing</span>
+                        }
+                        @if (failed && task is not null)
+                        {
+                            <AiExplainButton @key="task.Upid" Load="() => ExplainAsync(task)" Target="@AiSolutionRunner.ForTask(task)"/>
+                        }
+                        @if (main.EntityType is AuditEntityTypes.VirtualMachine or AuditEntityTypes.Container && main.DatacenterId is { Length: > 0 } dc && int.TryParse(main.EntityId, out var vmId))
+                        {
+                            <a class="btn btn-outline-secondary btn-sm" href="@AppLinks.Guest(dc, vmId)"><i class="bi bi-pc-display" aria-hidden="true"></i> @T("Ouvrir la VM")</a>
+                        }
+                    </div>
+                }
+            }
+        </section>
+    </div>
+}
+
+@code {
+    private OperationDto? _Operation;
+    private ErrorDetail? _Error;
+    private bool _Loading = true;
+    private bool _AllSteps;
+    private string? _Loaded;
+    private OperationRetry? _Retry;
+    private GuestDetailDto? _RetryGuest;
+    private DatacenterRef? _RetryDatacenter;
+    private bool _Retrying;
+    private bool _RetryArming;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? AuthState { get; set; }
+
+    [Parameter]
+    public string Number { get; set; } = "";
+
+    private string Link => _Navigation.ToAbsoluteUri($"/operations/{Uri.EscapeDataString(OperationNumber.ShortOf(_Operation?.Number ?? Number) ?? Number)}").ToString();
+
+    /// <summary>Entry that carries the operation: the first one that is not an arming (otherwise the first one).</summary>
+    private AuditEntryDto? Main => OperationRetryRules.MainOf(_Operation);
+
+    private TaskState State => Main is { } e ? AuditDisplay.Status(e) switch
+    {
+        AuditEntryStatus.Running => TaskState.Running,
+        AuditEntryStatus.Warning or AuditEntryStatus.Interrupted => TaskState.Warning,
+        AuditEntryStatus.Error => TaskState.Error,
+        _ => TaskState.Ok
+    } : TaskState.Ok;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Prerender (F5, typed address): the page and its spinner right away, the read once the page is interactive.
+        if (!RendererInfo.IsInteractive || _Loaded == Number)
+            return;
+        _Loaded = Number;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        (_Loading, _Error, _Operation, _AllSteps) = (true, null, null, false);
+        (_Retry, _RetryGuest, _RetryDatacenter) = (null, null, null);
+        var response = await _Api.GetOperationAsync(Number);
+        // Unknown or not visible: the same response (404), the same screen.
+        if (response.Error is { } error && error.Code != ApiErrorCodes.NotFound)
+            _Error = error;
+        else
+            _Operation = response.Data;
+        await LoadRetryAsync();
+        _Loading = false;
+    }
+
+    /// <summary>
+    ///     "Retry": only for an operation that can be run again as is and a person who has the right to power a VM; the VM and
+    ///     its datacenter re-read (current state, function on it, datacenter protection for the window).
+    /// </summary>
+    private async Task LoadRetryAsync()
+    {
+        if (OperationRetryRules.Of(_Operation) is not { } retry || AuthState is null)
+            return;
+        var user = (await AuthState).User;
+        if (_Access.IsViewingAs || !UserRoles.PowerVm.Split(',').Any(user.IsInRole))
+            return;
+        var guest = _Api.GetGuestAsync(retry.DatacenterId, retry.VmId);
+        var datacenter = _Api.GetDatacenterAsync(retry.DatacenterId);
+        _RetryGuest = (await guest).Data;
+        var dcResponse = await datacenter;
+        _RetryArming = OperationRetryRules.NeedsArming(dcResponse.Data?.Arming);
+        // Unreadable datacenter: the most cautious window (production), never a one-click start.
+        _RetryDatacenter = dcResponse.Data is { } dc
+            ? new DatacenterRef(dc.Id, dc.Name, dc.Protection)
+            : new DatacenterRef(retry.DatacenterId, Main?.DatacenterName ?? "", DatacenterProtection.Production);
+        _Retry = retry;
+    }
+
+    /// <summary>Run again through the action's usual window (confirmation, arming, audit "relaunched from operation N"), then the new operation.</summary>
+    private async Task RetryAsync()
+    {
+        if (_Retry is not { } retry || _RetryGuest is not { } guest || _RetryDatacenter is not { } datacenter)
+            return;
+        _Retrying = true;
+        try
+        {
+            var result = await Wilco.Pages.Vms.VmDetail.RunPowerAsync(_Runner, _Api, datacenter, guest.Summary, retry.Action, retry.Number);
+            if (OperationNumber.PagePath(result?.OperationNumber) is { } path)
+                _Navigation.NavigateTo(path);
+        }
+        finally
+        {
+            _Retrying = false;
+        }
+    }
+
+    private sealed record TimelineStep(string Icon, string Tone, string Title, string Sub, string Time);
+
+    /// <summary>Arming, start, Proxmox task, outcome: read from the audit entries of the operation (oldest first).</summary>
+    private IEnumerable<TimelineStep> Timeline()
+    {
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        foreach (var e in _Operation?.Entries ?? [])
+        {
+            var time = e.Timestamp.ToLocalTime().ToString("HH:mm:ss", culture);
+            if (e.Action is AuditActions.Arm or AuditActions.TokenArmingGrant)
+            {
+                yield return new TimelineStep("bi-lock", "info", T("Armement de {0}", e.DatacenterName ?? e.EntityName ?? ""), T("{0}, code d'armement", PersonNames.Display(e.UserEmail)), time);
+                continue;
+            }
+
+            // A job has two entries: start (OK), then end (the outcome); the end is not a second "Start", the start not an outcome.
+            // An action on the job (Skip, Continue, manual answer) is neither one nor the other: its detail says what was done.
+            if (AuditDisplay.IsJobGesture(e))
+                yield return new TimelineStep("bi-hand-index-thumb", "info", T("Geste sur le job"), e.Details ?? "", time);
+            else
+                yield return new TimelineStep("bi-play", "info", AuditDisplay.IsJobEnd(e) ? T("Fin du job") : T("Lancement"), AuditDisplay.LaunchLine(e.Action, AuditDisplay.EntityName(e), e.Details), time);
+            if (AuditDisplay.TaskOf(e) is { } task)
+                yield return new TimelineStep("bi-hdd-rack", "info", T("Tâche Proxmox {0}", task.Type), $"{task.Node} · {OperationCatalog.ShortUpid(e.Upid!)}", time);
+            var status = AuditDisplay.Status(e);
+            if ((AuditDisplay.IsJobStart(e) || AuditDisplay.IsJobGesture(e)) && status == AuditEntryStatus.Ok)
+                continue;
+            // Task stopped by "Skip": a skipped step, not a failure.
+            if (status == AuditEntryStatus.Error && AuditDisplay.PassGestureOf(_Operation?.Entries ?? [], e) is { } pass)
+            {
+                // Time of the "Skip" action, not that of the task.
+                yield return new TimelineStep("bi-skip-forward", "warn", T("Interrompue"), T("Arrêtée par Passer"),
+                    pass.Timestamp.ToLocalTime().ToString("HH:mm:ss", culture));
+                continue;
+            }
+
+            yield return status switch
+            {
+                AuditEntryStatus.Error => new TimelineStep("bi-x-lg", "bad", T("Échec"), AuditDisplay.TaskError(e) ?? e.Details ?? "", time),
+                AuditEntryStatus.Warning => new TimelineStep("bi-exclamation-triangle", "warn", T("Avertissements"), AuditDisplay.TaskError(e) ?? "", time),
+                AuditEntryStatus.Interrupted => new TimelineStep("bi-stop-circle", "warn", T("Interrompue"), T("Arrêtée en {0}", AuditDisplay.Duration(e.DurationMs)), time),
+                AuditEntryStatus.Running => new TimelineStep("bi-arrow-repeat", "info", T("En cours"), "", time),
+                _ => new TimelineStep("bi-check2-circle", "ok", T("Terminée"), T("OK en {0}", AuditDisplay.Duration(e.DurationMs > 0 ? e.DurationMs : OperationRetryRules.DurationMsOf(_Operation))), time)
+            };
+        }
+    }
+
+    /// <summary>"Explain" request on the task log, read on click; null if it is unreadable.</summary>
+    private async Task<AiExplainRequest?> ExplainAsync(TaskDto task)
+    {
+        var log = (await _Api.GetTaskLogAsync(task.DatacenterId, task.Upid)).Data;
+        return log is null ? null : AiSolutionRules.ForTask(task, log.Lines);
+    }
+}

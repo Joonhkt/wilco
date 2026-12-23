@@ -1,0 +1,31 @@
+@* State of an Uptime Kuma probe: up, down, pending, maintenance, no measure. *@
+<span class="badge rounded-pill @BadgeClass" title="@Title">
+    <i class="bi @Icon" aria-hidden="true"></i> @ConnectorText.UptimeStatus(Status)
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public UptimeStatus Status { get; set; }
+
+    /// <summary>Tooltip (message of the last heartbeat, for example).</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    private string BadgeClass => Status switch
+    {
+        UptimeStatus.Up => "badge-success",
+        UptimeStatus.Down => "badge-danger",
+        UptimeStatus.Pending => "badge-warning",
+        UptimeStatus.Maintenance => "badge-info",
+        _ => "badge-secondary"
+    };
+
+    private string Icon => Status switch
+    {
+        UptimeStatus.Up => "bi-check-circle",
+        UptimeStatus.Down => "bi-x-octagon",
+        UptimeStatus.Pending => "bi-hourglass-split",
+        UptimeStatus.Maintenance => "bi-tools",
+        _ => "bi-question-circle"
+    };
+}

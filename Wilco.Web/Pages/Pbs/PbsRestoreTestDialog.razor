@@ -1,0 +1,76 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Test the restore" of a PBS group, a single window: what the test does, then the target and arming at the bottom
+    (OperationTargetCard). The test itself is a job: temporary VM on the free number, cards disconnected, started, then deleted.
+*@
+<ArmedDialog @ref="_Dialog" Title="@T("Tester la restauration")" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Group is { } group && _Datacenter is { } dc)
+        {
+            <p>@T("La dernière sauvegarde de {0} est restaurée dans une VM temporaire, cartes réseau débranchées : elle ne répond jamais à la place de la vraie.", PbsOperationRules.Label(group.BackupType, group.BackupId))</p>
+            <p class="text-muted small">@T("{app} la démarre, attend son agent, puis l'arrête et la supprime, même en échec. La VM d'origine n'est pas touchée.")</p>
+            <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(dc, PbsOperationRules.Label(group.BackupType, group.BackupId), Passkey: PasskeyPlan.ForTool(ToolIds.PbsRestoreTest, kind: EndpointKind.Pbs))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Group is null || _Access.IsViewingAs)" OnClick="RunAsync">
+            <i class="bi bi-clipboard-check" aria-hidden="true"></i> @T("Tester la restauration")
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private PbsGroupDto? _Group;
+    private DatacenterRef? _Datacenter;
+    private ErrorDetail? _Error;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public string ServerId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Store { get; set; } = "";
+
+    /// <summary>Test started: the panel reads the latest result again.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    /// <summary>Opens the window for the group, tested by the datacenter that writes to its datastore.</summary>
+    public async Task ShowAsync(PbsGroupDto group, PbsWriterDto writer)
+    {
+        _Busy = false;
+        (_Group, _Ready, _Busy, _Error) = (group, false, false, null);
+        var dc = await _Api.GetDatacenterAsync(writer.DatacenterId);
+        _Datacenter = new DatacenterRef(writer.DatacenterId, writer.DatacenterName, dc.Data?.Protection ?? DatacenterProtection.Production);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Group is not { } group || _Datacenter is not { } dc)
+            return;
+        _Busy = true;
+        var result = await _Runner.RunInFormAsync(() => _Api.TestPbsRestoreAsync(dc.Id, ServerId, Store, group.Namespace,
+            new PbsRestoreTestRequest { BackupType = group.BackupType, BackupId = group.BackupId }), T("Tester la restauration"), error => _Error = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+
+    private void OnClosed() => (_Group, _Datacenter) = (null, null);
+}

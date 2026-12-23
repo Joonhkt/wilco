@@ -1,0 +1,294 @@
+@*
+    Access diagram: the application on the left, a line to
+    each datacenter then each PBS (green: main URL; orange dashes: fallback URL in use; red dots: unreachable;
+    gray: not checked yet), the TLS policy placed on the line, and for each one its entry URLs with their state and ping. A click
+    selects the infrastructure detailed in the right panel: entries, TLS, protection, token, default backup, Test, Edit.
+    On a narrow screen, the diagram becomes a list.
+*@
+@{
+    var count = Endpoints.Count;
+    var selected = Endpoints.FirstOrDefault(e => Key(e.Kind, e.Id) == SelectedKey) ?? Endpoints.FirstOrDefault();
+}
+<div class="amap">
+    <section class="amap-canvas" aria-label="@T("Schéma des accès")" style="--amap-height: @(Math.Max(440, count * 130 + 40))px">
+        <span class="amap-blob" aria-hidden="true"></span>
+        <svg class="amap-lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            @for (var i = 0; i < count; i++)
+            {
+                var y = Row(i, count);
+                var link = InfrastructureRules.Link(InfrastructureRules.Entries(Endpoints[i], StatusOf(Endpoints[i])));
+                <path class="amap-line @link.ToString().ToLowerInvariant()" d="@Invariant($"M24 50 C 38 50, 38 {y:0.##}, 52 {y:0.##}")" vector-effect="non-scaling-stroke"/>
+            }
+        </svg>
+
+        <div class="amap-hub">
+            <span class="amap-hub-logo">
+                <span class="amap-hub-shape" aria-hidden="true"></span>
+                <img src="/logo.svg" alt="@AppIdentity.Name" class="brand-logo"/>
+            </span>
+            <strong>@AppIdentity.Name</strong>
+            <span class="amap-hub-note" title="@T("Secret des jetons chiffré au repos (AES-256-GCM), jamais renvoyé à l'interface")">
+                <i class="bi bi-shield-lock-fill" aria-hidden="true"></i>@T("AES-256")
+            </span>
+        </div>
+
+        @for (var i = 0; i < count; i++)
+        {
+            var endpoint = Endpoints[i];
+            var y = Row(i, count);
+            var tls = InfrastructureRules.Tls(endpoint);
+            <span class="amap-tls @(tls == TlsPolicy.Unverified ? "weak" : "")" style="--amap-y: @Invariant($"{25 + y / 2:0.##}")%"
+                  title="@T("{0} : {1}", endpoint.Name, InfrastructureRules.TlsLabel(tls))">
+                <i class="bi @InfrastructureRules.TlsIcon(tls)" aria-hidden="true"></i>
+            </span>
+        }
+
+        @for (var i = 0; i < count; i++)
+        {
+            var endpoint = Endpoints[i];
+            var y = Row(i, count);
+            var status = StatusOf(endpoint);
+            var entries = InfrastructureRules.Entries(endpoint, status);
+            var isPbs = endpoint.Kind == EndpointKind.Pbs;
+            var isSelected = ReferenceEquals(endpoint, selected);
+            <article class="amap-node @(isSelected ? "selected" : "")" style="--amap-y: @Invariant($"{y:0.##}")%" @onclick="() => Select(endpoint)">
+                <span class="amap-node-head">
+                    @if (isPbs)
+                    {
+                        <i class="bi bi-archive-fill amap-node-kind" aria-hidden="true" title="@T("Proxmox Backup Server")"></i>
+                    }
+                    else if (endpoint.Protection == DatacenterProtection.Production)
+                    {
+                        <i class="bi bi-lock-fill amap-node-kind production" aria-hidden="true" title="@T("Production")"></i>
+                    }
+                    else
+                    {
+                        <i class="bi bi-flask amap-node-kind test" aria-hidden="true" title="@T("Test")"></i>
+                    }
+                    <button type="button" class="amap-node-name" aria-pressed="@(isSelected ? "true" : "false")" @onclick="() => Select(endpoint)"
+                            @onclick:stopPropagation="true">@endpoint.Name</button>
+                    <span class="amap-node-version">
+                        @if (status?.Version is { } version)
+                        {
+                            @($"{(isPbs ? "PBS" : "PVE")} {version}")
+                            @if (isPbs && status.DatastoreCount is { } stores)
+                            {
+                                @(" · " + Words.N(stores, "datastore", "datastores"))
+                            }
+                        }
+                    </span>
+                </span>
+                <span class="amap-chips">
+                    @foreach (var entry in entries)
+                    {
+                        <span class="amap-chip @EntryCss(entry)" title="@EntryTitle(entry)">
+                            @if (entry.State == EntryState.Down)
+                            {
+                                <i class="bi bi-x-octagon-fill" aria-hidden="true"></i>
+                            }
+                            else
+                            {
+                                <span class="amap-dot" aria-hidden="true"></span>
+                            }
+                            @InfrastructureRules.ShortHost(entry.Url)@(entry is { Serving: true, LatencyMs: { } ms } ? T(" · {0} ms", ms) : "")
+                        </span>
+                    }
+                </span>
+            </article>
+        }
+
+        <div class="amap-legend" aria-label="@T("Légende")">
+            <span><span class="amap-legend-line primary" aria-hidden="true"></span>@T("principale")</span>
+            <span><span class="amap-legend-line fallback" aria-hidden="true"></span>@T("secours en service")</span>
+            <span><span class="amap-legend-line down" aria-hidden="true"></span>@T("injoignable")</span>
+        </div>
+    </section>
+
+    @if (selected is not null)
+    {
+        var status = StatusOf(selected);
+        var entries = InfrastructureRules.Entries(selected, status);
+        var tls = InfrastructureRules.Tls(selected);
+        var isPbs = selected.Kind == EndpointKind.Pbs;
+        var test = Tests.GetValueOrDefault(Key(selected.Kind, selected.Id));
+        var testing = test?.IsRunning == true;
+        <aside class="amap-panel" aria-label="@selected.Name">
+            <div class="amap-panel-head">
+                <span class="amap-panel-icon" aria-hidden="true"><i class="bi @(isPbs ? "bi-archive-fill" : "bi-buildings-fill")"></i></span>
+                <div class="amap-panel-title">
+                    <h2><a href="@(isPbs ? $"{AppLinks.Pbs(selected.Id)}" : $"{AppLinks.Datacenter(selected.Id)}")">@selected.Name</a><span class="amap-dot-title" aria-hidden="true">.</span></h2>
+                    <span>@(string.IsNullOrWhiteSpace(selected.Description) ? isPbs ? T("Proxmox Backup Server") : T("Proxmox VE") : selected.Description)</span>
+                </div>
+                <EndpointMenu Endpoint="selected" OnDelete="OnDelete"/>
+            </div>
+
+            <div class="amap-panel-block">
+                <span class="amap-panel-label">@T("Entrées")</span>
+                <ol class="amap-entries">
+                    @foreach (var entry in entries)
+                    {
+                        <li class="@(entry.Serving ? "serving" : "")" title="@EntryTitle(entry)">
+                            <i class="bi @(entry.State switch { EntryState.Up => "bi-check-circle-fill up", EntryState.Down => "bi-x-octagon-fill down", _ => "bi-question-circle-fill" })"
+                               aria-hidden="true"></i>
+                            <code>@entry.HostPort</code>
+                            <span class="amap-entry-state @(entry.State == EntryState.Down ? "down" : "")">
+                                @(entry.State switch
+                                {
+                                    EntryState.Down => T("injoignable"),
+                                    EntryState.Up when entry.LatencyMs is { } ms => $"{ms} ms",
+                                    EntryState.Up => T("répond"),
+                                    _ => T("non vérifiée")
+                                })
+                            </span>
+                        </li>
+                    }
+                </ol>
+            </div>
+
+            <div class="amap-tiles">
+                <span class="amap-tile" title="@InfrastructureRules.TlsLabel(tls)">
+                    <i class="bi @InfrastructureRules.TlsIcon(tls) @(tls == TlsPolicy.Unverified ? "weak" : "ok")" aria-hidden="true"></i>
+                    <strong>@InfrastructureRules.TlsLabel(tls)</strong>
+                </span>
+                @if (selected.Protection == DatacenterProtection.Production)
+                {
+                    <span class="amap-tile production" title="@T("Production : lecture seule par défaut, armement avant d'agir (tracé dans l'audit)")">
+                        <i class="bi bi-lock-fill" aria-hidden="true"></i>
+                        <strong>@T("Production")</strong>
+                    </span>
+                }
+                else
+                {
+                    <span class="amap-tile test" title="@T("Test : armé d'office, les actions ne demandent qu'une confirmation")">
+                        <i class="bi bi-flask" aria-hidden="true"></i>
+                        <strong>@T("Test")</strong>
+                    </span>
+                }
+                <span class="amap-tile" title="@(T("Jeton {0} · {1}", selected.TokenId, (selected.HasTokenSecret ? T("secret enregistré") : T("secret manquant"))))">
+                    <i class="bi bi-key-fill info" aria-hidden="true"></i>
+                    <code>@InfrastructureRules.TokenName(selected.TokenId)</code>
+                </span>
+                @if (isPbs)
+                {
+                    <span class="amap-tile" title="@T("Datastores visibles par le jeton à la dernière vérification")">
+                        <i class="bi bi-database-fill info" aria-hidden="true"></i>
+                        <strong>@(status?.DatastoreCount is { } stores ? Words.N(stores, "datastore", "datastores") : T("Datastores"))</strong>
+                    </span>
+                }
+                else
+                {
+                    <span class="amap-tile" title="@(selected.BackupDefaults.Storage is { } storage ? T("Sauvegarde par défaut : {0}, mode {1}", storage, selected.BackupDefaults.Mode?.ToString() ?? T("non imposé")) : T("Aucune sauvegarde par défaut"))">
+                        <i class="bi bi-archive-fill info" aria-hidden="true"></i>
+                        <strong>@(selected.BackupDefaults.Storage ?? T("Aucune sauvegarde"))</strong>
+                    </span>
+                }
+            </div>
+
+            <EndpointTestResult Endpoint="selected" Test="test" OnRights="OpenRightsAsync"/>
+
+            <div class="amap-panel-actions" data-row-fit="actions">
+                <button type="button" class="btn btn-primary btn-cmd amap-test" data-rf-keep @onclick="() => OnTest.InvokeAsync(selected)" disabled="@testing">
+                    @if (testing)
+                    {
+                        <LoadingSpinner Inline/>
+                    }
+                    else
+                    {
+                        <i class="bi bi-wifi" aria-hidden="true"></i>
+                    }
+                    @(test is null ? T("Tester la connexion") : T("Retester"))
+                </button>
+                <button type="button" class="btn btn-cmd act-blue" data-rf-keep @onclick="() => OnEdit.InvokeAsync(selected)"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+                @* As on the card (Cards view): without any state condition; PBS: on its page. *@
+                @if (isPbs)
+                {
+                    <a class="btn btn-cmd act-blue" data-rf-keep href="@AppLinks.Pbs(selected.Id)">
+                        <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier les droits")
+                    </a>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-cmd act-blue" data-rf-keep @onclick="OpenRightsAsync">
+                        <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier les droits")
+                    </button>
+                }
+            </div>
+            @if (!isPbs)
+            {
+                <TokenRightsDialog @ref="_Rights"/>
+            }
+        </aside>
+    }
+</div>
+
+@code {
+    private TokenRightsDialog? _Rights;
+
+    /// <summary>"Check rights" (PVE datacenter): the window with the rights of the chosen node's token.</summary>
+    private async Task OpenRightsAsync()
+    {
+        if (_Rights is not null && (Endpoints.FirstOrDefault(e => Key(e.Kind, e.Id) == SelectedKey) ?? Endpoints.FirstOrDefault()) is { } endpoint)
+            await _Rights.OpenAsync(endpoint);
+    }
+
+    /// <summary>Datacenters then PBS servers, in the order of the diagram.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DatacenterDto> Endpoints { get; set; } = [];
+
+    /// <summary>Last connection check of each one (key: <see cref="Key" />).</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, InfraStatusDto> Statuses { get; set; } = new Dictionary<string, InfraStatusDto>();
+
+    /// <summary>Tests started from the page (key: <see cref="Key" />).</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, EndpointTestState> Tests { get; set; } = new Dictionary<string, EndpointTestState>();
+
+    /// <summary>Infrastructure detailed in the panel (key: <see cref="Key" />); the first one if none.</summary>
+    [Parameter]
+    public string? SelectedKey { get; set; }
+
+    [Parameter]
+    public EventCallback<string> SelectedKeyChanged { get; set; }
+
+    [Parameter]
+    public EventCallback<DatacenterDto> OnTest { get; set; }
+
+    [Parameter]
+    public EventCallback<DatacenterDto> OnEdit { get; set; }
+
+    [Parameter]
+    public EventCallback<DatacenterDto> OnDelete { get; set; }
+
+    /// <summary>Key of an infrastructure in <see cref="Statuses" />: a datacenter and a PBS may have the same identifier.</summary>
+    public static string Key(EndpointKind kind, string id) => $"{kind}:{id}";
+
+    private InfraStatusDto? StatusOf(DatacenterDto endpoint) => Statuses.GetValueOrDefault(Key(endpoint.Kind, endpoint.Id));
+
+    /// <summary>Height (in % of the diagram) of line <paramref name="index" /> out of <paramref name="count" />: lines evenly spread.</summary>
+    private static double Row(int index, int count) => (index + 0.5) * 100 / count;
+
+    private static string Invariant(FormattableString value) => value.ToString(CultureInfo.InvariantCulture);
+
+    private Task Select(DatacenterDto endpoint) => SelectedKeyChanged.InvokeAsync(Key(endpoint.Kind, endpoint.Id));
+
+    private static string EntryCss(EntryView entry) => entry switch
+    {
+        { State: EntryState.Down } => "down",
+        { State: EntryState.Up, Serving: true, IsPrimary: true } => "primary",
+        { State: EntryState.Up, Serving: true } => "fallback",
+        { State: EntryState.Up } => "standby",
+        _ => "unknown"
+    };
+
+    private static string EntryTitle(EntryView entry)
+    {
+        var role = entry.IsPrimary ? T("URL principale") : T("URL de secours {0}", entry.Index);
+        var state = entry.State switch
+        {
+            EntryState.Down => entry.Error is { } error ? T("ne répond pas : {0}", error) : T("ne répond pas"),
+            EntryState.Up => entry.Serving ? T("en service") : T("répond"),
+            _ => T("pas encore vérifiée")
+        };
+        return $"{role} ({entry.Url}) · {state}{(entry.LatencyMs is { } ms ? T(" · {0} ms", ms) : "")}";
+    }
+}

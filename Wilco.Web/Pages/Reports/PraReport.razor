@@ -1,0 +1,121 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _Settings
+
+@*
+    Capacity on failure: one section per datacenter, those to handle first; last background reading, "Read
+    now" reads Proxmox again. VMs already accepted as a known risk come from the "Ignore" decisions of Health.
+*@
+@if (_Loaded == 0)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    var ordered = Datacenters.Select(d => (Dc: d, State: _States.GetValueOrDefault(d.Id)))
+        .OrderBy(x => x.State?.Report is { } r ? (PraView.ToTreat(r, _Decisions) ? 0 : 1) : 2)
+        .ThenBy(x => x.Dc.Name, StringComparer.CurrentCultureIgnoreCase)
+        .ToList();
+    @* "Only items to handle" hides nothing: healthy datacenters stay, collapsed, to simulate the loss of a host. *@
+    var treat = ordered.Count(x => x.State?.Report is not { } r || PraView.ToTreat(r, _Decisions));
+    @if (OnlyToTreat && treat == 0)
+    {
+        <p class="pra-none"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Rien à traiter : les VM de chaque nœud repartiraient sur les autres.")</p>
+    }
+    @foreach (var (dc, state) in ordered)
+    {
+        var toTreat = state?.Report is not { } report || PraView.ToTreat(report, _Decisions);
+        <PraDatacenter @key="(dc.Id, Generation, OnlyToTreat)" Datacenter="dc" Report="state?.Report" Error="state?.Error" Decisions="_Decisions"
+                       Open="!Collapsed && (!OnlyToTreat || toTreat)" Durations="_Durations" OnRetry="() => LoadOneAsync(dc, true)" OnDecided="LoadDecisionsAsync"/>
+    }
+}
+
+@code {
+    private sealed class Load
+    {
+        public CapacityReportDto? Report { get; set; }
+        public ErrorDetail? Error { get; set; }
+    }
+
+    private readonly Dictionary<string, Load> _States = new(StringComparer.Ordinal);
+    private IReadOnlyList<HealthDecisionDto> _Decisions = [];
+    private IReadOnlyList<int> _Durations = [7, 30, 90];
+    private int _LoadedKey = -1;
+    private int _Loaded;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DatacenterDto> Datacenters { get; set; } = [];
+
+    [Parameter]
+    public int RefreshKey { get; set; }
+
+    /// <summary>New reading announced in the header ("Read now"): in progress, then finished with the time of the reading.</summary>
+    [Parameter]
+    public EventCallback<ReportReading> Reading { get; set; }
+
+    [Parameter]
+    public bool OnlyToTreat { get; set; }
+
+    [Parameter]
+    public bool Collapsed { get; set; }
+
+    [Parameter]
+    public int Generation { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (RefreshKey == _LoadedKey)
+            return;
+        // First display: the last background reading; "Read now" (key changed afterwards) reads Proxmox again.
+        var refresh = _LoadedKey != -1;
+        _LoadedKey = RefreshKey;
+        var values = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var setting in new[] { HealthSettings.IgnoreShortDays, HealthSettings.IgnoreMediumDays, HealthSettings.IgnoreLongDays })
+            values[setting.Key] = await _Settings.GetIntegerAsync(setting);
+        _Durations = HealthSettings.IgnoreDurations(d => values[d.Key]);
+        DateTimeOffset? readAt = null;
+        try
+        {
+            // "Read now": one job for all the datacenters (seen in Tasks), then the reading done, the failure of each one next to it.
+            var failures = refresh ? await RefreshAllAsync() : null;
+            readAt = failures is { Count: 0 } ? DateTimeOffset.UtcNow : null;
+            await Task.WhenAll([LoadDecisionsAsync(), .. Datacenters.Select(d => LoadOneAsync(d, false, failures?.GetValueOrDefault(d.Name)))]);
+            // First display: the time of the readings served (the oldest), read again or not, rather than that of the reports summary.
+            var reads = _States.Values.Select(s => s.Report?.ReadAt).OfType<DateTimeOffset>().ToList();
+            readAt ??= reads.Count > 0 ? reads.Min() : null;
+            _Loaded++;
+        }
+        finally
+        {
+            await Reading.InvokeAsync(new ReportReading(false, readAt));
+        }
+    }
+
+    /// <summary>Reads all datacenters again in one job; returns the failure of each one, by name (the job step carries its name).</summary>
+    private async Task<IReadOnlyDictionary<string, ErrorDetail>> RefreshAllAsync()
+    {
+        var response = await _Api.RefreshReportAsync("pra");
+        if (response.Error is { } error)
+            return Datacenters.ToDictionary(d => d.Name, _ => error, StringComparer.Ordinal);
+        return (response.Data?.Steps ?? []).Where(s => s.State == JobState.Error)
+            .ToDictionary(s => s.Label, s => new ErrorDetail { Code = ApiErrorCodes.InternalError, Message = s.Message ?? "" }, StringComparer.Ordinal);
+    }
+
+    private async Task LoadDecisionsAsync()
+    {
+        var response = await _Api.GetHealthDecisionsAsync();
+        if (response.Success)
+            _Decisions = [.. (response.Data ?? []).Where(d => d.Active && d.Check == PraView.Check)];
+        StateHasChanged();
+    }
+
+    private async Task LoadOneAsync(DatacenterDto datacenter, bool refresh, ErrorDetail? failure = null)
+    {
+        var state = _States.TryGetValue(datacenter.Id, out var existing) ? existing : _States[datacenter.Id] = new Load();
+        var response = await _Api.GetCapacityAsync(datacenter.Id, refresh);
+        (state.Report, state.Error) = response.Success ? (response.Data, null) : (state.Report, response.Error);
+        // New reading failed: the previous reading stays, with the reason (never silently).
+        state.Error = failure ?? state.Error;
+        StateHasChanged();
+    }
+}

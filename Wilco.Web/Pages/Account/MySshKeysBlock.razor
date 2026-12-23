@@ -1,0 +1,132 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject IDialogService _Dialogs
+
+@*
+    My account › My SSH keys: my public keys, ticked by default in New VM, Clone and Lab, for me
+    only; paste to add (refusal under the field: unreadable line, RSA under 2,048 bits, already there), the trash icon to remove. In
+    "View as": the person's keys, read only.
+*@
+@if (_Keys is null)
+{
+    <FormError Message="@_LoadError"/>
+}
+else if (_Keys.Count == 0)
+{
+    <div class="acct-empty">
+        <i class="bi bi-key" aria-hidden="true"></i>
+        <strong>@T("Aucune clé")</strong>
+        @if (!ViewAs)
+        {
+            <span>@T("Collez votre clé publique : elle sera cochée d'office dans Nouvelle VM, Cloner et Labo.")</span>
+        }
+    </div>
+}
+else
+{
+    <div class="acct-list">
+        @foreach (var key in _Keys)
+        {
+            <div class="acct-row">
+                <i class="bi bi-key-fill" aria-hidden="true"></i>
+                <span class="acct-row-text">
+                    <strong>@key.Name</strong>
+                    <small>@KeyType(key) · @key.Fingerprint · @T("ajoutée le {0:dd/MM}", key.AddedAt.ToLocalTime())</small>
+                </span>
+                @if (!ViewAs)
+                {
+                    <button type="button" class="btn btn-icon" title="@T("Retirer la clé {0}", key.Name)" aria-label="@T("Retirer la clé {0}", key.Name)" disabled="@_Busy"
+                            @onclick="() => RemoveAsync(key)">
+                        <i class="bi bi-trash" aria-hidden="true"></i>
+                    </button>
+                }
+            </div>
+        }
+    </div>
+}
+
+@if (_Keys is not null && !ViewAs)
+{
+    <div class="msk-paste">
+        <textarea class="form-control @(_Error is null ? "" : "is-invalid")" rows="2" placeholder="@T("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExemple moi@poste")" spellcheck="false"
+                  aria-label="@T("Ma clé SSH publique")" @bind="_Pasted" @bind:event="oninput" @bind:after="() => _Refused = null"></textarea>
+        <button type="button" class="btn btn-secondary" disabled="@(_Busy || string.IsNullOrWhiteSpace(_Pasted) || _Error is not null)" @onclick="AddAsync">
+            <i class="bi bi-key" aria-hidden="true"></i> @T("Ajouter")
+        </button>
+    </div>
+    @if (_Error is { } error)
+    {
+        <p class="msk-err" role="alert"><i class="bi bi-exclamation-circle" aria-hidden="true"></i>@error</p>
+    }
+}
+
+@code {
+    private List<LaboSshKeyDto>? _Keys;
+    private string? _LoadError;
+    private string _Pasted = "";
+    private string? _Refused;
+    private bool _Busy;
+
+    /// <summary>"View as": read only (nothing to paste, nothing to remove).</summary>
+    [Parameter]
+    public bool ViewAs { get; set; }
+
+    /// <summary>Number of keys, for the header shortcut ("SSH keys · 2").</summary>
+    [Parameter]
+    public EventCallback<int> CountChanged { get; set; }
+
+    /// <summary>Refusal shown under the field: the API's, otherwise the check of the pasted line (unreadable, RSA too short, already there).</summary>
+    private string? _Error => string.IsNullOrWhiteSpace(_Pasted) ? null : _Refused ?? (
+        CloudInitRules.PersonalKeyRefusal(_Pasted) ?? (_Keys?.Any(k => k.Fingerprint == CloudInitRules.ParseKey(_Pasted)?.Fingerprint) == true ? Messages.CloudInit_KeyExists : null));
+
+    protected override async Task OnInitializedAsync()
+    {
+        var response = await _Api.GetMySshKeysAsync();
+        if (response is { Success: true, Data: { } keys })
+        {
+            _Keys = [.. keys];
+            await CountChanged.InvokeAsync(_Keys.Count);
+        }
+        else
+            _LoadError = response.Error?.Message ?? T("Clés illisibles.");
+    }
+
+    private static string KeyType(LaboSshKeyDto key) => key.Bits is { } bits ? $"{key.Type.ToUpperInvariant()} {bits}" : key.Type.ToUpperInvariant();
+
+    private async Task AddAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Error is not null || _Keys is null)
+            return;
+        _Busy = true;
+        var response = await _Api.AddMySshKeyAsync(_Pasted.Trim());
+        _Busy = false;
+        if (response.Data is { } key)
+        {
+            _Keys.Add(key);
+            (_Pasted, _Refused) = ("", null);
+            await CountChanged.InvokeAsync(_Keys.Count);
+        }
+        else
+            _Refused = response.Error?.Message ?? T("Clé non enregistrée.");
+    }
+
+    private async Task RemoveAsync(LaboSshKeyDto key)
+    {
+        if (!await _Dialogs.ConfirmAsync(T("Retirer la clé « {0} » ?", key.Name), T("Elle ne sera plus cochée d'office dans Nouvelle VM, Cloner et Labo."),
+                T("Retirer"), danger: true))
+            return;
+        _Busy = true;
+        var response = await _Api.DeleteMySshKeyAsync(key.Id);
+        _Busy = false;
+        if (response.Success)
+        {
+            _Keys?.Remove(key);
+            await CountChanged.InvokeAsync(_Keys?.Count ?? 0);
+        }
+        else
+            _Toasts.ShowError(response.Error, T("Retirer la clé {0}", key.Name));
+    }
+}

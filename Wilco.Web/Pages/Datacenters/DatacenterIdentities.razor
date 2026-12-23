@@ -1,0 +1,362 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    "Proxmox identities" block of a datacenter Summary, for the infra admin only: who has a Proxmox
+    account, until when, where provisioning stands, and how to roll back. No input: wilco creates, renews and removes the
+    accounts by itself. A token is never displayed. States: disabled (preparation, token), first pass, active, blocked (doubtful group),
+    reading impossible, departure ("Deleted" line). Rollback: one window, two levels (IdentitiesStopDialog).
+*@
+<AuthorizeView Roles="@UserRoles.ManageProxmoxIdentities">
+    <section class="np-card dco-card idb" aria-label="@BlockTitle">
+        <div class="np-card-head">
+            <h2 class="np-card-title"><i class="bi bi-person-badge" aria-hidden="true"></i> @BlockTitle</h2>
+            @if (_Data is { } head)
+            {
+                <span class="idb-pill idb-pill-@Tone(head.State)">@Label(head.State)</span>
+            }
+        </div>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Data is null)
+        {
+            @if (_Error is null)
+            {
+                <LoadingSpinner Inline/>
+            }
+        }
+        else
+        {
+            var data = _Data;
+            switch (data.State)
+            {
+                case IdentityBlockState.Disabled:
+                    <p class="idb-text">@(Pbs ? T("Les écritures partent avec le jeton partagé du serveur PBS.") : T("Les écritures partent avec le jeton partagé du datacenter."))</p>
+                    <p class="idb-hint">@(Pbs ? T("Pour que PBS sache qui fait quoi, préparez le jeton de création des comptes (une fois, en root sur le serveur), puis collez-le ici.") : T("Pour que Proxmox sache qui fait quoi, préparez le jeton de création des comptes (une fois, en root sur le cluster), puis collez-le ici."))</p>
+                    <div class="idb-actions">
+                        <button type="button" class="btn btn-outline-secondary" @onclick="OpenPrepAsync"><i class="bi bi-terminal" aria-hidden="true"></i> @T("Voir la préparation")</button>
+                        @if (!data.Remote && CanWrite)
+                        {
+                            <button type="button" class="btn btn-primary" @onclick="OpenTokenAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Coller le jeton de création")</button>
+                        }
+                    </div>
+                    break;
+                case IdentityBlockState.Stopped:
+                    <p class="idb-text">@(Pbs ? T("Arrêtées : plus de passage, les écritures partent avec le jeton partagé du serveur PBS.") : T("Arrêtées : plus de passage, les écritures partent avec le jeton partagé du datacenter."))</p>
+                    <p class="idb-hint">
+                        @T("Les comptes gardés ne servent plus ; leurs jetons restent valides jusqu'à leur fin.")
+                        @if (IdentityBlockRules.LastTokenEnd(data.Accounts) is { } lastEnd)
+                        {
+                            @(" " + T("Dernière fin : {0}.", lastEnd.LocalDateTime.ToString("d", System.Globalization.CultureInfo.CurrentCulture)))
+                        }
+                    </p>
+                    <p class="idb-hint">@T("Pour revenir : « Voir la préparation », puis collez un nouveau jeton de création (Proxmox ne l'affiche qu'une fois).")</p>
+                    <div class="idb-actions">
+                        <button type="button" class="btn btn-outline-secondary" @onclick="OpenPrepAsync"><i class="bi bi-terminal" aria-hidden="true"></i> @T("Voir la préparation")</button>
+                        @if (!data.Remote && CanWrite)
+                        {
+                            <button type="button" class="btn btn-primary" @onclick="OpenTokenAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Coller le jeton de création")</button>
+                        }
+                    </div>
+                    break;
+                case IdentityBlockState.FirstPass:
+                    <p class="idb-text">@T("{app} crée les comptes, un datacenter à la fois.")</p>
+                    <p class="idb-hint">
+                        @if (IdentityBlockRules.Progress(data.Accounts) is { Total: > 0 } progress)
+                        {
+                            @T("{0} comptes créés sur {1} · jetons rangés au coffre", progress.Done, progress.Total)
+                        }
+                        else
+                        {
+                            @T("Premier passage en cours, rien à faire.")
+                        }
+                    </p>
+                    break;
+                case IdentityBlockState.Blocked:
+                    <p class="idb-text">@T("Rien n'est créé.")</p>
+                    @foreach (var issue in data.Issues)
+                    {
+                        <p class="idb-alert idb-alert-danger">
+                            @if (issue.Kind == "ForeignMember")
+                            {
+                                @T("Le groupe {0} contient un compte hors de la realm des identités ({1}). Sortez-le du groupe dans Proxmox, puis relancez.", issue.Group, issue.Detail)
+                            }
+                            else
+                            {
+                                @T("Le groupe {0} a le droit {1}, que {app} refuse. Retirez-le dans Proxmox, puis relancez.", issue.Group, issue.Detail)
+                            }
+                        </p>
+                    }
+                    <p class="idb-hint">@T("Contrôle fait à {0} · aucune écriture tant qu'un groupe est douteux", Time(data.LastPass))</p>
+                    break;
+                case IdentityBlockState.ReadFailed:
+                    <p class="idb-alert idb-alert-danger">
+                        @(Pbs ? T("PBS refuse la lecture des comptes :") : T("Proxmox refuse la lecture des comptes :")) <b>@data.Error</b>
+                    </p>
+                    @if (data.Accounts.Count > 0)
+                    {
+                        <p class="idb-hint">@T("Les personnes déjà prêtes continuent de travailler.")</p>
+                    }
+                    break;
+            }
+
+            @if (data.State is IdentityBlockState.Active or IdentityBlockState.ReadFailed or IdentityBlockState.Stopped && data.Accounts.Count > 0)
+            {
+                @Table(data)
+            }
+
+            @if (data.State is not (IdentityBlockState.Disabled or IdentityBlockState.FirstPass or IdentityBlockState.Stopped))
+            {
+                @if (data.State == IdentityBlockState.Active)
+                {
+                    <p class="idb-hint">
+                        @(data.NextPass is { } next ? T("Prochain passage {0}", UpcomingRules.In(next, DateTimeOffset.Now)) + " · " : "")@T("jeton de chaque personne renouvelé {0} avant sa fin", Words.N(IdentityBlockRules.RenewalDays(data.RotationDays), T("jour"), T("jours")))
+                    </p>
+                }
+                <div class="idb-actions">
+                    @if (CanWrite)
+                    {
+                        <button type="button" class="btn btn-outline-secondary" disabled="@_Busy" @onclick="RunAsync"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @(data.State == IdentityBlockState.ReadFailed ? T("Réessayer") : T("Relancer le passage"))</button>
+                    }
+                    @if (data.State == IdentityBlockState.ReadFailed)
+                    {
+                        <button type="button" class="btn btn-cmd btn-sm act-blue" @onclick="OpenPrepAsync"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier les droits du jeton")</button>
+                    }
+                    @if (CanWrite)
+                    {
+                        <button type="button" class="btn btn-cmd btn-sm act-yellow" @onclick="OpenStopAsync"><i class="bi bi-power" aria-hidden="true"></i> @T("Désactiver")</button>
+                    }
+                </div>
+            }
+            else if (data.State == IdentityBlockState.FirstPass)
+            {
+                <div class="idb-actions">
+                    @if (CanWrite)
+                    {
+                        <button type="button" class="btn btn-cmd btn-sm act-yellow" @onclick="OpenStopAsync"><i class="bi bi-power" aria-hidden="true"></i> @T("Désactiver")</button>
+                    }
+                </div>
+            }
+        }
+    </section>
+    <IdentitiesPrepDialog @ref="_Prep" Datacenter="Datacenter" Pbs="Pbs" Remote="@(_Data?.Remote == true)" Lines="@(_Data?.Preparation ?? [])"/>
+    <IdentitiesTokenDialog @ref="_Token" Datacenter="Datacenter" Pbs="Pbs" OnDone="OnChangedAsync"/>
+    <IdentitiesStopDialog @ref="_Stop" Datacenter="Datacenter" Pbs="Pbs" Count="@(_Data is null ? 0 : IdentityBlockRules.Counts(_Data.Accounts).People)" OnDone="OnChangedAsync"/>
+</AuthorizeView>
+
+@code {
+    /// <summary>"View as": read-only, no action offered (the API refuses any write), like the rest of the page.</summary>
+    private bool CanWrite => !_Access.IsViewingAs;
+
+    private IdentitiesDto? _Data;
+    private ErrorDetail? _Error;
+    private bool _Busy;
+    private bool _ShowAll;
+    private string _Loaded = "";
+    private readonly CtsSlot _Later = new();
+    private IdentitiesPrepDialog? _Prep;
+    private IdentitiesTokenDialog? _Token;
+    private IdentitiesStopDialog? _Stop;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>PBS server: same block, PBS accounts, PBS rights in the profile column ("Datacenter" then carries the server).</summary>
+    [Parameter]
+    public bool Pbs { get; set; }
+
+    private string BlockTitle => Pbs ? T("Identités PBS") : T("Identités Proxmox");
+
+    private string ProfileHeader => Pbs ? T("Droits PBS") : T("Profil Proxmox");
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_Loaded == Datacenter.Id)
+            return;
+        _Loaded = Datacenter.Id;
+        _Later.Cancel();
+        (_Data, _Error, _ShowAll) = (null, null, false);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var id = Datacenter.Id;
+        var response = Pbs ? await _Api.GetPbsIdentitiesAsync(id) : await _Api.GetIdentitiesAsync(id);
+        // Another datacenter displayed during the reading: the old one's response paints nothing.
+        if (_Loaded != id)
+            return;
+        (_Data, _Error) = (response.Data ?? _Data, response.Success ? null : response.Error);
+        // First pass: read again as long as it is not finished (the pass runs in the background, nothing is to be done).
+        if (_Data is { State: IdentityBlockState.FirstPass })
+            ScheduleRefresh(id);
+    }
+
+    // A single pending reminder: the previous one is cancelled; none after leaving the page.
+    private void ScheduleRefresh(string id) => _ = RefreshLaterAsync(id, _Later.Renew());
+
+    private async Task RefreshLaterAsync(string id, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (_Loaded != id || ct.IsCancellationRequested)
+            return;
+        await InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task OpenPrepAsync()
+    {
+        if (_Prep is not null)
+            await _Prep.ShowAsync();
+    }
+
+    private async Task OpenTokenAsync()
+    {
+        if (_Token is not null)
+            await _Token.ShowAsync();
+    }
+
+    private async Task OpenStopAsync()
+    {
+        if (_Stop is not null)
+            await _Stop.ShowAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var response = Pbs ? await _Api.RunPbsIdentitiesAsync(Datacenter.Id) : await _Api.RunIdentitiesAsync(Datacenter.Id);
+        (_Data, _Error, _Busy) = (response.Data ?? _Data, response.Success ? null : response.Error, false);
+        // The pass runs in the background: the state is read again a moment later.
+        ScheduleRefresh(Datacenter.Id);
+    }
+
+    private async Task OnChangedAsync()
+    {
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    public void Dispose() => _Later.Dispose();
+
+    private RenderFragment Table(IdentitiesDto data) => __builder =>
+    {
+        var counts = IdentityBlockRules.Counts(data.Accounts);
+        var rows = _ShowAll ? data.Accounts : [.. data.Accounts.Take(IdentityBlockRules.Visible)];
+        var stopped = data.State == IdentityBlockState.Stopped;
+        <div class="idb-stats" data-row-fit="kpi">
+            <div><b>@counts.People</b><span>@(stopped ? T("personnes avec un compte gardé") : T("personnes avec un compte"))</span></div>
+            <div><b>@counts.Assumed</b><span>@T("comptes assumés")</span></div>
+            @if (!stopped)
+            {
+                <div><b>@counts.Pending</b><span>@T("à créer ou renouveler")</span></div>
+            }
+            <div><b>@Time(data.LastPass)</b><span>@(stopped ? T("arrêt fait à") : T("dernier passage"))</span></div>
+        </div>
+        <div class="idb-tools"><CsvExportButton FileName="@(Pbs ? "pbs-identites" : "datacenter-identites-proxmox")" Build="() => AccountsCsv(data)"/></div>
+        <div class="idb-scroll">
+            <table class="idb-table">
+                <thead>
+                    <tr><th>@T("Personne")</th><th>@ProfileHeader</th><th>@T("Portée")</th><th>@T("Fin du jeton")</th><th>@T("État")</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var a in rows)
+                    {
+                        <tr>
+                            <td>
+                                <b>@a.Person</b>
+                                @if (a.Assumed)
+                                {
+                                    <small>@T("compte assumé : planificateurs")</small>
+                                }
+                            </td>
+                            <td><code>@(a.Group ?? "—")</code></td>
+                            <td>@Scope(a)</td>
+                            <td>@(a.TokenEnd is { } end ? end.LocalDateTime.ToString("d", System.Globalization.CultureInfo.CurrentCulture) : T("Pas encore"))</td>
+                            <td>
+                                @if (stopped)
+                                {
+                                    <span class="idb-pill idb-pill-off">@T("Gardé")</span>
+                                }
+                                else
+                                {
+                                    <span class="idb-pill idb-pill-@AccountTone(a.State)">@AccountLabel(a.State)</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @foreach (var gone in data.Accounts.Where(a => a.State == "removed"))
+        {
+            <p class="idb-alert idb-alert-warning">
+                <b>@T("Parti")</b> · @(Pbs ? T("{0} n'a plus d'identité PBS : ses jetons et son compte sont supprimés, ses actions programmées sont en pause.", gone.Person) : T("{0} n'a plus d'identité Proxmox : ses jetons et son compte sont supprimés, ses actions programmées sont en pause.", gone.Person))
+            </p>
+        }
+        @if (data.Accounts.Count > IdentityBlockRules.Visible)
+        {
+            <button type="button" class="idb-more" @onclick="() => _ShowAll = !_ShowAll">
+                @(_ShowAll ? T("Voir moins") : data.Accounts.Count - IdentityBlockRules.Visible == 1 ? T("Voir l'autre") : T("Voir les {0} autres", data.Accounts.Count - IdentityBlockRules.Visible))
+            </button>
+        }
+    };
+
+    /// <summary>CSV of all identities (not only the first ones shown), without token or secret.</summary>
+    private string AccountsCsv(IdentitiesDto data) => CsvExport.Build(data.Accounts,
+    [
+        new CsvColumn<IdentityAccountDto>(T("Personne"), a => a.Person),
+        new CsvColumn<IdentityAccountDto>(T("Compte assumé"), a => a.Assumed),
+        new CsvColumn<IdentityAccountDto>(ProfileHeader, a => a.Group),
+        new CsvColumn<IdentityAccountDto>(T("Portée"), a => Scope(a)),
+        new CsvColumn<IdentityAccountDto>(T("Fin du jeton"), a => a.TokenEnd),
+        new CsvColumn<IdentityAccountDto>(T("État"), a => AccountLabel(a.State))
+    ]);
+
+    private static string Time(DateTimeOffset? at) => at is { } t ? DisplayFormat.TimeOrDate(t) : "—";
+
+    // Unknown scope (the API adds a narrower one): stated as is, instead of "All", which overstated it.
+    private static string Scope(IdentityAccountDto a) => a.Scope switch { "all" or null => T("Tout"), "datacenter" => T("Ce datacenter"), "pbs-part" => T("Une partie du serveur"), var other => other };
+
+    private static string Label(IdentityBlockState state) => state switch
+    {
+        IdentityBlockState.Disabled => T("Désactivées"),
+        IdentityBlockState.FirstPass => T("Premier passage"),
+        IdentityBlockState.Blocked => T("Bloquées"),
+        IdentityBlockState.ReadFailed => T("Lecture impossible"),
+        IdentityBlockState.Stopped => T("Arrêtées"),
+        _ => T("Actives")
+    };
+
+    private static string Tone(IdentityBlockState state) => state switch
+    {
+        IdentityBlockState.Active => "ok",
+        IdentityBlockState.Blocked or IdentityBlockState.ReadFailed => "bad",
+        IdentityBlockState.FirstPass => "warn",
+        _ => "off"
+    };
+
+    private static string AccountLabel(string state) => state switch
+    {
+        "create" => T("À créer"),
+        "renew" => T("À renouveler"),
+        "removed" => T("Supprimé"),
+        _ => T("Prête")
+    };
+
+    private static string AccountTone(string state) => state switch { "create" or "renew" => "warn", "removed" => "off", _ => "ok" };
+}

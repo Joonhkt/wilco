@@ -1,0 +1,124 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Add a cloud-init drive" window (VM page, from "Boot order"): storage of the drive as
+    squares, ide bus at the first free number, fixed size (4 MiB, created empty). Its fields (user, SSH key, IP) are then set in
+    "Cloud-init". Target and arming at the bottom, a single window.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Ajouter un lecteur cloud-init")" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadStoragesAsync"/>
+        @if (_Loading)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Storages.Count == 0 && _Error is null)
+        {
+            <EmptyState Icon="bi-inbox" Title="@(_Access.LimitedToGroups(Capabilities.VmConfig, Datacenter.Id) ? T("Aucun stockage de vos groupes d'objets sur {0}.", Guest.Summary.Node) : T("Aucun stockage de disques sur {0}.", Guest.Summary.Node))" AdditionalClass="empty-state-compact"/>
+        }
+        else
+        {
+            <PickSquares Label="@T("Stockage du lecteur")" CssClass="vmx-squares">
+                @foreach (var storage in _Storages)
+                {
+                    var fits = DiskMovePlanner.Fits(storage, DriveBytes);
+                    <StorageSquare Icon="bi-database-fill" Storage="storage" Selected="@(storage.Storage == _Storage)" Disabled="@(!fits)"
+                                   DisabledReason="@T("{0} libres : trop petit", DisplayFormat.Bytes(DiskMovePlanner.Free(storage)))" ShowReason
+                                   Hint="@StorageSquare.FreePlaceText(storage)" OnClick="() => _Storage = storage.Storage"/>
+                }
+            </PickSquares>
+        }
+
+        <p class="text-muted small mt-2">
+            @T("Bus")  <code>@(DiskEditRules.CloudInitKey(Guest.Disks.Select(d => d.Key)) ?? "—")</code> · @T("Taille") <strong>@DisplayFormat.Bytes(4L * 1024 * 1024)</strong> @T("fixe")<br/>
+            @T("Le lecteur est créé vide ; ses champs (utilisateur, clé SSH, IP) se règlent ensuite dans « Cloud-init ».")
+        </p>
+
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.AddCloudInitDrive))" ReadyChanged="@(ready => _Ready = ready)"/>
+    </ChildContent>
+    <Footer>
+        <span class="vm-dialog-hint">@VmDetail.DiskHotplugHint(Guest)</span>
+        <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : null)" Above="true" CssClass="vm-dialog-primary">
+            <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(!CanAdd)" @onclick="AddAsync">
+                <i class="bi bi-hdd" aria-hidden="true"></i> @T("Ajouter le lecteur")
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private const long DriveBytes = 4L << 20;
+
+    private DetailDialog? _Dialog;
+    private ErrorDetail? _ActionError;
+    private OperationTargetCard? _TargetCard;
+    private IReadOnlyList<StorageSummary> _Storages = [];
+    private ErrorDetail? _Error;
+    private string? _Storage;
+    private bool _Loading;
+    private bool _Busy;
+    private bool _Ready;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private bool CanAdd => _Storage is not null && _Storages.Any(s => s.Storage == _Storage) && !_Busy && !Locked && !_Access.IsViewingAs && _Ready;
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_Storage, _Busy, _ActionError) = (null, false, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+        await LoadStoragesAsync();
+    }
+
+    private async Task LoadStoragesAsync()
+    {
+        _Loading = true;
+        StateHasChanged();
+        var response = await _Api.GetDiskTargetStoragesAsync(Datacenter.Id, Guest.Summary.VmId, "config");
+        (_Storages, _Error) = response.Success ? (response.Data ?? [], null) : (_Storages, response.Error);
+        // Proposed: the storage of the first data disk, otherwise the one with the most space.
+        var first = Guest.Disks.Where(GuestFacts.IsDataDisk).Select(d => d.Storage).FirstOrDefault();
+        _Storage = _Storages.FirstOrDefault(s => s.Storage == first && DiskMovePlanner.Fits(s, DriveBytes))?.Storage
+                   ?? _Storages.OrderByDescending(DiskMovePlanner.Free).FirstOrDefault()?.Storage;
+        _Loading = false;
+        StateHasChanged();
+    }
+
+    private async Task AddAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (!CanAdd || _Storage is not { } storage)
+            return;
+        var g = Guest.Summary;
+        _Busy = true;
+        _ActionError = null;
+        var result = await _Runner.RunInFormAsync(() => _Api.AddCloudInitDriveAsync(Datacenter.Id, g.VmId, new AddCloudInitDriveRequest { Storage = storage }),
+            T("Lecteur cloud-init — {0}", g.Name), onError: error => _ActionError = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+}

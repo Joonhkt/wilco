@@ -1,0 +1,65 @@
+@*
+    ⋯ menu at the end of a scheduled backup's line (scheduler and datacenter page): Edit,
+    History, then Delete in red (ActionTones). A missing action (callback not given) is not offered.
+*@
+<div class="vm-more bjm">
+    <button type="button" class="btn btn-icon bjm-btn @(_Open ? "active" : "")" @onclick="() => _Open = !_Open" title="@T("Autres actions")"
+            aria-label="@T("Autres actions : {0}", Name)" aria-haspopup="menu" aria-expanded="@(_Open ? "true" : "false")">
+        <i class="bi bi-three-dots" aria-hidden="true"></i>
+    </button>
+    @if (_Open)
+    {
+        <div class="vm-more-backdrop" @onclick="() => _Open = false"></div>
+        <div class="vm-more-menu" role="menu" @onclick="() => _Open = false">
+            @if (OnEdit.HasDelegate)
+            {
+                <button type="button" class="vm-more-item act-blue" role="menuitem" @onclick="OnEdit"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Modifier")</button>
+            }
+            @if (OnRun.HasDelegate)
+            {
+                <button type="button" class="vm-more-item" role="menuitem" @onclick="OnRun"><i class="bi bi-play-circle" aria-hidden="true"></i> @T("Lancer maintenant")</button>
+            }
+            @if (OnHistory.HasDelegate)
+            {
+                <button type="button" class="vm-more-item" role="menuitem" @onclick="OnHistory"><i class="bi bi-clock-history" aria-hidden="true"></i> @T("Historique")</button>
+            }
+            else if (HistoryHref is { } href)
+            {
+                <a class="vm-more-item" role="menuitem" href="@href"><i class="bi bi-clock-history" aria-hidden="true"></i> @T("Historique")</a>
+            }
+            @if (OnDelete.HasDelegate)
+            {
+                <span class="vm-more-separator" role="separator"></span>
+                <button type="button" class="vm-more-item @ActionTones.Css(ActionTone.Red)" role="menuitem" @onclick="OnDelete">
+                    <i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")
+                </button>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private bool _Open;
+
+    /// <summary>Name of the backup, in the label read for the button.</summary>
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = "";
+
+    [Parameter]
+    public EventCallback OnEdit { get; set; }
+
+    /// <summary>"Run now": the whole backup starts right away.</summary>
+    [Parameter]
+    public EventCallback OnRun { get; set; }
+
+    /// <summary>History on the same page (scheduler); otherwise <see cref="HistoryHref" />.</summary>
+    [Parameter]
+    public EventCallback OnHistory { get; set; }
+
+    /// <summary>History on another page (the scheduler, from the datacenter page).</summary>
+    [Parameter]
+    public string? HistoryHref { get; set; }
+
+    [Parameter]
+    public EventCallback OnDelete { get; set; }
+}

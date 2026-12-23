@@ -1,0 +1,16 @@
+/* Permissions › Objects: object picker (search, filter by type, list). Theme tokens only. */
+.os-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.os-search { flex: 1 1 220px; max-width: 360px; }
+.os-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.os-list.bounded { max-height: 320px; overflow-y: auto; }
+.os-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.625rem; min-height: 40px; padding: 0.25rem 0.5rem; border-top: 1px solid var(--border-light); font-size: 0.85rem; }
+.os-row:first-child { border-top: 0; }
+.os-row:hover { background: var(--bg-hover); }
+.os-icon { color: var(--primary); }
+.os-name { padding: 0; border: 0; background: transparent; color: var(--text-primary); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.os-name:hover, .os-name:focus-visible { color: var(--primary); }
+.os-type { padding: 0.1rem 0.55rem; border-radius: var(--radius-pill); background: var(--badge-neutral-bg); color: var(--badge-neutral-text); font-size: 0.75rem; font-weight: 600; }
+.os-detail { color: var(--text-muted); font-size: 0.8rem; }
+.os-add { margin-left: auto; }
+.os-row.refused .os-name, .os-row.refused .os-icon { color: var(--text-muted); }
+.os-refusal { display: inline-flex; flex: 1 1 100%; align-items: center; gap: 0.375rem; color: var(--danger-text); font-size: 0.8rem; }

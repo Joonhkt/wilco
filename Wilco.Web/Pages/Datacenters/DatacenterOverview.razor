@@ -1,0 +1,481 @@
+﻿@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _Settings
+@inject NavigationManager _Nav
+
+@*
+    Summary of a datacenter: information and links, no VM list (they are in the inventory).
+    Seven tiles on two rows (top: running objects, VLAN, availability; bottom: CPU, RAM, Ceph or storage, IOPS), Characteristics across the
+    full width (with storage and SDN), then a "Tasks" frame: latest tasks and "Coming up" side by side (scheduled backups and maintenances),
+    the cluster (one card per node, DatacenterCluster), then the busiest VMs. The status of each node
+    (cores, versions, subscription, I/O delay) is read in the background, on opening and on "Read again". A partial view (a pool, VMs) only
+    has
+    its tiles, its busiest VMs and the tasks.
+*@
+@{
+    var o = Overview;
+    var t = o.Totals;
+    var id = o.Datacenter.Id;
+    var memory = DisplayFormat.Ratio(t.MemUsed, t.MemTotal);
+    var pie = DatacenterSheetRules.Pie(Guests);
+    var vlanFigures = Vlans is null ? ((int Vlans, int Vnets)?)null : DatacenterSheetRules.VlanFigures(Vlans, id);
+    var guests = Guests.Where(g => !g.IsTemplate).ToList();
+    var topCpu = NodePlanRules.TopCpu(guests, _TopCount);
+    var topRam = NodePlanRules.TopRam(guests, _TopCount);
+    var ceph = Nodes?.Ceph is { Installed: true, Capacity: { Total: > 0 } capacity } ? capacity : null;
+}
+<div class="dco">
+    @* Live: cluster CPU and RAM as a curve of the last 5 minutes; Ceph: throughput, IOPS and latency. Click: the detail. *@
+    <LiveScope Targets="_LiveTargets" Context="live">
+    @{
+        var samples = live.Samples(id);
+        var end = live.End(id);
+        var frozen = live.DownSince(id) is not null;
+        var threads = o.Nodes.GroupBy(n => n.Name, StringComparer.Ordinal).ToDictionary(n => n.Key, n => n.First().CpuCores, StringComparer.Ordinal);
+        var cpuLine = LivePlot.ClusterCpu(samples, threads);
+        var memLine = LivePlot.ClusterMemory(samples);
+        var shows = cpuLine.Any(p => p.Value is not null);
+        var cephShows = LivePlot.Ceph(samples, c => c.ReadBytes).Any(p => p.Value is not null);
+        var cephLast = frozen ? null : samples.LastOrDefault(x => x.Ceph is not null)?.Ceph;
+        var request = new LiveDetailRequest(LiveTarget.ForDatacenter(id), o.Datacenter.Name, Threads: threads);
+        // Live curve displayed: the big figure and the fill are the average of the last minutes (setting), the 24 h max stays.
+        var averageWindow = TimeSpan.FromMinutes(_AverageMinutes);
+        double? cpuLast = frozen ? null : LivePlot.Last(cpuLine) ?? t.CpuUsage;
+        double? memLast = frozen ? null : LivePlot.Last(memLine) ?? memory;
+        var cpuPeakShown = UsagePeak.ShownRead(t.CpuPeak, cpuLast);
+        var memPeakShown = UsagePeak.ShownRead(t.MemPeak, memLast);
+        var cpuAvg = shows && !frozen ? UsageTileMath.Average(cpuLine, end, averageWindow) : null;
+        var memAvg = shows && !frozen ? UsageTileMath.Average(memLine, end, averageWindow) : null;
+    }
+    <section class="dco-tiles" aria-label="@T("Capacité")">
+        @* Top row: three wide tiles, a third each; a partial view only has those it can read, in equal shares. *@
+        <div class="dco-tiles-top">
+        <StatCard Value="@($"{pie.Running} / {pie.Total}")" Label="@DatacenterSheetRules.RunningLabel(Guests)"
+                  Title="@(T("{0}, {1} : inventaire", Words.N(pie.Running, T("allumée"), T("allumées")), Words.N(pie.Stopped, T("éteinte"), T("éteintes"))))"
+                  Href="@AppLinks.Inventory(id)">
+            <IconContent>
+                <svg class="dco-pie" viewBox="0 0 42 42" aria-hidden="true">
+                    <circle class="dco-pie-rail" cx="21" cy="21" r="16"></circle>
+                    @if (pie.Running > 0)
+                    {
+                        <circle class="dco-pie-on" cx="21" cy="21" r="16" stroke-dasharray="@DatacenterSheetRules.Arc(pie.Fraction, 16)" transform="rotate(-90 21 21)"></circle>
+                    }
+                </svg>
+            </IconContent>
+        </StatCard>
+        @* Datacenter VLANs: the count of the VLAN block of the Network report (read once when the page opens); "—" as long as it is not read. *@
+        @if (!o.Partial)
+        {
+            <StatCard Icon="bi-diagram-3" Value="@(vlanFigures is { } figures ? figures.Vlans.ToString(CultureInfo.CurrentCulture) : "—")"
+                      Label="@(T("VLAN · {0}", Words.N(vlanFigures?.Vnets ?? 0, T("VNet SDN"), T("VNets SDN"))))"
+                      Title="@T("VLAN des cartes réseau des VM et conteneurs, et VNets SDN avec leur tag : rapport Réseau du datacenter")"
+                      Href="@AppLinks.Network(id)"/>
+            @* Cluster availability over 30 days (SLA): quorum held; partial view (a pool, VMs): no tile. *@
+            <AvailabilityTile Id="@id"/>
+        }
+        </div>
+        @* Bottom row: CPU, RAM, Ceph (or Storage) and IOPS, a quarter each. *@
+        <div class="dco-tiles-bottom">
+        @* CPU and RAM: their history per node in the panel on the right (Proxmox has no cluster history). *@
+        @* CPU and RAM as on a VM page: title top left, the number alone in the ring (105 px), "of 320 threads" or "1.2 of 1.7 TB" below. *@
+        <StatsEntry Request="@SlideRequest("cpu")" Title="@T("Toutes les statistiques du CPU")">
+        <UsageTile Label="CPU" Current="cpuLast" Average="cpuAvg" Peak="cpuPeakShown" PeakHours="_PeakHours" Style="_TileStyle" ShowDetails="_TileDetails" Threads="t.CpuCores"
+                   Samples="@(shows ? UsageTileMath.RecentPoints(cpuLine, UsageTileMath.DiscRecentCount) : null)" Warning="_Warning" Critical="_Critical" Frozen="frozen"
+                   CssClass="dco-ring" ShowArcFloor="false" NowDotOnHover="true" RecentCount="UsageTileMath.DiscRecentCount"/>
+        </StatsEntry>
+        <StatsEntry Request="@SlideRequest("ram")" Title="@T("Toutes les statistiques de la RAM")">
+        <UsageTile Label="RAM" Current="memLast" Average="memAvg" Peak="memPeakShown" PeakHours="_PeakHours" Style="_TileStyle" ShowDetails="_TileDetails"
+                   Samples="@(shows ? UsageTileMath.RecentPoints(memLine, UsageTileMath.DiscRecentCount) : null)" Warning="_Warning" Critical="_Critical" Frozen="frozen"
+                   OfLabel="@(t.MemTotal == 0 ? null : Keep(SurTotal(t.MemUsed, t.MemTotal)))" CssClass="dco-ring" ShowArcFloor="false" NowDotOnHover="true" RecentCount="UsageTileMath.DiscRecentCount"/>
+        </StatsEntry>
+        @if (ceph is not null)
+        {
+            var (localUsed, localTotal) = DatacenterSheetRules.LocalDisks(o.Storages);
+            var used = DisplayFormat.Ratio(ceph.Used, ceph.Total);
+            @* Net space (replication deducted) in large, raw as a subscript; raw only if Ceph does not give its stored data. *@
+            var net = DatacenterSheetRules.CephNet(ceph);
+            var raw = net is null ? null : T("brut : {0} (× {1})", SurTotal(ceph.Used, ceph.Total), net.Replication.ToString("0.#", CultureInfo.CurrentCulture));
+            var local = localTotal > 0 ? T("disques locaux : {0}", SurTotal(localUsed, localTotal)) : null;
+            @* Ceph as a ring like CPU and RAM: the used % alone in the ring, "13.0 of 17.5 TB" below (net), the raw, the local disks and the live
+throughput in the tooltip. *@
+            var cephOf = Keep(net is null ? SurTotal(ceph.Used, ceph.Total) : SurTotal(net.Used, net.Total));
+            var cephTip = string.Join("\n", new[] { raw, local, cephShows && cephLast is not null ? CephNow(cephLast) : null }.OfType<string>());
+            <UsageTile Label="Ceph" Current="used" Warning="_Ceph.WarningPercent" Critical="_Ceph.CriticalPercent" Frozen="frozen" OfLabel="@cephOf" Caption="@(cephTip.Length == 0 ? null : cephTip)"
+                       ShowArcFloor="false" ShowNowDot="false" CssClass="dco-ring" OnOpen="() => _Nav.NavigateTo(AppLinks.Ceph(id))"/>
+        }
+        else if (t.StorageTotal > 0)
+        {
+            @* Only NAS (not counted): no Storage tile rather than a misleading 0 %. *@
+            var storage = DisplayFormat.Ratio(t.StorageUsed, t.StorageTotal);
+            <StatCard Icon="bi-device-hdd" Value="@DisplayFormat.CompactPercent(storage)" Label="@(T("Stockage · {0}", Keep(SurTotal(t.StorageUsed, t.StorageTotal))))"
+                      Fraction="storage" Peak="t.StoragePeak" Href="@AppLinks.Datacenter(id, StoragesTab)"/>
+        }
+        @* Non-Ceph storage (read over SSH on the nodes), next to Ceph: IOPS of the disks of all nodes; the detail gives IOPS, throughput and
+           wait per pool or volume. Without iostat on a node: the tile says so in plain words (and on hover), without a curve as long as
+           nothing is read. *@
+        @{
+            var ioRead = LiveStoragePlot.Total(samples, m => m.ReadOps);
+            var ioWrite = LiveStoragePlot.Total(samples, m => m.WriteOps);
+            var ioBytesRead = LiveStoragePlot.Total(samples, m => m.ReadBytes);
+            var ioBytesWrite = LiveStoragePlot.Total(samples, m => m.WriteBytes);
+            var ioShows = ioRead.Any(p => p.Value is not null);
+            var noIostat = LiveStoragePlot.MissingIostat(samples);
+            var ioFailed = LiveStoragePlot.IostatFailures(samples);
+            var ioNow = frozen ? null : LivePlot.Sum(LivePlot.Last(ioRead), LivePlot.Last(ioWrite));
+            var ioBytes = LivePlot.Sum(LivePlot.Last(ioBytesRead), LivePlot.Last(ioBytesWrite));
+        }
+        @if (ioShows || noIostat.Count > 0)
+        {
+            var (ioValue, _) = LiveFormat.Split(frozen || !ioShows ? "—" : LiveFormat.Or(ioNow, LiveFormat.Iops));
+            <StatCard Icon="bi-speedometer2" Value="@ioValue" Label="@T("Disques · IOPS")" Href="@AppLinks.Datacenter(id, StoragesTab)" CssClass="dco-big"
+                      Title="@(ioShows ? T("E/S des disques du datacenter : IOPS, débit et attente par pool ou volume, lus sur les nœuds") : ioFailed.Count > 0 ? T("Disques sans courbe : le script de maintenance n'a pas pu installer sysstat sur {0}", ObjectList.Values(ioFailed)) : T("Disques sans courbe, iostat absent du nœud : {0} (la mise à jour du script de maintenance installe sysstat)", ObjectList.Values(noIostat)))"
+                      ChartNote="@(ioShows ? LiveFormat.Or(frozen ? null : ioBytes, LiveFormat.Rate) : null)"
+                      Note="@(ioShows ? null : ioFailed.Count > 0 ? T("sysstat pas installé : {0}", ObjectList.Values(ioFailed)) : T("iostat absent de {0} : mettre à jour le script", ObjectList.Values(noIostat)))">
+                <Chart>
+                    @if (ioShows)
+                    {
+                        <LiveSpark Points="ioRead" Second="ioWrite" End="end" Height="_BigChart" Format="LiveFormat.Iops" Label="@T("lecture@@débit")" SecondLabel="@T("écriture")"
+                                   Frozen="frozen" OnOpen="() => live.OpenAsync(request)"/>
+                    }
+                </Chart>
+            </StatCard>
+        }
+        </div>
+    </section>
+    </LiveScope>
+
+    @if (!o.Partial)
+    {
+        @* Characteristics across the full width; latest tasks and "Coming up" side by side in the same frame. *@
+        @Specs(o)
+        <DatacenterIdentities Datacenter="@(new DatacenterRef(o.Datacenter.Id, o.Datacenter.Name, o.Datacenter.Protection))"/>
+        <section class="np-card dco-card dco-twin" aria-label="@T("Tâches")">
+            <DatacenterTaskFeed Tasks="Tasks" Count="FeedCount" GuestNames="GuestNames" AllHref="@AppLinks.Datacenter(id, TasksTab)" Bare/>
+            @Upcoming(id)
+        </section>
+
+        <DatacenterCluster Overview="o" Nodes="Nodes" Guests="Guests" IoWait="IoWaits" Promised="Promised" PeakHours="_PeakHours"/>
+    }
+
+    <section class="np-card dco-card" aria-label="@T("VM les plus chargées")">
+        <div class="np-card-head">
+            <h2 class="np-card-title">@T("VM les plus chargées")</h2>
+            <span class="np-note">@T("max {0} h", _PeakHours)</span>
+            <a class="np-more" href="@AppLinks.Inventory(id)">@T("Inventaire")</a>
+        </div>
+        @if (topCpu.Count == 0)
+        {
+            <EmptyState Icon="bi-inbox" Title="@T("Aucune VM en marche.")" AdditionalClass="empty-state-compact"/>
+        }
+        else
+        {
+            <div class="dco-top-lists">
+                @TopList("CPU", topCpu, "usage-progress", (g, v) => $"{v.ToString("0.#", CultureInfo.CurrentCulture)} / {g.CpuCores} vCPU")
+                @TopList("RAM", topRam, "usage-warning", (g, v) => $"{DisplayFormat.Bytes((long)v)} / {DisplayFormat.Bytes(g.MemTotal)}")
+            </div>
+        }
+    </section>
+
+    @if (o.Partial)
+    {
+        <DatacenterTaskFeed Tasks="Tasks" Count="FeedCount" GuestNames="GuestNames" AllHref="@AppLinks.Datacenter(id, TasksTab)"/>
+    }
+</div>
+
+@code {
+    /// <summary>Cluster CPU or RAM tile: one curve per node in the page's panel.</summary>
+    private StatsSlideRequest SlideRequest(string metric) =>
+        new(StatsSlideKind.Cluster, Overview.Datacenter.Id, Overview.Datacenter.Name, metric)
+        {
+            Nodes = ClusterRrd.NodeNames(Overview.Nodes)
+        };
+
+    /// <summary>Page tabs opened by the links (DatacenterDetail keys).</summary>
+    public const string NodesTab = "nodes";
+
+    public const string StoragesTab = "storages";
+    public const string HaTab = "ha";
+    public const string BackupsTab = "backups";
+
+    /// <summary>Options tab of the page (cluster options): the "⋯ › Datacenter options" menu leads there.</summary>
+    public const string OptionsTab = "options";
+    public const string TasksTab = "tasks";
+
+    [Parameter, EditorRequired]
+    public DatacenterOverviewDto Overview { get; set; } = null!;
+
+    // Live subscription: the whole datacenter (nodes and Ceph), if it responds and the view is not partial.
+    private IReadOnlyList<LiveTarget> _LiveTargets = [];
+
+    /// <summary>Ceph now (tile): "550.0 MB/s · 4,360 IOPS · 9 ms".</summary>
+    private static string CephNow(LiveCephMeasures? ceph) => ceph is null
+        ? "—"
+        : string.Join(" · ", new[]
+        {
+            LiveFormat.Or(LivePlot.Sum(ceph.ReadBytes, ceph.WriteBytes), LiveFormat.Rate), LiveFormat.Or(LivePlot.Sum(ceph.ReadOps, ceph.WriteOps), LiveFormat.Iops),
+            LiveFormat.Or(ceph.LatencyMs, LiveFormat.Milliseconds)
+        });
+
+    /// <summary>Nodes (versions, HA master, reboot) and Ceph (whole datacenter), null as long as they are not read.</summary>
+    [Parameter]
+    public DatacenterNodesDto? Nodes { get; set; }
+
+    /// <summary>Promised RAM of the nodes flagged by Health ("promised 112 %" tag).</summary>
+    [Parameter]
+    public IReadOnlyDictionary<string, double> Promised { get; set; } = new Dictionary<string, double>();
+
+    /// <summary>Recent tasks, null as long as they are not read.</summary>
+    [Parameter]
+    public IReadOnlyList<TaskDto>? Tasks { get; set; }
+
+    /// <summary>VMs and containers of the datacenter, templates included.</summary>
+    [Parameter]
+    public IReadOnlyList<GuestSummary> Guests { get; set; } = [];
+
+    /// <summary>VLANs of the Network report (all datacenters read), null as long as it is not read: VLAN tile.</summary>
+    [Parameter]
+    public IReadOnlyList<NetworkVlanDto>? Vlans { get; set; }
+
+    [Parameter]
+    public IReadOnlyDictionary<int, string> GuestNames { get; set; } = new Dictionary<int, string>();
+
+    /// <summary>Latest tasks shown (setting "interface.datacenter.fil-taches").</summary>
+    [Parameter]
+    public int FeedCount { get; set; } = 6;
+
+    /// <summary>Changes on opening and on "Read again": what is read in the background is read again (not on automatic refreshes).</summary>
+    [Parameter]
+    public int DeepKey { get; set; }
+
+    private int _PeakHours = (int)SettingRules.DefaultInteger(InterfaceSettings.PeakHours);
+    private int _AverageMinutes = 5;
+    private int _SparkMinutes = 2;
+    private int _TopCount = 5;
+
+    /// <summary>Height (px) of the IOPS tile's curve: what remains of the 10.5 rem tile (158 px) under its number; follows the tile
+    /// height.</summary>
+    private const int _BigChart = 50;
+    private double _Warning = 70;
+    private double _Critical = 90;
+    /// <summary>Ceph's own capacity thresholds (those of Health and of the Ceph page), not those of the CPU and RAM gauges.</summary>
+    private CephCapacityThresholds _Ceph = CephCapacityThresholds.Default;
+    private UsageTileStyle _TileStyle = UsageTileStyles.Default;
+    private bool _TileDetails;
+    private int _UpcomingDays = 7;
+
+    // Scheduled backups and maintenances ("Coming up" card), null as long as they are not read or if none could be.
+    private (IReadOnlyList<BackupJobDto> Jobs, IReadOnlyList<ScheduledMaintenanceDto> Maintenances)? _Upcoming;
+    private int? _DeepRead;
+
+    // Number of SDN zones, VNets and subnets (Characteristics), read in the background; null as long as it is not read or if it cannot be.
+    private (int Zones, int Vnets, int Subnets, bool AuditMissing)? _Sdn;
+    private int _Generation;
+
+    // Detailed status of each node, read in the background and shown as soon as it arrives.
+    private readonly Dictionary<string, NodeDetailDto> _Details = new(StringComparer.Ordinal);
+    private string? _DetailsFor;
+
+    /// <summary>Current I/O delay of the nodes whose status is read (IO delay ring).</summary>
+    private IReadOnlyDictionary<string, double> IoWaits =>
+        _Details.Where(d => d.Value.Status?.IoWait is not null).ToDictionary(d => d.Key, d => d.Value.Status!.IoWait!.Value, StringComparer.Ordinal);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var target = LiveTarget.ForDatacenter(Overview.Datacenter.Id);
+        _LiveTargets = Overview.Partial || !Overview.Health.Reachable ? [] : _LiveTargets is [var current] && current == target ? _LiveTargets : [target];
+        if (_DeepRead == DeepKey)
+            return;
+        _DeepRead = DeepKey;
+        var generation = ++_Generation;
+        _PeakHours = (int)await _Settings.GetIntegerAsync(InterfaceSettings.PeakHours);
+        _AverageMinutes = LiveAverage.Minutes(await _Settings.GetIntegerAsync(DirectSettings.AverageMinutes));
+        _SparkMinutes = LiveAverage.Minutes(await _Settings.GetIntegerAsync(DirectSettings.TileCurveMinutes));
+        _TopCount = (int)Math.Max(1, await _Settings.GetIntegerAsync(FicheDatacenterSettings.TopGuestCount));
+        _Ceph = await _Settings.GetCephThresholdsAsync();
+        _Warning = await _Settings.GetIntegerAsync(FicheVmSettings.UsageWarningPercent);
+        _Critical = Math.Max(_Warning, await _Settings.GetIntegerAsync(FicheVmSettings.UsageCriticalPercent));
+        if ((await _Api.GetMyTileStyleAsync()).Data is { } tiles)
+        {
+            _TileStyle = UsageTileStyles.Effective(tiles.Style);
+            _TileDetails = tiles.ShowDetails;
+        }
+        _UpcomingDays = (int)Math.Max(1, await _Settings.GetIntegerAsync(FicheDatacenterSettings.UpcomingDays));
+        if (Overview.Partial)
+            return;
+
+        // Nothing is awaited here: the view is displayed right away, each card is completed when its node status arrives.
+        var id = Overview.Datacenter.Id;
+        // Node details: those of this datacenter and of its online nodes only (same names pve1… from one datacenter to another,
+        // a node gone offline: its last values no longer stay in the characteristics).
+        var online = Overview.Nodes.Where(n => n.Online).Select(n => n.Name).ToHashSet(StringComparer.Ordinal);
+        if (_DetailsFor != id)
+            _Details.Clear();
+        _DetailsFor = id;
+        foreach (var gone in _Details.Keys.Where(n => !online.Contains(n)).ToList())
+            _Details.Remove(gone);
+        _ = LoadUpcomingAsync(generation, id, Overview.Health.Reachable);
+        if (!Overview.Health.Reachable)
+            return;
+        _ = ShowAsync(generation, _Api.GetSdnAsync(id), sdn => _Sdn = (sdn.Zones.Count, sdn.Vnets.Count, sdn.Subnets.Count, sdn.AuditMissing));
+        foreach (var node in Overview.Nodes.Where(n => n.Online).Select(n => n.Name))
+            _ = ShowAsync(generation, _Api.GetNodeAsync(id, node), detail => _Details[node] = detail);
+    }
+
+    private async Task ShowAsync<T>(int generation, Task<ApiResponse<T>> read, Action<T> show)
+    {
+        var response = await read;
+        if (generation != _Generation || response is not { Success: true, Data: { } data })
+            return;
+        show(data);
+        await InvokeAsync(StateHasChanged);
+    }
+
+    // ------------------------------------------------------------------ Coming up
+
+    /// <summary>
+    ///     Scheduled backups (Proxmox) and scheduled maintenances (wilco), read together so as not to show "Nothing scheduled"
+    ///     before the second arrives; the card stays hidden if neither could be read (rights, datacenter unreachable).
+    /// </summary>
+    private async Task LoadUpcomingAsync(int generation, string id, bool reachable)
+    {
+        var maintenances = _Api.GetScheduledMaintenancesAsync();
+        var jobs = reachable ? await _Api.GetBackupJobsAsync(id) : null;
+        var scheduled = await maintenances;
+        if (generation != _Generation)
+            return;
+        _Upcoming = scheduled.Success || jobs?.Success == true ? (jobs?.Data?.Jobs ?? [], scheduled.Data ?? []) : null;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private RenderFragment Upcoming(string id) => __builder =>
+    {
+        if (_Upcoming is not { } upcoming)
+            return;
+        var now = DateTimeOffset.Now;
+        var events = UpcomingRules.Events(upcoming.Jobs, upcoming.Maintenances, id, now, _UpcomingDays, TimeZoneInfo.Local);
+        var backups = AppLinks.Datacenter(id, BackupsTab);
+        var days = Words.N(_UpcomingDays, T("jour"), T("jours"));
+        <div class="dco-upcoming" aria-label="@T("À venir")">
+            <div class="np-card-head">
+                <h2 class="np-card-title">@T("À venir")</h2>
+                <a class="np-more" href="@backups">@T("Sauvegardes et maintenances") <i class="bi bi-chevron-right" aria-hidden="true"></i></a>
+            </div>
+            @if (events.Count == 0)
+            {
+                <p class="dco-empty">@T("Rien de programmé sur {0}.", days)</p>
+            }
+            else
+            {
+                <div class="dco-next">
+                    @foreach (var e in events.Take(FeedCount))
+                    {
+                        var backup = e.Kind == UpcomingKind.Backup;
+                        var note = string.Join(" · ", new[] { ReferenceEquals(e, events[0]) ? UpcomingRules.In(e.At, now) : null, e.By }.OfType<string>());
+                        <a class="dco-next-row" href="@(backup ? backups : MaintenanceLink)" title="@(backup ? T("Onglet Sauvegardes") : T("Tâches › Programmées"))">
+                            <b>@UpcomingRules.When(e.At, now, TimeZoneInfo.Local)</b>
+                            <span class="dco-next-icon @(backup ? "dco-next-backup" : "dco-next-maint")"><i class="bi @(backup ? "bi-archive" : "bi-wrench-adjustable")" aria-hidden="true"></i></span>
+                            <span class="dco-next-text">@e.Text</span>
+                            <small>@note</small>
+                        </a>
+                    }
+                </div>
+            }
+            <p class="dco-next-foot">@T("{0} ; une VM sauvegardée est verrouillée pendant sa sauvegarde.", (_UpcomingDays == 1 ? T("Les prochaines 24 h") : T("Les {0} prochains jours", _UpcomingDays)))</p>
+        </div>
+    };
+
+    /// <summary>Scheduled maintenances: at the top of Tasks › wilco jobs.</summary>
+    private const string MaintenanceLink = "/tasks?tab=jobs";
+
+    // ------------------------------------------------------------------ Characteristics
+
+    private RenderFragment Specs(DatacenterOverviewDto o) => __builder =>
+    {
+        var specs = DatacenterSheetRules.Specs(o.Nodes.Select(n =>
+        {
+            var detail = _Details.GetValueOrDefault(n.Name);
+            var facts = Nodes?.Nodes.FirstOrDefault(f => f.Summary.Name == n.Name);
+            return new NodeSpecs(n.Name, detail?.Status is { MemTotal: > 0 } st ? st.MemTotal : n.MemTotal, detail?.Status, detail?.Subscription, null,
+                facts?.PveVersion, facts?.RunningKernel, n.CpuCores);
+        }));
+        var nodes = T("sur {0}", Words.N(specs.Nodes, T("nœud"), T("nœuds")));
+        <section class="np-card dco-card" aria-label="@T("Caractéristiques")">
+            <h2 class="np-card-title">@T("Caractéristiques")</h2>
+            <dl class="dco-specs">
+                <dt>@T("Processeurs")</dt>
+                <dd>
+                    <b>@(specs.Cores > 0 ? T("{0} cœurs · {1} threads", specs.Cores, specs.Threads) : $"{specs.Threads} threads")</b>
+                    <small>@nodes</small>
+                </dd>
+                <dt>@T("Système")</dt>
+                <dd>
+                    @(specs.PveVersions.Count > 0 ? T("Proxmox VE {0}", ObjectList.Values(specs.PveVersions)) : "—")
+                    <small>@string.Join(" · ", new[] { specs.Kernels.Count > 0 ? T("noyau {0}", ObjectList.Values(specs.Kernels)) : null, SubscriptionText(specs) }.OfType<string>())</small>
+                </dd>
+                <dt>@T("Mémoire")</dt>
+                <dd><b>@DisplayFormat.Bytes(specs.MemTotal)</b><small>@nodes</small></dd>
+                <dt>@T("Stockage")</dt>
+                <dd>
+                    <a href="@AppLinks.Datacenter(o.Datacenter.Id, StoragesTab)" title="@T("Onglet Stockage")">@(o.Totals.StorageTotal > 0 ? DisplayFormat.Bytes(o.Totals.StorageTotal) : "—")</a>
+                    <small>@(o.Totals.StorageTotal > 0 ? T("{0} utilisés · ", DisplayFormat.Bytes(o.Totals.StorageUsed)) : "")@Words.N(o.Storages.Select(st => st.Storage).Distinct(StringComparer.Ordinal).Count(), T("stockage"), T("stockages"))</small>
+                </dd>
+                <dt>@T("SDN")</dt>
+                <dd>
+                    @if (_Sdn is { AuditMissing: true })
+                    {
+                        @* Without SDN.Audit, Proxmox returns empty lists; "0 VNet" would be wrong. *@
+                        <a href="@AppLinks.Sdn(o.Datacenter.Id)" title="@T("Le jeton ne voit ni zone ni VNet : ajouter SDN.Audit à son rôle")">@T("droit SDN.Audit manquant")</a>
+                        <small>@T("zones et VNets invisibles")</small>
+                    }
+                    else
+                    {
+                        <a href="@AppLinks.Sdn(o.Datacenter.Id)" title="@T("Onglet SDN")">@(_Sdn is { } sdn ? $"{Words.N(sdn.Zones, T("zone"), T("zones"))} · {Words.N(sdn.Vnets, T("VNet"), T("VNets"))}" : "—")</a>
+                        <small>@(_Sdn is { } sd ? Words.N(sd.Subnets, T("sous-réseau"), T("sous-réseaux")) : T("non lu"))</small>
+                    }
+                </dd>
+                <dt>@T("HA")</dt>
+                <dd>
+                    <a href="@AppLinks.Datacenter(o.Datacenter.Id, HaTab)" title="@T("Onglet HA")">@DatacenterSheetRules.HaText(o.HaPlacements, o.HaResources.Count)</a>
+                    <small>@(o.Ha.MasterNode is { } master ? T("maître {0}", master) : o.Ha.Enabled ? T("sans maître") : T("pas de HA"))</small>
+                </dd>
+            </dl>
+        </section>
+    };
+
+    private static RenderFragment TopList(string title, IReadOnlyList<(GuestSummary Guest, double Value, double Ratio)> rows, string level,
+        Func<GuestSummary, double, string> format) =>
+        __builder =>
+        {
+            <div class="dco-top-list">
+                <span class="dco-label">@title</span>
+                @foreach (var (guest, value, ratio) in rows)
+                {
+                    <a class="dco-top-row" href="@AppLinks.Guest(guest.DatacenterId, guest.VmId)" title="@(T("Fiche de {0} · sur {1}", guest.Name, guest.Node))">
+                        <span class="dco-top-name">@guest.Name</span>
+                        <span class="usage-bar-mini"><span class="usage-bar-fill @level" style="width:@CssLength.Percent(ratio)"></span></span>
+                        <b>@format(guest, value)</b>
+                    </a>
+                }
+            </div>
+        };
+
+    // ------------------------------------------------------------------ Textes
+
+    private static string? SubscriptionText(DatacenterSpecs specs) => specs switch
+    {
+        { SubscriptionsRead: 0 } => null,
+        { Subscribed: 0 } => T("sans abonnement").Replace(' ', '\u00A0'),
+        _ when specs.Subscribed == specs.SubscriptionsRead => T("abonnement {0}", ObjectList.Values(specs.Levels)).TrimEnd(),
+        _ => T("abonnement : {0} sur {1}", specs.Subscribed, Words.N(specs.SubscriptionsRead, T("nœud"), T("nœuds")))
+    };
+
+    /// <summary>"27.2 of 46.8 GB".</summary>
+    /// <summary>"0 B of 35.4 GB" reads "empty of 35.4 GB" like the node and datacenter storages.</summary>
+    private static string SurTotal(long used, long total) => used > 0
+        ? DatacenterPlanRules.UsedOfTotal(used, total).Replace(" / ", T(" sur "), StringComparison.Ordinal)
+        : $"{T("vide")}{T(" sur ")}{DisplayFormat.Bytes(total)}";
+
+    /// <summary>"288.0 GB" in one block (the unit never alone on the line), but "of" remains a possible break: two lines rather than a cut
+    /// one.</summary>
+    private static string Keep(string text) => string.Join(T(" sur "), text.Split(T(" sur ")).Select(part => part.Replace(' ', ' ')));
+}

@@ -1,0 +1,225 @@
+@page "/links"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject IToastService _Toasts
+@inject PublicSettingsState _Settings
+@using Entities.Settings
+
+<PageTitle>@T("Liens web - {app}")</PageTitle>
+
+<div class="page-header" data-row-fit="actions">
+    <h1 title="@T("Interfaces Proxmox VE et PBS, et interface directe de chaque nœud")">@T("Liens web")<span class="links-title-dot" aria-hidden="true">.</span></h1>
+    <CsvExportButton FileName="liens-web" Build="BuildCsv"/>
+</div>
+
+@if (_Links is null)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    @* Search and filter like the Inventory: name, node, datastore, address; link type to check. *@
+    <div class="links-bar">
+        <div class="search-wrapper links-search">
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input type="search" class="form-control form-control-sm search-input" placeholder="@T("Rechercher un datacenter, un nœud, un datastore")" aria-label="@T("Rechercher")" maxlength="@TextRules.MaxSearchLength"
+                   @bind="_Search" @bind:event="oninput" autocomplete="off"/>
+        </div>
+        <MultiSelect TValue="string" Label="@T("Type")" AllLabel="@T("Tous les types")" Icon="bi-funnel" Options="KindOptions" @bind-Selected="_Kinds"/>
+    </div>
+    <div class="tile-grid">
+        @if (ShownTools.Count > 0)
+        {
+            @* The team tools next to Proxmox (Settings › "Web links: team tools"). *@
+            <div class="px-section links-card">
+                <div class="links-card-header"><i class="bi bi-grid"></i><span class="fw-semibold">@T("Outils d'équipe")</span></div>
+                <ul class="links-list">
+                    @foreach (var (name, url) in ShownTools)
+                    {
+                        <li><i class="bi bi-box-arrow-up-right"></i><a href="@url" target="_blank" rel="noopener" title="@url">@name</a></li>
+                    }
+                </ul>
+            </div>
+        }
+        @foreach (var item in ShownLinks)
+        {
+            var endpoint = item.Endpoint;
+            var pbs = endpoint.Kind == EndpointKind.Pbs;
+            <div class="px-section links-card" @key="endpoint.Id">
+                <div class="links-card-header">
+                    <i class="bi @(pbs ? "bi-archive" : "bi-buildings")"></i>
+                    <a class="fw-semibold text-reset" href="@(pbs ? $"{AppLinks.Pbs(endpoint.Id)}" : $"{AppLinks.Datacenter(endpoint.Id)}")">@endpoint.Name</a>
+                    <ProtectionBadge Protection="endpoint.Protection"/>
+                    @if (_CanRegenerate)
+                    {
+                        <button class="btn btn-icon refresh-btn ms-auto" @onclick="() => RegenerateAsync(item)" disabled="@(_Sending || _Regenerating.Contains(endpoint.Id))"
+                                title="@(pbs ? T("Régénérer les liens : datastores relus sur le serveur PBS") : T("Régénérer les liens : nœuds et leur IP relus sur le cluster"))"
+                                aria-label="@T("Régénérer les liens")">
+                            @if (_Regenerating.Contains(endpoint.Id)) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-clockwise"></i> }
+                        </button>
+                    }
+                </div>
+                @* The host alone below the label; the full address on hover. *@
+                <a class="links-main" href="@WebLinks.Root(endpoint)" target="_blank" rel="noopener" title="@WebLinks.Ui(endpoint)">
+                    <i class="bi bi-box-arrow-up-right"></i> @(pbs ? "Proxmox Backup Server" : "Proxmox VE") <span class="text-muted small">@DatacenterCardRules.Host(WebLinks.Ui(endpoint))</span>
+                </a>
+                @if (item.GeneratedAt is null)
+                {
+                    <p class="links-pending small text-muted mb-0">
+                        <i class="bi bi-hourglass-split"></i>
+                        @(pbs ? T("Datastores pas encore lus : le serveur n'a pas répondu depuis son ajout.") : T("Nœuds pas encore lus : le datacenter n'a pas répondu depuis son ajout."))
+                    </p>
+                }
+                else
+                {
+                    <ul class="links-list">
+                        @foreach (var target in item.Targets)
+                        {
+                            <li>
+                                @if (pbs)
+                                {
+                                    <i class="bi bi-database"></i>
+                                    <a href="@WebLinks.PbsDatastore(endpoint, target.Name)" target="_blank" rel="noopener" title="@T("Datastore dans l'interface PBS")">@target.Name</a>
+                                }
+                                else
+                                {
+                                    <i class="bi bi-hdd-rack"></i>
+                                    <a href="@WebLinks.Node(endpoint, target.Name)" target="_blank" rel="noopener" title="@T("Nœud dans l'interface du cluster")">@target.Name</a>
+                                    @if (WebLinks.NodeDirect(endpoint, target.Address) is { } direct)
+                                    {
+                                        <a class="small text-muted ms-auto" href="@direct" target="_blank" rel="noopener" title="@T("Interface du nœud, en direct")">
+                                            <i class="bi bi-box-arrow-up-right"></i> @target.Address
+                                        </a>
+                                    }
+                                }
+                            </li>
+                        }
+                    </ul>
+                    <div class="links-generated small text-muted" title="@T("Liens générés le {0}", DisplayFormat.DateTime(item.GeneratedAt.Value))">
+                        <i class="bi bi-clock-history"></i> @T("Liens générés le {0}", DisplayFormat.DayAt(item.GeneratedAt.Value))
+                    </div>
+                }
+            </div>
+        }
+    </div>
+    @if (_Links.Count == 0 && _Error is null)
+    {
+        <div class="empty-state"><i class="bi bi-link-45deg"></i><p>@(PartialOnly ? T("Vous ne voyez qu'un pool, des VM ou des nœuds de vos datacenters (page Droits) : cette page porte sur un datacenter entier.") : T("Aucun datacenter ni serveur PBS configuré."))</p></div>
+    }
+    else if (ShownLinks.Count == 0 && ShownTools.Count == 0)
+    {
+        <div class="empty-state"><i class="bi bi-search"></i><p>@T("Aucun lien ne correspond.")</p></div>
+    }
+}
+
+@code {
+    private List<EndpointLinksDto>? _Links;
+    private IReadOnlyList<(string Name, string Url)> _Tools = [];
+    private ErrorDetail? _Error;
+    private string? _Search;
+    private IReadOnlySet<string> _Kinds = new HashSet<string>();
+    private const string KindDatacenter = "dc";
+    private const string KindPbs = "pbs";
+    private const string KindTools = "tools";
+
+    private IReadOnlyList<SelectOption<string>> KindOptions =>
+        [new(KindDatacenter, T("Datacenters")), new(KindPbs, T("Serveurs PBS")), new(KindTools, T("Outils d'équipe"))];
+
+    /// <summary>Team tools displayed (type checked, search on name and address).</summary>
+    private IReadOnlyList<(string Name, string Url)> ShownTools =>
+        SelectionRules.Matches(_Kinds, KindTools) ? [.. _Tools.Where(t => WebLinks.MatchesSearch(_Search, [t.Name, t.Url]))] : [];
+
+    /// <summary>Datacenters and PBS servers displayed: type checked; if the server name is matched all its nodes are shown, otherwise only the matching ones.</summary>
+    private IReadOnlyList<EndpointLinksDto> ShownLinks => [.. (_Links ?? []).Where(i =>
+        SelectionRules.Matches(_Kinds, i.Endpoint.Kind == EndpointKind.Pbs ? KindPbs : KindDatacenter)
+        && (WebLinks.MatchesSearch(_Search, [i.Endpoint.Name]) || i.Targets.Any(t => WebLinks.MatchesSearch(_Search, [t.Name, t.Address]))))
+        .Select(i => WebLinks.MatchesSearch(_Search, [i.Endpoint.Name]) ? i : i with { Targets = [.. i.Targets.Where(t => WebLinks.MatchesSearch(_Search, [t.Name, t.Address]))] })];
+
+    private readonly HashSet<string> _Regenerating = new(StringComparer.Ordinal);
+
+    /// <summary>Account limited to pools, VMs or nodes: nothing here is empty "for lack of a datacenter", the page is about a whole datacenter.</summary>
+    private bool PartialOnly => !_Access.ReadsAllInfrastructure && _Access.Has(Capabilities.Infrastructure);
+
+    /// <summary>"Regenerate": the "Datacenters and PBS servers" function, as the API checks it; never in "view as".</summary>
+    private bool _CanRegenerate;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await _Access.EnsureLoadedAsync();
+        _CanRegenerate = !_Access.IsViewingAs && _Access.Has(Capabilities.Datacenters);
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        _Tools = WebLinks.TeamTools(await _Settings.GetTextAsync(InterfaceSettings.TeamLinks));
+        await LoadAsync();
+    }
+
+    /// <summary>Links kept in the database (generated when each datacenter and PBS server is added): no Proxmox reading.</summary>
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetWebLinksAsync();
+        (_Links, _Error) = response.Success ? ([.. response.Data ?? []], null) : (_Links ?? [], response.Error);
+    }
+
+    /// <summary>CSV of the displayed links: team tools, then each node or datastore of each datacenter or PBS server, in screen order.</summary>
+    private string BuildCsv()
+    {
+        var rows = new List<(string Group, string Kind, string Name, string Url, string Direct)>();
+        foreach (var (name, url) in ShownTools)
+            rows.Add((T("Outils d'équipe"), T("Outil"), name, url, ""));
+        foreach (var item in ShownLinks)
+        {
+            var endpoint = item.Endpoint;
+            var pbs = endpoint.Kind == EndpointKind.Pbs;
+            rows.Add((endpoint.Name, pbs ? "Proxmox Backup Server" : "Proxmox VE", endpoint.Name, WebLinks.Root(endpoint), ""));
+            foreach (var target in item.Targets)
+                rows.Add(pbs
+                    ? (endpoint.Name, T("Datastore"), target.Name, WebLinks.PbsDatastore(endpoint, target.Name), "")
+                    : (endpoint.Name, T("Nœud"), target.Name, WebLinks.Node(endpoint, target.Name), WebLinks.NodeDirect(endpoint, target.Address) ?? ""));
+        }
+
+        return CsvExport.Build(rows,
+        [
+            new CsvColumn<(string Group, string Kind, string Name, string Url, string Direct)>(T("Groupe"), r => r.Group),
+            new(T("Type"), r => r.Kind),
+            new(T("Nom"), r => r.Name),
+            new(T("Lien"), r => r.Url),
+            new(T("Lien direct du nœud"), r => r.Direct),
+        ]);
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task RegenerateAsync(EndpointLinksDto item)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var id = item.Endpoint.Id;
+            if (!_Regenerating.Add(id))
+                return;
+            var response = await _Api.RegenerateWebLinksAsync(id);
+            _Regenerating.Remove(id);
+            if (!response.Success || response.Data is not { } regenerated)
+            {
+                _Toasts.ShowError(response.Error, Messages.Ui_WebLinks_RegenerateFailed);
+                return;
+            }
+
+            var index = _Links?.FindIndex(l => l.Endpoint.Id == id) ?? -1;
+            if (index >= 0)
+                _Links![index] = regenerated;
+            _Toasts.ShowSuccess(string.Format(CultureInfo.CurrentCulture, Messages.Ui_WebLinks_Regenerated, regenerated.Endpoint.Name, regenerated.Targets.Count));
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+}

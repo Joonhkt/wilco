@@ -1,0 +1,21 @@
+@*
+    Target of a task (VM, container, service, storage, disk, Ceph, PBS datastore): a link to its page, which does not open the log of
+    the clicked line. No target: a dash; unknown target: the identifier as is.
+*@
+@if (TaskTargets.Of(Task) is { } target)
+{
+    <a class="task-target" href="@target.Href" title="@target.Title" @onclick:stopPropagation="true"><i class="bi @target.Icon" aria-hidden="true"></i><span>@target.Label</span></a>
+}
+else if (string.IsNullOrWhiteSpace(Task.TargetId))
+{
+    <span class="task-target-none" aria-label="@T("Sans cible")">—</span>
+}
+else
+{
+    <span class="task-target-raw">@TaskTargets.DecodeWorkerId(Task.TargetId)</span>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public TaskDto Task { get; set; } = null!;
+}

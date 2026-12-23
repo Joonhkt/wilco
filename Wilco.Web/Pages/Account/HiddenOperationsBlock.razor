@@ -1,0 +1,63 @@
+@using Entities.Services
+@implements IDisposable
+@inject HiddenOperationsState _Hidden
+
+@*
+    My account › "In progress": the kinds of operations the person has hidden from the "in progress" lists (PBS verifications are
+    by default), each with its "Show"; a kind shown again can be hidden again in one click. A single hidden operation is not listed:
+    it comes back by itself when it ends.
+*@
+<div class="account-pref hidden-ops">
+    <span class="account-scale-label"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("Opérations masquées de « En cours »")</span>
+    <ul class="hidden-ops-list">
+        @foreach (var kind in Kinds)
+        {
+            var hidden = _Hidden.Hiding.Kinds.Contains(kind);
+            <li>
+                <span class="hidden-ops-name">@OperationHiding.Label(kind)</span>
+                @if (hidden)
+                {
+                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_Busy || ReadOnly)" @onclick="() => SetAsync(kind, false)"><i class="bi bi-eye" aria-hidden="true"></i> @T("Afficher")</button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_Busy || ReadOnly)" @onclick="() => SetAsync(kind, true)"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("Masquer")</button>
+                }
+            </li>
+        }
+    </ul>
+    <span class="account-hint">@T("Masqué : absent de l'accueil, du menu des tâches et de Mes tâches tant que ça tourne. Reste dans la page Tâches ; un échec se voit toujours. Pour vous seul, sur tous vos appareils.")</span>
+</div>
+
+@code {
+    [Parameter]
+    public bool ReadOnly { get; set; }
+
+    private bool _Busy;
+
+    /// <summary>Hidden kinds (defaults included) and those the person has shown again: each keeps its line so it can be undone.</summary>
+    private IEnumerable<string> Kinds => OperationHiding.DefaultKinds.Concat(_Hidden.Hiding.Kinds).Distinct(StringComparer.Ordinal);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hidden.Changed += OnChanged;
+        await _Hidden.EnsureAsync();
+    }
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private async Task SetAsync(string kind, bool hidden)
+    {
+        _Busy = true;
+        try
+        {
+            await _Hidden.SetAsync(kind, null, hidden);
+        }
+        finally
+        {
+            _Busy = false;
+        }
+    }
+
+    public void Dispose() => _Hidden.Changed -= OnChanged;
+}

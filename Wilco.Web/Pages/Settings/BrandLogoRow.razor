@@ -1,0 +1,109 @@
+@using Wilco.Services.Auth
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+@inject BrandState _Brand
+
+@*
+    Settings › Brand › Name and logo: the logo on the same row as the settings, "Change" (PNG or SVG,
+    1 MB at most, sent at once) and "Remove" (back to the default logo). Not a catalog setting: a file kept by the API.
+*@
+<div class="bl-row" id="setting-identite-logo-row">
+    <span class="bl-text">
+        <strong class="bl-label">
+            @if (_Stamp is not null)
+            {
+                <span class="bl-mark" title="@T("Logo envoyé")"><span class="visually-hidden">@T("modifié")</span></span>
+            }
+            @T("Logo")
+        </strong>
+        <span class="bl-sub">
+            @T("SVG ou PNG, carré, 1 Mo au plus")
+            @if (_Stamp is not null)
+            {
+                <span>@(" · " + T("Défaut : logo par défaut")) · </span>
+                <button type="button" class="bl-link" disabled="@_Busy" @onclick="RemoveAsync">@T("revenir")</button>
+            }
+        </span>
+        @if (_Error is not null)
+        {
+            <span class="text-danger small" role="alert">@_Error</span>
+        }
+    </span>
+    <span class="bl-control">
+        <img class="bl-img" src="@($"/logo.svg?v={_Stamp ?? "0"}")" alt="@T("Logo")"/>
+        <label class="btn btn-secondary btn-sm bl-pick @(_Busy ? "disabled" : "")">
+            <i class="bi bi-image" aria-hidden="true"></i> @T("Changer")
+            <InputFile accept=".svg,.png,image/svg+xml,image/png" OnChange="UploadAsync" disabled="@_Busy" class="visually-hidden"/>
+        </label>
+        @if (_Stamp is not null)
+        {
+            <button type="button" class="bl-link bl-remove" disabled="@_Busy" @onclick="RemoveAsync">@T("Retirer")</button>
+        }
+    </span>
+</div>
+
+@code {
+    private string? _Stamp;
+    private string? _Error;
+    private bool _Busy;
+
+    /// <summary>Subsection where the row is shown: that of the application name ("Name and logo").</summary>
+    public static string Section => SettingSearch.Section(T(IdentitySettings.AppName.Label)).Section;
+
+    protected override async Task OnInitializedAsync() => _Stamp = (await _Brand.GetAsync(CancellationToken.None))?.LogoStamp;
+
+    private async Task UploadAsync(InputFileChangeEventArgs e)
+    {
+        _Error = null;
+        byte[] content;
+        try
+        {
+            await using var stream = e.File.OpenReadStream(BrandRules.LogoMaxBytes);
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer);
+            content = buffer.ToArray();
+        }
+        catch (IOException)
+        {
+            // Heavier than the limit: refused before sending.
+            _Error = T("Refusé : SVG ou PNG, 1 Mo au plus.");
+            return;
+        }
+
+        if (BrandRules.CheckLogo(content).Error is { } refused)
+        {
+            _Error = refused;
+            return;
+        }
+
+        _Busy = true;
+        var response = await _Api.UploadBrandLogoAsync(new BrandLogoRequest { ContentBase64 = Convert.ToBase64String(content) });
+        _Busy = false;
+        Done(response, T("Logo enregistré."));
+    }
+
+    private async Task RemoveAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        _Error = null;
+        var response = await _Api.RemoveBrandLogoAsync();
+        _Busy = false;
+        Done(response, T("Logo par défaut remis."));
+    }
+
+    private void Done(ApiResponse<BrandDto> response, string success)
+    {
+        if (response.Success && response.Data is not null)
+        {
+            _Stamp = response.Data.LogoStamp;
+            _Brand.Invalidate();
+            _Toasts.ShowSuccess(success);
+        }
+        else
+            _Toasts.ShowError(response.Error, T("Logo non enregistré."));
+    }
+}

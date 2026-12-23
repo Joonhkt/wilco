@@ -1,0 +1,34 @@
+/* "Container options" and "Mount points" cards of the CT page. Tokens only, no edge nor underline. */
+
+.ctc-pair { margin: 0.875rem 0; }
+
+.ctc-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+    padding: 1rem;
+    border-radius: var(--radius-10);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+.ctc-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.625rem; }
+.ctc-head h2 { margin: 0; font-size: 1rem; font-weight: 600; color: var(--text-primary); }
+.ctc-dot { color: var(--primary); }
+
+.ctc-list { display: flex; flex-direction: column; gap: 0.4rem; margin: 0; font-size: 0.8125rem; }
+.ctc-list > div { display: flex; justify-content: space-between; gap: 1rem; }
+.ctc-list dt { font-weight: 400; color: var(--text-muted); }
+.ctc-list dd { margin: 0; text-align: right; color: var(--text-primary); min-width: 0; overflow-wrap: anywhere; }
+.ctc-list dd small { color: var(--text-muted); }
+
+.ctc-empty { margin: 0; font-size: 0.8125rem; color: var(--text-muted); }
+
+.ctc-mounts { display: flex; flex-direction: column; gap: 0.6rem; margin: 0; padding: 0; list-style: none; font-size: 0.8125rem; }
+.ctc-mounts li { display: grid; grid-template-columns: auto 1fr; gap: 0.15rem 0.6rem; align-items: baseline; }
+.ctc-path { font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+.ctc-meta { grid-column: 2; color: var(--text-muted); }
+.ctc-tags { grid-column: 2; display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.ctc-tag { padding: 0.1rem 0.5rem; border-radius: var(--radius-7); background: var(--bg-secondary); color: var(--text-muted); font-size: 0.75rem; }
+.ctc-tag-warn { background: var(--warning-bg); color: var(--warning-text); }

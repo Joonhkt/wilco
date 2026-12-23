@@ -1,0 +1,155 @@
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    "Portal" block of the "The client" card (one local account per client, member of the "client-<nom>" group which alone opens
+    this client in the portal): group, address and role of the account, "Create the account" or "Change", "Remove" (confirmed). Shown to
+    whoever manages permissions; the actions require the operator logged in to the client directory and arming (the API says so
+    otherwise).
+*@
+@if (_Visible && _Account is { DirectoryReady: true } a)
+{
+    <div class="cs-contacts">
+        <span class="cs-label">@T("Portail")</span>
+        <div class="cs-contact">
+            <span class="cs-avatar" aria-hidden="true"><i class="bi bi-person-badge"></i></span>
+            <span class="cs-contact-text">
+                <strong>@(a.Email ?? T("Aucun compte"))</strong>
+                <span>@string.Join(" · ", new[] { a.GroupName, a.Email is null ? null : RoleLabel(a.Role) }.Where(t => !string.IsNullOrEmpty(t)))</span>
+            </span>
+            <button type="button" class="btn btn-icon cs-contact-btn" disabled="@(!a.SignedIn)" title="@(a.SignedIn ? (a.Email is null ? T("Créer le compte") : T("Changer le compte")) : NotSignedIn)"
+                    aria-label="@(a.Email is null ? T("Créer le compte") : T("Changer le compte"))" @onclick="OpenSetAsync">
+                <i class="bi @(a.Email is null ? "bi-person-plus" : "bi-pencil")" aria-hidden="true"></i>
+            </button>
+            @if (a.Email is not null)
+            {
+                <button type="button" class="btn btn-icon cs-contact-btn" disabled="@(!a.SignedIn)" title="@(a.SignedIn ? T("Retirer le compte") : NotSignedIn)"
+                        aria-label="@T("Retirer le compte")" @onclick="OpenRemoveAsync">
+                    <i class="bi bi-person-dash" aria-hidden="true"></i>
+                </button>
+            }
+        </div>
+    </div>
+}
+
+<DetailDialog @ref="_SetDialog" Title="@(_Account?.Email is null ? T("Compte du portail de {0}", ClientName) : T("Changer le compte de {0}", ClientName))" CssClass="vm-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        <div class="cpa-grid">
+            <label class="form-label" for="cpa-email">@T("Adresse de connexion")</label>
+            <input id="cpa-email" type="email" class="form-control" @bind="_Email" @bind:event="oninput" maxlength="254" placeholder="it@client.example.com"/>
+            <label class="form-label" for="cpa-role">@T("Rôle")</label>
+            <SingleSelect TValue="PortalRole" Id="cpa-role" Icon="bi-shield-fill-check" Options="RoleOptions" @bind-Value="_Role"/>
+        </div>
+        <p class="cs-muted">@T("Connexion par un code reçu à cette adresse ; aucun mot de passe.")</p>
+        @if (_Account?.Email is { } old && !string.Equals(old, _Email.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            <p class="cs-muted">@T("{0} perd l'accès tout de suite.", old)</p>
+        }
+        <ApiErrorAlert Error="_Error"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || ClientPortalAccountRules.NormalizeEmail(_Email) is null)" @onclick="SaveAsync">
+            <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
+        </button>
+    </Footer>
+</DetailDialog>
+
+<DetailDialog @ref="_RemoveDialog" Title="@T("Retirer le compte de {0}", ClientName)" CssClass="vm-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        <p>@T("{0} n'ouvre plus le portail, sessions ouvertes comprises.", _Account?.Email ?? "")</p>
+        <ApiErrorAlert Error="_Error"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-danger vm-dialog-primary" disabled="@_Busy" @onclick="RemoveAsync">
+            <i class="bi bi-x-lg" aria-hidden="true"></i> @T("Retirer")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _SetDialog;
+    private DetailDialog? _RemoveDialog;
+    private ClientPortalAccountDto? _Account;
+    private string? _LoadedFor;
+    private bool _Visible;
+    private string _Email = "";
+    private PortalRole _Role;
+    private ErrorDetail? _Error;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = "";
+
+    [Parameter]
+    public string ClientName { get; set; } = "";
+
+    private string NotSignedIn => T("Connectez-vous d'abord à l'annuaire des clients (Paramètres › Sécurité › Portail client).");
+
+    private IReadOnlyList<SelectOption<PortalRole>> RoleOptions =>
+        [new(PortalRole.Consultation, RoleLabel(PortalRole.Consultation)), new(PortalRole.Exploitation, RoleLabel(PortalRole.Exploitation))];
+
+    private string RoleLabel(PortalRole role) => role == PortalRole.Exploitation ? T("Portail : exploitation") : T("Portail : consultation");
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedFor == Code)
+            return;
+        _LoadedFor = Code;
+        await _Access.EnsureLoadedAsync();
+        _Visible = _Access.Has(Capabilities.RightsManage);
+        if (_Visible)
+            _Account = (await _Api.GetClientPortalAccountAsync(Code)).Data;
+    }
+
+    private async Task OpenSetAsync()
+    {
+        (_Email, _Role, _Error) = (_Account?.Email ?? "", _Account?.Role ?? PortalRole.Consultation, null);
+        StateHasChanged();
+        if (_SetDialog is not null)
+            await _SetDialog.ShowAsync();
+    }
+
+    private async Task OpenRemoveAsync()
+    {
+        _Error = null;
+        StateHasChanged();
+        if (_RemoveDialog is not null)
+            await _RemoveDialog.ShowAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+        _Busy = true;
+        var response = await _Api.SetClientPortalAccountAsync(Code, new ClientPortalAccountRequest { Email = _Email.Trim(), Role = _Role });
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Error = response.Error;
+            return;
+        }
+
+        _Account = response.Data;
+        if (_SetDialog is not null)
+            await _SetDialog.CloseAsync();
+    }
+
+    private async Task RemoveAsync()
+    {
+        if (_Busy)
+            return;
+        _Busy = true;
+        var response = await _Api.RemoveClientPortalAccountAsync(Code);
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Error = response.Error;
+            return;
+        }
+
+        _Account = response.Data;
+        if (_RemoveDialog is not null)
+            await _RemoveDialog.CloseAsync();
+    }
+}

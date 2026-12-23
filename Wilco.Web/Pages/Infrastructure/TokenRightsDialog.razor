@@ -1,0 +1,432 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    "Check rights" of a PVE datacenter's token: ring and verdict, paths where a role set lower
+    down replaces the one on / (orange block), functions by family (✓ name only; ✗ and ⚠: missing right, path, what it cuts off, detail
+    on click), "Fix" (commands to copy), "All rights" collapsed, "Check again". Read only: nothing is written to Proxmox.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Droits du jeton · {0}", _Name)" TitleIcon="bi-shield-check" CssClass="vm-dialog tr-dialog" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Error is not null)
+        {
+            <ApiErrorAlert Error="_Error" OnRetry="CheckAsync"/>
+        }
+        else if (_Rights is null)
+        {
+            @Pending()
+        }
+        else if (!_Rights.PermissionsRead)
+        {
+            var unread = _Rights;
+            <div class="alert alert-warning">
+                <p class="mb-2">@unread.PermissionsError</p>
+                <p class="mb-1">@T("Contrôlez-les dans le shell d'un nœud :")</p>
+                <div class="copy-block"><pre>@unread.CheckCommand</pre><CopyButton Text="@unread.CheckCommand" Compact Title="@T("Copier la commande")"/></div>
+            </div>
+            @AllRights(unread)
+        }
+        else
+        {
+            var r = _Rights;
+            <RightsHead Percent="r.Percent" Subject="@r.TokenId" CheckedAt="r.CheckedAt" Granted="r.GrantedCount" Total="r.Functions.Count"
+                        States="r.Functions.Select(f => f.State)">
+                <SubjectExtra>
+                    @if (r.PrivilegesSeparated)
+                    {
+                        <span class="tr-pill">@T("Privilèges séparés")</span>
+                    }
+                </SubjectExtra>
+                <ChipsExtra>
+                    @if (r.MaskedPaths.Count > 0)
+                    {
+                        <span class="tr-chip tr-warn">@Words.N(r.MaskedPaths.Count, T("chemin masqué"), T("chemins masqués"))</span>
+                    }
+                </ChipsExtra>
+            </RightsHead>
+
+            @if (r.MaskedPaths.Count > 0)
+            {
+                <section class="tr-masked">
+                    <div class="tr-masked-title">
+                        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                        @T("Droits masqués sur {0}", Words.N(r.MaskedPaths.Count, T("chemin"), T("chemins")))
+                    </div>
+                    @foreach (var path in r.MaskedPaths)
+                    {
+                        <div class="tr-masked-path">
+                            <div>
+                                <code>@path.Path</code>@T(" : ")@(path.Remaining.Count == 0 ? T("il ne reste aucun droit") : T("il ne reste que {0}", ObjectList.Values(path.Remaining)))
+                            </div>
+                            <div class="tr-sub">@T("Perdu : {0}", ObjectList.Values(path.Lost))@(Impacts(path) is { Length: > 0 } impacts ? T(" · {0}", impacts) : "")</div>
+                            <div class="copy-block"><pre>@string.Join('\n', path.Commands)</pre><CopyButton Text="@string.Join('\n', path.Commands)" Compact Title="@T("Copier la commande")"/></div>
+                        </div>
+                    }
+                    <p class="tr-note">@T("Un rôle posé plus bas remplace celui de / au lieu de s'y ajouter.")</p>
+                </section>
+            }
+
+            @foreach (var family in Enum.GetValues<TokenRightFamily>())
+            {
+                var items = r.Functions.Where(f => f.Family == family).ToList();
+                if (items.Count == 0)
+                {
+                    continue;
+                }
+
+                var ok = items.Count(f => f.State == TokenRightState.Granted);
+                <details class="tr-family" open="@(ok < items.Count)">
+                    <summary>
+                        <span class="tr-dot @(ok == items.Count ? "tr-ok" : "tr-bad")" aria-hidden="true"></span>
+                        <strong>@FamilyLabel(family)</strong>
+                        <span class="text-muted">@(ok == items.Count ? Words.N(items.Count, T("fonction"), T("fonctions")) : T("{0} sur {1}", ok, items.Count))</span>
+                    </summary>
+                    @foreach (var item in items)
+                    {
+                        if (item.State == TokenRightState.Granted)
+                        {
+                            <div class="tr-fn"><i class="bi bi-check-circle-fill tr-ok" aria-hidden="true"></i><span>@FunctionLabel(item.Function)</span></div>
+                        }
+                        else if (item.State == TokenRightState.Unverified)
+                        {
+                            @FunctionRow(item)
+                        }
+                        else
+                        {
+                            <details class="tr-fn tr-fn-off">
+                                <summary>
+                                    <i class="bi @(item.State == TokenRightState.Missing ? "bi-x-circle-fill tr-bad" : "bi-exclamation-triangle-fill tr-warn")" aria-hidden="true"></i>
+                                    <span class="tr-fn-name">@FunctionLabel(item.Function)</span>
+                                    <span class="tr-why">@T("Manque : {0}", ObjectList.Values(item.Missing.Select(m => T("{0} sur {1}", m.Privilege, m.Path)).Distinct()))</span>
+                                    <span class="tr-impact">@FunctionImpact(item.Function)</span>
+                                </summary>
+                                <div class="tr-fn-detail">
+                                    @foreach (var lack in item.Missing)
+                                    {
+                                        <div class="tr-lack">
+                                            <span class="tr-lack-label">@T("Droit {0} sur {1}", lack.Privilege, lack.Path)</span>
+                                            @if (lack.Path != "/")
+                                            {
+                                                <span class="text-muted">@(lack.Where.Count < lack.Of ? T("{0} sur {1}", lack.Where.Count, lack.Of) : T("partout"))</span>
+                                                @foreach (var where in lack.Where)
+                                                {
+                                                    <span class="tr-chip">@where</span>
+                                                }
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                            </details>
+                        }
+                    }
+                </details>
+            }
+
+            @if (r.AddPrivilegesCommand is not null || r.MaskedPaths.Count > 0)
+            {
+                <section class="tr-fix">
+                    <h4>@T("Corriger")</h4>
+                    <p class="text-muted">@T("À lancer dans le shell d'un nœud, puis Revérifier.")</p>
+                    @if (r.AddPrivilegesCommand is { } add)
+                    {
+                        <div class="tr-label">@T("Ajouter les privilèges manquants")</div>
+                        <div class="copy-block"><pre>@add</pre><CopyButton Text="@add" Compact Title="@T("Copier la commande")"/></div>
+                    }
+                    @if (r.MaskedPaths.Count > 0)
+                    {
+                        var removal = string.Join('\n', r.MaskedPaths.SelectMany(m => m.Commands));
+                        <div class="tr-label">@T("Retirer les rôles qui masquent /")</div>
+                        <div class="copy-block"><pre>@removal</pre><CopyButton Text="@removal" Compact Title="@T("Copier les commandes")"/></div>
+                    }
+                    @if ((r.AddPrivilegesCommand ?? "").Contains(PveTokenRights.UnknownRole, StringComparison.Ordinal)
+                         || r.MaskedPaths.Any(m => m.Commands.Any(c => c.Contains(PveTokenRights.UnknownRole, StringComparison.Ordinal))))
+                    {
+                        <p class="tr-note">@T("Remplacez <rôle> par le rôle posé, que donne pveum acl list.")</p>
+                    }
+                    <div class="tr-label">@T("Contrôler")</div>
+                    <div class="copy-block"><pre>@r.CheckCommand</pre><CopyButton Text="@r.CheckCommand" Compact Title="@T("Copier la commande")"/></div>
+                </section>
+            }
+
+            @AllRights(r)
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="CheckAsync" disabled="@(_Rights is null && _Error is null)">
+            <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Revérifier")
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog _Dialog = null!;
+    private string _Id = "";
+    private string _Name = "";
+    private PveTokenRightsDto? _Rights;
+    private TokenRightsProgressDto? _Progress;
+    private ErrorDetail? _Error;
+    private readonly CtsSlot _Load = new();
+
+    /// <summary>Opens the window on a datacenter and starts the check.</summary>
+    public async Task OpenAsync(DatacenterDto datacenter)
+    {
+        _Id = datacenter.Id;
+        _Name = datacenter.Name;
+        await _Dialog.ShowAsync();
+        await CheckAsync();
+    }
+
+    /// <summary>Polling interval for progress: a function is ticked as soon as its paths have been read.</summary>
+    private static readonly TimeSpan _PollEvery = TimeSpan.FromMilliseconds(400);
+
+    private async Task CheckAsync()
+    {
+        var ct = _Load.Renew();
+        _Rights = null;
+        _Progress = null;
+        _Error = null;
+        StateHasChanged();
+        try
+        {
+            await PollAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Window closed or "Check again": another reading takes over.
+        }
+        finally
+        {
+            // The result (or the error) arrives after the last render of the loop: without this render, the window stays on "0 of N" (the click that
+            // opened it only redraws its own component, never this window).
+            if (!ct.IsCancellationRequested)
+                StateHasChanged();
+        }
+    }
+
+    private async Task PollAsync(CancellationToken ct)
+    {
+        var response = await _Api.StartTokenRightsAsync(_Id, ct);
+        while (!ct.IsCancellationRequested)
+        {
+            if (response is not { Success: true, Data: { } progress })
+            {
+                _Error = response.Error ?? new ErrorDetail { Code = "", Message = T("Vérification impossible") };
+                return;
+            }
+
+            _Progress = progress;
+            if (progress.Done)
+            {
+                _Rights = progress.Result;
+                _Error = progress.Result is null ? new ErrorDetail { Code = "", Message = T("Vérification impossible") } : null;
+                return;
+            }
+
+            StateHasChanged();
+            try
+            {
+                await Task.Delay(_PollEvery, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            response = await _Api.GetTokenRightsProgressAsync(_Id, progress.RunId, ct);
+        }
+    }
+
+    private void OnClosed()
+    {
+        _Load.Cancel();
+        _Rights = null;
+        _Progress = null;
+        _Error = null;
+    }
+
+    /// <summary>
+    ///     During the reading: the full list of expected rights, each row gray with a small waiting indicator, ticked (green or
+    ///     red) as soon as its result arrives; summary and commands at the end.
+    /// </summary>
+    private RenderFragment Pending() => __builder =>
+    {
+        var functions = _Progress?.Functions ?? PveTokenRights.Catalog
+            .Select(f => new TokenFunctionCheckDto { Function = f.Function, Family = f.Family, State = TokenRightState.Pending }).ToList();
+        var read = functions.Count(f => f.State != TokenRightState.Pending);
+        <p class="text-muted tr-running"><LoadingSpinner Inline="true" /> @T("Vérification en cours : {0} sur {1}", read, functions.Count)</p>
+        @foreach (var family in Enum.GetValues<TokenRightFamily>())
+        {
+            var items = functions.Where(f => f.Family == family).ToList();
+            if (items.Count == 0)
+            {
+                continue;
+            }
+
+            <section class="tr-family">
+                <strong>@FamilyLabel(family)</strong>
+                @foreach (var item in items)
+                {
+                    @FunctionRow(item)
+                }
+            </section>
+        }
+    };
+
+    /// <summary>A function row: pending (gray dot), doable (green), missing (red), partial (orange) or not checked (timeout).</summary>
+    private RenderFragment FunctionRow(TokenFunctionCheckDto item) => __builder =>
+    {
+        <div class="tr-fn @(item.State is TokenRightState.Pending or TokenRightState.Unverified ? "tr-fn-wait" : "")">
+            @switch (item.State)
+            {
+                case TokenRightState.Pending:
+                    <span class="tr-wait" aria-hidden="true"></span>
+                    break;
+                case TokenRightState.Granted:
+                    <i class="bi bi-check-circle-fill tr-ok" aria-hidden="true"></i>
+                    break;
+                case TokenRightState.Missing:
+                    <i class="bi bi-x-circle-fill tr-bad" aria-hidden="true"></i>
+                    break;
+                case TokenRightState.Partial:
+                    <i class="bi bi-exclamation-triangle-fill tr-warn" aria-hidden="true"></i>
+                    break;
+                default:
+                    <i class="bi bi-question-circle" aria-hidden="true"></i>
+                    break;
+            }
+            <span>@FunctionLabel(item.Function)</span>
+            @if (item.State == TokenRightState.Unverified)
+            {
+                <span class="tr-why text-muted">@T("Non vérifié (délai)")</span>
+            }
+        </div>
+    };
+
+    /// <summary>"All rights": each privilege of the role, then the three commands for the full role.</summary>
+    private RenderFragment AllRights(PveTokenRightsDto rights) => __builder =>
+    {
+        var granted = rights.Privileges.Count(p => p.Granted);
+        <details class="tr-all">
+            <summary>
+                <strong>@T("Tous les droits de {0}", AppIdentity.Name)</strong>
+                @if (rights.Privileges.Count > 0)
+                {
+                    <span class="text-muted">@T("{0} sur {1} accordés à ce jeton", granted, rights.Privileges.Count)</span>
+                }
+            </summary>
+            @foreach (var (prefix, label) in _Groups)
+            {
+                var group = rights.Privileges.Where(p => p.Privilege.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+                if (group.Count == 0)
+                {
+                    continue;
+                }
+
+                <div class="tr-privs">
+                    <span class="tr-group">@label</span>
+                    <div class="tr-chips">
+                        @foreach (var privilege in group)
+                        {
+                            @if (privilege.Unverified)
+                            {
+                                <span class="tr-chip" title="@T("Non vérifié (délai)")">
+                                    <i class="bi bi-question-lg" aria-hidden="true"></i>@privilege.Privilege
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="tr-chip @(privilege.Granted ? "tr-ok" : "tr-bad")">
+                                    <i class="bi @(privilege.Granted ? "bi-check-lg" : "bi-x-lg")" aria-hidden="true"></i>@privilege.Privilege
+                                </span>
+                            }
+                        }
+                    </div>
+                </div>
+            }
+            @for (var i = 0; i < rights.RoleCommands.Count; i++)
+            {
+                var command = rights.RoleCommands[i];
+                <div class="tr-label">@RoleStep(i, rights.Role is not null)</div>
+                <div class="copy-block"><pre>@command</pre><CopyButton Text="@command" Compact Title="@T("Copier la commande")"/></div>
+            }
+            <p class="tr-note">@T("Aucun autre rôle sur un chemin plus profond (/nodes, /vms) : il remplacerait celui de /.")</p>
+        </details>
+    };
+
+    private static (string Prefix, string Label)[] _Groups =>
+    [
+        ("VM.", T("VM")), ("SDN.", T("Réseau (SDN)")), ("Datastore.", T("Stockage")), ("Pool.", T("Pools")), ("Sys.", T("Système"))
+    ];
+
+    private static string RoleStep(int index, bool known) => index switch
+    {
+        0 => known ? T("1. Réécrire le rôle") : T("1. Créer le rôle"),
+        1 => T("2. Le donner à l'utilisateur"),
+        _ => T("3. Le donner au jeton")
+    };
+
+    /// <summary>What the privileges lost on a masked path cut off: the effects of the affected functions (two at most).</summary>
+    private static string Impacts(MaskedPathDto path) =>
+        ObjectList.Values(PveTokenRights.Catalog
+            .Where(f => f.Needs.Any(n => n.Scope != TokenRightScope.Root && path.Lost.Contains(n.Privilege)
+                                         && path.Path.StartsWith(PveTokenRights.PathOf(n.Scope), StringComparison.Ordinal)))
+            .Select(f => FunctionImpact(f.Function)).Distinct().Take(2));
+
+    private static string FamilyLabel(TokenRightFamily family) => family switch
+    {
+        TokenRightFamily.Read => T("Lecture@@droit"),
+        TokenRightFamily.Vms => T("Machines virtuelles"),
+        TokenRightFamily.Backups => T("Sauvegardes"),
+        TokenRightFamily.Nodes => T("Nœuds"),
+        _ => T("Réseau")
+    };
+
+    private static string FunctionLabel(TokenFunction function) => function switch
+    {
+        TokenFunction.VmInventory => T("Inventaire des VM"),
+        TokenFunction.NodeStats => T("Statistiques des nœuds, CPU et RAM"),
+        TokenFunction.NodeLogs => T("Journaux des nœuds"),
+        TokenFunction.HealthCeph => T("Santé et Ceph"),
+        TokenFunction.Storages => T("Stockages"),
+        TokenFunction.TasksLogs => T("Tâches et journaux"),
+        TokenFunction.VmPower => T("Démarrer, arrêter, redémarrer"),
+        TokenFunction.VmMigrate => T("Migrer"),
+        TokenFunction.VmSnapshots => T("Snapshots"),
+        TokenFunction.VmConsole => T("Console"),
+        TokenFunction.VmConfig => T("Configuration"),
+        TokenFunction.VmLifecycle => T("Créer, cloner, supprimer"),
+        TokenFunction.BackupRestore => T("Sauvegarder, restaurer"),
+        TokenFunction.NodeMaintenance => T("Maintenance et évacuation"),
+        TokenFunction.NodeReboot => T("Redémarrer un nœud"),
+        TokenFunction.NodeUpdates => T("Mises à jour des paquets"),
+        TokenFunction.HaMaintenance => T("Maintenance HA"),
+        TokenFunction.Ha => T("Haute disponibilité (HA)"),
+        TokenFunction.Mappings => T("Mappings PCI, USB et notifications"),
+        TokenFunction.Relocation => T("Recevoir une VM d'un autre datacenter"),
+        _ => T("SDN")
+    };
+
+    private static string FunctionImpact(TokenFunction function) => function switch
+    {
+        TokenFunction.VmInventory => T("VM absentes de l'inventaire"),
+        TokenFunction.NodeStats => T("CPU et RAM à 0, plan de migration impossible"),
+        TokenFunction.NodeLogs => T("Page Journaux vide pour les nœuds"),
+        TokenFunction.HealthCeph => T("Alertes de santé et état de Ceph vides"),
+        TokenFunction.Storages => T("Stockages absents ou vides"),
+        TokenFunction.TasksLogs => T("Suivi des tâches et journaux des nœuds vides"),
+        TokenFunction.VmPower => T("Démarrer, arrêter et redémarrer refusés"),
+        TokenFunction.VmMigrate => T("Migration impossible"),
+        TokenFunction.VmSnapshots => T("Snapshots refusés"),
+        TokenFunction.VmConsole => T("Console refusée"),
+        TokenFunction.VmConfig => T("Modifier une VM refusé"),
+        TokenFunction.VmLifecycle => T("Nouvelle VM, clone et suppression refusés"),
+        TokenFunction.BackupRestore => T("Sauvegarde et restauration refusées"),
+        TokenFunction.NodeMaintenance => T("Maintenance d'un nœud impossible"),
+        TokenFunction.NodeReboot => T("Redémarrage d'un nœud refusé"),
+        TokenFunction.NodeUpdates => T("Mises à jour des paquets impossibles"),
+        TokenFunction.HaMaintenance => T("État de la maintenance HA illisible"),
+        TokenFunction.Ha => T("HA illisible ou non modifiable"),
+        TokenFunction.Mappings => T("Créer un mapping et régler les notifications refusés"),
+        TokenFunction.Relocation => T("Déménager une VM vers ce datacenter refusé"),
+        _ => T("Page SDN vide, Nouveau VNet refusé")
+    };
+}

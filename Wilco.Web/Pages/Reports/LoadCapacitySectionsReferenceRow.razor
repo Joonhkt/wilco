@@ -1,0 +1,19 @@
+@* Before / after: one difference row (current − reference). *@
+<tr>
+    @if (ShowNode)
+    {
+        <td>@Row.Node</td>
+    }
+    <td>@Row.Measure</td>
+    <td class="lr-num">@LoadReportDisplay.Number(Row.Reference)</td>
+    <td class="lr-num">@LoadReportDisplay.Number(Row.Current)</td>
+    <td class="lr-num">@(Row.Reference is { } before && Row.Current is { } now ? (now - before > 0 ? "+" : "") + LoadReportDisplay.Number(now - before) : "—")</td>
+</tr>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadReferenceRowDto Row { get; set; } = null!;
+
+    [Parameter]
+    public bool ShowNode { get; set; }
+}

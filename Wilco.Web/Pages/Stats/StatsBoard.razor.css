@@ -1,0 +1,92 @@
+/* Stats page: header, cards by type in .tile-grid, large curve in full page, side by side or panel. */
+.stats-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.7rem; margin-bottom: 0.4rem; }
+.stats-title { margin: 0; font-size: var(--page-title-size); font-weight: 600; }
+.stats-tools { display: flex; flex-wrap: nowrap; align-items: center; gap: 0.6rem; margin-left: auto; }
+.stats-note { margin: 0 0 1.25rem; font-size: 0.8rem; color: var(--text-muted); }
+/* Buttons placed on the page background (Back, Dedicated page, All stats): white in light mode like those of a page header (skin.css);
+   the grey of the secondary button blends into the page background. */
+.stats-head .btn-outline-secondary, .stats-big-bar .btn-outline-secondary { background: var(--btn-secondary-on-page); }
+.stats-head .btn-outline-secondary:hover:not(:disabled), .stats-big-bar .btn-outline-secondary:hover:not(:disabled) { background: var(--btn-on-page-hover-bg, var(--btn-secondary-on-page)); }
+.stats-seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--tab-bar-radius, var(--radius-pill)); background: var(--bg-card); }
+.stats-seg button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: 26px;
+    padding: 0 0.6rem;
+    border: none;
+    border-radius: var(--tab-radius, var(--radius-pill));
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.stats-seg button:hover { background: var(--bg-hover); }
+.stats-seg button.active { background: var(--pill-active-bg, var(--primary-light)); color: var(--pill-active-text, var(--primary)); font-weight: 600; }
+.stats-lbl { display: none; }
+@media (min-width: 104rem) { .stats-lbl { display: inline; } }
+/* Phone: no side by side or panel, the large curve opens in full page. */
+@media (max-width: 40rem) { .stats-layout-bar { display: none; } }
+
+.stats-section { margin-bottom: 1.5rem; }
+.stats-section h2 { font-size: 1.05rem; font-weight: 600; margin: 0 0 0.75rem; }
+.stats-section h2 small { margin-left: 0.4rem; font-size: 0.8rem; font-weight: 400; color: var(--text-muted); }
+.stats-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    padding: 1rem 1.1rem;
+    border-radius: var(--radius-14);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    min-width: 0;
+}
+.stats-cards .stats-card { cursor: pointer; }
+.stats-cards .stats-card:hover, .stats-cards .stats-card:focus-visible { background: var(--bg-hover); outline: none; }
+/* Keyboard focus: an outline, like the tiles of DR capacity (the border alone was confused with hover). */
+.stats-cards .stats-card:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+/* Card opened from the page (without a badge, only the light blue background) and card opened large. */
+.stats-card.stats-card-hl, .stats-card.stats-card-open { background: var(--primary-light); }
+.stats-empty { color: var(--text-muted); }
+/* Datacenter: only two metrics (CPU and RAM, one curve per node): two large cards side by side, tall curve, instead of
+   two 22 rem tiles on the left of an empty page. "Charts" pattern. */
+.stats-wide .stats-grid-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; align-items: start; }
+.stats-wide .stats-section { margin-bottom: 0; }
+.stats-wide .stats-cards { grid-template-columns: minmax(0, 1fr); }
+.stats-wide .stats-cards ::deep .stats-plot { height: 16rem; }
+@media (max-width: 64rem) {
+    .stats-wide .stats-grid-col { grid-template-columns: minmax(0, 1fr); }
+    .stats-wide .stats-cards ::deep .stats-plot { height: 11rem; }
+}
+/* Side by side: the left column stays narrow, the cards get their size back there. */
+.stats-wide.stats-split.stats-open .stats-grid-col { grid-template-columns: minmax(0, 1fr); }
+.stats-wide.stats-split.stats-open .stats-cards ::deep .stats-plot { height: 6.5rem; }
+
+.stats-big { outline: none; }
+.stats-big-bar { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem; }
+.stats-big-close { margin-left: auto; }
+.stats-panel-modes { margin-right: auto; }
+
+/* Side by side: the cards in a narrow column on the left, the large curve on the right. */
+.stats-split.stats-open .stats-body { display: grid; grid-template-columns: minmax(18rem, 24rem) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+.stats-split.stats-open .stats-cards { grid-template-columns: minmax(0, 1fr); }
+.stats-split.stats-open .stats-big { position: sticky; top: 1rem; }
+
+/* Panel: the large curve on the right, over the cards. */
+.stats-panel .stats-big {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    width: min(56rem, 92vw);
+    padding: 1.25rem;
+    overflow-y: auto;
+    background: var(--bg-primary);
+    box-shadow: var(--shadow-lg);
+}
+
+/* Dedicated page of a metric (?seule=1): the large card alone, on the full width. */
+.stats-solo { width: 100%; }
+.stats-solo-link, .stats-solo-all { white-space: nowrap; }

@@ -1,0 +1,16 @@
+/* Logo row: same design as the settings rows (SettingsPage.razor.css, .sp-row). */
+.bl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; padding: 0.75rem 0; border-bottom: 1px solid var(--border-light); }
+.bl-text { display: flex; flex: 1 1 320px; flex-direction: column; gap: 0.2rem; min-width: 0; }
+.bl-label { font-weight: 600; }
+.bl-sub { color: var(--text-muted); font-size: 0.75rem; }
+.bl-mark { display: inline-block; width: 7px; height: 7px; margin: 0 0.375rem 0.1rem 0; border-radius: 50%; background: var(--primary); vertical-align: middle; }
+.bl-link { padding: 0; border: none; background: none; color: var(--primary); font-size: 0.75rem; font-weight: 600; cursor: pointer; }
+.bl-remove { font-size: 0.8125rem; font-weight: 500; }
+.bl-control { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: 0.75rem; min-width: 180px; }
+.bl-img { width: 34px; height: 34px; border-radius: var(--radius-8); object-fit: contain; }
+.bl-pick { cursor: pointer; margin: 0; }
+.bl-pick.disabled { opacity: 0.55; pointer-events: none; }
+
+@media (max-width: 639px) {
+    .bl-control { min-width: 0; justify-content: flex-start; }
+}

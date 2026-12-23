@@ -1,0 +1,6 @@
+/* "Advanced" link of a disk: discreet, never underlined; pill of what differs from the default boxes. */
+.dat-link { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.125rem 0.25rem; border: 0; border-radius: var(--radius-6); background: none; color: var(--primary-text); font: inherit; font-size: 0.8125rem; font-weight: 500; text-decoration: none; cursor: pointer; }
+.dat-link:hover { background: var(--primary-light); text-decoration: none; }
+.dat-link:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+.dat-link .bi { font-size: 0.75rem; }
+.dat-pill { padding: 0.1rem 0.5rem; border-radius: var(--radius-pill); background: var(--warning-bg); color: var(--warning-text); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }

@@ -1,0 +1,275 @@
+@* Guide to creating API tokens on the Proxmox VE and PBS side: minimal rights for the operations offered. The commands are
+   generated with the identifiers entered (or those of a declared server): copied as is, a script with example names would set the
+   rights on a token other than the application's. Level of your choice (read only or read and write); each script is a
+   numbered step-by-step, the same text displayed and copied (TokenCommands). *@
+@inject IProxmoxApiClient _Api
+
+<div class="token-guide">
+    <p>
+        @T("L'application se connecte à chaque datacenter et PBS avec un") <strong>@T("jeton d'API")</strong> @T("attaché à un utilisateur dédié. Côté Proxmox VE, un seul rôle, posé sur") <code>/</code> @T("(le labo ajoute un rôle sur son pool). Sans un privilège, l'opération est refusée (« Permission check failed »).")
+    </p>
+
+    <div class="token-ids">
+        <div>
+            <label class="form-label" for="tg-pve">@T("Jeton Proxmox VE")</label>
+            <input id="tg-pve" class="form-control form-control-sm font-mono" @bind="_PveTokenId" @bind:event="oninput" placeholder="@DefaultPve" autocomplete="off"/>
+            @if (_Datacenters.Count > 0)
+            {
+                <SingleSelect TValue="string" Icon="bi-key" CssClass="mt-1" AriaLabel="@T("Jeton d'un datacenter déclaré")" Placeholder="@T("Reprendre celui d'un datacenter")"
+                              Options="@TokenOptions(_Datacenters)" @bind-Value="_PveTokenId"/>
+            }
+            @if (PveError is { } pveError)
+            {
+                <div class="form-text text-danger">@T("{0} Commandes données pour « {1} ».", pveError, DefaultPve)</div>
+            }
+        </div>
+        <div>
+            <label class="form-label" for="tg-pbs">@T("Jeton Proxmox Backup Server")</label>
+            <input id="tg-pbs" class="form-control form-control-sm font-mono" @bind="_PbsTokenId" @bind:event="oninput" placeholder="@DefaultPbs" autocomplete="off"/>
+            @if (_PbsServers.Count > 0)
+            {
+                <SingleSelect TValue="string" Icon="bi-key" CssClass="mt-1" AriaLabel="@T("Jeton d'un serveur PBS déclaré")" Placeholder="@T("Reprendre celui d'un serveur PBS")"
+                              Options="@TokenOptions(_PbsServers)" @bind-Value="_PbsTokenId"/>
+            }
+            @if (PbsError is { } pbsError)
+            {
+                <div class="form-text text-danger">@T("{0} Commandes données pour « {1} ».", pbsError, DefaultPbs)</div>
+            }
+        </div>
+        <div class="form-text full-width">
+            @T("Identifiant complet") <code>@T("utilisateur@realm!nom-du-jeton")</code>@T(", celui saisi dans le formulaire du datacenter ou du serveur PBS : les commandes ci-dessous sont écrites pour ce jeton et son utilisateur.")
+        </div>
+    </div>
+
+    <div class="tg-level">
+        <div class="tg-choice" role="radiogroup" aria-label="@T("Niveau")">
+            <button type="button" role="radio" aria-checked="@(_Write ? "false" : "true")" class="@(_Write ? "" : "active")" @onclick="() => _Write = false">@T("Lecture seule")</button>
+            <button type="button" role="radio" aria-checked="@(_Write ? "true" : "false")" class="@(_Write ? "active" : "")" @onclick="() => _Write = true">@T("Lecture et écriture")</button>
+        </div>
+        <div class="form-text">@LevelHint</div>
+    </div>
+
+    <h5><i class="bi bi-buildings"></i> @T("Proxmox VE")</h5>
+    <h6>@T("1. Sur un nœud du cluster (shell root)")</h6>
+    @Script(PveScript)
+    <p class="text-muted small">@T("Le secret n'est affiché qu'une fois : copiez-le dans le formulaire du datacenter.") @T("Valable sur PVE 8 et 9. Jeton déjà existant : supprimez-le, puis relancez.")</p>
+    <details class="token-more">
+        <summary>@T("En savoir plus")</summary>
+        <p class="text-muted small">
+            <code>--privsep 0</code> @T(": le jeton hérite des droits de l'utilisateur. Avec la séparation de privilèges (défaut), accordez les rôles au jeton lui-même :")
+            <code>@TokenAclCommand</code> @T("(de même pour le rôle du labo).")
+        </p>
+        <div class="alert alert-warning small">
+            <i class="bi bi-exclamation-triangle"></i>
+            <span>
+                @T("Ne posez") <strong>@T("aucun autre rôle")</strong> @T("à cet utilisateur sur un chemin plus profond (")<code>/nodes</code>, <code>/storage</code>,
+                <code>/vms</code>, <code>/sdn</code>@T("), sauf celui du labo sur son pool : dans Proxmox, une ACL d'un utilisateur sur un chemin plus profond")
+                <strong>@T("remplace")</strong> @T("celles héritées de") <code>/</code>@T(", elle ne s'y ajoute pas. Un rôle sur") <code>/nodes</code> @T("ferait perdre")
+                <code>Sys.Audit</code> @T("et") <code>Sys.Console</code> @T("sur les nœuds : statistiques des nœuds à 0, tâches de la HA invisibles, console refusée.")
+            </span>
+        </div>
+        @if (_Write)
+        {
+            <p class="text-muted small">
+                @T("Limite de Proxmox : la mise à jour d'un nœud") <strong>@T("par la console Proxmox")</strong> (<code>termproxy</code> @T("avec") <code>cmd=upgrade</code>@T(", comme son bouton « Upgrade ») n'est accordée qu'à") <code>root@pam</code> @T("en session, jamais à un jeton, même un jeton de") <code>root@pam</code> @T(": Proxmox ouvre alors un") <code>login</code> @T("à la place, sans erreur. Avec un jeton, l'assistant de maintenance met à jour par Semaphore ou à la main.")
+            </p>
+        }
+        else
+        {
+            <p class="text-muted small">@T("PVEAuditor ne donne pas Sys.Syslog : journaux des nœuds vides. Sur PVE 8, sans VM.Monitor, les adresses lues par l'agent QEMU manquent.")</p>
+        }
+    </details>
+
+    @if (_Write)
+    {
+        <h6>@T("2. Droits du rôle {0} (sur /)", TokenCommands.PveRole)</h6>
+        <details class="token-privileges">
+            <summary>@T("Privilèges du rôle, un par usage")</summary>
+            <table class="table table-sm">
+                <thead><tr><th>@T("Privilège")</th><th>@T("Pour")</th></tr></thead>
+                <tbody>
+                @foreach (var (privilege, usage) in _PvePrivileges)
+                {
+                    <tr><td><code>@privilege</code></td><td>@usage</td></tr>
+                }
+                </tbody>
+            </table>
+        </details>
+
+        <h6>@T("3. Cluster du labo : rôle sur le pool du labo")</h6>
+        @Script(LaboScript)
+        <details class="token-privileges">
+            <summary>@T("Rôle et privilèges du labo")</summary>
+            <table class="table table-sm">
+                <thead><tr><th>@T("Rôle et privilèges")</th><th>@T("Pour")</th></tr></thead>
+                <tbody>
+                @foreach (var (privilege, usage) in _LaboPrivileges)
+                {
+                    <tr><td><code>@privilege</code></td><td>@usage</td></tr>
+                }
+                </tbody>
+            </table>
+        </details>
+    }
+    else
+    {
+        <h6>@T("2. Droits du rôle {0} (sur /)", TokenCommands.PveAuditorRole)</h6>
+        <p class="text-muted small">@T("Rôle intégré de Proxmox : les privilèges de lecture (VM.Audit, Datastore.Audit, Pool.Audit, SDN.Audit, Sys.Audit, Mapping.Audit), aucun d'écriture.")</p>
+    }
+
+    <h6>@T("{0}. Certificat : la CA du cluster", _Write ? 4 : 3)</h6>
+    <p>
+        @T("Collez la CA du cluster (choix") <em>@T("CA du cluster")</em>@T(", recommandé), lue sur un nœud :") <code>cat /etc/pve/pve-root-ca.pem</code>@T(". Tous les nœuds sont reconnus, même après renouvellement. Jamais la clé privée (")<code>/etc/pve/priv/pve-root-ca.key</code>).
+    </p>
+    <p class="text-muted small">
+        @T("Nœud seul ou PBS : épinglez l'empreinte SHA-256 (")<em>@T("Nœud › Système › Certificats")</em>@T(", ou")
+        <code>openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256</code>@T("). « Tester la connexion » affiche celle du serveur ; elle change à chaque renouvellement.")
+    </p>
+
+    <h5 class="mt-4"><i class="bi bi-archive"></i> @T("Proxmox Backup Server")</h5>
+    <h6>@T("1. Sur le serveur PBS (shell root)")</h6>
+    @Script(PbsScript)
+    <p class="text-muted small">@T("Le secret n'est affiché qu'une fois : copiez-le dans le formulaire du serveur PBS.")</p>
+    <details class="token-more">
+        <summary>@T("En savoir plus")</summary>
+        <p class="text-muted small">
+            @T("PBS n'a pas de rôles personnalisés :") <code>Audit</code> @T("sur") <code>/</code> @T("donne la lecture seule (datastores, contenus, jobs, tâches, état :")
+            <code>Sys.Audit</code> @T("et") <code>Datastore.Audit</code>@T("). Il ne donne pas") <code>Remote.Audit</code> @T(": le rôle") <code>RemoteAudit</code> @T("sur")
+            <code>/remote</code> @T("ajoute la lecture des jobs de synchronisation (facultatif).")
+            <code>DatastoreAdmin</code> @T("sur") <code>/datastore</code> @T("n'est utile que pour lancer garbage collection et vérifications depuis l'application : omettez-le pour un accès en lecture seule.") <code>Admin</code> @T("sur") <code>/system/tasks</code> @T("(facultatif) laisse le jeton arrêter une tâche lancée hors de l'application, par exemple une sauvegarde vzdump : PBS demande pour cela") <code>Sys.Modify</code> @T("sur") <code>/system/tasks</code>@T(", qu'")<strong>@T("aucun autre rôle")</strong> @T("que") <code>Admin</code> @T("ne donne. Limité à ce chemin, il ne porte que sur les tâches (lister, lire, arrêter) ; ne l'accordez jamais sur") <code>/</code>@T(". Sans lui, le jeton n'arrête que ses propres tâches (garbage collection, vérification). Sur PBS, un jeton n'a que les droits communs à lui et à son utilisateur : chaque rôle est accordé aux deux. La page PBS signale un droit manquant, avec la commande.")
+        </p>
+        <p class="text-muted small">
+            @T("Utilisateur et jeton existent déjà (jeton créé dans l'interface PBS) : ne lancez que les lignes") <code>acl update</code> @T("et le contrôle. La commande de contrôle doit lister") <code>Datastore.Audit</code> @T("et") <code>Sys.Audit</code> @T("sur") <code>/</code>.
+        </p>
+        <details class="token-privileges">
+            <summary>@T("Privilèges PBS, un par usage")</summary>
+            <table class="table table-sm">
+                <thead><tr><th>@T("Privilège")</th><th>@T("Pour")</th></tr></thead>
+                <tbody>
+                @foreach (var (privilege, usage) in _PbsPrivileges)
+                {
+                    <tr><td><code>@privilege</code></td><td>@usage</td></tr>
+                }
+                </tbody>
+            </table>
+        </details>
+    </details>
+    <p>
+        @T("Empreinte :") <em>@T("Tableau de bord › Afficher l'empreinte")</em> @T("dans l'interface PBS, ou")
+        <code>proxmox-backup-manager cert info | grep Fingerprint</code>.
+    </p>
+</div>
+
+@code {
+    // Proposed token: the application name as identifier ("wilco@pve!wilco"), already saved tokens keep theirs.
+    private static string DefaultPve => AppIdentity.ProposedTokenId(pbs: false);
+    private static string DefaultPbs => AppIdentity.ProposedTokenId(pbs: true);
+
+    private string _PveTokenId = "";
+    private string _PbsTokenId = "";
+    private IReadOnlyList<DatacenterDto> _Datacenters = [];
+    private IReadOnlyList<DatacenterDto> _PbsServers = [];
+
+    /// <summary>PVE token to prefill ("Commands for this token" link of the form).</summary>
+    [Parameter]
+    public string? PveTokenId { get; set; }
+
+    /// <summary>PBS token to prefill (link from the rights diagnostics of the PBS page, from the form).</summary>
+    [Parameter]
+    public string? PbsTokenId { get; set; }
+
+    private string? PveError => _PveTokenId.Length == 0 ? null : ProxmoxValidator.TokenId(_PveTokenId);
+    private string? PbsError => _PbsTokenId.Length == 0 ? null : ProxmoxValidator.TokenId(_PbsTokenId);
+
+    /// <summary>PVE token of the commands: the one entered if valid, otherwise the example.</summary>
+    private string Pve => _PveTokenId.Length > 0 && PveError is null ? _PveTokenId.Trim() : DefaultPve;
+
+    private string Pbs => _PbsTokenId.Length > 0 && PbsError is null ? _PbsTokenId.Trim() : DefaultPbs;
+
+    /// <summary>Tokens of the declared servers: picking one copies its identifier into the field (the button names the server the token belongs to).</summary>
+    private static IReadOnlyList<SelectOption<string>> TokenOptions(IReadOnlyList<DatacenterDto> servers) =>
+        [.. servers.Select(server => new SelectOption<string>(server.TokenId, server.Name) { Hint = server.TokenId })];
+
+    // Token level: read only (PVEAuditor, Audit on PBS) or read and write ({app} role, default).
+    private bool _Write = true;
+
+    private string PveScript => TokenCommands.PveScript(Pve, _Write ? PveTokenAccess.Manage : PveTokenAccess.ReadOnly);
+    private string LaboScript => TokenCommands.PveLaboScript(Pve);
+    private string PbsScript => TokenCommands.PbsScript(Pbs, _Write);
+    private string TokenAclCommand => TokenCommands.PveTokenAclCommand(Pve, _Write ? TokenCommands.PveRole : TokenCommands.PveAuditorRole);
+
+    private string LevelHint => _Write
+        ? T("Lecture et écriture : {app} voit et agit ; chaque action demande l'armement et les droits de l'opérateur.")
+        : T("Lecture seule : {app} voit tout, mais Proxmox refuse chaque action ; armer n'y change rien.");
+
+    /// <summary>The script as it is pasted (byte for byte): one instruction per line, scrolling within the frame, "Copy".</summary>
+    private RenderFragment Script(string script) => @<div class="dk-command dk-command-script">
+        <pre class="dk-command-text">@script</pre>
+        <CopyButton Text="@script" Title="@T("Copier le script")"/>
+    </div>;
+
+    private string? _AppliedPve;
+    private string? _AppliedPbs;
+
+    /// <summary>Prefills with the link's tokens, without overwriting an entry as long as the link does not change.</summary>
+    protected override void OnParametersSet()
+    {
+        if (PveTokenId != _AppliedPve)
+            (_PveTokenId, _AppliedPve) = (PveTokenId ?? _PveTokenId, PveTokenId);
+        if (PbsTokenId != _AppliedPbs)
+            (_PbsTokenId, _AppliedPbs) = (PbsTokenId ?? _PbsTokenId, PbsTokenId);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        var datacentersTask = _Api.GetDatacentersAsync();
+        var pbsTask = _Api.GetPbsServersAsync();
+        _Datacenters = (await datacentersTask).Data ?? [];
+        _PbsServers = (await pbsTask).Data ?? [];
+    }
+
+    private static (string, string)[] _PvePrivileges =>
+    [
+        ("VM.Audit", T("Lire la configuration, l'état et les métriques des VM/CT")),
+        ("VM.Console", T("Console VNC intégrée (onglet Console de la fiche VM)")),
+        ("VM.PowerMgmt", T("Démarrer, arrêter, redémarrer, suspendre (et les outils qui arrêtent/relancent une VM)")),
+        (T("VM.Snapshot / VM.Snapshot.Rollback"), T("Créer, supprimer, revenir à un snapshot")),
+        (T("VM.Backup + Datastore.AllocateSpace"), T("Lancer une sauvegarde vzdump vers un stockage")),
+        ("VM.Migrate", T("Migrer une VM/CT, évacuer / réintégrer un nœud")),
+        (T("VM.Config.Disk + Datastore.AllocateSpace"), T("Déplacer un disque (unitaire ou en masse), recréer le lecteur cloud-init en SCSI")),
+        ("VM.Config.CDROM", T("Retirer l'ancien lecteur cloud-init IDE")),
+        ("VM.Config.Cloudinit", T("Recréer le lecteur cloud-init sur le bus SCSI (outil « Corriger le lecteur cloud-init »)")),
+        ("VM.Config.Options", T("Démarrage automatique (onboot), type d'OS (ostype)")),
+        (T("VM.Config.CPU / VM.Config.Memory"), T("Modifier sockets, cœurs et RAM (carte « Ressources configurées » de la fiche VM)")),
+        (T("VM.Config.Network + SDN.Use"), T("Changer le pont ou le VLAN d'une carte réseau (SDN.Use : droit d'utiliser le pont)")),
+        ("SDN.Audit", T("Zones SDN de l'inventaire")),
+        ("SDN.Allocate", T("Créer zones, VNets et sous-réseaux (« Nouveau VNet » de la page SDN)")),
+        ("VM.Config.Disk", T("Agrandir un disque depuis la fiche VM")),
+        ("VM.GuestAgent.Audit", T("Adresses IP lues par l'agent QEMU (PVE 8 : VM.Monitor)")),
+        ("Datastore.Audit", T("Lister les stockages et les sauvegardes, lire la définition des stockages PBS (datastore, namespace, utilisateur)")),
+        ("Datastore.AllocateTemplate", T("Envoyer et télécharger des ISO")),
+        ("Datastore.Allocate", T("Supprimer une ISO de la page ISO")),
+        ("Pool.Audit", T("Pools : import des clients, VM rattachées à leur client, droits par pool. Sans lui, Proxmox ne renvoie aucune erreur : la liste des pools revient vide et le pool de chaque VM disparaît de l'inventaire")),
+        ("Sys.Audit", T("Cluster, quorum et QDevice, tâches, HA (état, groupes, règles), réplication, mises à jour apt et noyaux installés, disques (ZFS, SMART, LVM-thin), Ceph, certificats, fiche d'un nœud (statut détaillé, réseau, services, abonnement)")),
+        ("Sys.Console", T("Gérer les ressources HA (ha-manager) : outil « Mettre les VM sous HA », onglet HA de la fiche VM")),
+        ("Sys.Modify", T("Flag Ceph noout posé et retiré par l'assistant de maintenance (Proxmox le demande sur /) ; bouton « Rafraîchir la liste » des mises à jour (apt update) ; arrêter une tâche lancée hors de l'application")),
+        ("Sys.PowerMgmt", T("Assistant de maintenance : redémarrer un nœud (sans lui, le redémarrage devient une action manuelle)")),
+        ("Sys.Syslog", T("Page Journaux : syslog des nœuds (sans lui, les journaux des nœuds restent vides)"))
+    ];
+
+    private static (string, string)[] _LaboPrivileges =>
+    [
+        (T("{0} sur /pool/labo : VM.Clone, VM.Allocate, VM.Config.Cloudinit, Pool.Allocate, Pool.Audit", TokenCommands.PveLaboRole),
+            T("Labo : cloner les templates dans le pool, écrire cloud-init (utilisateur, mot de passe, réseau), supprimer les VM du labo. Pool.Audit y est repris : l'ACL du pool remplace celle de /, et sans lui l'application ne voit pas le pool. Les templates doivent être dans le pool."))
+    ];
+
+    private static (string, string)[] _PbsPrivileges =>
+    [
+        (T("Audit (Sys.Audit, Datastore.Audit) sur /"),
+            T("Datastores et occupation, namespaces, groupes et snapshots, jobs verify / prune / GC, toutes les tâches, état du serveur (CPU, RAM)")),
+        (T("RemoteAudit (Remote.Audit) sur /remote"), T("Jobs de synchronisation — optionnel")),
+        (T("DatastoreAdmin (Datastore.Modify, Datastore.Verify) sur /datastore"), T("Lancer un garbage collection, une vérification — optionnel")),
+        (T("Admin (Sys.Modify) sur /system/tasks"),
+            T("Arrêter une tâche lancée hors de l'application (sauvegarde vzdump) — optionnel ; Admin est le seul rôle de PBS qui donne Sys.Modify : jamais sur /"))
+    ];
+}

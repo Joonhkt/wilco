@@ -1,0 +1,186 @@
+@inject IJSRuntime _Js
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@inject AuthenticationStateProvider _Auth
+
+@*
+    Command palette ("/" outside a field): common risk-free actions (each opens its screen), display, then the pages
+    the person can open (CommandCatalog, according to their rights). Keyboard filtering, arrows to choose, Enter runs, Escape closes.
+    Opened by the search palette (CommandPalette), which holds the shortcuts.
+*@
+<dialog @ref="_DialogRef" class="palette-dialog" aria-label="@T("Commandes")" @onclose="() => _Open = false">
+    <div class="palette-search">
+        <i class="bi bi-command"></i>
+        <input @ref="_InputRef" class="palette-input" placeholder="@T("Une commande, une page")" @oninput="OnInput" data-own-enter @onkeydown="OnKeyDownAsync"
+               aria-label="@T("Commande")" autocomplete="off"/>
+        <kbd>@T("Échap")</kbd>
+    </div>
+    <ul class="palette-list" @ref="_ListRef">
+        @* No command: the typed text is probably a VM, a node or a client, looked up by the search (Enter). *@
+        @if (_Results.Count == 0 && _Query.Length > 0)
+        {
+            <li class="palette-item active" @onclick="SearchQueryAsync">
+                <i class="bi bi-search"></i>
+                <span class="palette-label">@T("Chercher « {0} »", _Query)</span>
+                <span class="palette-hint">@_SearchHint</span>
+                <span class="palette-kind">@T("Recherche")</span>
+            </li>
+        }
+        else if (_Results.Count == 0)
+        {
+            <li class="palette-empty">@T("Aucune commande.")</li>
+        }
+        @for (var i = 0; i < _Results.Count; i++)
+        {
+            var index = i;
+            var item = _Results[i];
+            RenderFragment content = @<text>
+                <i class="bi @item.Icon"></i>
+                <span class="palette-label">@item.Label</span>
+                <span class="palette-hint">@item.Hint</span>
+                <span class="palette-kind">@item.Kind</span>
+            </text>;
+            @* A page: a real link, for middle-click and Ctrl+click; theme, search and shortcuts remain buttons. *@
+            @if (item is { Action: CommandAction.Navigate, Href: { } href })
+            {
+                <li role="none" @onmouseenter="() => _Active = index">
+                    <a class="palette-item @(index == _Active ? "active" : "")" href="@href" @onclick="OnLinkClickAsync">@content</a>
+                </li>
+            }
+            else
+            {
+                <li class="palette-item @(index == _Active ? "active" : "")" @onclick="() => RunAsync(item)" @onmouseenter="() => _Active = index">@content</li>
+            }
+        }
+    </ul>
+    <p class="palette-foot"><kbd>/</kbd> @T("commandes ·") <kbd>@T("Espace")</kbd> @T("ou") <kbd>F1</kbd> @T("recherche ·") <kbd>?</kbd> @T("raccourcis")</p>
+</dialog>
+
+@code {
+    private ElementReference _DialogRef;
+    private ElementReference _InputRef;
+    private ElementReference _ListRef;
+    private IReadOnlyList<CommandEntry> _All = [];
+    private IReadOnlyList<CommandEntry> _Results = [];
+    private int _Active;
+    private bool _Open;
+    private string _Query = "";
+    private string _SearchHint = "";
+
+    /// <summary>Applied theme, named by the theme command; null if the browser does not answer.</summary>
+    private async Task<bool?> IsDarkAsync()
+    {
+        try
+        {
+            return await _Js.InvokeAsync<bool>("themeManager.isDark");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>"Search": the global search (F1), with the typed text when no command matches it.</summary>
+    [Parameter]
+    public EventCallback<string?> OnSearch { get; set; }
+
+    /// <summary>"Keyboard shortcuts": the "?" help.</summary>
+    [Parameter]
+    public EventCallback OnShortcuts { get; set; }
+
+    /// <summary>Closed by the search (Ctrl+K, F1): never two windows on top of each other.</summary>
+    public async Task CloseAsync()
+    {
+        if (!_Open)
+            return;
+        await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+        _Open = false;
+    }
+
+    public async Task OpenAsync()
+    {
+        if (_Open)
+            return;
+        _Open = true;
+        _Active = 0;
+        _Query = "";
+        await _Access.EnsureLoadedAsync();
+        var access = _Access.Ui((await _Auth.GetAuthenticationStateAsync()).User);
+        _SearchHint = CommandCatalog.SearchHint(access);
+        _All = CommandCatalog.For(access, await IsDarkAsync());
+        _Results = _All;
+        StateHasChanged();
+        await _Js.TryVoidAsync("commandPalette.open", _DialogRef, _InputRef);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender && _Open)
+            await _Js.TryVoidAsync("commandPalette.scrollActive", _ListRef);
+    }
+
+    private void OnInput(ChangeEventArgs e)
+    {
+        _Query = e.Value?.ToString()?.Trim() ?? "";
+        _Results = CommandCatalog.Filter(_All, _Query);
+        _Active = 0;
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case "ArrowDown":
+                _Active = _Results.Count == 0 ? 0 : (_Active + 1) % _Results.Count;
+                break;
+            case "ArrowUp":
+                _Active = _Results.Count == 0 ? 0 : (_Active - 1 + _Results.Count) % _Results.Count;
+                break;
+            case "Enter" when _Active < _Results.Count:
+                await RunAsync(_Results[_Active]);
+                break;
+            case "Enter" when _Results.Count == 0 && _Query.Length > 0:
+                await SearchQueryAsync();
+                break;
+        }
+    }
+
+    private async Task RunAsync(CommandEntry command)
+    {
+        await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+        _Open = false;
+        switch (command.Action)
+        {
+            case CommandAction.ToggleTheme:
+                await _Js.InvokeAsync<string>("themeManager.toggle");
+                break;
+            case CommandAction.OpenSearch:
+                await OnSearch.InvokeAsync(null);
+                break;
+            case CommandAction.ShowShortcuts:
+                await OnShortcuts.InvokeAsync();
+                break;
+            default:
+                if (command.Href is not null)
+                    _Navigation.NavigateTo(command.Href);
+                break;
+        }
+    }
+
+    /// <summary>Link to a page: the browser opens it (Blazor follows it, a new tab with Ctrl or Shift); a plain click closes the palette.</summary>
+    private async Task OnLinkClickAsync(MouseEventArgs e)
+    {
+        if (e.CtrlKey || e.MetaKey || e.ShiftKey)
+            return;
+        await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+        _Open = false;
+    }
+
+    private async Task SearchQueryAsync()
+    {
+        var query = _Query;
+        await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+        _Open = false;
+        await OnSearch.InvokeAsync(query);
+    }
+}

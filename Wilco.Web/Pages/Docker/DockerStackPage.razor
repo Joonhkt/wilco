@@ -1,0 +1,629 @@
+﻿@page "/docker/{DatacenterId}/{VmId:int}/{Stack}"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@inject GuestActionRunner _Runner
+@inject DockerActionRunner _Docker
+@inject UiState _Ui
+@inject RouteResolver _Routes
+@inject PublicSettingsState _Settings
+@inject IJSRuntime _Js
+@inject DockerReturnState _Return
+
+<PageTitle>@T("{0} - {app}", Stack)</PageTitle>
+
+@*
+    Page of a Compose stack on the model of the VM page: side-by-side stack list on the left (those of the host
+    first, search, click = other stack), header (back "‹ Docker", identity, state, arming, Refresh, "⋯" with the CLI equivalent,
+    two groups of big buttons), then the tabs (DetailTabs): Summary (figures, host activity, facts, containers in brief), Containers,
+    compose.yaml and .env (a single form: target and arming at the bottom), Logs and Terminal. The page reads the host again at the end of
+    each action.
+*@
+<div class="dk-page dks-page">
+    @if (!IsNotFound && (_Host is null || _Read is null))
+    {
+        @* Page opened right away: the stack name known from the address, the host and its reading load below with their spinner. *@
+        <SheetShellHeader Name="@Stack" Icon="@DockerRules.StackIcon" Label="@T("La pile")" BackHref="/docker" BackLabel="@T("Retour à Docker")"/>
+    }
+
+    @if (IsNotFound)
+    {
+        @* Unknown datacenter, host or VM, or outside one's rights (404): the same "not found" as any address, no "Retry". *@
+        <NotFoundScreen/>
+    }
+    else if (_Error is not null)
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    }
+    else if (_Host is null || _Read is null)
+    {
+        <LoadingSpinner/>
+    }
+    else
+    {
+        var host = _Host;
+        var side = DockerStackSheetRules.Side(host.DatacenterId, host.VmId, Stack, SideHosts, _SideSearch);
+        <div class="dks-split @(_SideHosts.Count > 0 ? "dks-split-on" : "")">
+        @if (_SideHosts.Count > 0)
+        {
+            @* Side by side, like the Inventory: the stacks of this host then of the others, based on the last reading of each host (nothing is read
+again). *@
+            <aside class="dks-side" aria-label="@T("Piles")">
+                <div class="search-wrapper dks-side-search">
+                    <i class="bi bi-search" aria-hidden="true"></i>
+                    <input type="search" class="form-control form-control-sm search-input" placeholder="@T("Pile ou hôte")" aria-label="@T("Rechercher une pile")"
+                           @bind="_SideSearch" @bind:event="oninput" autocomplete="off"/>
+                </div>
+                @if (side.Count == 0)
+                {
+                    <div class="dks-side-empty text-muted small">@T("Aucune pile ne correspond.")</div>
+                }
+                @foreach (var group in side)
+                {
+                    <div class="dks-side-group">
+                        <i class="bi bi-display" aria-hidden="true"></i><span>@group.HostName</span><span class="dk-count">@group.Stacks.Count</span>
+                    </div>
+                    <ul class="dks-side-list">
+                        @foreach (var item in group.Stacks)
+                        {
+                            <li>
+                                <a class="dks-side-row @(item.Current ? "active" : "")" href="@DockerRules.StackUrl(item.DatacenterId, item.VmId, item.Name, _Tab)"
+                                   aria-current="@(item.Current ? "page" : null)" title="@item.Name">
+                                    <i class="bi bi-circle-fill dk-state dk-tone-@DockerRules.StackTone(item.State)" role="img" aria-label="@DockerRules.StateLabel(item.State)"></i>
+                                    <span class="dks-side-name">@item.Name</span>
+                                    <span class="dks-side-count">@(item.Total > 0 ? $"{item.Running}/{item.Total}" : "—")</span>
+                                </a>
+                            </li>
+                        }
+                    </ul>
+                }
+            </aside>
+        }
+        <div class="dks-main">
+        @if (_Read.Error is { } readError)
+        {
+            <div class="alert alert-warning">@readError</div>
+        }
+        else if (StackDto is not { } stack)
+        {
+            <div class="card-section text-muted">@T("Pile {0} introuvable sur {1}.", Stack, _Host.VmName)</div>
+        }
+        else
+        {
+        var containers = Containers;
+        <section class="sheet-head dks-sheet" aria-label="@T("La pile")">
+            <div class="sheet-head-top">
+                @* Back to the Docker page with its filters (as the VM page goes back to the inventory); no breadcrumb. *@
+                <button type="button" class="sheet-back" @onclick="GoBack" title="@T("Retour à Docker")" aria-label="@T("Retour à Docker")">
+                    <i class="bi bi-arrow-left" aria-hidden="true"></i>
+                </button>
+                <span class="sheet-icon" aria-hidden="true"><i class="bi @DockerRules.StackIcon"></i></span>
+                <div class="sheet-identity">
+                    <div class="sheet-name">
+                        <h1 class="sheet-title">@stack.Name<span class="title-accent">.</span></h1>
+                        <span class="sheet-chip dks-badge dks-badge-@Tone(stack.State)">
+                            <i class="bi bi-circle-fill" aria-hidden="true"></i>
+                            @(stack.State == DockerStackState.Failed ? DockerViewRules.StackState(containers).Text
+                                : stack.Total > 0 ? T("{0} / {1} en marche", stack.Running, stack.Total) : DockerRules.StateLabel(stack.State))
+                        </span>
+                        @if (stack.ComposeChanged && !Applying)
+                        {
+                            @* "compose changed"; hidden while applying: the job brings the file back in line. *@
+                            <span class="dk-mod" title="@T("Le fichier de l'hôte diffère de celui appliqué")"><i class="bi bi-pencil-square" aria-hidden="true"></i> @T("compose modifié")</span>
+                        }
+                        @if (_Read.UpdatableStacks.Contains(stack.Name))
+                        {
+                            <span class="sheet-chip dks-upd" title="@T("Une image de la pile a une version plus récente au registre")"><i class="bi bi-arrow-up-circle" aria-hidden="true"></i> @T("mise à jour")</span>
+                        }
+                    </div>
+                    <div class="sheet-meta">
+                        <a href="@DockerRules.HostUrl(host.DatacenterId, host.VmId)" title="@T("Hôte Docker")"><i class="bi @(host.GuestType == GuestType.Lxc ? "bi-box" : "bi-display")" aria-hidden="true"></i> @host.VmName</a>
+                        <span>@host.DatacenterName</span>
+                        @if (stack.Directory.Length > 0)
+                        {
+                            <span class="dk-mono" title="@stack.Directory">@stack.Directory</span>
+                        }
+                    </div>
+                </div>
+                @* A single line: arming, Refresh and "⋯" grouped together; it is the name that shrinks. *@
+                <div class="sheet-actions" data-row-fit="actions">
+                    @if (_Datacenter is not null)
+                    {
+                        <span class="dks-arming" data-rf-keep><ArmingControl Datacenter="_Datacenter"/></span>
+                    }
+                    <RefreshButton OnClick="RefreshAsync" Loading="@(_Refreshing)" data-rf-keep />
+                    <span data-rf-keep>
+                        <PageMoreMenu Commands="CliCommands(stack)" CliTitle="@T("Commandes docker compose équivalentes")"
+                                      CliIntro="@T("À lancer sur {0}, dans le dossier de la pile.", host.VmName)">
+                            @if (CanPower)
+                            {
+                                @foreach (var action in _MenuPower)
+                                {
+                                    <button type="button" class="vm-more-item @ActionTones.MenuCss(action)" role="menuitem" disabled="@(_Busy || !DockerRules.IsAllowed(stack, action))"
+                                            title="@DockerRules.Refusal(stack, action)" @onclick="() => RunAsync(action)">
+                                        <i class="bi @DockerRules.ActionIcon(action)" aria-hidden="true"></i> @DockerRules.ActionLabel(action)
+                                    </button>
+                                }
+                            }
+                            @if (CanConfigure)
+                            {
+                                <span class="vm-more-separator" role="separator"></span>
+                                <button type="button" class="vm-more-item act-red" role="menuitem" disabled="@(_Busy || !DockerRules.IsAllowed(stack, DockerAction.Remove))"
+                                        title="@DockerRules.Refusal(stack, DockerAction.Remove)" @onclick="RemoveAsync">
+                                    <i class="bi @DockerRules.ActionIcon(DockerAction.Remove)" aria-hidden="true"></i> @T("Supprimer")
+                                </button>
+                            }
+                        </PageMoreMenu>
+                    </span>
+                </div>
+            </div>
+
+            @if (CanPower || CanConfigure)
+            {
+                @* Big buttons like the VM page: power, then update; never on two lines (pw-fit.js:
+                   tightened, then icons only). Force stop, Force restart and Delete are in "⋯". *@
+                <div class="pw pw-row dks-cmds" role="group" aria-label="@T("Actions de la pile")">
+                    @if (CanPower)
+                    {
+                        <div class="pw-group" role="group" aria-label="@T("Alimentation")">
+                            @foreach (var action in _MainPower)
+                            {
+                                <DisabledReason Reason="@(_Busy ? null : DockerRules.Refusal(stack, action))">
+                                    <button type="button" class="btn-cmd na-btn pw-btn @ActionTones.Css(action)" disabled="@(_Busy || !DockerRules.IsAllowed(stack, action))"
+                                            title="@DockerRules.ActionLabel(action)" @onclick="() => RunAsync(action)">
+                                        <i class="bi @DockerRules.ActionIcon(action)" aria-hidden="true"></i><span>@DockerRules.ActionLabel(action)</span>
+                                    </button>
+                                </DisabledReason>
+                            }
+                        </div>
+                    }
+                    @if (CanConfigure)
+                    {
+                        <div class="pw-group" role="group" aria-label="@T("Mise à jour")">
+                            <DisabledReason Reason="@(_Busy ? null : DockerRules.Refusal(stack, DockerAction.Update))">
+                                <button type="button" class="btn-cmd na-btn pw-btn act-blue" disabled="@(_Busy || !DockerRules.IsAllowed(stack, DockerAction.Update))"
+                                        title="@DockerRules.UpdateTitle" @onclick="() => RunAsync(DockerAction.Update)">
+                                    <i class="bi @DockerRules.UpdateIcon" aria-hidden="true"></i><span>@DockerRules.ActionLabel(DockerAction.Update)</span>
+                                </button>
+                            </DisabledReason>
+                            @if (_Previous is { Services.Count: > 0 } previous && stack.Runnable)
+                            {
+                                @* The images from before the last update are kept; one click puts them back. *@
+                                <button type="button" class="btn-cmd na-btn pw-btn act-blue" disabled="@_Busy" title="@T("Remet les images d'avant la dernière mise à jour")"
+                                        @onclick="() => RevertAsync(previous)">
+                                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i><span>@T("Version d'avant")</span>
+                                </button>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </section>
+
+        @if (stack.ComposeChanged && !Applying && CanConfigure && stack.Editable)
+        {
+            @* Banner: what changed, and the line-by-line diff in one click. *@
+            <div class="dkc-drift" role="status">
+                <i class="bi bi-pencil-square" aria-hidden="true"></i>
+                <span>
+                    <strong>@T("{0} a changé sur {1}", stack.ComposeFile, host.VmName)</strong>
+                    <span>@DriftText</span>
+                </span>
+                <button type="button" class="btn btn-secondary btn-sm" aria-pressed="@(_ShowDiff ? "true" : "false")" @onclick="ToggleDiffAsync">
+                    <i class="bi bi-file-earmark-diff" aria-hidden="true"></i> @(_ShowDiff ? T("Masquer l'écart") : T("Voir l'écart"))
+                </button>
+            </div>
+        }
+
+        @* Tabs (DetailTabs, like the VM page): "⋯" then icons only if space is short. *@
+        <DetailTabs AriaLabel="@T("Onglets de la pile")" Current="@TabKey(_Tab)" Items="SheetTabs(stack, containers.Count)" OnSelect="SelectTabAsync"/>
+
+        @if (_Tab == "")
+        {
+            @* Summary like that of the VM page: stack figures (summed over its running containers), host VM activity, facts, then
+               the containers in brief ("+ N others · See all" opens the Containers tab). *@
+            var totals = DockerStackSheetRules.Sum(containers);
+            var facts = DockerStackSheetRules.Facts(stack.Name, containers, _Read.UpdatableStacks);
+            <section class="dk-tiles dks-tiles" aria-label="@T("Chiffres de la pile")" data-row-fit="kpi">
+                <StatCard Icon="@DockerRules.ContainerIcon" Value="@($"{totals.Running} / {totals.Total}")" Label="@T("en marche")" Title="@T("Conteneurs de la pile")" OnClick="ShowContainersAsync" CssClass="dk-tile dk-tile-running"/>
+                <StatCard Icon="bi-cpu" Value="@(totals.CpuPercent is { } cpu ? DockerViewRules.Cpu(cpu) : "—")" Label="@T("CPU")" Title="@T("Conteneurs de la pile")" OnClick="ShowContainersAsync" CssClass="dk-tile"/>
+                <StatCard Icon="bi-memory" Value="@(totals.MemoryBytes is { } mem ? DockerViewRules.Memory(mem) : "—")" Label="@T("RAM")" Title="@T("Conteneurs de la pile")" OnClick="ShowContainersAsync" CssClass="dk-tile"/>
+                <StatCard Icon="bi-ethernet" Value="@totals.PublishedPorts.ToString(CultureInfo.CurrentCulture)" Label="@Words.Of(totals.PublishedPorts, T("port publié"), T("ports publiés"))" Title="@T("Conteneurs de la pile")" OnClick="ShowContainersAsync" CssClass="dk-tile"/>
+            </section>
+
+            @if (_Rrd is { Count: > 0 } rrd)
+            {
+                @* Activity (last hour): that of the host VM, read once per host; Docker keeps no history per container. *@
+                <section class="dks-activity" aria-label="@T("Activité")">
+                    <div class="dks-activity-head">
+                        <h2>@T("Activité")<span class="dks-res-dot">.</span></h2>
+                        <span class="dks-hint">@T("VM hôte {0}, dernière heure", host.VmName)</span>
+                    </div>
+                    <div class="sparkline-grid dks-activity-grid">
+                        <Sparkline Title="CPU" Values="@rrd.Select(p => p.Cpu ?? 0).ToList()" Max="1" MaxFormat="DisplayFormat.Percent"/>
+                        <Sparkline Title="RAM" Values="@rrd.Select(p => p.MemUsed ?? 0).ToList()" MaxFormat="@(v => DisplayFormat.Bytes((long)v))"/>
+                        <Sparkline Title="@T("E/S disque")" Values="@rrd.Select(p => p.DiskRead ?? 0).ToList()" SecondaryValues="@rrd.Select(p => p.DiskWrite ?? 0).ToList()"
+                                   PrimaryLabel="@T("lecture@@débit")" SecondaryLabel="@T("écriture")" MaxFormat="Rate"/>
+                        <Sparkline Title="@T("Réseau")" Values="@rrd.Select(p => p.NetIn ?? 0).ToList()" SecondaryValues="@rrd.Select(p => p.NetOut ?? 0).ToList()"
+                                   PrimaryLabel="@T("entrant")" SecondaryLabel="@T("sortant")" MaxFormat="Rate"/>
+                    </div>
+                </section>
+            }
+
+            @* Facts: everything the stack occupies or uses, read-only, like the "Resources" card of the VM page. *@
+            var files = stack.ComposeFile.Length > 0 ? [stack.ComposeFile] : stack.ConfigFiles;
+            var composed = DockerComposeRules.Resources(_Files?.Compose);
+            <section class="dks-res" aria-label="@T("Ressources de la pile")">
+                <h2>@T("Ressources")<span class="dks-res-dot">.</span></h2>
+                <div class="dks-res-grid">
+                    <div class="dks-res-col">
+                        <div class="dks-res-title">@T("Hôte")</div>
+                        <a class="dks-res-value" href="@DockerRules.HostUrl(host.DatacenterId, host.VmId)"><i class="bi @(host.GuestType == GuestType.Lxc ? "bi-box" : "bi-display")" aria-hidden="true"></i> @host.VmName</a>
+                        <div class="dks-res-hint">@(host.GuestType == GuestType.Lxc ? T("CT hôte") : T("VM hôte")) · @host.DatacenterName</div>
+                    </div>
+                    <div class="dks-res-col">
+                        <div class="dks-res-title">@T("Images")</div>
+                        @if (_Read.UpdatesCheckedAt is not null)
+                        {
+                            <div class="dks-res-value">@(facts.UpdateAvailable ? T("Mise à jour disponible") : T("À jour"))</div>
+                        }
+                        <div class="dks-res-hint">
+                            @(facts.ImagesBuiltAt is { } built ? T("Image la plus récente : {0}", DisplayFormat.DayAt(built)) : T("Âge des images inconnu"))
+                            @if (facts.CreatedAt is { } created)
+                            {
+                                <br/>@T("Conteneurs créés le {0}", DisplayFormat.DayAt(created))
+                            }
+                        </div>
+                    </div>
+                    @if (stack.Directory.Length > 0 || files.Count > 0)
+                    {
+                        <div class="dks-res-col">
+                            <div class="dks-res-title">@T("Fichiers")</div>
+                            @if (stack.Directory.Length > 0)
+                            {
+                                <div class="dks-res-value dks-res-mono" title="@stack.Directory"><i class="bi bi-folder2" aria-hidden="true"></i> @stack.Directory</div>
+                            }
+                            @foreach (var file in files)
+                            {
+                                <button type="button" class="dks-res-link dks-res-mono" title="@file" disabled="@(!Tabs(stack).Any(t => t.Tab == DockerRules.TabCompose))"
+                                        @onclick="() => SetTabAsync(DockerRules.TabCompose)">@file</button>
+                            }
+                        </div>
+                    }
+                    @if (facts.Images.Count > 0)
+                    {
+                        <div class="dks-res-col">
+                            <div class="dks-res-title">@Words.N(facts.Images.Count, T("image"), T("images"))</div>
+                            @foreach (var image in facts.Images.Take(ShortMax))
+                            {
+                                <div class="dks-res-value dks-res-mono" title="@image">@image</div>
+                            }
+                            @if (facts.Images.Count > ShortMax)
+                            {
+                                <MoreChip Items="@facts.Images.Skip(ShortMax).ToList()" Label="@T("Autres images")"/>
+                            }
+                        </div>
+                    }
+                    @if (composed is { Volumes.Count: > 0 } or { Mounts.Count: > 0 })
+                    {
+                        <div class="dks-res-col">
+                            <div class="dks-res-title">@T("Volumes")</div>
+                            @foreach (var volume in composed.Volumes)
+                            {
+                                <div class="dks-res-value dks-res-mono" title="@T("Volume nommé")"><i class="bi bi-hdd" aria-hidden="true"></i> @volume</div>
+                            }
+                            @foreach (var mount in composed.Mounts)
+                            {
+                                <div class="dks-res-value dks-res-mono" title="@T("Dossier de l'hôte")"><i class="bi bi-folder-symlink" aria-hidden="true"></i> @mount</div>
+                            }
+                        </div>
+                    }
+                    @if (composed is { Networks.Count: > 0 })
+                    {
+                        <div class="dks-res-col">
+                            <div class="dks-res-title">@T("Réseaux")</div>
+                            @foreach (var network in composed.Networks)
+                            {
+                                <div class="dks-res-value dks-res-mono" title="@network"><i class="bi bi-diagram-3" aria-hidden="true"></i> @network</div>
+                            }
+                        </div>
+                    }
+                    @if (facts.Ports.Count > 0)
+                    {
+                        <div class="dks-res-col">
+                            <div class="dks-res-title">@T("Ports publiés")</div>
+                            <div class="dks-res-ports">
+                                @foreach (var port in facts.Ports)
+                                {
+                                    @if (DockerViewRules.PortUrl(host.Address, port) is { } web)
+                                    {
+                                        <a class="dk-port" href="@web" target="_blank" rel="noopener" title="@T("Publié sur la VM · interface web, ouvrir")">@DockerRules.PortLabel(port)</a>
+                                    }
+                                    else
+                                    {
+                                        <span class="dk-port" title="@T("Publié sur la VM")">@DockerRules.PortLabel(port)</span>
+                                    }
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            </section>
+
+            var (shortList, moreCount) = DockerStackSheetRules.Short(containers, ShortMax);
+            <section class="dks-res dks-short" aria-label="@T("Conteneurs")">
+                <h2>@T("Conteneurs")<span class="dks-res-dot">.</span> <span class="dk-count">@containers.Count</span></h2>
+                @if (containers.Count == 0)
+                {
+                    <div class="text-muted small">@T("Aucun conteneur : la pile n'est pas démarrée.")</div>
+                }
+                else
+                {
+                    <ul class="dks-short-list">
+                        @foreach (var c in shortList)
+                        {
+                            <li class="dks-short-row">
+                                <i class="bi @(c.IsRunning ? "bi-circle-fill" : "bi-square-fill") dk-state dk-tone-@DockerRules.Tone(c.State)" role="img"
+                                   aria-label="@DockerRules.StateLabel(c.State)" title="@DockerRules.StateLabel(c.State)"></i>
+                                <strong class="dks-short-name" title="@c.Name">@c.Name</strong>
+                                <span class="dk-mono dks-short-image" title="@DockerPageRules.ImageTitle(c.Image)">@DockerPageRules.ImageLabel(c.Image)</span>
+                                <span class="dks-short-ports">
+                                    @foreach (var port in c.Ports.Where(p => p.HostPort is not null).Take(2))
+                                    {
+                                        <span class="dk-port" title="@T("Publié sur la VM")">@DockerRules.PortLabel(port)</span>
+                                    }
+                                </span>
+                            </li>
+                        }
+                    </ul>
+                    @if (moreCount > 0)
+                    {
+                        <div class="dks-more"><span>+ @Words.N(moreCount, T("autre"), T("autres")) ·</span><button type="button" class="btn btn-link btn-sm" @onclick="ShowContainersAsync">@T("Tout voir")</button></div>
+                    }
+                    else
+                    {
+                        <div class="dks-more"><button type="button" class="btn btn-link btn-sm" @onclick="ShowContainersAsync">@T("Tout voir")</button></div>
+                    }
+                }
+            </section>
+        }
+        else if (_Tab == DockerRules.TabContainers)
+        {
+            <section aria-label="@T("Conteneurs")">
+                <h2 class="dk-section-title">@T("Conteneurs") <span class="dk-count">@containers.Count</span></h2>
+                @if (containers.Count == 0)
+                {
+                    <div class="card-section text-muted">@T("Aucun conteneur : la pile n'est pas démarrée.")</div>
+                }
+                else
+                {
+                    <SortableTable TItem="DockerContainerDto" ExportFileName="docker-pile-conteneurs" Items="containers" DefaultSortColumn="Nom_0" ColumnCount="7" CssClass="dk-table dk-containers">
+                        <HeaderTemplate Context="sort">
+                            @sort.Header("Nom", c => c.Name)
+                            @sort.Header("Image", c => c.Image)
+                            @sort.Header("Ports", c => c.Ports.FirstOrDefault()?.HostPort ?? 0, "width:150px", c => ObjectList.Values(c.Ports.Select(DockerRules.PortLabel)))
+                            @sort.Header("Statut", c => c.Status, "width:150px")
+                            @sort.Header("CPU", c => c.CpuPercent ?? -1, "width:80px", c => DockerViewRules.Cpu(c.CpuPercent))
+                            @sort.Header("RAM", c => c.MemoryBytes ?? -1, "width:90px", c => DockerViewRules.Memory(c.MemoryBytes))
+                            <th style="width:56px"><span class="visually-hidden">@T("Actions")</span></th>
+                        </HeaderTemplate>
+                        <RowTemplate Context="c">
+                            <td>
+                                <span class="dk-name-cell">
+                                    <i class="bi @(c.IsRunning ? "bi-circle-fill" : "bi-square-fill") dk-state dk-tone-@DockerRules.Tone(c.State)" role="img"
+                                       aria-label="@DockerRules.StateLabel(c.State)" title="@DockerRules.StateLabel(c.State)"></i>
+                                    @if (CanConsole)
+                                    {
+                                        <button type="button" class="dk-name dks-link" title="@T("Journaux de {0}", c.Name)" @onclick="() => OpenLogsAsync(c.Name)">@c.Name</button>
+                                    }
+                                    else
+                                    {
+                                        <strong class="dk-name" title="@c.Name">@c.Name</strong>
+                                    }
+                                </span>
+                            </td>
+                            <td class="dk-mono dk-image" title="@DockerPageRules.ImageTitle(c.Image)">@DockerPageRules.ImageLabel(c.Image)</td>
+                            <td>
+                                @foreach (var port in c.Ports.Take(3))
+                                {
+                                    @if (DockerViewRules.PortUrl(host.Address, port) is { } web)
+                                    {
+                                        <a class="dk-port" href="@web" target="_blank" rel="noopener" title="@T("Publié sur la VM · interface web, ouvrir")">@DockerRules.PortLabel(port)</a>
+                                    }
+                                    else
+                                    {
+                                        <span class="dk-port @(port.HostPort is null ? "dk-port-internal" : "")"
+                                              title="@(port.HostPort is null ? T("Interne au conteneur") : T("Publié sur la VM"))">@DockerRules.PortLabel(port)</span>
+                                    }
+                                }
+                                @if (c.Ports.Count > 3)
+                                {
+                                    <MoreChip Items="@c.Ports.Skip(3).Select(DockerRules.PortLabel).ToList()" Label="@T("Autres ports")"/>
+                                }
+                            </td>
+                            <td class="text-muted small" title="@c.Status">@DockerRules.StatusLabel(c.Status)</td>
+                            <td>@DockerViewRules.Cpu(c.CpuPercent)</td>
+                            <td>@DockerViewRules.Memory(c.MemoryBytes)</td>
+                            <td class="dk-actions">
+                                <DockerRowMenu Host="host" Kind="DockerTargetKind.Container" Name="@c.Name" Running="c.IsRunning"
+                                               Allowed="@(a => DockerRules.IsAllowed(c, a, stack))"
+                                               OnLogs="() => OpenLogsAsync(c.Name)" OnTerminal="() => OpenTerminalAsync(c.Name)" OnStarted="_ => ReadAsync()"/>
+                            </td>
+                        </RowTemplate>
+                    </SortableTable>
+                }
+            </section>
+        }
+        else if (_Tab is DockerRules.TabCompose or DockerRules.TabEnv)
+        {
+            <section class="card-section dks-panel" aria-label="@(_Tab == DockerRules.TabCompose ? stack.ComposeFile : ".env")">
+                @if (_FilesError is not null)
+                {
+                    <ApiErrorAlert Error="_FilesError"/>
+                }
+                else if (_Files is null)
+                {
+                    <LoadingSpinner Inline/>
+                }
+                else
+                {
+                    @* Compose: the editor takes the page height, read-only as long as the datacenter is not armed. *@
+                    @if (_Tab == DockerRules.TabCompose && _ShowDiff && _Applied is { } applied)
+                    {
+                        @* Diff: "-" the applied one, "+" the host's. *@
+                        <div class="dkc-diff-head">
+                            <span><b class="dkc-minus">-</b> @(applied.AppliedAt is not { } appliedAt ? T("appliqué") : applied.AppliedBy.Length > 0 ? T("appliqué le {0}", DisplayFormat.DayAt(appliedAt)) : T("lu le {0}", DisplayFormat.DayAt(appliedAt)))</span>
+                            <span><b class="dkc-plus">+</b> @T("sur l'hôte, lu à {0:HH:mm}", (_FilesReadAt ?? _Read!.ReadAt).ToLocalTime())</span>
+                        </div>
+                        <pre class="dkc-diff" aria-label="@T("Écart ligne à ligne")">@foreach (var line in DockerComposeRules.Diff(applied.Compose, _Files.Compose)){<div class="@DiffCss(line.Kind)">@DiffMark(line.Kind) @line.Text</div>}</pre>
+                    }
+                    else if (_Tab == DockerRules.TabCompose)
+                    {
+                        <textarea class="form-control dk-editor" spellcheck="false" autocomplete="off" aria-label="@_Files.ComposeFile" @bind="_Compose"
+                                  @bind:event="oninput" readonly="@(!Editable)"></textarea>
+                    }
+                    else if (!_EnvShown && _Env.Length > 0)
+                    {
+                        @* .env values (passwords, tokens): never in the page before "Show values"; only the names are listed. *@
+                        <div class="dks-env-mask">
+                            <i class="bi bi-eye-slash" aria-hidden="true"></i>
+                            <span class="dks-env-keys">@T("Valeurs masquées")@(DockerComposeRules.EnvKeys(_Env) is { Count: > 0 } keys ? T(" : ") + ObjectList.Values(keys) : "")</span>
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _EnvShown = true"><i class="bi bi-eye" aria-hidden="true"></i> @T("Afficher les valeurs")</button>
+                        </div>
+                    }
+                    else
+                    {
+                        <textarea class="form-control dk-editor" spellcheck="false" autocomplete="off" aria-label="@T(".env")" placeholder="@T("VARIABLE=valeur")" @bind="_Env"
+                                  @bind:event="oninput" readonly="@(!Editable)"></textarea>
+                    }
+                    @if (!_ShowDiff || _Tab != DockerRules.TabCompose)
+                    {
+                        <span class="dks-hint dkc-hint">
+                            @T("Vérifié par Docker avant d'enregistrer ; « Enregistrer et appliquer » relance les services modifiés.")
+                            @if (ChangedLines > 0)
+                            {
+                                <span class="dkc-count">@Words.N(ChangedLines, T("ligne modifiée"), T("lignes modifiées"))</span>
+                            }
+                        </span>
+                    }
+                    @if (_SaveError is { } refusal)
+                    {
+                        <div class="dks-error" role="alert">
+                            <strong>@refusal.Message</strong>
+                            @if (refusal.TechnicalDetails is { Length: > 0 } details)
+                            {
+                                <pre>@details</pre>
+                            }
+                        </div>
+                    }
+                @if (_ApplyJob is { } applyJob)
+                {
+                    @* Tracking under the editor: checked, saved, images pulled, services restarted; at the end, the report. *@
+                    @if (_ApplyEnd is { State: JobState.Ok } end)
+                    {
+                        <div class="dkc-done" role="status">
+                            <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+                            <span>@T("Appliqué en {0} s : {1} / {2} en marche", Seconds(end), stack.Running, stack.Total)</span>
+                            <a href="@($"/jobs/{end.Id}")">@T("Voir l'opération")</a>
+                        </div>
+                    }
+                    else
+                    {
+                        <JobStepLines Job="applyJob" Done="ApplyDoneLines" OnFinished="OnApplyFinishedAsync"/>
+                    }
+                }
+                    @* Read-only: the target and "Arm" alone; code requested: "Cancel" and "Confirm: edit" (arms); armed: the text
+                       becomes editable, "Cancel" and "Save" on the right of the target. *@
+                    <div class="dks-foot">
+                        <OperationTargetCard @ref="_TargetCard" Target="_Target" ReadyChanged="@(ready => _Ready = ready)" PhaseChanged="@(phase => _Phase = phase)"/>
+                        @if (_Phase == ArmingPhase.Code)
+                        {
+                            <button type="button" class="btn btn-secondary" @onclick="() => _TargetCard?.CancelArming()"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                            <button type="button" class="btn btn-primary" disabled="@(!_Ready || _Arming)" @onclick="ArmAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Confirmer : modifier")</button>
+                        }
+                        else if (Editable && _Tab == DockerRules.TabCompose && _ShowDiff && _Applied is { } kept)
+                        {
+                            @* Diff: restore the applied one, or apply the host's one; one job each, followed above. "Restore the applied one"
+                               overwrites the host's file and restarts the services: a second click confirms it ("Confirm: restore"). *@
+                            @if (_ConfirmRestore)
+                            {
+                                <span class="dks-hint dkc-restore-ask" role="alert">@T("Le fichier de l'hôte sera remplacé par celui qui a été appliqué, et les services relancés.")</span>
+                                <button type="button" class="btn btn-secondary" disabled="@Busy" @onclick="() => _ConfirmRestore = false">
+                                    <i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")
+                                </button>
+                                <button type="button" class="btn btn-primary" disabled="@(!_Ready || Busy)" @onclick="() => ApplyAsync(kept.Compose)">
+                                    <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Confirmer : remettre")
+                                </button>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-secondary" disabled="@(!_Ready || Busy)" @onclick="() => _ConfirmRestore = true">
+                                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Remettre l'appliqué")
+                                </button>
+                                <button type="button" class="btn act-blue" disabled="@(!_Ready || Busy)" @onclick="() => ApplyAsync(_Files!.Compose)">
+                                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Appliquer celui de l'hôte")
+                                </button>
+                            }
+                        }
+                        else if (Editable)
+                        {
+                            @* Cancel, Save, Save and apply; "Apply" on a phone. *@
+                            <button type="button" class="btn btn-secondary" disabled="@(!Changed || Busy)" @onclick="Reset"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                            <button type="button" class="btn btn-secondary" disabled="@(!_Ready || Busy || !Changed)" @onclick="SaveAsync">
+                                @if (_Saving)
+                                {
+                                    <LoadingSpinner Inline/>
+                                }
+                                else
+                                {
+                                    <i class="bi bi-check-lg" aria-hidden="true"></i>
+                                }
+                                @T("Enregistrer")
+                            </button>
+                            <button type="button" class="btn btn-primary dkc-apply" disabled="@(!_Ready || Busy || !(Changed || stack.ComposeChanged))" @onclick="() => ApplyAsync(_Compose)">
+                                @if (Applying)
+                                {
+                                    <LoadingSpinner Inline/>
+                                    <span>@T("Application")</span>
+                                }
+                                else
+                                {
+                                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
+                                    <span class="dkc-long">@T("Enregistrer et appliquer")</span><span class="dkc-short">@T("Appliquer")</span>
+                                }
+                            </button>
+                        }
+                    </div>
+                }
+            </section>
+        }
+        else
+        {
+            var terminal = _Tab == DockerRules.TabTerminal;
+            var choices = terminal ? containers.Where(c => c.IsRunning).ToList() : containers;
+            <section class="card-section dks-panel" aria-label="@(terminal ? T("Terminal") : T("Journaux en direct"))">
+                <div class="dks-pick">
+                    <label class="dks-hint" for="dks-target">@(terminal ? T("Conteneur") : T("Journaux de"))</label>
+                    <SingleSelect TValue="string" Id="dks-target" Options="TargetOptions(terminal, choices)"
+                                  Value="_Pick" ValueChanged="OnPickAsync"/>
+                </div>
+                @if (terminal && choices.Count == 0)
+                {
+                    <span class="text-muted small">@T("Aucun conteneur en marche.")</span>
+                }
+                else
+                {
+                    <DockerTerminalView @ref="_View"/>
+                }
+            </section>
+        }
+        }
+        </div>
+        </div>
+    }
+</div>
+
+<DockerConsoleWindow @ref="_Console"/>

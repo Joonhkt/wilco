@@ -1,0 +1,88 @@
+@inject IJSRuntime _Js
+@*
+    Buttons at the end of a line of the Storage tab: "Edit" pencil, "Disable"
+    or "Enable" button (the Edit window, "Enabled" box already toggled), then "⋯": "Prune by the retention rule"
+    (active storage that takes backups) and "Remove from Proxmox" in red, last. Right-click keeps the same menu. The
+    "⋯" menu is laid over the page (fixed position, like that of a Docker container): never cut by the table.
+*@
+<span class="sra-actions">
+    <button type="button" class="btn btn-icon btn-sm @ActionTones.Css(ActionTone.Blue)" title="@T("Modifier")" aria-label="@T("Modifier {0}", Name)"
+            @onclick="() => OnEdit.InvokeAsync()">
+        <i class="bi bi-pencil" aria-hidden="true"></i>
+    </button>
+    <button type="button" class="btn btn-icon btn-sm @ActionTones.Css(Disabled ? ActionTone.Green : ActionTone.Yellow)"
+            title="@(Disabled ? T("Activer : Proxmox le monte de nouveau") : T("Désactiver : Proxmox ne le monte plus, rien n'est effacé"))"
+            aria-label="@(Disabled ? T("Activer {0}", Name) : T("Désactiver {0}", Name))" @onclick="() => OnToggle.InvokeAsync()">
+        <i class="bi bi-power" aria-hidden="true"></i>
+    </button>
+    <span class="vm-more">
+        <button type="button" @ref="_Button" class="btn btn-icon btn-sm" title="@T("Autres actions")" aria-label="@T("Autres actions : {0}", Name)"
+                aria-haspopup="menu" aria-expanded="@(_Open ? "true" : "false")" @onclick="() => _Open = !_Open">
+            <i class="bi bi-three-dots" aria-hidden="true"></i>
+        </button>
+        @if (_Open)
+        {
+            <span class="vm-more-backdrop" @ref="_Backdrop" @onclick="() => _Open = false"></span>
+            <span class="vm-more-menu dk-menu-fixed" @ref="_Menu" role="menu" @onclick="() => _Open = false">
+                @if (CanPurge)
+                {
+                    <button type="button" class="vm-more-item @ActionTones.Css(ActionTone.Yellow)" role="menuitem" @onclick="() => OnPurge.InvokeAsync()">
+                        <i class="bi bi-scissors" aria-hidden="true"></i> @T("Purger selon la règle de rétention")
+                    </button>
+                    <span class="vm-more-separator" role="separator"></span>
+                }
+                <button type="button" class="vm-more-item @ActionTones.Css(ActionTone.Red)" role="menuitem" @onclick="() => OnRemove.InvokeAsync()">
+                    <i class="bi bi-x-circle" aria-hidden="true"></i> @T("Retirer de Proxmox")
+                </button>
+            </span>
+        }
+    </span>
+</span>
+
+@code {
+    private bool _Open;
+    private bool _Placed;
+    private ElementReference _Button;
+    private ElementReference _Menu;
+    private ElementReference _Backdrop;
+
+    /// <summary>Storage name, in the read labels of the buttons.</summary>
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = "";
+
+    /// <summary>Disabled in Proxmox: the button says "Enable".</summary>
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    /// <summary>"Prune by the retention rule" offered (active storage that takes backups).</summary>
+    [Parameter]
+    public bool CanPurge { get; set; }
+
+    [Parameter]
+    public EventCallback OnEdit { get; set; }
+
+    /// <summary>"Disable" or "Enable": the Edit window, "Enabled" box toggled.</summary>
+    [Parameter]
+    public EventCallback OnToggle { get; set; }
+
+    [Parameter]
+    public EventCallback OnPurge { get; set; }
+
+    [Parameter]
+    public EventCallback OnRemove { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_Open)
+        {
+            _Placed = false;
+            return;
+        }
+
+        if (!_Placed)
+        {
+            _Placed = true;
+            await _Js.TryVoidAsync("placeFixedMenu", _Button, _Menu, _Backdrop);
+        }
+    }
+}

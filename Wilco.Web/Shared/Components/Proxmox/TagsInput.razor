@@ -1,0 +1,77 @@
+@*
+    Tag input as pills: type, Enter or comma adds, the cross removes; the tags already set on the datacenter are
+    offered. Proxmox rules (ProxmoxValidator.GuestTag): lowercase, digits and - _ + . ; the API validates again.
+*@
+<div class="tags-input">
+    <div class="tags-input-chips">
+        @foreach (var tag in Value)
+        {
+            <span class="tags-input-chip">@tag
+                <button type="button" class="tags-input-x" aria-label="@T("Retirer le tag {0}", tag)" @onclick="() => RemoveAsync(tag)"><i class="bi bi-x" aria-hidden="true"></i></button>
+            </span>
+        }
+        <input type="text" class="tags-input-box" list="@_ListId" maxlength="64" autocomplete="off" spellcheck="false" placeholder="@T("Ajouter un tag")"
+               aria-label="@T("Tags")" value="@_Text" @oninput="OnInputAsync" data-own-enter @onkeydown="OnKey" @onchange="CommitAsync"/>
+    </div>
+    <datalist id="@_ListId">
+        @foreach (var suggestion in Suggestions.Where(s => !Value.Contains(s)))
+        {
+            <option value="@suggestion"></option>
+        }
+    </datalist>
+    <FormError Message="@Problem"/>
+</div>
+
+@code {
+    private static int _Next;
+    private readonly string _ListId = "tags-" + Interlocked.Increment(ref _Next);
+    private string _Text = "";
+
+    [Parameter]
+    public IReadOnlyList<string> Value { get; set; } = [];
+
+    [Parameter]
+    public EventCallback<IReadOnlyList<string>> ValueChanged { get; set; }
+
+    /// <summary>Tags already set on the datacenter.</summary>
+    [Parameter]
+    public IReadOnlyList<string> Suggestions { get; set; } = [];
+
+    /// <summary>What is wrong with the current input or the list (the window's button is greyed out if the list is).</summary>
+    private string? Problem => _Text.Trim().Length > 0 ? ProxmoxValidator.GuestTag(_Text.Trim().ToLowerInvariant()) : ProxmoxValidator.GuestTags(Value);
+
+    private async Task OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            await CommitAsync();
+        else if (e.Key == "Backspace" && _Text.Length == 0 && Value.Count > 0)
+            await RemoveAsync(Value[^1]);
+    }
+
+    /// <summary>Typing: a comma or semicolon commits the preceding tags, without staying in the box.</summary>
+    private async Task OnInputAsync(ChangeEventArgs e)
+    {
+        _Text = e.Value?.ToString() ?? "";
+        if (TagInputRules.Commit(_Text, Value) is not { } commit)
+            return;
+        // The browser has already placed the comma: a first render shows it, the second removes it (without it, an empty box that should remain so
+        // would not be rewritten).
+        StateHasChanged();
+        await Task.Yield();
+        _Text = commit.Remaining;
+        if (commit.Tags.Count > 0)
+            await ValueChanged.InvokeAsync([.. Value, .. commit.Tags]);
+    }
+
+    private async Task CommitAsync()
+    {
+        var tag = _Text.Trim().TrimEnd(',', ';').ToLowerInvariant();
+        if (tag.Length == 0 || ProxmoxValidator.GuestTag(tag) is not null)
+            return;
+        _Text = "";
+        if (!Value.Contains(tag))
+            await ValueChanged.InvokeAsync([.. Value, tag]);
+    }
+
+    private Task RemoveAsync(string tag) => ValueChanged.InvokeAsync([.. Value.Where(t => t != tag)]);
+}

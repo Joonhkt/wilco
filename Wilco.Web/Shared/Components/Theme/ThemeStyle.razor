@@ -1,0 +1,30 @@
+@using Microsoft.AspNetCore.Http
+@inject ThemeCatalog _Catalog
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _Settings
+
+@*
+    Theme stylesheet, after the interface ones: the person's (cookie set by the page), otherwise the default theme from
+    Settings; motion of the loading indicator: the theme's, unless set in Settings › Interface; always the default for the sign-in and the pages seen without being signed in.
+*@
+<style id="wilco-theme" data-id="@_Id">@((MarkupString)_Css)</style>
+
+@code {
+    private string _Id = "";
+    private string _Css = "";
+
+    [CascadingParameter]
+    private HttpContext? Context { get; set; }
+
+    /// <summary>Always the default theme (sign-in, waiting and error pages).</summary>
+    [Parameter]
+    public bool UseDefault { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        var signedIn = Context?.User.Identity?.IsAuthenticated == true;
+        var wanted = UseDefault || !signedIn ? null : Context?.Request.Cookies[ThemeCatalog.Cookie];
+        var motion = await _Settings.GetTextAsync(Entities.Settings.InterfaceSettings.SpinnerMotion);
+        (_Id, _Css) = await _Catalog.StyleAsync(Entities.Services.ThemeTokens.IsId(wanted) ? wanted : null, signedIn ? _Api : null, motion);
+    }
+}

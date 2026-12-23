@@ -1,0 +1,41 @@
+/* "Vulnerabilities" square of the Summary: the text is a button that unfolds the VMs concerned. */
+.cs-failles-toggle {
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.cs-failles-toggle:disabled { cursor: default; }
+
+.cs-failles-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin: 0;
+    padding: 0.6rem 0.8rem;
+    border-radius: var(--radius-12);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    list-style: none;
+    font-size: 0.75rem;
+}
+
+.cs-failles-list li { display: flex; flex-wrap: wrap; gap: 0.2rem 0.7rem; align-items: baseline; }
+.cs-failles-list strong { font-weight: 600; }
+
+/* Machines by environment, "Place" alert. */
+.cs-range-alert { display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem 1rem; border-left: 0; background: var(--warning-bg); }
+.cs-range-alert > span { flex: 1; }
+.cs-env-head { display: flex; align-items: baseline; gap: 0.75rem; margin: 1rem 0 0.5rem; font-size: 1rem; font-weight: 600; }
+.cs-env-meta { font-size: 0.8125rem; font-weight: 400; color: var(--text-muted); }
+.cs-env-edit { margin-left: auto; }
+.cs-env-pill { margin-left: 0.5rem; padding: 0 0.4rem; border-radius: 999px; font-size: 0.75rem; background: var(--bg-secondary); color: var(--text-secondary); }
+.cs-env-production { background: var(--primary-light); color: var(--primary-dark); }
+.cs-vm-range { margin-left: auto; }
+
+/* Maintenance window: the row takes both columns and the text stays on one line. */
+.cs-facts > .cs-fact-wide { grid-column: 1 / -1; }
+.cs-fact-wide dd { white-space: nowrap; }

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Core ↔ connector contract: messages, serialization (source generator), envelope signed with ECDSA P-256,
+       verification. BCL only: neither Entities nor Wilco.Api (the portal and the connector reference only this project). -->
+  <PropertyGroup>
+    <RootNamespace>Wilco.Contrats</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Wilco.Contrats.Tests" />
+  </ItemGroup>
+
+</Project>

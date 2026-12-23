@@ -1,0 +1,37 @@
+@* Compact gauge: coloured bar (≥ 70% warning, ≥ 90% critical) and label below; with Peak, the "max 24 h" (PeakBar). *@
+<div class="usage-cell" title="@Tooltip">
+    @if (Peak is not null)
+    {
+        <PeakBar Fraction="Fraction" Peak="Peak" Title="@PeakTitle"/>
+    }
+    else
+    {
+        <div class="usage-bar-mini"><div class="usage-bar-fill @DisplayFormat.UsageLevel(Fraction)" style="width:@Width"></div></div>
+    }
+    @if (!string.IsNullOrEmpty(Label))
+    {
+        <span class="usage-text-sm">@Label</span>
+    }
+</div>
+
+@code {
+    /// <summary>Taux d'utilisation, fraction 0..1.</summary>
+    [Parameter]
+    public double Fraction { get; set; }
+
+    /// <summary>Maximum of the maxima period (fraction 0..1): dotted line and mark after the fill, figures on hover over the bar.</summary>
+    [Parameter]
+    public double? Peak { get; set; }
+
+    [Parameter]
+    public string? Label { get; set; }
+
+    [Parameter]
+    public string? Tooltip { get; set; }
+
+    /// <summary>Hover of the bar when a maximum is shown; by default "Current 23% · max 24 h 61%".</summary>
+    [Parameter]
+    public string? PeakTitle { get; set; }
+
+    private string Width => CssLength.Percent(Fraction);
+}

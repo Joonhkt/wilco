@@ -1,0 +1,85 @@
+/* "Load" block: period as pills on the right, five curves (current value in large, light area, dashed marker line). */
+.np-seg {
+    display: inline-flex;
+    gap: 2px;
+    margin-left: auto;
+    padding: 3px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-secondary);
+}
+
+.np-seg button {
+    height: 28px;
+    padding: 0 0.75rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.np-seg button:hover:not(:disabled) { color: var(--text-primary); }
+
+/* Chosen period: light rounded background and weight 600, never underlined. */
+.np-seg button[aria-pressed="true"] {
+    background: var(--bg-card);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+    box-shadow: var(--shadow-sm);
+}
+
+.np-seg button:disabled { cursor: not-allowed; opacity: 0.5; }
+
+.np-figures {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 1.25rem;
+}
+
+.np-figure { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; margin: 0; }
+
+.np-figure figcaption { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
+.np-figure figcaption span { font-size: 0.8125rem; font-weight: 600; color: var(--text-primary); }
+/* "24 h max" under the measure title: the legend keeps two lines for all measures (aligned curves). */
+.np-figure figcaption { min-height: 2.6rem; align-items: flex-start; }
+.np-figure figcaption > span { display: flex; flex-direction: column; gap: 2px; }
+.np-figure-max { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); white-space: nowrap; }
+.np-figure figcaption b { font-size: 1.125rem; font-weight: 600; color: var(--tile-number); font-variant-numeric: tabular-nums; }
+/* The ↗ arrow of the tile (StatsEntry, 22 px at the top right) does not sit on the "%". */
+.np-figure figcaption b { margin-right: calc(22px + 0.35rem); }
+
+.np-plot svg { display: block; width: 100%; height: 120px; overflow: visible; }
+
+.np-grid { stroke: var(--border-subtle); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.np-mark { stroke: var(--warning); stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.np-mark-label { position: absolute; left: 0; transform: translateY(-100%); z-index: 1; padding: 0 0.25rem; border-radius: var(--radius-6); background: var(--bg-card); font-size: 0.75rem; line-height: 1.3; color: var(--warning); white-space: nowrap; pointer-events: none; }
+.np-mark-label.below { transform: none; }
+
+/* Color of each curve: blue (CPU, RAM), purple (I/O wait), deep blue (swap, disk). */
+.np-figure { --np-curve: var(--primary); }
+.np-figure-io { --np-curve: var(--series-7); }
+.np-figure-swap,
+.np-figure-root { --np-curve: var(--primary-dark); }
+
+.np-line { fill: none; stroke: var(--np-curve); stroke-width: 1.8; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.np-area { fill: color-mix(in srgb, var(--np-curve) 14%, transparent); stroke: none; }
+
+.np-axis { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--text-muted); }
+.np-foot { font-size: 0.75rem; color: var(--text-muted); }
+
+@media (max-width: 1280px) {
+    .np-figures { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 640px) {
+    .np-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .np-plot svg { height: 90px; }
+}
+
+@media (max-width: 420px) {
+    .np-figures { grid-template-columns: minmax(0, 1fr); }
+}

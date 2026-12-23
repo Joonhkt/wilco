@@ -1,0 +1,112 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    "Attach clients" to a partner: MultiSelect of clients; a client already with another partner is
+    flagged, and attaching it removes it from there (a single partner at a time). No arming: a classification in wilco.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Rattacher des clients à {0}", _Partner?.Name ?? "")" CssClass="vm-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        @if (_Loaded)
+        {
+            <p class="pa-intro">@T("Clients sans partenaire : {0} sur {1}", _Options.Count(o => o.Hint == T("sans partenaire")), _Options.Count)</p>
+        }
+        <MultiSelect Icon="bi-buildings" TValue="string" Label="@T("Clients")" Options="_Options" @bind-Selected="_Chosen" Choice="true"/>
+        @foreach (var code in _Chosen)
+        {
+            @if (_Elsewhere.GetValueOrDefault(code) is { } other)
+            {
+                <p class="pa-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <strong>@NameOf(code)</strong> @T("est chez {0} : le rattacher le retire de {0}.", other)</p>
+            }
+        }
+        <ApiErrorAlert Error="_Error"/>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || !_Loaded || _Chosen.Count == 0)" @onclick="SaveAsync">
+            <i class="bi bi-link-45deg" aria-hidden="true"></i> @AttachLabel
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private PartnerDto? _Partner;
+    private IReadOnlyList<SelectOption<string>> _Options = [];
+    private IReadOnlySet<string> _Chosen = new HashSet<string>();
+    private Dictionary<string, string> _Elsewhere = [];
+    private Dictionary<string, string> _Names = [];
+    private ErrorDetail? _Error;
+    private bool _Busy;
+    private bool _Loaded;
+
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    private string NameOf(string code) => _Names.GetValueOrDefault(code, code);
+
+    // Without a checked client, the (greyed) button counts nothing: "Attach 1 client" announced a client that had not been chosen.
+    private string AttachLabel => _Chosen.Count switch
+    {
+        0 => T("Rattacher"),
+        1 => T("Rattacher 1 client"),
+        _ => T("Rattacher {0} clients", _Chosen.Count)
+    };
+
+    public async Task ShowAsync(PartnerDto partner)
+    {
+        _Busy = false;
+        _Partner = partner;
+        _Chosen = new HashSet<string>();
+        (_Error, _Loaded) = (null, false);
+        var clientsResponse = await _Api.GetClientRegistryAsync();
+        var partnersResponse = await _Api.GetPartnersAsync();
+        // A failed read: without the list of partners, a client of another partner would pass for "without partner" and "Attach" would take it
+        // away from that partner.
+        var loaded = clientsResponse.Success && partnersResponse.Success;
+        _Error = loaded ? null : clientsResponse.Error ?? partnersResponse.Error;
+        var clients = clientsResponse.Data ?? [];
+        var partners = partnersResponse.Data ?? [];
+        // A client in the lists of two other partners: the first one named, no more exception that prevented opening the window.
+        _Elsewhere = partners.Where(p => p.Code != partner.Code).SelectMany(p => p.Clients.Select(c => (c, p.Name))).GroupBy(x => x.c)
+            .ToDictionary(g => g.Key, g => g.First().Name);
+        _Names = clients.ToDictionary(c => c.Code, c => c.Name);
+        _Options = [.. clients.Where(c => !c.IsDestroyed && !partner.Clients.Contains(c.Code)).OrderBy(c => _Elsewhere.ContainsKey(c.Code)).ThenBy(c => c.Name)
+            .Select(c => new SelectOption<string>(c.Code, c.Name)
+            {
+                // Without the list of partners read, no mention: a client does not pass for "without partner".
+                Hint = !loaded ? null : _Elsewhere.GetValueOrDefault(c.Code) is { } other ? T("chez {0}", other) : T("sans partenaire")
+            })];
+        _Loaded = loaded;
+        // The window content is rendered by this component: without this render, it keeps that of the previous opening (empty title, empty list).
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        // Second click sent before the render of the greyed button: a single submission.
+        if (_Busy)
+            return;
+
+        // Lists not all read: nothing is sent (the button is already greyed out).
+        if (_Partner is null || !_Loaded)
+            return;
+        _Busy = true;
+        var response = await _Api.AttachPartnerClientsAsync(_Partner.Code, new PartnerAttachRequest { Clients = [.. _Chosen] });
+        _Busy = false;
+        if (!response.Success)
+        {
+            _Error = response.Error;
+            return;
+        }
+
+        var names = _Options.Where(o => _Chosen.Contains(o.Value)).Select(o => o.Label).ToList();
+        _Toasts.ShowSuccess(names.Count == 1 ? T("{0} rattaché à {1}.", names[0], _Partner.Name) : T("Rattachés à {0} :{1}", _Partner.Name, ObjectList.Block(names)),
+            T("Partenaire"));
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync();
+    }
+}

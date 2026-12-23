@@ -1,0 +1,68 @@
+/* Reports › Load › capacity, sections below the top of the page: collapsible sections, bars, stacked area. theme.css colors only. */
+.lcs { display: flex; flex-direction: column; gap: 0.75rem; margin: 1.25rem 0; }
+
+.lcs ::deep .lcs-sec { border: 1px solid var(--border-color); border-radius: var(--radius-18); background: var(--bg-card); }
+.lcs ::deep .lcs-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; padding: 0.7rem 1rem; cursor: pointer; list-style: none; }
+.lcs ::deep .lcs-head::-webkit-details-marker { display: none; }
+.lcs ::deep .lcs-head h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+.lcs ::deep .lcs-chev { color: var(--text-muted); transition: transform var(--transition-fast); align-self: center; }
+.lcs ::deep details[open] > .lcs-head > .lcs-chev { transform: rotate(90deg); }
+.lcs ::deep .lcs-sub { color: var(--text-muted); font-size: 0.8125rem; }
+.lcs ::deep .lcs-body { padding: 0 1rem 1rem; min-width: 0; }
+.lcs ::deep .lcs-subtitle { margin: 1rem 0 0.4rem; font-size: 0.875rem; font-weight: 600; }
+
+/* A bar row: label, track, text, detail. */
+.lcs ::deep .lcs-row { display: grid; grid-template-columns: minmax(6rem, 12rem) minmax(8rem, 1fr) auto; align-items: center; gap: 0.15rem 0.75rem; padding: 0.25rem 0; }
+.lcs ::deep .lcs-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8125rem; font-weight: 600; }
+.lcs ::deep .lcs-track { position: relative; display: block; height: 0.9rem; border-radius: var(--radius-pill); background: var(--bar-track); overflow: hidden; }
+.lcs ::deep .lcs-fill { position: absolute; inset: 0 auto 0 0; border-radius: var(--radius-pill); }
+.lcs ::deep .lcs-ghost { background: color-mix(in srgb, var(--text-muted) 35%, var(--bar-track)); }
+.lcs ::deep .lcs-mark { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text-primary); opacity: 0.7; }
+.lcs ::deep .lcs-text { color: var(--text-secondary); font-size: 0.75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lcs ::deep .lcs-detail { grid-column: 2 / -1; color: var(--text-muted); font-size: 0.75rem; }
+.lcs ::deep .lcs-tone-ok { background: var(--success); }
+.lcs ::deep .lcs-tone-warn { background: var(--warning); }
+.lcs ::deep .lcs-tone-bad { background: var(--danger); }
+.lcs ::deep .lcs-tone-burst { background: var(--series-7); }
+
+/* Stacked area and histogram. */
+.lcs ::deep .lcs-area { display: block; width: 100%; max-height: 17rem; }
+.lcs ::deep .lcs-hist { max-width: 32rem; max-height: 13rem; }
+.lcs ::deep .lcs-axis { fill: var(--text-muted); font-size: 0.75rem; }
+.lcs ::deep .lcs-a-dev { fill: var(--series-1); }
+.lcs ::deep .lcs-a-ci { fill: var(--series-2); }
+.lcs ::deep .lcs-a-other { fill: color-mix(in srgb, var(--series-other) 55%, var(--bg-card)); }
+.lcs ::deep .lcs-hbar { fill: var(--series-1); }
+.lcs ::deep .lcs-l-cores line, .lcs ::deep .lcs-l-threads line, .lcs ::deep .lcs-l-target line { stroke: var(--text-primary); stroke-width: 1.5; }
+.lcs ::deep .lcs-l-cores line { stroke-dasharray: 2 4; }
+.lcs ::deep .lcs-l-threads line { stroke-dasharray: 6 4; }
+.lcs ::deep .lcs-l-target line { stroke: var(--success); }
+.lcs ::deep .lcs-l-cores text, .lcs ::deep .lcs-l-threads text { fill: var(--text-primary); font-size: 0.75rem; }
+.lcs ::deep .lcs-l-target text { fill: var(--success-text); font-size: 0.75rem; }
+
+/* Stacked bar of a host and legends. */
+.lcs ::deep .lcs-stack { display: flex; height: 100%; }
+.lcs ::deep .lcs-seg { display: block; min-width: 2px; overflow: hidden; color: var(--text-inverse); font-size: 0.75rem; line-height: 0.9rem; padding: 0 0.3rem; white-space: nowrap; text-overflow: ellipsis; }
+.lcs ::deep .lcs-g-dev { background: var(--series-1); }
+.lcs ::deep .lcs-g-ci { background: var(--series-2); }
+.lcs ::deep .lcs-g-other { background: color-mix(in srgb, var(--series-other) 55%, var(--bg-card)); }
+.lcs ::deep .lcs-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin: 0.5rem 0 0; color: var(--text-secondary); font-size: 0.75rem; }
+.lcs ::deep .lcs-legend span { display: inline-flex; align-items: center; gap: 0.35rem; }
+.lcs ::deep .lcs-sw { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: var(--radius-4); }
+.lcs ::deep .lcs-free { background: var(--bar-track); }
+
+/* Before / after. */
+.lcs ::deep .lcs-ref { width: 100%; border-collapse: collapse; font-size: 0.8125rem; }
+.lcs ::deep .lcs-ref th { padding: 0.3rem 0.5rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; text-align: left; }
+.lcs ::deep .lcs-ref td { padding: 0.3rem 0.5rem; }
+.lcs ::deep .lcs-ref-button { margin-top: 0.5rem; border-radius: var(--radius-pill); }
+
+/* Reading limits, in small print. */
+.lcs-limits { color: var(--text-muted); font-size: 0.75rem; }
+.lcs-limits-title { font-weight: 600; }
+.lcs-limits ul { margin: 0.25rem 0 0; padding-left: 1.1rem; }
+
+@media (max-width: 640px) {
+    .lcs ::deep .lcs-row { grid-template-columns: 1fr; }
+    .lcs ::deep .lcs-detail { grid-column: 1; }
+}

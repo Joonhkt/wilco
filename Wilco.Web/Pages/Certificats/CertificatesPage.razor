@@ -1,0 +1,435 @@
+@page "/certificates"
+@attribute [Authorize(Roles = UserRoles.ManageCertificates)]
+@using System.Security.Cryptography.X509Certificates
+@using System.Globalization
+@using Wilco.Pages.Datacenters
+@inject IProxmoxApiClient _Api
+@inject WilcoCertificateStore _Wilco
+@inject IToastService _Toasts
+@inject IJSRuntime _Js
+
+@*
+    Administration › Certificates: everything wilco knows, one group per origin (wilco,
+    nodes, pinned fingerprints), the expiry in days (orange below the warning threshold, red below the critical threshold, adjustable
+    in Settings); a click on a line opens the detail and its actions; the figures at the top filter the list. "Certificates" function
+    (Infra admin by default). PBS, IPMI and Gatus sites: read only.
+*@
+<PageTitle>@T("Certificats - {app}")</PageTitle>
+
+<div class="page-header" data-row-fit="actions">
+    <div class="crt-title" data-rf-keep>
+        <h1>@T("Certificats")<span class="title-dot" aria-hidden="true">.</span></h1>
+        <span class="page-subtitle">@T("Tous les certificats que {app} connaît")</span>
+    </div>
+    <CsvExportButton FileName="certificats" Build="BuildCsv"/>
+    <button type="button" class="btn act-blue" disabled="@(!_Wilco.CanImport)" @onclick="ImportWilcoAsync"><i class="bi bi-upload" aria-hidden="true"></i> @T("Importer un certificat")</button>
+</div>
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@if (_Overview is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    var all = Entries(_Overview);
+    var entries = _Filter is { } filter ? all.Where(e => e.State == filter).ToList() : all;
+    <section class="crt-tiles" data-row-fit="kpi" aria-label="@T("Chiffres clés, cliquables comme filtres")">
+        <StatCard Icon="bi-shield-lock" Value="@DisplayFormat.Count(all.Count)" Label="@Words.Of(all.Count, T("certificat"), T("certificats"))" Title="@T("Tous les certificats")"
+                  OnClick="() => Filter(null)" Pressed="@(_Filter is null)"/>
+        <StatCard Icon="bi-hourglass-split" Value="@all.Count(e => e.State == CertificateState.Renew).ToString(CultureInfo.CurrentCulture)"
+                  Label="@T("à renouveler sous {0}", Words.N(_Overview.WarningDays, T("jour"), T("jours")))" Title="@(all.Any(e => e.State == CertificateState.Renew) ? T("Filtrer : à renouveler") : T("Aucun certificat à renouveler"))"
+                  OnClick="@Clickable(all.Any(e => e.State == CertificateState.Renew), CertificateState.Renew)"
+                  Pressed="@(_Filter == CertificateState.Renew)" CssClass="crt-tile-warn"/>
+        <StatCard Icon="bi-exclamation-octagon" Value="@all.Count(e => e.State == CertificateState.Expiring).ToString(CultureInfo.CurrentCulture)"
+                  Label="@T(Words.Of(all.Count(e => e.State == CertificateState.Expiring), "expire sous {0}", "expirent sous {0}"), Words.N(_Overview.CriticalDays, T("jour"), T("jours")))" Title="@(all.Any(e => e.State == CertificateState.Expiring) ? T("Filtrer : expirent") : T("Aucun certificat n'expire bientôt"))"
+                  OnClick="@Clickable(all.Any(e => e.State == CertificateState.Expiring), CertificateState.Expiring)"
+                  Pressed="@(_Filter == CertificateState.Expiring)" CssClass="crt-tile-crit"/>
+    </section>
+    @foreach (var skipped in _Overview.Skipped)
+    {
+        <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><div>@skipped</div></div>
+    }
+    <div class="table-responsive">
+    <table class="table crt-table">
+        <thead><tr><th>@T("Nom")</th><th>@T("Type")</th><th class="crt-num">@T("Échéance")</th><th>@T("État")</th></tr></thead>
+        @foreach (var group in entries.GroupBy(e => e.Group).OrderBy(g => g.Key))
+        {
+            <tbody>
+            <tr class="crt-group"><td colspan="4">@GroupLabel(group.Key) <span class="badge badge-secondary">@group.Count()</span>@if (group.Key == CertificateGroup.Gatus)
+                                                                                                                       {
+                                                                                                                           <small>@T("Lecture seule, via Gatus")</small>
+                                                                                                                       }</td></tr>
+            @{
+                var rows = group.ToList();
+                var keys = CertificateRules.RowKeys(rows);
+            }
+            @for (var index = 0; index < rows.Count; index++)
+            {
+                var entry = rows[index];
+                var key = keys[index];
+                <tr class="crt-row @(key == _Selected ? "crt-selected" : "")" @key="key" @onclick="() => Toggle(key)">
+                    <td><strong>@entry.Name</strong><small>@entry.Context</small></td>
+                    <td>@if (entry.State != CertificateState.Unread)
+                        {
+                            <span class="badge @OriginBadge(entry)">@OriginLabel(entry.Origin)</span>
+                        }</td>
+                    <td class="crt-num">@if (entry.NotAfter is { } due)
+                                        {
+                                            <span>@DisplayFormat.Date(due)</span>
+                                        }
+                                        @if (entry.DaysLeft is { } days)
+                                        {
+                                            <small>@CertificateRules.DaysText(days)</small>
+                                        }</td>
+                    <td>
+                        <span class="badge @StateBadge(entry.State)">@StateLabel(entry.State)</span>
+                        @if (CertificateRules.IsStagingIssuer(entry.Issuer))
+                        {
+                            <span class="badge badge-info" title="@T("Certificat de l'annuaire de test de Let's Encrypt : les navigateurs ne le reconnaissent pas")">@T("Test")</span>
+                        }
+                        @if (entry.State == CertificateState.Unread)
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm crt-recheck" @onclick="RecheckAsync" @onclick:stopPropagation="true" disabled="@_Rechecking"
+                                    title="@T("Relire ce certificat")">@if (_Rechecking) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-repeat" aria-hidden="true"></i> } @T("Revérifier")</button>
+                        }
+                    </td>
+                </tr>
+                @if (key == _Selected)
+                {
+                    <tr class="crt-detail"><td colspan="4">@Detail(entry)</td></tr>
+                }
+            }
+            </tbody>
+        }
+    </table>
+    </div>
+    @if (entries.Count == 0)
+    {
+        <p class="text-muted">@T("Aucun résultat")</p>
+    }
+}
+
+<CertificateImportDialog @ref="_Import" OnDone="LoadAsync"/>
+<AcmeActivateDialog @ref="_Acme" OnDone="LoadAsync"/>
+<FingerprintAcceptDialog @ref="_Accept" OnDone="LoadAsync"/>
+@if (_Renew is { } renew)
+{
+    <AllNodesDialog @ref="_RenewDialog" Datacenter="renew.Datacenter" Node="@renew.Node" Pinned="renew.Pinned"/>
+}
+
+@code {
+    private CertificatesOverviewDto? _Overview;
+    private ErrorDetail? _Error;
+    private string? _Selected;
+    private CertificateImportDialog? _Import;
+    private AcmeActivateDialog? _Acme;
+    private FingerprintAcceptDialog? _Accept;
+    private AllNodesDialog? _RenewDialog;
+    private (DatacenterRef Datacenter, string Node, bool Pinned)? _Renew;
+
+    // Prerender (F5, typed address): the page and its spinner right away, the read once the page is interactive.
+    protected override async Task OnInitializedAsync()
+    {
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetCertificatesAsync();
+        (_Overview, _Error) = (response.Data, response.Success ? null : response.Error);
+        // No more entries in the filtered state (certificate renewed): the filter drops, otherwise the tile at 0 can no longer be unticked.
+        if (_Overview is { } overview && _Filter is { } filter && Entries(overview).All(e => e.State != filter))
+            _Filter = null;
+    }
+
+    /// <summary>"Check again": rereads, with the spinner and a toast, even when nothing changes.</summary>
+    private async Task RecheckAsync()
+    {
+        _Rechecking = true;
+        await LoadAsync();
+        _Rechecking = false;
+        if (_Error is null)
+            _Toasts.ShowInfo(T("Certificats relus"));
+    }
+
+    /// <summary>CSV of the displayed lines (current filter), group as a column, in the screen order.</summary>
+    private string BuildCsv()
+    {
+        if (_Overview is null)
+            return "";
+        var all = Entries(_Overview);
+        var entries = (_Filter is { } filter ? all.Where(e => e.State == filter).ToList() : all).OrderBy(e => e.Group).ToList();
+        return CsvExport.Build(entries,
+        [
+            new CsvColumn<CertificateEntryDto>(T("Groupe"), e => GroupLabel(e.Group)),
+            new CsvColumn<CertificateEntryDto>(T("Nom"), e => e.Name),
+            new CsvColumn<CertificateEntryDto>(T("Contexte"), e => e.Context),
+            new CsvColumn<CertificateEntryDto>(T("Type"), e => e.State != CertificateState.Unread ? OriginLabel(e.Origin) : ""),
+            new CsvColumn<CertificateEntryDto>(T("Échéance"), e => e.NotAfter),
+            new CsvColumn<CertificateEntryDto>(T("Jours restants"), e => e.DaysLeft),
+            new CsvColumn<CertificateEntryDto>(T("État"), e => StateLabel(e.State))
+        ]);
+    }
+
+    private List<CertificateEntryDto> Entries(CertificatesOverviewDto overview) => Wilco(overview) is { } own ? [own, .. overview.Entries] : [.. overview.Entries];
+
+    /// <summary>wilco's line, read from the certificate served by this interface; none when a proxy carries HTTPS (certificate unknown to wilco).</summary>
+    private CertificateEntryDto? Wilco(CertificatesOverviewDto overview)
+    {
+        var url = _Wilco.PublicUrl is { Length: > 0 } u ? u : T("HTTPS");
+        if (_Wilco.Current is not { } certificate)
+            return null;
+        var notAfter = new DateTimeOffset(certificate.NotAfter.ToUniversalTime(), TimeSpan.Zero);
+        var days = CertificateRules.DaysLeft(notAfter, TimeProvider.System.GetUtcNow());
+        return new CertificateEntryDto
+        {
+            Group = CertificateGroup.Wilco, Name = AppIdentity.Name, Context = url,
+            Origin = CertificateRules.WilcoOrigin(certificate.Subject, certificate.Issuer),
+            State = CertificateRules.State(days, overview.WarningDays, overview.CriticalDays), DaysLeft = days,
+            NotBefore = new DateTimeOffset(certificate.NotBefore.ToUniversalTime(), TimeSpan.Zero), NotAfter = notAfter,
+            Subject = certificate.GetNameInfo(X509NameType.SimpleName, false), Issuer = certificate.GetNameInfo(X509NameType.SimpleName, true),
+            Fingerprint = TlsCertificateProvider.Fingerprint(certificate), SubjectAltNames = TlsCertificateProvider.NamesOf(certificate)
+        };
+    }
+
+    /// <summary>Downloads wilco's public certificate as PEM (.crt); the private key is never part of it.</summary>
+    private async Task DownloadWilcoAsync()
+    {
+        if (_Wilco.Current is not { } certificate)
+            return;
+        var pem = System.Text.Encoding.ASCII.GetBytes(certificate.ExportCertificatePem() + "\n");
+        await _Js.InvokeVoidAsync("downloadFileFromBytes", "wilco.crt", "application/x-x509-ca-cert", Convert.ToBase64String(pem));
+    }
+
+    private void Toggle(string key) => _Selected = _Selected == key ? null : key;
+
+    private RenderFragment Detail(CertificateEntryDto entry) => @<div class="crt-facts">
+        @if (entry.Subject is not null)
+        {
+            <div><span>@T("Sujet")</span><b>@entry.Subject</b>@if (entry.SubjectAltNames.Count > 0)
+                                                               {
+                                                                   <small>@ObjectList.Values(entry.SubjectAltNames)</small>
+                                                               }</div>
+        }
+        @if (entry.Issuer is not null)
+        {
+            <div><span>@T("Émetteur")</span><b>@entry.Issuer</b></div>
+        }
+        @if (entry.NotAfter is { } notAfter)
+        {
+            <div>
+                <span>@T("Valable")</span>
+                <b>@(entry.NotBefore is { } from ? T("du {0} au {1}", DisplayFormat.Date(from), DisplayFormat.Date(notAfter)) : T("jusqu'au {0}", DisplayFormat.Date(notAfter)))</b>
+                <small>@T("{0}, seuil d'alerte {1}", Words.N(entry.DaysLeft ?? 0, T("jour restant"), T("jours restants")), Words.N(_Overview!.WarningDays, T("jour"), T("jours")))</small>
+            </div>
+        }
+        @if (entry.Fingerprint is not null)
+        {
+            <div class="crt-wide"><span>@T("Empreinte SHA-256")</span><code>@entry.Fingerprint</code></div>
+        }
+        <div class="crt-actions">
+            @if (entry.Group == CertificateGroup.Nodes && entry is { Pbs: false, DatacenterId: { } dc, Node: { } node })
+            {
+                var target = new DatacenterRef(dc, entry.DatacenterName ?? dc, entry.Protection);
+                @if (entry.AcmeConfigured && !CertificateRules.IsStagingIssuer(entry.Issuer))
+                {
+                    <button type="button" class="btn act-blue" @onclick="() => RenewAsync(target, node, entry.ServesPinnedFingerprint)"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Renouveler par ACME")</button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-cmd act-green" @onclick="() => _Acme!.ShowAsync(target, node, entry.ServesPinnedFingerprint)"><i class="bi bi-magic" aria-hidden="true"></i> @T("Activer ACME")</button>
+                }
+                <button type="button" class="btn btn-cmd act-blue" @onclick="() => _Import!.ShowNodeAsync(target, node, entry.ServesPinnedFingerprint)"><i class="bi bi-upload" aria-hidden="true"></i> @T("Importer un certificat")</button>
+            }
+            else if (entry.Group == CertificateGroup.Wilco && _Wilco.CanImport)
+            {
+                <button type="button" class="btn btn-cmd act-blue" @onclick="ImportWilcoAsync"><i class="bi bi-upload" aria-hidden="true"></i> @T("Importer un certificat")</button>
+                @if (_Wilco.CanRegenerate)
+                {
+                    <button type="button" class="btn btn-secondary" @onclick="() => _ConfirmRegenerate = true"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Régénérer")</button>
+                }
+            }
+            else if (entry is { Group: CertificateGroup.Pinned, Ipmi: false, State: CertificateState.Changed, PresentedFingerprint: not null, DatacenterId: { } pinDc })
+            {
+                @if (entry.PresentedPubliclyTrusted)
+                {
+                    @* Let's Encrypt or equivalent: the datacenter form opens and is retested, "Switch to "Check"" is offered there first. *@
+                    <a class="btn btn-primary" href="@($"/infrastructure?edit={Uri.EscapeDataString(pinDc)}&test=1")"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Passer en « Vérifier »")</a>
+                }
+                <button type="button" class="btn @(entry.PresentedPubliclyTrusted ? "btn-secondary" : "btn-primary")" @onclick="() => _Accept!.ShowAsync(new DatacenterRef(pinDc, entry.DatacenterName ?? pinDc, entry.Protection), entry)"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Accepter la nouvelle empreinte")</button>
+            }
+            else if (entry is { Ipmi: true, DatacenterId: { } ipmiDc, Node: { } ipmiNode })
+            {
+                <a class="btn btn-secondary" href="@($"/datacenters/{Uri.EscapeDataString(ipmiDc)}/nodes/{Uri.EscapeDataString(ipmiNode)}")"><i class="bi bi-hdd-rack" aria-hidden="true"></i> @T("Ouvrir la fiche du nœud")</a>
+            }
+            @if (entry.Group == CertificateGroup.Wilco && _Wilco.Current is not null)
+            {
+                @* The public certificate (.crt) to install on the workstations; never the key. *@
+                <button type="button" class="btn btn-secondary" @onclick="DownloadWilcoAsync" title="@T("Certificat public (.crt), à installer sur les postes pour ne plus avoir l'alerte du navigateur")"><i class="bi bi-download" aria-hidden="true"></i> @T("Télécharger")</button>
+            }
+            @if (entry.State == CertificateState.Unread)
+            {
+                <button type="button" class="btn btn-primary" @onclick="RecheckAsync" disabled="@_Rechecking">@if (_Rechecking) { <LoadingSpinner Inline="true" /> } else { <i class="bi bi-arrow-repeat" aria-hidden="true"></i> } @T("Revérifier")</button>
+            }
+            @if (entry.Fingerprint is { } fingerprint)
+            {
+                <CopyButton Text="@fingerprint" Label="@T("Copier l'empreinte")"/>
+            }
+        </div>
+        @if (entry is { State: CertificateState.Changed, PresentedPubliclyTrusted: true })
+        {
+            <p class="crt-note">@T("Certificat reconnu, renouvelé tout seul (Let's Encrypt ou équivalent) : « Vérifier » évite de réépingler à chaque renouvellement.")</p>
+        }
+        else if (entry.AcmeConfigured)
+        {
+            <p class="crt-note">@T("ACME configuré sur ce nœud : compte {0}, domaine {1}.", entry.AcmeAccount ?? "default", entry.AcmeDomain ?? "")</p>
+        }
+        else if (entry.Group == CertificateGroup.Wilco && _ConfirmRegenerate)
+        {
+            <div class="crt-note crt-confirm">
+                <span>@T("Nouveau certificat auto-signé, mêmes noms : les navigateurs redemandent de lui faire confiance.")</span>
+                <button disabled="@_Sending" type="button" class="btn btn-primary" @onclick="RegenerateAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Régénérer")</button>
+                <button type="button" class="btn btn-secondary" @onclick="() => _ConfirmRegenerate = false"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+            </div>
+        }
+        else if (entry.State == CertificateState.Unread)
+        {
+            <p class="crt-note">@T("L'application ne peut pas lire ce certificat. Quand le droit est donné sur le PBS, « Revérifier » le relit.")</p>
+        }
+        else if (entry.Pbs)
+        {
+            <p class="crt-note">@T("Lecture seule : le certificat d'un PBS se change dans son interface.")</p>
+        }
+        else if (entry.Ipmi)
+        {
+            <p class="crt-note">@T("Lecture seule : l'empreinte se gère sur la fiche du nœud (IPMI).")</p>
+        }
+        else if (entry.Group == CertificateGroup.Wilco && !_Wilco.CanImport && _Wilco.Current is not null)
+        {
+            <p class="crt-note">@T("Certificat fourni par la configuration du serveur (TLS_CERTIFICATE) : le remplacer là.")</p>
+        }
+    </div>;
+
+    private CertificateState? _Filter;
+    private bool _Rechecking;
+    private bool _ConfirmRegenerate;
+
+    /// <summary>Counter at 0: plain text, not a dead link; above 0, it filters.</summary>
+    private EventCallback Clickable(bool any, CertificateState state) => any ? EventCallback.Factory.Create(this, () => Filter(state)) : default;
+
+    private void Filter(CertificateState? state) => (_Filter, _Selected) = (_Filter == state ? null : state, null);
+
+    private Task ImportWilcoAsync() => _Import!.ShowWilcoAsync();
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    /// <summary>"Regenerate" (9486): new self-signed served right away, audited; no write to Proxmox, no arming.</summary>
+    private async Task RegenerateAsync()
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            _ConfirmRegenerate = false;
+            X509Certificate2? created;
+            try
+            {
+                created = _Wilco.Regenerate();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Volume full or read only: the served certificate remains, the failure is audited and displayed.
+                await RegenerationRefusedAsync();
+                return;
+            }
+
+            if (created is null)
+                return;
+            var notAfter = new DateTimeOffset(created.NotAfter.ToUniversalTime(), TimeSpan.Zero);
+            var audited = await _Api.AuditWilcoCertificateAsync(new WilcoCertificateAuditRequest
+            {
+                Subject = created.GetNameInfo(X509NameType.SimpleName, false), Fingerprint = TlsCertificateProvider.Fingerprint(created), NotAfter = notAfter,
+                Regenerated = true
+            });
+            // Trace refused or API unreachable: said (the certificate is already regenerated, the trace is missing from the audit log).
+            if (!audited.Success)
+                _Toasts.ShowError(audited.Error, T("Trace d'audit du certificat non écrite."));
+            _Toasts.ShowSuccess(T("Certificat de {app} régénéré, valable jusqu'au {0}.", DisplayFormat.Date(notAfter)));
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>"Regenerate" refused by the volume: audit trace of the failure (on the certificate left in place) and clear refusal.</summary>
+    private async Task RegenerationRefusedAsync()
+    {
+        var reason = T("Écriture impossible (volume plein ou en lecture seule).");
+        var current = _Wilco.Current;
+        var audited = await _Api.AuditWilcoCertificateAsync(new WilcoCertificateAuditRequest
+        {
+            Subject = current?.GetNameInfo(X509NameType.SimpleName, false) ?? "", Fingerprint = current is null ? "" : TlsCertificateProvider.Fingerprint(current),
+            NotAfter = current is null ? default : new DateTimeOffset(current.NotAfter.ToUniversalTime(), TimeSpan.Zero), Success = false, Regenerated = true, Error = reason
+        });
+        if (!audited.Success)
+            _Toasts.ShowError(audited.Error, T("Trace d'audit du certificat non écrite."));
+        _Toasts.ShowError(T("Certificat non régénéré : {0}", reason));
+    }
+
+    private async Task RenewAsync(DatacenterRef datacenter, string node, bool pinned)
+    {
+        _Renew = (datacenter, node, pinned);
+        StateHasChanged();
+        await Task.Yield();
+        if (_RenewDialog is not null)
+            await _RenewDialog.ShowAsync();
+    }
+
+    private string GroupLabel(CertificateGroup group) => group switch
+    {
+        CertificateGroup.Wilco => AppIdentity.Name,
+        CertificateGroup.Nodes => T("Nœuds et PBS"),
+        CertificateGroup.Pinned => T("Empreintes épinglées"),
+        _ => T("Sites surveillés par Gatus")
+    };
+
+    private string OriginLabel(CertificateOrigin origin) => origin switch
+    {
+        CertificateOrigin.SelfSigned => T("Auto-signé"),
+        CertificateOrigin.Imported => T("Importé"),
+        CertificateOrigin.Acme => "ACME",
+        CertificateOrigin.Fingerprint => T("Empreinte"),
+        _ => T("Surveillé")
+    };
+
+    /// <summary>The origin is said only once, in Type (orange for a still valid self-signed one); the State column only says the state.</summary>
+    private static string OriginBadge(CertificateEntryDto entry) => CertificateRules.IsSelfSignedWarning(entry.Origin, entry.State) ? "badge-warning" : "badge-secondary";
+
+    private string StateLabel(CertificateState state) => state switch
+    {
+        CertificateState.Renew => T("À renouveler"),
+        CertificateState.Expiring => T("Expire"),
+        CertificateState.Changed => T("Changé"),
+        CertificateState.Pinned => T("Épinglée"),
+        CertificateState.Unread => T("Non lu"),
+        _ => T("Valide")
+    };
+
+    private static string StateBadge(CertificateState state) => state switch
+    {
+        CertificateState.Renew => "badge-warning",
+        CertificateState.Expiring or CertificateState.Changed => "badge-danger",
+        CertificateState.Pinned or CertificateState.Unread => "badge-secondary",
+        _ => "badge-success"
+    };
+}

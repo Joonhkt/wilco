@@ -1,0 +1,106 @@
+@* Diagnostics of the rights of a PBS token: what it does not see, what it is missing, and the exact commands (this token and its user). *@
+
+@if (Access is { } access)
+{
+    var summary = PbsPrivileges.Summary(access.TokenId, access.Checks);
+    @if (!access.PermissionsRead)
+    {
+        <div class="alert alert-warning pbs-access">
+            <div class="pbs-access-head">
+                <i class="bi bi-shield-exclamation"></i>
+                <strong>@T("Droits du jeton « {0} » non vérifiables.", access.TokenId)</strong>
+                @Actions
+            </div>
+            <p class="mb-2">@access.PermissionsError</p>
+            <p class="mb-1">@T("Contrôlez-les sur le PBS (shell root) :")</p>
+            <div class="copy-block"><pre>@access.CheckCommand</pre><CopyButton Text="@access.CheckCommand" Compact Title="@T("Copier la commande")"/></div>
+        </div>
+    }
+    else if (summary is not null)
+    {
+        <div class="alert alert-danger pbs-access">
+            <div class="pbs-access-head">
+                <i class="bi bi-shield-x"></i>
+                <strong>@summary</strong>
+                @Actions
+            </div>
+            <p class="mb-2">
+                @T("Sans ce droit, PBS renvoie une liste vide, sans erreur (la page afficherait des zéros). Un jeton n'a que les droits communs à lui et à son utilisateur : ces commandes les donnent aux deux. Sur le PBS (shell root) :")
+            </p>
+            <div class="copy-block"><pre>@string.Join('\n', access.FixCommands)</pre><CopyButton Text="@string.Join('\n', access.FixCommands)" Compact Title="@T("Copier les commandes")"/></div>
+            @ChecksTable(access.Checks)
+        </div>
+    }
+    else if (access.MissingOptional && !HideOptional)
+    {
+        <details class="pbs-access-details @(Inline ? "pbs-access-inline" : "")" open="@Inline">
+            <summary>
+                <i class="bi bi-shield-check text-success"></i> @T("Droits de lecture complets")
+                <span class="text-muted">@T("— lecture seule : {0} non autorisées au jeton", ObjectList.Values(access.Checks.Where(c => c is { Granted: false, Optional: true }).Select(c => c.Function).Distinct()))</span>
+            </summary>
+            <p class="small text-muted mt-2 mb-1">@T("Pour les autoriser (facultatif), sur le PBS :")</p>
+            <div class="copy-block"><pre>@string.Join('\n', access.FixCommands)</pre><CopyButton Text="@string.Join('\n', access.FixCommands)" Compact Title="@T("Copier les commandes")"/></div>
+            @ChecksTable(access.Checks)
+        </details>
+    }
+    else if (!HideOptional)
+    {
+        <details class="pbs-access-details @(Inline ? "pbs-access-inline" : "")" open="@Inline">
+            <summary><i class="bi bi-shield-check text-success"></i> @T("Droits du jeton « {0} » complets", access.TokenId)</summary>
+            @ChecksTable(access.Checks)
+            <div class="copy-block mt-2"><pre>@access.CheckCommand</pre><CopyButton Text="@access.CheckCommand" Compact Title="@T("Copier la commande")"/></div>
+        </details>
+    }
+}
+
+@code {
+    /// <summary>Diagnostics to display (null: nothing).</summary>
+    [Parameter]
+    public PbsAccessDto? Access { get; set; }
+
+    /// <summary>Buttons to the right of the banner title ("Check the rights again", token guide).</summary>
+    [Parameter]
+    public RenderFragment? Actions { get; set; }
+
+    /// <summary>Only show the essential missing rights (connection test of a server form).</summary>
+    [Parameter]
+    public bool HideOptional { get; set; }
+
+    /// <summary>
+    ///     Full rights expanded by default, without a frame: in the window of the "token OK" badge of a server page, which already
+    ///     serves as a panel.
+    /// </summary>
+    [Parameter]
+    public bool Inline { get; set; }
+
+    private static RenderFragment ChecksTable(IReadOnlyList<PbsPrivilegeCheckDto> checks) => __builder =>
+    {
+        <table class="table table-sm pbs-checks mb-0">
+            <thead><tr><th>@T("Pour")</th><th>@T("Privilège")</th><th>@T("Chemin")</th><th></th></tr></thead>
+            <tbody>
+            @foreach (var check in checks)
+            {
+                <tr>
+                    <td class="pbs-check-function">@check.Function</td>
+                    <td><code>@check.Privilege</code></td>
+                    <td><code>@check.Path</code></td>
+                    <td>
+                        @if (check.Granted)
+                        {
+                            <span class="badge badge-success"><i class="bi bi-check-lg"></i> @T("accordé")</span>
+                        }
+                        else if (check.Optional)
+                        {
+                            <span class="badge badge-secondary" title="@T("Facultatif")">@T("absent")</span>
+                        }
+                        else
+                        {
+                            <span class="badge badge-danger"><i class="bi bi-x-lg"></i> @T("manquant")</span>
+                        }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    };
+}

@@ -1,0 +1,147 @@
+/* Wall screen (WallView, served by WallBoard and by the TV of a display link): dark full screen (brand navy) or in the theme colors (.wall-themed), big figures, nothing to click. */
+.wall { --wall-bg: var(--sidebar-bg); --wall-fg: var(--text-inverse); --wall-dim: var(--sidebar-text); --wall-tile: var(--wall-tile-bg);
+    display: flex; flex-direction: column; gap: 2rem; height: 100vh; height: 100dvh; overflow: auto; padding: 2.5rem 2.5rem 2rem; box-sizing: border-box; background: var(--wall-bg); color: var(--wall-fg); }
+.wall-themed { --wall-bg: var(--bg-primary); --wall-fg: var(--text-primary); --wall-dim: var(--text-muted); --wall-tile: var(--bg-card); }
+.wall-head { display: flex; flex-wrap: wrap; align-items: center; gap: 1.25rem; }
+.wall-brand { font-size: 1.75rem; font-weight: 600; }
+.wall-brand span { color: var(--primary); }
+.wall-title { font-size: 1.5rem; font-weight: 600; }
+.wall-status { font-size: 1rem; font-weight: 600; }
+.wall-good { color: var(--success); }
+.wall-bad { color: var(--danger); }
+.wall-warn { color: var(--warning); }
+.wall-spacer { flex: 1; }
+.wall-clock { font-size: 2.25rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.wall-exit { color: var(--wall-dim); font-size: 1.25rem; }
+.wall-exit:hover { color: var(--wall-fg); }
+.wall-muted { color: var(--wall-dim); }
+
+/* The TV does not scroll: the wall takes the height of the screen, the rows share it (1fr), an overfull block is cut inside. */
+/* Never any cut text: a block does not go below --wall-block-min in height (WallGrid.RowLayout derives the row floor from it: --wall-template, --wall-grid-min), the screen then scrolls instead of clipping. */
+.wall { --wall-block-min: 11rem; }
+.wall-grid { display: grid; flex: 1; min-height: var(--wall-grid-min, calc(var(--wall-rows, 1) * var(--wall-block-min) + (var(--wall-rows, 1) - 1) * 1.5rem)); grid-template-columns: repeat(16, minmax(0, 1fr)); grid-template-rows: var(--wall-template, repeat(var(--wall-rows, 1), minmax(0, 1fr))); gap: 1.5rem; }
+.wall-grid[hidden] { display: none; }
+.wall-page { font-size: 1.25rem; font-weight: 600; }
+.wall-block { display: flex; grid-column: var(--wall-col); grid-row: var(--wall-row); min-width: 0; min-height: 0; overflow: hidden; overflow-wrap: anywhere; container-type: size; }
+.wall-block > * { flex: 1; min-width: 0; }
+.wall-dcs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); align-content: safe center; gap: 1.5rem; }
+.wall-dc-more { justify-content: center; }
+.wall-dc { display: flex; flex-direction: column; align-items: center; gap: clamp(0.25rem, 2cqh, 0.75rem); padding: clamp(0.5rem, 4cqh, 1.75rem) 1.5rem; border-radius: var(--radius-24); background: var(--wall-tile); }
+.wall-dc-down { opacity: 0.75; }
+.wall-dc-name { font-size: 1.5rem; font-weight: 600; }
+.wall-dc ::deep .hg-arc { max-width: clamp(5rem, calc((100cqh - 11rem) * 2), 260px); }
+.wall-dc ::deep .hg-value { font-size: 3.5rem; }
+.wall-dc ::deep .hg-value span { font-size: 1.5rem; }
+.wall-dc ::deep .hg-label { color: var(--wall-dim); font-size: 1rem; font-weight: 500; }
+.wall-dc-line { color: var(--wall-dim); font-size: 1.125rem; }
+.wall-nodes { display: flex; gap: 0.5rem; }
+.wall-node { width: 16px; height: 16px; border-radius: 50%; background: var(--success); }
+.wall-node-warn { background: var(--warning); }
+.wall-node-bad { background: var(--danger); }
+.wall-node-off { background: var(--text-muted); }
+
+.wall-counts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-around; gap: 1.5rem; padding: 1.5rem; border-radius: var(--radius-24); background: var(--wall-tile); }
+.wall-counts > span { display: flex; flex-direction: column; align-items: center; color: var(--wall-dim); font-size: 1rem; }
+.wall-counts strong { color: var(--wall-fg); font-size: 3.5rem; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.wall-name { max-width: 24rem; margin-top: 0.25rem; color: var(--wall-dim); font-size: 1rem; text-align: center; }
+.wall-counts strong.wall-bad { color: var(--danger); }
+.wall-counts strong.wall-warn { color: var(--warning); }
+.wall-ongoing { display: flex; flex-direction: column; gap: 0.75rem; padding: 1.5rem; border-radius: var(--radius-24); background: var(--wall-tile); font-size: 1.125rem; }
+.wall-row { display: flex; justify-content: space-between; gap: 1rem; }
+/* The datacenter name keeps its width (never one letter per line in a narrow block): it is the text of the line that wraps. */
+.wall-row > .wall-muted { flex: 0 0 auto; max-width: 45%; }
+.wall-row > :first-child { min-width: 0; }
+
+.wall-card { display: flex; flex-direction: column; gap: 0.6rem; padding: 1.25rem 1.5rem; border-radius: var(--radius-24); background: var(--wall-tile); font-size: 1.125rem; overflow: hidden; }
+.wall-card-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-size: 1.25rem; }
+.wall-count { font-size: 2rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* A line removed by wall-fit.js (hidden) must not stay displayed because of the display of the lines. */
+.wall-card [data-wall-item][hidden], .wall-card [data-wall-more][hidden] { display: none; }
+.wall-more { font-size: inherit; color: var(--wall-dim); }
+.wall-allgood { color: var(--success); font-size: 1.5rem; font-weight: 600; }
+.wall-group { display: flex; align-items: baseline; gap: 0.75rem; margin-top: 0.5rem; }
+.wall-machine { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.wall-machine-name { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.25rem 0.75rem; min-width: 0; }
+.wall-pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.4rem; }
+.wall-pill { padding: 0.15rem 0.7rem; border-radius: 999px; font-size: 1rem; font-weight: 600; white-space: nowrap; }
+.wall-pill-warn { background: var(--warning-bg); color: var(--warning-text); }
+.wall-pill-bad { background: var(--danger-bg); color: var(--danger-text); }
+.wall-machine-new { padding: 0.25rem 0.5rem; margin: -0.25rem -0.5rem; border-radius: var(--radius-12); background: var(--info-bg); }
+.wall-new { color: var(--info-text); font-weight: 600; }
+.wall-pills > i { align-self: center; font-size: 1.125rem; }
+.wall-curves { width: 100%; height: 6rem; flex: 1; min-height: 3rem; }
+.wall-grid-line { stroke: var(--border-color); stroke-width: 0.5; vector-effect: non-scaling-stroke; }
+.wall-curve { stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.wall-curve-a { stroke: var(--info); background: var(--info); }
+.wall-curve-b { stroke: var(--warning); background: var(--warning); }
+.wall-curve-c { stroke: var(--success); background: var(--success); }
+.wall-curve-axis { display: flex; justify-content: space-between; }
+.wall-curve-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
+.wall-curve-dot { display: inline-block; width: 0.6rem; height: 0.6rem; margin-right: 0.35rem; border-radius: 50%; }
+polyline.wall-curve { background: none; }
+.wall-bar { display: grid; grid-template-columns: 7rem 1fr 3.5rem; align-items: center; gap: 0.75rem; }
+.wall-bar-name { min-width: 0; overflow-wrap: anywhere; line-height: 1.2; }
+.wall-bar b { text-align: right; }
+.wall-bar-track { height: 0.75rem; border-radius: 999px; background: var(--border-color); overflow: hidden; }
+.wall-bar-fill { display: block; height: 100%; border-radius: 999px; background: var(--success); }
+.wall-bar-warn .wall-bar-fill { background: var(--warning); }
+.wall-bar-bad .wall-bar-fill { background: var(--danger); }
+.wall-state { display: flex; align-items: baseline; gap: 0.6rem; font-size: 1.5rem; font-weight: 600; }
+.wall-state b { font-size: 3rem; line-height: 1; }
+
+/* Wall in columns: equal columns, the blocks of a column share its height according to their size (S, M, L). */
+.wall-cols { display: grid; flex: 1; min-height: 0; grid-template-columns: repeat(var(--wall-cols, 3), minmax(0, 1fr)); gap: 1.5rem; }
+.wall-cols[hidden] { display: none; }
+.wall-col { display: flex; flex-direction: column; gap: 1.5rem; min-width: 0; min-height: 0; }
+.wall-col > .wall-block { flex: 2 1 0; min-height: var(--wall-block-min); }
+.wall-col > .wall-size-s { flex-grow: 1; }
+.wall-col > .wall-size-l { flex-grow: 3; }
+.wall-col > .wall-folded { flex: 0 0 auto; min-height: 0; container-type: normal; }
+.wall-counts { position: relative; }
+.wall-counts-title { position: absolute; top: 1rem; left: 1.5rem; color: var(--wall-dim); font-size: 1rem; font-weight: 600; }
+.wall-limit { stroke-width: 1.5; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.wall-limit-warn { stroke: var(--warning); }
+.wall-limit-bad { stroke: var(--danger); }
+.wall-vms { gap: 0.5rem; }
+.wall-vm { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
+/* Full name: the bar shrinks instead. */
+.wall-vm-name { flex: 1 0 auto; white-space: nowrap; }
+.wall-vm > small, .wall-vm > span.wall-muted { white-space: nowrap; }
+.wall-vm .wall-bar-track { flex: 0 1 5rem; min-width: 0; }
+.wall-vm > b { flex: 0 0 3.5rem; text-align: right; font-variant-numeric: tabular-nums; }
+.wall-vm.wall-bar-warn .wall-bar-fill { background: var(--warning); }
+.wall-vm.wall-bar-bad .wall-bar-fill { background: var(--danger); }
+
+/* Editor (Bare): the wall at the page size, without background; each block reduced (readable) to a fixed height per size. */
+.wall-bare { height: auto; min-height: 0; overflow: visible; padding: 0; gap: 0; background: none; }
+.wall-bare .wall-cols { gap: 1.25rem; align-items: start; }
+.wall-bare .wall-col { gap: 0; min-height: 6rem; }
+.wall-bare .wall-block { zoom: 0.72; height: 20rem; }
+.wall-bare .wall-col > .wall-block { flex: none; }
+.wall-bare .wall-size-s { height: 13rem; }
+.wall-bare .wall-size-l { height: 28rem; }
+.wall-bare .wall-folded { display: none; }
+
+/* 16/9 preview: the wall fills its frame, scaled down to keep the proportions of the TV. */
+.wall-framed { position: absolute; top: 0; left: 0; width: calc(100% / 0.6); height: calc(100% / 0.6); transform: scale(0.6); transform-origin: top left; }
+
+/* Configurator preview: the wall scaled down, without screen height. */
+.wall-preview .wall-grid { min-height: calc(var(--wall-rows, 1) * 7rem); }
+.wall-preview { height: auto; min-height: 0; overflow: visible; padding: 1.25rem 1.5rem; zoom: 0.45; border-radius: var(--radius-24); }
+
+/* Narrow block (less than 18 rem, about 3 columns out of 16 at 1400 px): tighter card, so that its lines fit in the minimum height of the kind. */
+@container (max-width: 18rem) {
+    .wall-card { padding: 1rem; gap: 0.4rem; font-size: 1rem; }
+    .wall-card-head { font-size: 1.125rem; }
+    .wall-count { font-size: 1.5rem; }
+}
+
+@media (max-width: 767px) {
+    .wall { height: auto; min-height: 100vh; overflow: visible; padding: 1rem; gap: 1rem; }
+    .wall-grid { grid-template-columns: 1fr; grid-template-rows: none; }
+    .wall-block { grid-column: auto; grid-row: auto; min-height: var(--wall-block-min); }
+    .wall-cols { grid-template-columns: 1fr; }
+    .wall-col > .wall-block { flex: 0 0 auto; min-height: var(--wall-block-min); }
+    .wall-clock { font-size: 1.5rem; }
+    .wall-counts strong { font-size: 2.25rem; }
+}

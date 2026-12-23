@@ -1,0 +1,85 @@
+@* Circular gauge (SVG): usage rate, color depending on the threshold (70% warning, 90% critical) or neutral. *@
+<div class="gauge-card @(Alert ? "gauge-alert" : "")" title="@(Unreadable ? UnreadableTitle ?? Title : Title)">
+    <svg viewBox="0 0 120 120" class="gauge-svg" role="img" aria-label="@T("{0} : {1}", Label, Unreadable ? T("Illisible") : Value)">
+        <circle cx="60" cy="60" r="@Radius" class="gauge-track"/>
+        @if (!Unreadable)
+        {
+            <circle cx="60" cy="60" r="@Radius" class="gauge-value @Level" transform="rotate(-90 60 60)"
+                    stroke-dasharray="@Dash" stroke-dashoffset="0"/>
+        }
+        @if (!Neutral && !Unreadable)
+        {
+            <RingPeak Fraction="Fraction" Peak="Peak" Cx="60" Cy="60" Radius="Radius" Stroke="11"/>
+        }
+        <text x="60" y="@(Unreadable ? 64 : 58)" class="gauge-text @(Unreadable ? "gauge-unreadable" : "")">@(Unreadable ? T("Illisible") : Value)</text>
+        <text x="60" y="78" class="gauge-sub" textLength="@(Unreadable ? null : SubLength(Sub))" lengthAdjust="spacingAndGlyphs">@(Unreadable ? null : Sub)</text>
+    </svg>
+    <div class="gauge-label"><i class="bi @Icon"></i> @Label</div>
+    @if (Detail is not null)
+    {
+        <div class="gauge-detail">@Detail</div>
+    }
+</div>
+
+@code {
+    private const double Radius = 48;
+    private static readonly double _Circumference = 2 * Math.PI * Radius;
+
+    [Parameter]
+    public double Fraction { get; set; }
+
+    [Parameter]
+    public string Value { get; set; } = "";
+
+    [Parameter]
+    public string? Sub { get; set; }
+
+    [Parameter]
+    public string Label { get; set; } = "";
+
+    [Parameter]
+    public string Icon { get; set; } = "bi-speedometer";
+
+    [Parameter]
+    public string? Detail { get; set; }
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>Maximum of the period of the maxima (fraction 0..1): dashed arc and mark after the fill (RingPeak).</summary>
+    [Parameter]
+    public double? Peak { get; set; }
+
+    /// <summary>Neutral color (a proportion, not a load): no warning threshold.</summary>
+    [Parameter]
+    public bool Neutral { get; set; }
+
+    /// <summary>Red border (e.g. an offline node).</summary>
+    [Parameter]
+    public bool Alert { get; set; }
+
+    /// <summary>Unreadable measure (node statistics hidden by a missing right): rail only and "Unreadable" in the center, never 0%.</summary>
+    [Parameter]
+    public bool Unreadable { get; set; }
+
+    /// <summary>Tooltip of an unreadable measure (the cause), by default <see cref="Title" />.</summary>
+    [Parameter]
+    public string? UnreadableTitle { get; set; }
+
+    /// <summary>
+    ///     Width imposed on a long subtext ("222,2 Go / 420,6 Go"): at 9 px it exceeds the 75 free units in the ring and gets cut;
+    ///     tightened to 70, it fits. A short text keeps its natural width.
+    /// </summary>
+    internal static int? SubLength(string? sub) => sub is { Length: > 15 } ? 70 : null;
+
+    private string Level => Neutral ? "gauge-neutral" : DisplayFormat.UsageLevel(Fraction);
+
+    private string Dash
+    {
+        get
+        {
+            var filled = Math.Clamp(Fraction, 0, 1) * _Circumference;
+            return string.Create(CultureInfo.InvariantCulture, $"{filled:0.##} {_Circumference:0.##}");
+        }
+    }
+}

@@ -1,0 +1,104 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Disable" a datacenter's identities: one window, two levels. "Stop only" (by default) keeps the
+    accounts without renewing them; "Stop and delete" deletes accounts and tokens, irreversible, the datacenter name typed again
+    (OperationTargetCard). Armed and audited; through the connector when the datacenter is remote. Never a secret.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="ids" HeaderClass="@(_Delete ? "dialog-header-danger" : null)" Title="@T("Désactiver les identités sur {0}", Datacenter.Name)" OnClose="OnClosed">
+    <ChildContent>
+        <PickSquares LabelledBy="ids-level" CssClass="vmx-squares">
+            <PickSquare Name="@T("Arrêter seulement")" Icon="bi-pause-circle" Hint="@T("Les comptes restent, sans être renouvelés.")" Selected="@(!_Delete)" OnClick="() => Choose(false)"/>
+            <PickSquare Name="@T("Arrêter et supprimer")" Icon="bi-trash" Hint="@(Count > 0 ? T("Jetons et comptes de {0} supprimés.", Words.N(Count, T("personne"), T("personnes"))) : T("Jetons et comptes supprimés."))" Selected="@_Delete" OnClick="() => Choose(true)"/>
+        </PickSquares>
+        @if (_Delete)
+        {
+            <p class="ids-note ids-note-danger"><b>@T("Irréversible.")</b> @T("Pour revenir, {app} recrée les comptes au passage suivant : les noms restent, les jetons sont neufs.")</p>
+        }
+        else
+        {
+            <p class="ids-note">@T("Ce qui change :") @(Pbs ? T("les écritures repartent avec le jeton partagé du serveur PBS, au nom de personne. Les actions programmées continuent sous ce jeton.") : T("les écritures repartent avec le jeton partagé du datacenter, au nom de personne. Les actions programmées continuent sous ce jeton."))</p>
+            <p class="ids-note ids-note-warning"><b>@T("Pour revenir :")</b> @(Pbs ? T("le jeton de création est effacé de {app}. Relancez « Voir la préparation », puis collez un nouveau jeton (PBS ne l'affiche qu'une fois).") : T("le jeton de création est effacé de {app}. Relancez « Voir la préparation », puis collez un nouveau jeton (Proxmox ne l'affiche qu'une fois)."))</p>
+            <p class="ids-note">@(Pbs ? T("Les tâches déjà faites gardent le nom des personnes dans le journal de PBS si les comptes restent.") : T("Les tâches déjà faites gardent le nom des personnes dans le journal de Proxmox si les comptes restent."))</p>
+        }
+        <ApiErrorAlert Error="_Error"/>
+        @if (_Delete)
+        {
+            <OperationTargetCard @key="@("delete")" @ref="_TargetCard" Target="@Target" HeavyTargetName="@Datacenter.Name" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+        else
+        {
+            <OperationTargetCard @key="@("stop")" @ref="_TargetCard" Target="@Target" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Tone="ActionTone.Red" OnClick="StopAsync">
+            <i class="bi @(_Delete ? "bi-trash" : "bi-power")" aria-hidden="true"></i> @(_Delete ? T("Supprimer {0}", Words.N(Count, T("compte"), T("comptes"))) : T("Arrêter les identités"))
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private bool _Delete;
+    private bool _Ready;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>PBS server: routes and texts of the "PBS identities" block.</summary>
+    [Parameter]
+    public bool Pbs { get; set; }
+
+    /// <summary>People who have an account today (the text of the second level).</summary>
+    [Parameter]
+    public int Count { get; set; }
+
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private OperationTarget Target => Pbs
+        ? new(Datacenter, T("Identités PBS"), EndpointKind.Pbs,
+            Passkey: PasskeyPlan.ForAudits([_Delete ? AuditActions.ProxmoxIdentityPurge : AuditActions.ProxmoxIdentityStop], AuditEntityTypes.PbsServer, count: 1, kind: EndpointKind.Pbs))
+        : new(Datacenter, T("Identités Proxmox"),
+            Passkey: PasskeyPlan.ForAudits([_Delete ? AuditActions.ProxmoxIdentityPurge : AuditActions.ProxmoxIdentityStop], AuditEntityTypes.Datacenter, count: 1));
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        (_Delete, _Ready, _Busy, _Error) = (false, false, false, null);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private void Choose(bool delete)
+    {
+        (_Delete, _Ready, _Error) = (delete, false, null);
+    }
+
+    private async Task StopAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        // The name as typed: the API compares it itself (a direct call does not get around it).
+        var typed = _Delete ? _TargetCard?.Typed ?? "" : null;
+        var request = new IdentityStopRequest { Mode = _Delete ? "delete" : "stop", ConfirmName = typed };
+        var done = await _Runner.RunClientInFormAsync(() => Pbs ? _Api.StopPbsIdentitiesAsync(Datacenter.Id, request) : _Api.StopIdentitiesAsync(Datacenter.Id, request), T("Désactiver les identités"),
+            _Delete ? T("Identités désactivées, comptes supprimés") : T("Identités désactivées, comptes gardés"), error => _Error = error);
+        _Busy = false;
+        if (done is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+
+    private void OnClosed() => (_Delete, _Error) = (false, null);
+}

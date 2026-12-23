@@ -1,0 +1,187 @@
+@using Entities.Settings
+@using static Wilco.Pages.Stats.StatsCards
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _Settings
+
+@*
+    Stats panel of a page: the tile clicked
+    on a VM, host or datacenter page opens the large curve of the stats page on the right (same curves, period, min / avg / max).
+    A single panel: another tile changes its content. Cross, Escape or a click on the overlay close it; "All stats" leads to the dedicated
+    page (host, VM and datacenter). Cluster: Proxmox has no cluster history, one curve per node (rrddata of each node).
+*@
+<SidePanel Title="@Title" Open="_Request is not null" OpenChanged="OnOpenChanged" Wide="true">
+    @if (_Request is { } request)
+    {
+        <div class="stats-slide-bar">
+            <span class="stats-seg" role="group" aria-label="@T("Période")">
+                @foreach (var (timeframe, label) in Periods)
+                {
+                    <button type="button" class="@(timeframe == _Timeframe ? "active" : "")" aria-pressed="@(timeframe == _Timeframe ? "true" : "false")"
+                            @onclick="() => SelectAsync(timeframe)">@label</button>
+                }
+            </span>
+            @if (request.PageHref(_Timeframe, metric: _Card?.Metric) is { } href)
+            {
+                <a class="btn btn-outline-secondary btn-sm stats-slide-all" href="@href">
+                    <i class="bi bi-arrow-up-right" aria-hidden="true"></i> @T("Toutes les stats")
+                </a>
+            }
+            @if (request.PageHref(_Timeframe, solo: true, metric: _Card?.Metric) is { } soloHref)
+            {
+                <a class="btn btn-outline-secondary btn-sm stats-slide-solo" href="@soloHref" target="_blank" rel="noopener" title="@T("Ouvrir cette mesure seule dans un nouvel onglet")">
+                    <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Page dédiée")
+                </a>
+            }
+        </div>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Message is not null)
+        {
+            <p class="stats-slide-empty">@_Message</p>
+        }
+        else if (_Card is { } card)
+        {
+            <div class="stats-slide-card">
+                <StatsCardBody Card="card" Times="_Timeline.Times" Xs="_Timeline.Xs" Ticks="_Timeline.Ticks" HitMax="_HitMax" Big="true"/>
+            </div>
+        }
+        else if (_Loading)
+        {
+            <LoadingSpinner/>
+        }
+        @foreach (var node in _Unread)
+        {
+            <p class="stats-slide-empty">@T("{0} : pas de mesures", node)</p>
+        }
+    }
+</SidePanel>
+
+@code {
+    private StatsSlideRequest? _Request;
+    private string _Timeframe = StatsRules.DefaultTimeframe;
+    private StatsCard? _Card;
+    private StatsTimeline _Timeline = StatsTimeline.Empty;
+    private IReadOnlyList<string> _Unread = [];
+    private ErrorDetail? _Error;
+    private string? _Message;
+    private bool _Loading;
+    private CancellationTokenSource? _Cts;
+    private int _HitMax = int.Parse(InterfaceSettings.ChartHitZones.Default, CultureInfo.InvariantCulture);
+
+    /// <summary>Host of the page: the panel registers with it, the tiles open it through it.</summary>
+    [Parameter, EditorRequired]
+    public StatsSlideHost Host { get; set; } = null!;
+
+    /// <summary>"CPU and I/O wait · pve-demo1"; the name alone as long as the curve is not read.</summary>
+    private string Title => _Request is null ? "" : _Card is null ? _Request.Name : T("{0} · {1}", _Card.Title, _Request.Name);
+
+    protected override void OnParametersSet() => Host.Opener = OpenAsync;
+
+    protected override async Task OnInitializedAsync() =>
+        _HitMax = (int)await _Settings.GetIntegerAsync(InterfaceSettings.ChartHitZones);
+
+    private async Task OpenAsync(StatsSlideRequest request)
+    {
+        _Request = request;
+        _Timeframe = StatsRules.Timeframe(request.Timeframe);
+        _Card = null;
+        await InvokeAsync(StateHasChanged);
+        await LoadAsync();
+        // Opened by the tile of another component: the panel redraws itself once the curve is read.
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private Task SelectAsync(string timeframe)
+    {
+        _Timeframe = timeframe;
+        return LoadAsync();
+    }
+
+    private void OnOpenChanged(bool open)
+    {
+        if (open)
+            return;
+        _Cts?.Cancel();
+        _Request = null;
+        _Card = null;
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_Request is not { } request)
+            return;
+        _Cts?.Cancel();
+        _Cts?.Dispose();
+        _Cts = new CancellationTokenSource();
+        var ct = _Cts.Token;
+        _Loading = true;
+        _Error = null;
+        _Message = null;
+        _Unread = [];
+        try
+        {
+            var timeframe = _Timeframe;
+            var (card, timeline, unread, error, message) = request.Kind switch
+            {
+                StatsSlideKind.Node => await NodeAsync(request, timeframe, ct),
+                StatsSlideKind.Guest => await GuestAsync(request, timeframe, ct),
+                _ => await ClusterAsync(request, timeframe, ct)
+            };
+            if (ct.IsCancellationRequested || !ReferenceEquals(request, _Request))
+                return;
+            (_Card, _Timeline, _Unread, _Error, _Message) = (card, timeline, unread, error, message);
+        }
+        catch (OperationCanceledException)
+        {
+            // Panel closed or another tile clicked: the previous reading is abandoned.
+        }
+        finally
+        {
+            if (!ct.IsCancellationRequested)
+                _Loading = false;
+        }
+    }
+
+    private sealed record Read(StatsCard? Card, StatsTimeline Timeline, IReadOnlyList<string> Unread, ErrorDetail? Error, string? Message);
+
+    private async Task<Read> NodeAsync(StatsSlideRequest request, string timeframe, CancellationToken ct)
+    {
+        var rrd = await _Api.GetNodeRrdAsync(request.DatacenterId, request.Node ?? request.Name, timeframe, ct);
+        if (!rrd.Success || rrd.Data is not { } data)
+            return new Read(null, StatsTimeline.Empty, [], rrd.Error, null);
+        var points = StatsTimeline.Keep(data, p => p.Time, timeframe);
+        return new Read(Pick(NodeStats.Build(points, request.Threads), request.Metric)?.Leading(request.Lead), StatsTimeline.Of([.. points.Select(p => p.Time)], timeframe), [], null, null);
+    }
+
+    private async Task<Read> GuestAsync(StatsSlideRequest request, string timeframe, CancellationToken ct)
+    {
+        if (request.Guest is { IsRunning: false })
+            return new Read(null, StatsTimeline.Empty, [], null, T("VM arrêtée, rien à lire."));
+        var rrd = await _Api.GetGuestRrdAsync(request.DatacenterId, request.VmId, timeframe, ct);
+        if (!rrd.Success || rrd.Data is not { } data)
+            return new Read(null, StatsTimeline.Empty, [], rrd.Error, null);
+        var points = StatsTimeline.Keep(data, p => p.Time, timeframe);
+        return new Read(Pick(GuestStats.Build(points, request.Guest), request.Metric), StatsTimeline.Of([.. points.Select(p => p.Time)], timeframe), [], null, null);
+    }
+
+    /// <summary>Cluster: the history of each node (reading shared with the datacenter stats page, <see cref="ClusterRrd" />); an unreadable node is named below.</summary>
+    private async Task<Read> ClusterAsync(StatsSlideRequest request, string timeframe, CancellationToken ct)
+    {
+        var read = await ClusterRrd.ReadAsync(_Api, request.DatacenterId, request.Nodes, timeframe, ct);
+        return new Read(read.Cards.Count == 0 ? null : Pick(read.Cards, request.Metric), read.Timeline, read.Unread, read.Error, read.Message);
+    }
+
+    // The requested metric, or its fallback (I/O without pressure: the system disk); the first card only if the metric is unknown to the page.
+    private static StatsCard? Pick(IReadOnlyList<StatsCard> cards, string metric)
+    {
+        var wanted = StatsRules.CardFor(metric, cards.Select(c => c.Metric));
+        return cards.FirstOrDefault(c => c.Metric == wanted) ?? cards.FirstOrDefault();
+    }
+
+    public void Dispose()
+    {
+        _Cts?.Cancel();
+        _Cts?.Dispose();
+        Host.Opener = null;
+    }
+}

@@ -1,0 +1,403 @@
+@page "/lab/all"
+@attribute [Authorize(Roles = UserRoles.ManageLabo)]
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _PublicSettings
+@inject AccessState _Access
+@inject GuestActionRunner _Runner
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject IToastService _Toasts
+
+@*
+    All environments (operations list): title and capacity gauges of the cluster and of the lab (detail per
+    node on hover), state as pills that filter in one click, search, user, then one row per environment with its VMs, its
+    deadline in days, its automatic deletion, its extensions and its actions on hover (the command of the moment, "more actions",
+    the page). A click on the row opens the page.
+*@
+<PageTitle>@T("Tous les environnements - {app}")</PageTitle>
+
+<div class="page-header fleet-head" data-row-fit="actions">
+    <h1 class="labo-h1">@T("Tous les environnements")<span class="labo-dot" aria-hidden="true">.</span></h1>
+    <span class="fleet-spacer"></span>
+    @if (_Capacity is { } capacity)
+    {
+        var cluster = LaboCapacity.ClusterPercent(capacity);
+        <div class="fleet-gauges" data-row-fit="kpi" data-rf-keep>
+            <StatCard Icon="bi-memory" Value="@($"{cluster.ToString("0.#", CultureInfo.CurrentCulture)}{DisplayFormat.PercentSign}")" Label="@T("RAM du cluster")"
+                      Fraction="@(cluster / 100)" Level="@LaboFleet.CapLevel(cluster, capacity.ClusterRamMaxPercent, _GaugeWarning)"
+                      Marker="@(capacity.ClusterRamMaxPercent / 100.0)" MarkerTitle="@(T("Plafond {0} %", capacity.ClusterRamMaxPercent))"
+                      Title="@ClusterTitle(capacity, cluster)"/>
+            @if (capacity.LaboRamMaxMb > 0)
+            {
+                var labo = capacity.LaboReservedMb * 100.0 / capacity.LaboRamMaxMb;
+                <StatCard Icon="bi-eyedropper" Value="@($"{LaboUi.Memory(capacity.LaboReservedMb)} / {LaboUi.Memory(capacity.LaboRamMaxMb)}")" Label="@T("RAM du labo")"
+                          Fraction="@(labo / 100)" Level="@LaboFleet.CapLevel(labo, 100, _GaugeWarning)" Title="@LaboTitle(capacity)"/>
+            }
+            else
+            {
+                <StatCard Icon="bi-eyedropper" Value="@LaboUi.Memory(capacity.LaboReservedMb)" Label="@T("RAM du labo, plafond du cluster")" Title="@LaboTitle(capacity)"/>
+            }
+        </div>
+    }
+    <span class="labo-arming" data-rf-keep><LaboArmingStatus Datacenter="_Datacenter" RefreshKey="_Environments"/></span>
+</div>
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+@if (_Environments is null)
+{
+    @if (_Error is null)
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    var counts = LaboFleet.Counts(_Environments);
+    var shown = LaboFleet.Filter(_Environments, _Status, _Owners, _Search);
+    var totals = LaboFleet.Totals(shown);
+    var now = DateTimeOffset.UtcNow;
+    <section class="fleet-list" aria-label="@T("Environnements")">
+        @* Filters in the table bar: the CSV export (hidden with no rows) on the same line. *@
+        <SortableTable TItem="LaboEnvironmentDto" Items="shown" ExportFileName="@(shown.Count > 0 ? "labo-environnements" : null)" DefaultSortColumn="Expiration_7"
+                       ColumnCount="11" CssClass="fleet-table" ContainerCssClass="fleet-container"
+                       RowCssClass="@(e => e.Id == _MenuFor ? "fleet-row fleet-row-open" : "fleet-row")"
+                       OnRowClick="@(e => _Navigation.NavigateTo($"/lab/environments/{e.Id}"))">
+            <Toolbar>
+                <div class="dc-tabs fleet-states" role="tablist" aria-label="@T("État")">
+                    <button type="button" role="tab" class="dc-tab @(_Status is null ? "active" : "")" aria-selected="@(_Status is null ? "true" : "false")"
+                            @onclick="() => _Status = null">@T("Tous") <span class="dc-tab-count">@_Environments.Count</span></button>
+                    @foreach (var status in LaboFleet.Statuses.Where(s => counts[s] > 0 || _Status == s))
+                    {
+                        <button type="button" role="tab" class="dc-tab fleet-state @(_Status == status ? "active" : "")" aria-selected="@(_Status == status ? "true" : "false")"
+                                title="@LaboStatusMark.Label(status)" @onclick="() => _Status = _Status == status ? null : status">
+                            <LaboStatusMark Status="status" Title="@LaboStatusMark.Label(status)"/>@LaboStatusMark.Label(status) <span class="dc-tab-count">@counts[status]</span>
+                        </button>
+                    }
+                </div>
+                <label class="fleet-search" role="search">
+                    <i class="bi bi-search" aria-hidden="true"></i>
+                    <input type="search" placeholder="@T("Environnement, personne, modèle")" aria-label="@T("Filtrer les environnements")" @bind="_Search" @bind:event="oninput"/>
+                </label>
+                <MultiSelect TValue="string" Label="Par" Icon="bi-person" AllLabel="Tout le monde" CssClass="fleet-owner" Options="OwnerOptions" @bind-Selected="_Owners"/>
+                <RefreshButton OnClick="LoadAsync" />
+            </Toolbar>
+            <HeaderTemplate Context="sort">
+                @sort.Header("", "width:36px")
+                @sort.Header("Environnement", e => e.Name)
+                @sort.Header("Par", e => PersonNames.Display(e.OwnerName), "width:150px")
+                @sort.Header("Modèle", e => e.ModelName)
+                @sort.Header("Version", e => e.AppVersion, "width:150px")
+                @sort.Header("VM", e => e.Vms.Count, "width:80px")
+                @sort.Header("RAM", e => e.MemoryMb, "width:70px", e => LaboUi.Memory(e.MemoryMb))
+                @sort.Header("Expiration", e => LaboFleet.Attention(e), "width:110px", e => DisplayFormat.Date(e.ExpiresAt))
+                @sort.Header("Suppression", e => e.DeleteAt, "width:105px", e => DisplayFormat.Date(e.DeleteAt))
+                @sort.Header("Prolong.", e => e.Extensions, "width:85px")
+                @sort.Header("", "width:116px")
+                @sort.ExportOnly("État", e => LaboUi.State(e).Label)
+            </HeaderTemplate>
+            <RowTemplate Context="env">
+                @{
+                    var status = LaboFleet.Status(env);
+                    var expiry = LaboFleet.Expiry(now, env, _Settings?.ReminderDays ?? 0);
+                }
+                <td class="fleet-mark"><LaboStatusMark Status="status" Title="@StatusTitle(env, status)"/></td>
+                <td class="fleet-name">
+                    <strong>@env.Name</strong>
+                    @if (env.VlanTag is { } vlan)
+                    {
+                        <span class="fleet-vlan">@T("VLAN {0}", vlan)</span>
+                    }
+                    @if (env.Note is { } note)
+                    {
+                        <span class="fleet-note" title="@note">@note</span>
+                    }
+                </td>
+                <td class="fleet-muted fleet-owner-cell" title="@env.OwnerName">@PersonNames.Display(env.OwnerName)</td>
+                <td class="fleet-muted fleet-model">@env.ModelName</td>
+                <td class="fleet-muted fleet-version">@(env.AppVersion ?? "—")<ChannelPill Version="@env.AppVersion"/></td>
+                <td class="fleet-vms-cell">
+                    <span class="fleet-vms" title="@VmsTitle(env)">
+                        @foreach (var vm in env.Vms)
+                        {
+                            <span class="fleet-vm fleet-vm-@LaboFleet.VmMark(env.State, vm.Status).ToString().ToLowerInvariant()"></span>
+                        }
+                    </span>
+                </td>
+                <td class="fleet-ram">@LaboUi.Memory(env.MemoryMb)</td>
+                <td class="fleet-due-cell" title="@ExpiryTitle(env)">
+                    <span class="fleet-due fleet-due-@expiry.Level.ToString().ToLowerInvariant()">@expiry.Text</span>
+                </td>
+                <td class="@(status == LaboFleetStatus.Expired ? "fleet-delete-soon" : "fleet-muted")" title="@T("Suppression automatique le {0}", DisplayFormat.Date(env.DeleteAt))">
+                    @DisplayFormat.ShortDate(env.DeleteAt)
+                </td>
+                <td>
+                    <span class="fleet-ext">
+                        @env.Extensions
+                        @if (env.LastRequest is { State: LaboExtensionState.Pending })
+                        {
+                            <a href="/lab/requests" title="@T("Demande aux administrateurs en attente")" aria-label="@T("Demande aux administrateurs en attente")" @onclick:stopPropagation><i class="bi bi-envelope-paper" aria-hidden="true"></i></a>
+                        }
+                    </span>
+                </td>
+                <td class="fleet-actions-cell" @onclick:stopPropagation>
+                    <div class="fleet-actions">
+                        @if (_CanOperate)
+                        {
+                            @switch (status)
+                            {
+                                case LaboFleetStatus.Running:
+                                case LaboFleetStatus.Partial:
+                                    <button class="btn btn-sm btn-icon fleet-act act-red" title="@T("Éteindre")" aria-label="@T("Éteindre {0}", env.Name)" @onclick="() => PowerAsync(env, LaboPowerAction.Shutdown)"><i class="bi @CommandIcons.Shutdown"></i></button>
+                                    break;
+                                case LaboFleetStatus.Stopped:
+                                    <button class="btn btn-sm btn-icon fleet-act act-green" title="@T("Démarrer")" aria-label="@T("Démarrer {0}", env.Name)" @onclick="() => PowerAsync(env, LaboPowerAction.Start)"><i class="bi @CommandIcons.Start"></i></button>
+                                    break;
+                                case LaboFleetStatus.Expired:
+                                    <button disabled="@_Sending" class="btn btn-sm btn-icon fleet-act fleet-act-extend" title="@T("Prolonger de {0}", ExtensionText)" aria-label="@T("Prolonger {0}", env.Name)" @onclick="() => ExtendAsync(env)"><i class="bi @CommandIcons.Extend"></i></button>
+                                    break;
+                                case LaboFleetStatus.Failed:
+                                    <button class="btn btn-sm btn-icon fleet-act act-red" title="@T("Supprimer")" aria-label="@T("Supprimer {0}", env.Name)" @onclick="() => DeleteAsync(env)"><i class="bi @CommandIcons.Delete"></i></button>
+                                    break;
+                            }
+                            @if (status != LaboFleetStatus.Busy)
+                            {
+                                <div class="vm-more">
+                                    <button class="btn btn-sm btn-icon fleet-act @(_MenuFor == env.Id ? "active" : "")" title="@T("Plus d'actions")" aria-label="@T("Plus d'actions sur {0}", env.Name)"
+                                            aria-expanded="@(_MenuFor == env.Id ? "true" : "false")" @onclick="() => ToggleMenu(env)"><i class="bi bi-three-dots"></i></button>
+                                    @if (_MenuFor == env.Id)
+                                    {
+                                        var ready = env.State == LaboState.Ready;
+                                        <div class="vm-more-backdrop" @onclick="() => _MenuFor = null"></div>
+                                        <div class="vm-more-menu" role="menu" aria-label="@T("Actions sur {0}", env.Name)">
+                                            @if (ready && env.Vms.Any(v => v.Status != "running"))
+                                            {
+                                                <button role="menuitem" class="vm-more-item fleet-item-start act-green" @onclick="() => PowerAsync(env, LaboPowerAction.Start)"><i class="bi bi-play-fill"></i> @T("Démarrer")</button>
+                                            }
+                                            @if (ready && env.Vms.Any(v => GuestStatuses.IsRunning(v.Status)))
+                                            {
+                                                <button role="menuitem" class="vm-more-item act-red" @onclick="() => PowerAsync(env, LaboPowerAction.Shutdown)"><i class="bi bi-stop-fill"></i> @T("Éteindre")</button>
+                                                <button role="menuitem" class="vm-more-item act-yellow" @onclick="() => PowerAsync(env, LaboPowerAction.Reboot)"><i class="bi bi-arrow-repeat"></i> @T("Redémarrer")</button>
+                                            }
+                                            @if (ready)
+                                            {
+                                                <button role="menuitem" class="vm-more-item" disabled="@(env.CleanAt is null)" @onclick="() => ResetAsync(env)"
+                                                        title="@(env.CleanAt is null ? T("Aucun état propre") : null)"><i class="bi bi-arrow-counterclockwise"></i> @T("Revenir à l'état propre")</button>
+                                            }
+                                            @if (env.State is LaboState.Ready or LaboState.Expired)
+                                            {
+                                                var capReason = LaboUi.CapReachedReason(env, _CapDays, DateTimeOffset.UtcNow);
+                                                <button role="menuitem" class="vm-more-item fleet-item-extend" disabled="@(_Sending || capReason is not null)" title="@capReason" @onclick="() => ExtendAsync(env)"><i class="bi bi-clock-history"></i> @T("Prolonger de {0}", ExtensionText)</button>
+                                            }
+                                            @if (env.OwnerId == _Me?.PrincipalId)
+                                            {
+                                                <button role="menuitem" class="vm-more-item" @onclick="() => OpenEnvironment(env)"><i class="bi bi-lock"></i> @T("Identifiants, RDP")</button>
+                                            }
+                                            else
+                                            {
+                                                <button role="menuitem" class="vm-more-item" disabled title="@T("Seul le propriétaire lit les mots de passe et ouvre ses VM en RDP")"><i class="bi bi-lock"></i> @T("Identifiants, RDP")</button>
+                                            }
+                                            <span class="fleet-menu-sep" role="separator"></span>
+                                            <button role="menuitem" class="vm-more-item act-red" disabled="@(env.State == LaboState.Deleting)" @onclick="() => DeleteAsync(env)"><i class="bi bi-trash"></i> @T("Supprimer")</button>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        }
+                        <a class="btn btn-sm btn-icon fleet-act fleet-open" href="/lab/environments/@env.Id"
+                           title="@(env.State == LaboState.Creating ? T("Suivre la création") : T("Ouvrir la fiche"))" aria-label="@T("Ouvrir la fiche de {0}", env.Name)"><i class="bi bi-chevron-right"></i></a>
+                    </div>
+                </td>
+            </RowTemplate>
+            <EmptyTemplate>@(_Environments.Count == 0 ? T("Aucun environnement de labo.") : T("Aucun environnement ne correspond aux filtres."))</EmptyTemplate>
+        </SortableTable>
+    </section>
+    <p class="fleet-totals">
+        @Words.N(totals.Environments, T("environnement"), T("environnements")) · @totals.Vms VM · @LaboUi.Memory(totals.MemoryMb)
+    </p>
+}
+
+@code {
+    private IReadOnlyList<SelectOption<string>> OwnerOptions =>
+        [.. LaboFleet.Owners(_Environments ?? []).Select(o => new SelectOption<string>(o.Id.ToString(), PersonNames.Display(o.Name)))];
+
+    private IReadOnlyList<LaboEnvironmentDto>? _Environments;
+    private LaboCapacityDto? _Capacity;
+    private LaboSettingsDto? _Settings;
+
+    // Account ceiling: read on load to gray out "Extend" for an environment that has reached it, as on the card.
+    private int? _CapDays;
+    private DatacenterRef? _Datacenter;
+    private EffectiveAccessDto? _Me;
+    private ErrorDetail? _Error;
+
+    private LaboFleetStatus? _Status;
+    private IReadOnlySet<string> _Owners = new HashSet<string>(StringComparer.Ordinal);
+    private string? _Search;
+
+    /// <summary>Environment whose "more actions" menu is open.</summary>
+    private string? _MenuFor;
+
+    /// <summary>The operations go through the "Use the lab" routes: without them (administration only), the list stays read only.</summary>
+    private bool _CanOperate;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    /// <summary>Share of the ceiling that turns a gauge orange (setting "Lab gauges in orange").</summary>
+    private long _GaugeWarning = 85;
+
+    private string ExtensionText => LaboUi.Days(_Settings?.ExtensionDays ?? 0);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.JobUpdated += OnJobUpdated;
+        _Me = await _Access.EnsureLoadedAsync();
+        if (_AuthenticationState is not null)
+            _CanOperate = _Access.Ui((await _AuthenticationState).User).InAny(UserRoles.UseLabo);
+        // Prerendering (F5, typed address): the page and the spinner right away, the readings once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+        _GaugeWarning = await _PublicSettings.GetIntegerAsync(Entities.Settings.LaboSettings.GaugeWarningPercent);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetAllLaboEnvironmentsAsync();
+        _Error = response.Error;
+        _Environments = response.Data;
+        _Capacity = (await _Api.GetLaboCapacityAsync()).Data;
+        _Settings = (await _Api.GetLaboSettingsAsync()).Data;
+        _CapDays = (await _Api.GetAccueilLaboAsync()).Data?.ExtensionCapDays;
+        if (_Settings?.DatacenterId is { } datacenterId && _Datacenter?.Id != datacenterId &&
+            (await _Api.GetLaboDatacentersAsync()).Data?.FirstOrDefault(d => d.Id == datacenterId) is { } datacenter)
+            _Datacenter = new DatacenterRef(datacenter.Id, datacenter.Name, datacenter.Protection);
+    }
+
+    private void ToggleMenu(LaboEnvironmentDto env) => _MenuFor = _MenuFor == env.Id ? null : env.Id;
+
+    private void OpenEnvironment(LaboEnvironmentDto env) => _Navigation.NavigateTo($"/lab/environments/{env.Id}");
+
+    private static string StatusTitle(LaboEnvironmentDto env, LaboFleetStatus status) => status switch
+    {
+        LaboFleetStatus.Failed => env.LastError is { } error ? T("En échec : supprimer, ou relancer la suppression ({0})", error) : T("En échec : supprimer, ou relancer la suppression"),
+        LaboFleetStatus.Expired => T("Expiré : VM éteintes, suppression le {0:dd/MM}", env.DeleteAt.ToLocalTime()),
+        _ => LaboUi.State(env).Label
+    };
+
+    private static string VmsTitle(LaboEnvironmentDto env) =>
+        env.State == LaboState.Creating
+            ? T("Clonage en cours")
+            : ObjectList.Lines(env.Vms.Select(v => T("{0} : {1}", v.Name, GuestStatuses.IsRunning(v.Status) ? T("en marche") : v.Status == "stopped" ? T("éteinte") : v.Status)));
+
+    private static string ExpiryTitle(LaboEnvironmentDto env)
+    {
+        var date = DisplayFormat.Date(env.ExpiresAt);
+        return env.State == LaboState.Expired ? T("Expiré le {0}", date) : T("Expire le {0}", date);
+    }
+
+    private static string ClusterTitle(LaboCapacityDto capacity, double cluster) =>
+        T("RAM utilisée du cluster : {0:0.#} %, plafond {1} % (garde-fou vérifié avant chaque création)", cluster, capacity.ClusterRamMaxPercent);
+
+    /// <summary>RAM reserved by the lab and, node by node, the RAM counted by the safeguard.</summary>
+    private static string LaboTitle(LaboCapacityDto capacity)
+    {
+        var nodes = ObjectList.Values(capacity.Nodes.Select(n =>
+            n.Online ? $"{n.Name} {LaboFleet.NodePercent(n).ToString("0.#", CultureInfo.CurrentCulture)}{DisplayFormat.PercentSign}" : T("{0} hors ligne", n.Name)));
+        var labo = capacity.LaboRamMaxMb > 0
+            ? T("RAM réservée par le labo : {0}, plafond {1}", LaboUi.Memory(capacity.LaboReservedMb), LaboUi.Memory(capacity.LaboRamMaxMb))
+            : T("RAM réservée par le labo : {0}, plafond : la RAM du cluster ({1} %)", LaboUi.Memory(capacity.LaboReservedMb), capacity.ClusterRamMaxPercent);
+        return nodes.Length == 0 ? labo : T("{0} ; {1} (plafond par nœud {2} %)", labo, nodes, capacity.NodeRamMaxPercent);
+    }
+
+    private OperationTarget? Target(LaboEnvironmentDto env) =>
+        _Datacenter is { } datacenter ? new OperationTarget(datacenter, T("environnement « {0} » de {1} ({2})", env.Name, env.OwnerName, Words.N(env.Vms.Count, T("VM"), T("VM@@pluriel"))), Labo: true) : null;
+
+    private async Task RunAsync(LaboEnvironmentDto env, ConfirmDialogRequest? confirm, Func<Task<ApiResponse<LaboEnvironmentDto>>> call, string label, string? icon = null)
+    {
+        _MenuFor = null;
+        if (Target(env) is not { } target)
+            return;
+        if (await _Runner.RunLaboAsync(confirm, target, call, label, icon) is not null)
+            await LoadAsync();
+    }
+
+    private Task PowerAsync(LaboEnvironmentDto env, LaboPowerAction action) =>
+        RunAsync(env, action switch
+        {
+            LaboPowerAction.Shutdown => new ConfirmDialogRequest(T("Éteindre {0} ?", env.Name),
+                env.Vms.Count == 1 ? T("La VM s'éteint proprement ; ce qui n'est pas enregistré dedans est perdu.") : T("Les VM s'éteignent proprement ; ce qui n'est pas enregistré dedans est perdu."),
+                T("Éteindre"), Icon: CommandIcons.LaboPower(action)),
+            LaboPowerAction.Reboot => new ConfirmDialogRequest(T("Redémarrer {0} ?", env.Name),
+                env.Vms.Count == 1 ? T("La VM redémarre ; les sessions ouvertes sont coupées.") : T("Les VM en marche redémarrent ; les sessions ouvertes sont coupées."),
+                T("Redémarrer"), Icon: CommandIcons.LaboPower(action)),
+            _ => null
+        }, () => _Api.LaboPowerAsync(env.Id, action), action switch
+        {
+            LaboPowerAction.Start => T("Démarrer {0}", env.Name),
+            LaboPowerAction.Shutdown => T("Arrêter {0}", env.Name),
+            _ => T("Redémarrer {0}", env.Name)
+        }, CommandIcons.LaboPower(action));
+
+    private Task ResetAsync(LaboEnvironmentDto env) =>
+        RunAsync(env, new ConfirmDialogRequest(T("Revenir à l'état propre de {0} ?", env.Name),
+                env.Vms.Count == 1
+                    ? T("La VM de {0} revient à son état propre du {1:dd/MM HH:mm} : tout ce qui a changé depuis est perdu. Les snapshots perso restent.", PersonNames.Display(env.OwnerName), env.CleanAt?.ToLocalTime())
+                    : T("Les {0} VM de {1} reviennent à leur état propre du {2:dd/MM HH:mm} : tout ce qui a changé depuis est perdu. Les snapshots perso restent.", env.Vms.Count, PersonNames.Display(env.OwnerName), env.CleanAt?.ToLocalTime()),
+                T("Revenir à l'état propre"), Danger: true, Icon: CommandIcons.CleanState),
+            () => _Api.LaboResetAsync(env.Id), T("État propre de {0}", env.Name));
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task ExtendAsync(LaboEnvironmentDto env)
+    {
+        _MenuFor = null;
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var settings = _Settings ?? new LaboSettingsDto();
+            // Ceiling of the account that extends (the one the API applies), read on click: the date announced is the one that will be set.
+            var capDays = (await _Api.GetAccueilLaboAsync()).Data?.ExtensionCapDays;
+            // Ceiling already reached: the reason right away, without an "Extend" window or a refusal afterwards.
+            if (LaboUi.CapReachedReason(env, capDays, DateTimeOffset.UtcNow) is { } capReached)
+            {
+                _Toasts.ShowWarning(capReached, T("Prolonger {0}", env.Name));
+                return;
+            }
+
+            await RunAsync(env, new ConfirmDialogRequest(T("Prolonger {0} de {1} ?", env.Name, LaboUi.Days(settings.ExtensionDays)),
+                    LaboUi.ExtendNote(env, settings.ExtensionDays, capDays, settings.GraceDays, DateTimeOffset.UtcNow) + " " +
+                    (env.ExtensionsLeft > 0
+                        ? T("Il restera {0} en libre-service à {1}.", Words.N(env.ExtensionsLeft - 1, T("prolongation"), T("prolongations")), PersonNames.Display(env.OwnerName))
+                        : T("Prolongation hors libre-service, faite par un administrateur.")), T("Prolonger"), Icon: CommandIcons.Extend),
+                () => _Api.LaboExtendAsync(env.Id), T("Prolonger {0}", env.Name));
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private Task DeleteAsync(LaboEnvironmentDto env) =>
+        RunAsync(env, new ConfirmDialogRequest(T("Supprimer l'environnement « {0} » de {1} ?", env.Name, env.OwnerName),
+                env.Vms.Count == 1 ? T("Sa VM et ses disques sont supprimés de Proxmox. C'est définitif.") : T("Ses {0} VM et leurs disques sont supprimés de Proxmox. C'est définitif.", env.Vms.Count),
+                T("Supprimer"), Danger: true, Icon: CommandIcons.Delete, HeavyTargetName: env.Name),
+            () => _Api.DeleteLaboEnvironmentAsync(env.Id), T("Suppression de {0}", env.Name));
+
+    // An operation started here (or elsewhere) that finishes reads the list again: state, VMs and dates up to date.
+    private void OnJobUpdated(JobDto job) => _ = InvokeAsync(async () =>
+    {
+        if (!job.IsFinished || _Environments?.Any(e => e.JobId == job.Id) != true)
+            return;
+        await LoadAsync();
+        StateHasChanged();
+    });
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+}

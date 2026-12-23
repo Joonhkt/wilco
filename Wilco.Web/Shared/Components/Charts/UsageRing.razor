@@ -1,0 +1,77 @@
+@*
+    Small load ring (card of a datacenter, Datacenters page): an always visible rail, the filled part (blue, yellow at 70%,
+    red at 90%; green for a measure where full = good, such as running VMs), the figure in the center and the label below. The detailed
+    figures are on hover; with an address, the whole ring is a link.
+*@
+@if (Href is null)
+{
+    <div class="usage-ring" title="@Title">@Content</div>
+}
+else
+{
+    <a class="usage-ring usage-ring-link" href="@Href" title="@Title">@Content</a>
+}
+
+@code {
+    /// <summary>Remplissage, fraction 0..1.</summary>
+    [Parameter]
+    public double Fraction { get; set; }
+
+    /// <summary>Figure in the center of the ring (the whole percentage by default).</summary>
+    [Parameter]
+    public string? Value { get; set; }
+
+    [Parameter]
+    public string Label { get; set; } = "";
+
+    /// <summary>Detailed figures, on hover.</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>Name read by a screen reader (the label and figure by default).</summary>
+    [Parameter]
+    public string? AriaLabel { get; set; }
+
+    /// <summary>Measure where full = good (running VMs): always green, without a warning threshold.</summary>
+    [Parameter]
+    public bool Good { get; set; }
+
+    /// <summary>Maximum of the period of the maxima (fraction 0..1): dashed arc and mark after the fill (RingPeak).</summary>
+    [Parameter]
+    public double? Peak { get; set; }
+
+    /// <summary>Unreadable measure (node statistics hidden by a missing right): rail only and "Unreadable" in the center, never 0%.</summary>
+    [Parameter]
+    public bool Unreadable { get; set; }
+
+    /// <summary>Link of the ring (filtered inventory…), none by default.</summary>
+    [Parameter]
+    public string? Href { get; set; }
+
+    private string Level => Good ? "ring-good" : DisplayFormat.UsageLevel(Fraction) switch
+    {
+        "usage-critical" => "ring-critical",
+        "usage-warning" => "ring-warning",
+        _ => "ring-ok"
+    };
+
+    private string Shown => Unreadable ? T("Illisible") : Value ?? DatacenterCardRules.RingValue(Fraction);
+
+    private RenderFragment Content => @<text>
+        <svg viewBox="0 0 36 36" class="usage-ring-svg @Level" role="img" aria-label="@(AriaLabel ?? $"{Label} {Shown}")">
+            <circle cx="18" cy="18" r="15.9155" class="usage-ring-track"/>
+            @if (Fraction > 0 && !Unreadable)
+            {
+                <circle cx="18" cy="18" r="15.9155" class="usage-ring-fill" stroke-dasharray="@DatacenterCardRules.RingDash(Fraction)"
+                        transform="rotate(-90 18 18)"/>
+            }
+            @if (!Good && !Unreadable)
+            {
+                <RingPeak Fraction="Fraction" Peak="Peak" Stroke="3.6" PeakLevelOf="UsagePeak.BlueLevel"/>
+            }
+            @* A share (CPU, RAM, storage) carries its "%", smaller to fit in the ring; a count (running VMs) has none. *@
+            <text x="18" y="18" class="usage-ring-value @(Unreadable ? "usage-ring-unreadable" : null)">@Shown<tspan class="ring-unit" dx="@(DisplayFormat.PercentSign.Length > 1 ? "0.12em" : null)">@(Value is null && !Unreadable ? "%" : "")</tspan></text>
+        </svg>
+        <span class="usage-ring-label">@Label</span>
+    </text>;
+}

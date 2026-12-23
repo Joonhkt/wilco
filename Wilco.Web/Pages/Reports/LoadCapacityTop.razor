@@ -1,0 +1,145 @@
+@*
+    Reports › Load and optimization, capacity of a datacenter, top of the page: cluster badge, four tiles
+    (CPU, RAM, storage, IOwait) and "If a node goes down", limiting elements, node health, host rows. Everything comes from
+    Dc.Capacity; nothing is displayed if it is null. Each figure carries its source, period and step in a tooltip.
+*@
+@inject IProxmoxApiClient _Api
+@inject AiStatusState _Ai
+@if (Dc.Capacity is { } capacity)
+{
+    <div class="lct">
+        @if (!string.IsNullOrEmpty(capacity.VerdictText))
+        {
+            <div class="lct-head">
+                <span class="lct-chip lct-@LoadCapacityTopDisplay.Tone(capacity.Verdict)" title="@T("Verdict du cluster : le premier axe en manque, sinon assez de capacité.")">@capacity.VerdictText</span>
+            </div>
+        }
+        <div class="lct-whatif-bar">
+            <button type="button" class="btn btn-sm btn-outline-secondary" aria-expanded="@(_WhatIfOpen ? "true" : "false")" @onclick="() => _WhatIfOpen = !_WhatIfOpen"
+                    title="@T("Simuler l'ajout de VM : calcul sur ce rapport, rien n'est écrit")">
+                <i class="bi bi-calculator" aria-hidden="true"></i> @T("Ajouter des VM")
+            </button>
+            @if (_WhatIfOpen)
+            {
+                <NumberStepper @bind-Value="_Count" Min="1" Max="LoadWhatIfRules.MaxCount" AriaLabel="@T("Nombre de VM")" Unit="@T("VM")"/>
+                <NumberStepper @bind-Value="_Vcpu" Min="1" Max="LoadWhatIfRules.MaxVcpu" AriaLabel="@T("vCPU par VM")" Unit="@T("vCPU")"/>
+                <NumberStepper @bind-Value="_RamGib" Min="1" Max="LoadWhatIfRules.MaxRamGib" Step="4" AriaLabel="@T("RAM par VM")" Unit="@T("Go")"/>
+                @if (_Sim is { } sim)
+                {
+                    <span class="lct-whatif-sum lct-whatif-@(sim.Limiting is null && sim.N1?.Fits != false ? "ok" : "bad")" role="status">@LoadWhatIfRules.Summary(sim)</span>
+                }
+            }
+        </div>
+        <div class="lct-tiles" data-row-fit="kpi">
+            @foreach (var fill in capacity.Axes)
+            {
+                <LoadCapacityTopTile Fill="fill" Thresholds="capacity.Thresholds" Projection="capacity.Projection" Available="_Available" Busy="_Busy && _Asked == fill.Axis"
+                                     WhatIf="_Sim?.Axis(fill.Axis)" WhatIfInput="_Input"
+                                     OnAsk="() => AskAsync(fill.Axis)"/>
+            }
+            @if (capacity.N1 is { } n1)
+            {
+                <LoadCapacityTopN1 N1="n1" Thresholds="capacity.Thresholds" Projection="capacity.Projection" WhatIf="_Sim?.N1" WhatIfInput="_Input"/>
+            }
+        </div>
+        <p class="lr-dim lct-legend">@LoadCapacityTopDisplay.PercentileLegend</p>
+        @if (_Open is { } open)
+        {
+            @* Across the full width, below the tiles: a tile column is too narrow for a piece of advice. *@
+            var label = LoadCapacityTopDisplay.AxisLabel(open);
+            @if (_Error is not null)
+            {
+                <ApiErrorAlert Error="_Error" OnRetry="() => AskAsync(open)"/>
+            }
+            @if (_Answer is not null)
+            {
+                <details class="lct-answer" open role="status" aria-live="polite">
+                    <summary>@T("Avis de l'IA : {0}", label)</summary>
+                    @if (_Answer.Refused || _Answer.Items.Count == 0)
+                    {
+                        <p>@T("L'IA n'a pas pu répondre.")</p>
+                    }
+                    else
+                    {
+                        <ul>
+                            @foreach (var item in _Answer.Items)
+                            {
+                                <li>@item</li>
+                            }
+                        </ul>
+                    }
+                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="Close"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+                </details>
+            }
+        }
+        <LoadCapacityTopLimits Limits="capacity.Limits"/>
+        <LoadCapacityTopHealth Health="capacity.Health"/>
+        <LoadCapacityTopHosts Capacity="capacity" Hardware="Dc.Hosts"/>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadDatacenterDto Dc { get; set; } = null!;
+
+    /// <summary>Period and value of the displayed report: the AI reads the same report again on the server side.</summary>
+    [Parameter]
+    public string Timeframe { get; set; } = "month";
+
+    [Parameter]
+    public string Cf { get; set; } = "MAX";
+
+    private bool _WhatIfOpen;
+    private int? _Count = 10;
+    private int? _Vcpu = 8;
+    private int? _RamGib = 32;
+
+    private LoadWhatIfInput _Input => new(_Count ?? 0, _Vcpu ?? 0, _RamGib ?? 0);
+
+    /// <summary>Result of the "Add VMs" simulator (null: closed or empty input): local calculation on the report read.</summary>
+    private LoadWhatIfResult? _Sim => _WhatIfOpen && Dc.Capacity is { } capacity ? LoadWhatIfRules.Simulate(capacity, _Input) : null;
+
+    private bool _Available;
+    private bool _Busy;
+    private LoadAxis? _Asked;
+    private LoadAxis? _Open;
+    private AiCapacityAdviceDto? _Answer;
+    private ErrorDetail? _Error;
+    private LoadCapacityDto? _Seen;
+
+    protected override async Task OnInitializedAsync() => _Available = await _Ai.IsAvailableAsync();
+
+    protected override void OnParametersSet()
+    {
+        // Another reading of the report (filter, "Read again"): the advice was about the old one, it disappears.
+        if (ReferenceEquals(_Seen, Dc.Capacity))
+            return;
+        (_Seen, _Open, _Answer, _Error, _Busy, _Asked) = (Dc.Capacity, null, null, null, false, null);
+    }
+
+    private void Close() => (_Open, _Answer, _Error) = (null, null, null);
+
+    private async Task AskAsync(LoadAxis axis)
+    {
+        if (_Busy)
+            return;
+        (_Busy, _Asked, _Error) = (true, axis, null);
+        var asked = _Seen;
+        try
+        {
+            var response = await _Api.AskCapacityAdviceAsync(new AiCapacityAdviceRequest { Datacenter = Dc.DatacenterId, Timeframe = Timeframe, Cf = Cf, Axis = axis });
+            // The report changed while waiting: the response was about the old one, it is thrown away.
+            if (!ReferenceEquals(asked, _Seen))
+                return;
+            // Only one open response at a time per cluster: the new one replaces the old one.
+            _Open = axis;
+            _Answer = response.Success ? response.Data : null;
+            _Error = response.Success ? null : response.Error;
+        }
+        finally
+        {
+            if (ReferenceEquals(asked, _Seen))
+                _Busy = false;
+        }
+    }
+}

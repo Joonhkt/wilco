@@ -1,0 +1,27 @@
+/* "Edit a storage": what does not change read-only, then the choices. Theme tokens only. */
+.sed-facts {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.25rem 1rem;
+    margin: 0 0 0.75rem;
+    padding: 0.75rem;
+    border-radius: var(--radius-md, 0.5rem);
+    background: var(--btn-secondary-bg);
+    font-size: 0.875rem;
+}
+
+.sed-facts dt { color: var(--text-muted); font-weight: 500; }
+
+.sed-facts dd { margin: 0; }
+
+.sed-note, .sed-hint { color: var(--text-muted); font-size: 0.8125rem; }
+
+.sed-note { margin: 0 0 1rem; }
+
+.sed-hint { margin-top: 0.25rem; }
+
+.sed-wide { grid-column: 1 / -1; }
+
+.sed-check { display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; }
+
+.sed-invalid { margin: 0.75rem 0 0; color: var(--danger-text); font-size: 0.875rem; }

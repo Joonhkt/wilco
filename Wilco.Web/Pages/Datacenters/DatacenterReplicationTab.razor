@@ -1,0 +1,221 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject IDialogService _Dialogs
+
+@*
+    Replication tab of a datacenter page: each job with its VM, its target, its schedule, the last and
+    next run, the duration and the state (up to date, failed with the reason, late, disabled). Five actions at the end of the line: run
+    now (67), log (read-only), edit (87), turn off or back on (88), delete (89, job number to type). Creation is done
+    from a VM page ("Replicate", same window as Health).
+*@
+<section class="dcd-tabs-card" aria-label="@T("Réplication")">
+    @if (_Jobs is null)
+    {
+        @if (_Error is not null)
+        {
+            <ApiErrorAlert Error="_Error" OnRetry="ReloadAsync"/>
+        }
+        else
+        {
+            <LoadingSpinner/>
+        }
+    }
+    else
+    {
+        @* Re-reading failed: the list already read stays displayed, with the error and "Retry". *@
+        <ApiErrorAlert Error="_Error" OnRetry="ReloadAsync"/>
+        @if (_Jobs.Error is { } partial)
+        {
+            <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @partial</div>
+        }
+        <SortableTable TItem="ReplicationJobDto" ExportFileName="replications" Items="_Jobs.Jobs" DefaultSortColumn="Job_0" ColumnCount="9"
+                       ContainerCssClass="px-table-auto" RowCssClass="@(j => j.Status == ReplicationStatus.Failed ? "drp-failed" : j.Disabled ? "drp-off" : "")">
+            <Toolbar>
+                <span class="drp-kpis" data-row-fit="kpi">
+                    @* No active replication: no green "0 active" pill. *@
+                    @if (_Jobs.Jobs.Count(j => !j.Disabled) is > 0 and var active)
+                    {
+                        <span class="np-chip np-chip-ok">@T("{0} actives", active)</span>
+                    }
+                    @if (_Jobs.Jobs.Count(j => j.Status == ReplicationStatus.Failed) is > 0 and var failed)
+                    {
+                        <span class="np-chip np-chip-danger">@T("{0} en échec", failed)</span>
+                    }
+                    @if (_Jobs.Jobs.Count(j => j.Disabled) is > 0 and var off)
+                    {
+                        <span class="np-chip">@Words.N(off, T("désactivée"), T("désactivées"))</span>
+                    }
+                </span>
+                <span class="drp-hint">@T("Créer une réplication : depuis la fiche d'une VM")</span>
+            </Toolbar>
+            <EmptyTemplate>
+                <p class="text-muted small m-0">@T("Aucune réplication. Une copie sur un autre nœud permet de repartir vite après une panne : « Répliquer » sur la fiche d'une VM.")</p>
+            </EmptyTemplate>
+            <HeaderTemplate Context="sort">
+                @sort.Header("Job", j => j.Id)
+                @sort.Header("VM", j => NameOf(j.VmId))
+                @sort.Header("Vers", j => j.Target)
+                @sort.Header("Calendrier", j => j.Schedule, null, j => BackupJobRules.Schedule(j.Schedule))
+                @sort.Header("Dernière fois", j => j.LastSync, null, j => j.LastSync is { } l ? DisplayFormat.DateMinutes(l) : "")
+                @sort.Header("Prochaine", j => j.NextSync, null, j => j.NextSync is { } n ? DisplayFormat.DateMinutes(n) : "")
+                @sort.Header("Durée", j => j.Duration)
+                @sort.Header("État", j => j.Status, null, j => $"{StatusLabel(j.Status)} {j.Error}")
+                @sort.Header("", null, CanManage ? "width:180px" : "width:52px")
+            </HeaderTemplate>
+            <RowTemplate Context="job">
+                <td class="fw-semibold text-nowrap"><i class="bi bi-arrow-repeat np-muted" aria-hidden="true"></i> @job.Id</td>
+                <td><a href="@AppLinks.Guest(Overview.Datacenter.Id, job.VmId)">@NameOf(job.VmId)</a></td>
+                <td>@job.Target</td>
+                <td title="@job.Schedule">@BackupJobRules.Schedule(job.Schedule)</td>
+                <td title="@(job.LastSync is { } l ? DisplayFormat.DateTime(l) : null)">@(job.LastSync is { } last ? T("il y a {0}", Durations.Format(Now - last)) : "—")</td>
+                <td title="@(job.NextSync is { } n ? DisplayFormat.DateTime(n) : null)">@NextLabel(job)</td>
+                <td>@(job.Duration is { } d && !job.Disabled ? Durations.Format(TimeSpan.FromSeconds(Math.Max(1, d))) : "—")</td>
+                <td>
+                    <span class="np-chip @StatusTone(job.Status)">@StatusLabel(job.Status)</span>
+                    @if (job.Removing)
+                    {
+                        <span class="np-chip np-chip-warning">@T("suppression en cours")</span>
+                    }
+                    @if (job.Status == ReplicationStatus.Failed && job.Error is { Length: > 0 } error)
+                    {
+                        <small class="drp-error">@error</small>
+                    }
+                </td>
+                @* Read-only log for any reader of the tab (same right as the API, ReadInventory); the actions stay with those who can act.
+                   A job "being deleted": Run, Edit, Turn off greyed out with the reason (Proxmox would refuse them). *@
+                <td class="drp-acts">
+                    @if (CanManage)
+                    {
+                        <button type="button" class="btn btn-icon" title="@(job.Removing ? RemovingReason : T("Lancer maintenant"))" aria-label="@(T("Lancer {0} maintenant", job.Id))" disabled="@(job.Disabled || job.Removing)" @onclick="() => RunAsync(job)">
+                            <i class="bi bi-play" aria-hidden="true"></i>
+                        </button>
+                    }
+                    <button type="button" class="btn btn-icon" title="@T("Journal")" aria-label="@(T("Journal de {0}", job.Id))" @onclick="() => _Log!.ShowAsync(Overview.Datacenter.Id, job)">
+                        <i class="bi bi-text-left" aria-hidden="true"></i>
+                    </button>
+                    @if (CanManage)
+                    {
+                        <button type="button" class="btn btn-icon" title="@(job.Removing ? RemovingReason : T("Modifier"))" aria-label="@(T("Modifier {0}", job.Id))" disabled="@job.Removing" @onclick="() => _Edit!.ShowAsync(job, NameOf(job.VmId))">
+                            <i class="bi bi-pencil" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" class="btn btn-icon" title="@(job.Removing ? RemovingReason : job.Disabled ? T("Remettre") : T("Couper"))" aria-label="@(job.Disabled ? T("Remettre {0}", job.Id) : T("Couper {0}", job.Id))"
+                                disabled="@job.Removing" @onclick="() => ToggleAsync(job)">
+                            <i class="bi @(job.Disabled ? "bi-play-circle" : "bi-slash-circle")" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" class="btn btn-icon drp-delete" title="@T("Supprimer")" aria-label="@(T("Supprimer {0}", job.Id))" @onclick="() => DeleteAsync(job)">
+                            <i class="bi bi-trash" aria-hidden="true"></i>
+                        </button>
+                    }
+                </td>
+            </RowTemplate>
+        </SortableTable>
+    }
+</section>
+<ReplicationJobDialog @ref="_Edit" Datacenter="Datacenter" OnSaved="ReloadAsync"/>
+<ReplicationLogDialog @ref="_Log"/>
+
+@code {
+    private ReplicationJobDialog? _Edit;
+    private ReplicationLogDialog? _Log;
+    private ReplicationJobsDto? _Jobs;
+    private ErrorDetail? _Error;
+    private string? _LoadedId;
+
+    [Parameter, EditorRequired]
+    public DatacenterOverviewDto Overview { get; set; } = null!;
+
+    [Parameter]
+    public IReadOnlyDictionary<int, string> GuestNames { get; set; } = new Dictionary<int, string>();
+
+    private DatacenterRef Datacenter => new(Overview.Datacenter.Id, Overview.Datacenter.Name, Overview.Datacenter.Protection);
+
+    /// <summary>Same right as creation from Health (MaintainNodes, node maintenance function).</summary>
+    private bool CanManage => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Overview.Datacenter.Id) && !_Access.IsViewingAs;
+
+    private static string RemovingReason => T("Suppression en cours : le job part au prochain passage");
+
+    private static DateTimeOffset Now => DateTimeOffset.UtcNow;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive || Overview.Datacenter.Id == _LoadedId)
+            return;
+        (_LoadedId, _Jobs, _Error) = (Overview.Datacenter.Id, null, null);
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        var id = Overview.Datacenter.Id;
+        var read = await _Api.GetReplicationJobsAsync(id);
+        if (id != Overview.Datacenter.Id)
+            return;
+        if (read is { Success: true, Data: { } jobs })
+            (_Jobs, _Error) = (jobs, null);
+        else
+            _Error = read.Error;
+        StateHasChanged();
+    }
+
+    private string NameOf(int vmId) => GuestNames.TryGetValue(vmId, out var name) ? name : $"#{vmId}";
+
+    private string NextLabel(ReplicationJobDto job) =>
+        job.Disabled || job.NextSync is not { } next ? "—" : next <= Now ? T("maintenant") : T("dans {0}", Durations.Format(next - Now));
+
+    private static string StatusLabel(ReplicationStatus status) => status switch
+    {
+        ReplicationStatus.Ok => T("À jour"),
+        ReplicationStatus.Failed => T("En échec"),
+        ReplicationStatus.Late => T("En retard"),
+        ReplicationStatus.Pending => T("Première copie à venir"),
+        _ => T("Désactivée")
+    };
+
+    private static string StatusTone(ReplicationStatus status) => status switch
+    {
+        ReplicationStatus.Ok => "np-chip-ok",
+        ReplicationStatus.Failed => "np-chip-danger",
+        ReplicationStatus.Late => "np-chip-warning",
+        _ => ""
+    };
+
+    private OperationTarget Target(ReplicationJobDto job, string audit) =>
+        new(Datacenter, T("réplication {0}", job.Id), Passkey: PasskeyPlan.ForAudits([audit], AuditEntityTypes.VirtualMachine, count: 1));
+
+    private async Task RunAsync(ReplicationJobDto job)
+    {
+        var done = await _Runner.RunAsync(
+            new ConfirmDialogRequest(T("Lancer la réplication {0}", job.Id), T("Le job part tout de suite de {0} vers {1}.", job.Source ?? "", job.Target ?? ""), T("Lancer"),
+                Target: Target(job, AuditActions.ReplicationRun), Icon: "bi-play"),
+            () => _Api.RunReplicationAsync(Overview.Datacenter.Id, job.Id), T("Réplication {0}", job.Id));
+        if (done is not null)
+            await ReloadAsync();
+    }
+
+    private async Task ToggleAsync(ReplicationJobDto job)
+    {
+        var enable = job.Disabled;
+        var done = await _Runner.RunAsync(
+            new ConfirmDialogRequest(enable ? T("Remettre la réplication {0}", job.Id) : T("Couper la réplication {0}", job.Id),
+                enable
+                    ? T("Le job reprend à son prochain passage ; la copie sur {0} est remise à jour.", job.Target ?? "")
+                    : T("Le job est gardé mais ne tourne plus : la copie sur {0} vieillit jusqu'à sa remise.", job.Target ?? ""),
+                enable ? T("Remettre") : T("Couper la réplication"), Target: Target(job, AuditActions.ReplicationToggle),
+                Icon: enable ? "bi-play-circle" : "bi-slash-circle", Tone: enable ? ActionTone.Green : ActionTone.Yellow),
+            () => _Api.SetReplicationEnabledAsync(Overview.Datacenter.Id, job.Id, enable), T("Réplication {0}", job.Id));
+        if (done is not null)
+            await ReloadAsync();
+    }
+
+    private async Task DeleteAsync(ReplicationJobDto job)
+    {
+        var done = await _Runner.RunAsync(
+            new ConfirmDialogRequest(T("Supprimer la réplication {0}", job.Id),
+                T("La copie de {0} sur {1} est effacée au prochain passage (le job passe en « suppression en cours »). La VM, elle, ne bouge pas.", NameOf(job.VmId), job.Target ?? ""),
+                T("Supprimer la réplication"), Danger: true, HeavyTargetName: job.Id, Target: Target(job, AuditActions.ReplicationDelete), Icon: CommandIcons.Delete),
+            () => _Api.DeleteReplicationAsync(Overview.Datacenter.Id, job.Id, _Dialogs.Typed), T("Réplication {0}", job.Id));
+        if (done is not null)
+            await ReloadAsync();
+    }
+}

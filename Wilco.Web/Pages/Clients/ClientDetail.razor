@@ -1,0 +1,532 @@
+@page "/clients/{Code}"
+@using Entities.Settings
+@attribute [Authorize(Roles = UserRoles.UseClients)]
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject PublicSettingsState _Settings
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+@inject UiState _Ui
+
+@*
+    Page of a client, "operator view": header (building, name, code,
+    datacenter; Semaphore and Uptime Kuma, arming, ⋯ menu), red banner that names the problems, blue banner of the operation in progress
+    (the client is then locked: big buttons greyed out, the API refuses), big buttons (restart the application, restart all, stop or
+    start all, update, check all; those of level 2 only for whoever has it), quick access (Guacamole, RDP, portal, client's
+    address), then the compact tabs: Summary, Checks, Network, Operations, History. Each piece of information appears only once.
+*@
+<PageTitle>@T("{0} - {app}", _Detail?.Client.Name ?? Code)</PageTitle>
+
+@if (_Error is not null)
+{
+    @* Unknown client or outside permissions: the same "not found" as any address; retrying would change nothing. *@
+    if (_Error.Code == ApiErrorCodes.NotFound)
+    {
+        <NotFoundScreen/>
+    }
+    else
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    }
+}
+else if (_Detail is null)
+{
+    @* Page opened right away: the header known from the address, the page loads underneath with its spinner. *@
+    <section class="cs-head" aria-label="@T("Identité du client")">
+        <div class="cs-identity">
+            <span class="cs-identity-icon" aria-hidden="true"><i class="bi bi-buildings"></i></span>
+            <div class="cs-identity-text">
+                <h1>@Code<span class="cs-dot">.</span></h1>
+            </div>
+        </div>
+    </section>
+    <LoadingSpinner/>
+}
+else
+{
+    var d = _Detail;
+    var client = d.Client;
+    var tab = CurrentTab(d);
+    var canArm = d.CanOperate || d.CanRunOperations || d.CanDestroy;
+    var locked = d.Lock is not null;
+    var actionsOff = locked || _Busy || _Access.IsViewingAs;
+    var production = d.Datacenter.Protection == DatacenterProtection.Production;
+    @* Compact header outside Summary: the big action buttons stay on the Summary. *@
+    <section class="cs-head @(tab == SynthesisTab ? "" : "cs-head-compact")" aria-label="@T("Identité du client")">
+
+        <div class="cs-identity">
+            <span class="cs-identity-icon" aria-hidden="true"><i class="bi bi-buildings"></i></span>
+            <div class="cs-identity-text">
+                <h1>@client.Name<span class="cs-dot">.</span> @StateBadges(d)</h1>
+                <div class="cs-identity-meta">
+                    <span title="@T("Code du client")">@client.Code</span>
+                    <span title="@(d.Error ?? (production ? T("Datacenter du client (production), pool {0}", client.Pool) : T("Datacenter du client (test), pool {0}", client.Pool)))">
+                        <span class="cs-dc-dot @(d.Error is null ? "ok" : "down")" aria-hidden="true"></span>@d.Datacenter.Name
+                    </span>
+                    <CopyButton Compact Text="@ClipboardText.ClientState(d, _Checks, DateTimeOffset.UtcNow)" Label="@T("Copier l'état")"/>
+                    @if (d.Partner is { } partner)
+                    {
+                        @* The client's partner (at most one), link to its page for whoever keeps the register. *@
+                        @if (d.CanEdit)
+                        {
+                            <a href="@AppLinks.Partner(partner.Code)" title="@T("Fiche du partenaire")">@T("Partenaire : {0}", partner.Name)</a>
+                        }
+                        else
+                        {
+                            <span>@T("Partenaire : {0}", partner.Name)</span>
+                        }
+                    }
+                    @* The application version in the header (register, otherwise read by the checks). *@
+                    @if ((client.AppVersion ?? _Checks?.Version.Installed) is { Length: > 0 } installed)
+                    {
+                        <span title="@T("Version de l'application installée")">@T("v{0}", installed)<ChannelPill Version="@installed"/></span>
+                    }
+                </div>
+            </div>
+            <div class="cs-identity-actions">
+                @if (d.Links.Semaphore is { } semaphore)
+                {
+                    @* Icons with a label; ↗: external site. *@
+                    <a class="btn cs-tool cs-tool-link cs-tool-labeled" href="@semaphore" target="_blank" rel="noopener" title="@T("Environnements Semaphore du client")">
+                        <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Semaphore ↗")
+                    </a>
+                }
+                @if (d.Links.UptimeKuma is { } kuma)
+                {
+                    <a class="btn cs-tool cs-tool-link cs-tool-labeled" href="@kuma" target="_blank" rel="noopener" title="@T("Sondes du client dans Uptime Kuma")">
+                        <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Uptime Kuma ↗")
+                    </a>
+                }
+                @if (canArm)
+                {
+                    <ClientArmingStatus Code="@client.Code" Datacenter="d.Datacenter" RefreshKey="d"/>
+                }
+                <DropdownMenu @ref="_More">
+                    <Trigger Context="menu">
+                        <button class="btn btn-icon cs-tool @(menu.IsOpen ? "active" : "")" @onclick="menu.Toggle" title="@T("Autres actions : rafraîchir, fiche du registre, reproduire au labo")"
+                                aria-label="@T("Autres actions")" aria-haspopup="menu" aria-expanded="@menu.Expanded">
+                            <i class="bi bi-three-dots" aria-hidden="true"></i>
+                        </button>
+                    </Trigger>
+                    <ChildContent>
+                        <button class="vm-more-item" role="menuitem" @onclick="LoadAsync" disabled="@_Loading">
+                            <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Rafraîchir")
+                        </button>
+                        @* Phone: the header links move into this menu. *@
+                        @if (d.Links.Semaphore is { } semaphoreItem)
+                        {
+                            <a class="vm-more-item cs-more-link" role="menuitem" href="@semaphoreItem" target="_blank" rel="noopener">
+                                <i class="bi bi-list-task" aria-hidden="true"></i> @T("Semaphore")
+                            </a>
+                        }
+                        @if (d.Links.UptimeKuma is { } kumaItem)
+                        {
+                            <a class="vm-more-item cs-more-link" role="menuitem" href="@kumaItem" target="_blank" rel="noopener">
+                                <i class="bi bi-activity" aria-hidden="true"></i> @T("Uptime Kuma")
+                            </a>
+                        }
+                        <button class="vm-more-item" role="menuitem" @onclick="ShowBilanAsync">
+                            <i class="bi bi-clipboard-data" aria-hidden="true"></i> @T("Bilan")
+                        </button>
+                        @* The reports require read access to the inventory (Client support and the client operator do not have it). *@
+                        <AuthorizeView Roles="@UserRoles.ReadInventory">
+                        <a class="vm-more-item" role="menuitem" href="@($"/reports/vulnerabilities?client={Uri.EscapeDataString(client.Code)}")">
+                            <i class="bi bi-shield-exclamation" aria-hidden="true"></i> @T("Failles du client")
+                        </a>
+                        <a class="vm-more-item" role="menuitem" href="@($"/reports/backups?client={Uri.EscapeDataString(client.Code)}")">
+                            <i class="bi bi-archive" aria-hidden="true"></i> @T("Sauvegardes du client")
+                        </a>
+                        <a class="vm-more-item" role="menuitem" href="@($"/reports/services?client={Uri.EscapeDataString(client.Code)}")">
+                            <i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Services du client")
+                        </a>
+                        </AuthorizeView>
+                        @if (d.CanEdit && !_Access.IsViewingAs)
+                        {
+                            <a class="vm-more-item" role="menuitem" href="@($"{AppLinks.ClientsRegistry}?client={Uri.EscapeDataString(client.Code)}")"
+                               title="@T("Contact, version, fenêtre de maintenance, Semaphore, Guacamole, Uptime Kuma")">
+                                <i class="bi bi-pencil" aria-hidden="true"></i> @T("Fiche du registre")
+                            </a>
+                        }
+                        @if (d.CanEdit && !_Access.IsViewingAs && !client.IsDestroyed)
+                        {
+                            <button class="vm-more-item @ActionTones.Css(ActionTone.Red)" role="menuitem" @onclick="DeleteSheetAsync" title="@T("Seulement pour un client jamais déployé : ni machine dans son pool, ni déploiement")">
+                                <i class="bi bi-trash3" aria-hidden="true"></i> @T("Supprimer la fiche")
+                            </button>
+                        }
+                        @if (_CanUseLabo)
+                        {
+                            <a class="vm-more-item" role="menuitem" href="@ClientRules.ReproduceLink(client)" title="@T("Créer un environnement de labo pour reproduire un souci de ce client")">
+                                <i class="bi bi-box-seam" aria-hidden="true"></i> @T("Reproduire au labo")
+                            </a>
+                        }
+                    </ChildContent>
+                </DropdownMenu>
+            </div>
+        </div>
+
+        @* Same banner on all tabs: the head of the page does not change height from one tab to another. *@
+        @* Problems of the checks and alerts of the client (stopped VM, backup): one line each, its duration stuck to it, the sentence to say. *@
+        @{
+            IReadOnlyList<ClientProblemDto> bannerProblems = _Checks is { Pending: false } problemChecks ? problemChecks.Problems : [];
+            var bannerLines = ClientOperatorRules.BannerLines(bannerProblems, d.Alerts, client.Code, _Checks is { Pending: false } windowChecks && windowChecks.Maintenance.InWindow == true);
+        }
+        @if (bannerLines.Count > 0)
+        {
+            <div class="cs-alert" role="alert">
+                <span class="cs-banner-icon cs-banner-icon-danger" aria-hidden="true"><i class="bi bi-exclamation-triangle"></i></span>
+                <span class="cs-banner-text">
+                    @foreach (var line in bannerLines)
+                    {
+                        <span class="cs-alert-line">
+                            <strong>@line.Label</strong>
+                            @if (line.Since is { } since)
+                            {
+                                <span class="cs-muted">@(" " + T("depuis {0}", GuestSheetRules.AgeLabel(DateTimeOffset.UtcNow - since)))</span>
+                            }
+                            @if (line.VmId is { } vmId)
+                            {
+                                @* Stopped VM: "Explain" and, if the AI proposes a known action, "Solution: Start" (confirmation, arming, audit). *@
+                                <AiExplainButton @key="@($"vm-{vmId}")" Request="@ClientExplain(line)"
+                                                 Target="@AiSolutionRunner.ForGuest(d.Datacenter.Id, d.Datacenter.Name, vmId, d.Alerts.FirstOrDefault(a => a.VmId == vmId)?.Subject)"/>
+                            }
+                        </span>
+                        @if (line.Saying is { } saying)
+                        {
+                            @* To tell the client: a ready sentence by kind and by level, copied in one click. *@
+                            <span class="cs-say">@T("À dire au client : « {0} »", saying) <CopyButton Text="@saying" Compact Title="@T("Copier la phrase")"/></span>
+                        }
+                    }
+                </span>
+                <a class="cs-banner-link" href="@AppLinks.Client(client.Code, "controles")">@T("Contrôles")</a>
+            </div>
+        }
+
+        @if (d.Unfollowed.Count > 0)
+        {
+            @* Semaphore connector cut: the task is no longer followed, it no longer locks the client (unlocking recorded). *@
+            <div class="cs-lock cs-lock-unfollowed" role="status" aria-label="@T("Tâche non suivie")">
+                <span class="cs-banner-icon" aria-hidden="true"><i class="bi bi-eye-slash"></i></span>
+                <span class="cs-lock-body">
+                    @foreach (var run in d.Unfollowed)
+                    {
+                        <span class="cs-lock-line"><strong>@run.Label</strong>@(" " + T("· tâche n° {0} non suivie", run.TaskId))</span>
+                    }
+                    <span class="cs-lock-note">@T("Elle ne verrouille plus le client ; son résultat sera relu une fois Semaphore réglé.")</span>
+                </span>
+            </div>
+        }
+
+        @if (d.Lock is { } running)
+        {
+            var remaining = GuestSheetRules.RemainingLabel(running.Remaining);
+            <div class="cs-lock" role="status" aria-label="@T("Opération en cours")">
+                <span class="cs-banner-icon" aria-hidden="true"><i class="bi bi-gear"></i></span>
+                <span class="cs-lock-body">
+                    <span class="cs-lock-line">
+                        <strong>@running.Title</strong>
+                        @if (running is { Done: { } done, Total: { } total })
+                        {
+                            <span>@(" " + T("· {0} / {1} VM", done, total))</span>
+                        }
+                        else if (running.Fraction is { } fraction)
+                        {
+                            <span> · @GuestSheetRules.WholePercent(fraction)</span>
+                        }
+                        @if (remaining is not null)
+                        {
+                            <span> · @remaining</span>
+                        }
+                        @if (running.User is { } who)
+                        {
+                            <span class="cs-muted"> · @who</span>
+                        }
+                    </span>
+                    <span class="cs-lock-track @(running.Fraction is null ? "indeterminate" : "")">
+                        <span class="cs-lock-fill" style="width:@CssLength.Percent(running.Fraction ?? 0.3)"></span>
+                    </span>
+                    <span class="cs-lock-note">@T("Client verrouillé : tout est bloqué jusqu'à la fin (relances, arrêt, redémarrage, mise à jour, VPN, vérifications).")</span>
+                </span>
+                <button type="button" class="btn btn-link btn-sm cs-lock-link" @onclick="ShowLockTaskAsync">@T("Voir la tâche")</button>
+            </div>
+        }
+
+        @if (HasActions(d))
+        {
+            var advised = ClientOperatorRules.RelaunchAdvised(_Checks?.Services);
+            var offersStart = ClientOperatorRules.OffersStart(d.Vms);
+            <div class="cs-actions" role="group" aria-label="@T("Actions sur le client")" title="@(locked ? T("Client verrouillé par l'opération en cours") : null)">
+                @if (d.CanRelaunchApp)
+                {
+                    <button type="button" class="cs-action-btn btn-cmd cs-action-soft @(advised ? "cs-action-advised" : "")" disabled="@actionsOff"
+                            title="@ActionTitle(locked, advised ? T("Conseillé : un service de l'application est en panne. Relance les services (web, API, planificateur) sans redémarrer les VM") : T("Relance les services de l'application (web, API, planificateur) sans redémarrer les VM"))"
+                            @onclick="() => RunActionAsync(ClientActionKind.RelaunchApp)">
+                        <i class="bi bi-gear" aria-hidden="true"></i> @T("Relancer l'application") <small>@T("services seuls")</small>
+                        @if (advised)
+                        {
+                            <span class="cs-action-advice">@T("conseillé")</span>
+                        }
+                    </button>
+                }
+                @* "Shut down all" and "Force stop" in the ▾ of "Restart all": the action that cuts off the client is no longer a
+                   tile in place of "Start all"; client code and arming unchanged. *@
+                @if (d.CanLevel2 && d.Vms.Any(v => v.IsRunning))
+                {
+                    var offersStop = !offersStart;
+                    <div class="cs-action-split">
+                        <button type="button" class="cs-action-btn btn-cmd cs-action-soft @(offersStop ? "cs-action-main" : "")" disabled="@actionsOff" @onclick="() => RunActionAsync(ClientActionKind.RestartAll)"
+                                title="@ActionTitle(locked, T("Redémarre les VM du client dans l'ordre : base, puis application"))">
+                            <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Tout redémarrer")
+                        </button>
+                        @if (offersStop)
+                        {
+                            <button type="button" data-tone="none" class="cs-action-arrow cs-action-arrow-soft" disabled="@actionsOff" @onclick="() => _StopOpen = !_StopOpen"
+                                    aria-label="@T("Éteindre le client")" title="@T("Tout éteindre, forcer l'arrêt")"
+                                    aria-haspopup="menu" aria-expanded="@(_StopOpen ? "true" : "false")"><i class="bi bi-chevron-down" aria-hidden="true"></i></button>
+                            @if (_StopOpen)
+                            {
+                                <div class="vm-more-backdrop" @onclick="() => _StopOpen = false"></div>
+                                <div class="vm-more-menu cs-stop-menu" role="menu" @onclick="() => _StopOpen = false">
+                                    <button class="vm-more-item act-red" role="menuitem" @onclick="() => RunActionAsync(ClientActionKind.ShutdownAll)"
+                                            title="@T("Arrêt propre des VM du client, base en dernier (code du client à ressaisir)")">
+                                        <i class="bi bi-power" aria-hidden="true"></i> @T("Tout éteindre")
+                                    </button>
+                                    <button class="vm-more-item act-force" role="menuitem" @onclick="() => RunActionAsync(ClientActionKind.StopAll)"
+                                            title="@T("Coupe les VM immédiatement, comme débrancher le courant (code du client à ressaisir)")">
+                                        <i class="bi bi-x-octagon" aria-hidden="true"></i> @T("Forcer l'arrêt")
+                                    </button>
+                                </div>
+                            }
+                        }
+                    </div>
+                }
+                @if (d.CanLevel2 && offersStart)
+                {
+                    <button type="button" class="cs-action-btn btn-cmd cs-action-start" disabled="@actionsOff" @onclick="() => RunActionAsync(ClientActionKind.StartAll)"
+                            title="@ActionTitle(locked, T("Démarre les VM arrêtées du client : base, puis application"))">
+                        <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Tout démarrer")
+                    </button>
+                }
+                @* Big button only when a more recent version is known (or the version unreadable): up to date, the "Update" tile
+                   of the Operations tab remains for a deliberate reinstallation. *@
+                @if (d is { CanLevel2: true, UpdateOperation: { } update } && _Checks?.Version is not { UpdateAvailable: false, Level: ClientCheckLevel.Ok })
+                {
+                    var version = _Checks?.Version;
+                    <button type="button" class="cs-action-btn btn-cmd act-blue" disabled="@actionsOff" @onclick="() => OpenUpdateAsync(update)"
+                            title="@ActionTitle(locked, T("Opération « {0} » du catalogue (template Semaphore « {1} »)", update.Label, update.TemplateName))">
+                        <i class="bi bi-arrow-up-circle" aria-hidden="true"></i> @T("Mettre à jour l'application")
+                        <small>@VersionLine(version)</small>
+                    </button>
+                }
+                @if (_Checks is { CanCheck: true })
+                {
+                    <button type="button" class="cs-action-btn btn-cmd cs-action-check act-blue" disabled="@(actionsOff || _Checking || _Checks.Running)"
+                            title="@ActionTitle(locked, T("VPN, services, certificat, règles, sauvegardes, disques : lance les vérifications puis relit le client"))"
+                            @onclick="() => CheckAsync(ClientCheckScope.All)">
+                        <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier tout@@contrôle")
+                    </button>
+                }
+            </div>
+        }
+
+        <div class="cs-access" role="group" aria-label="@T("Accès rapides")">
+            @{
+                var guacamoleVms = d.Vms.Where(v => v.GuacamoleUrl is not null).ToList();
+                var main = MainVm(d.Vms);
+            }
+            @if (d.Links.Guacamole && guacamoleVms.Count > 0)
+            {
+                var first = guacamoleVms.Contains(main!) ? main! : guacamoleVms[0];
+                <div class="cs-access-split">
+                    <a class="cs-access-btn" href="@first.GuacamoleUrl" target="_blank" rel="noopener" title="@(T("Session Guacamole sur {0} (nouvel onglet)", first.Name))">
+                        <i class="bi bi-window-desktop" aria-hidden="true"></i> @T("Guacamole")
+                    </a>
+                    @if (guacamoleVms.Count > 1)
+                    {
+                        <button type="button" class="cs-access-arrow" @onclick="() => ToggleAccess(AccessMenu.Guacamole)" aria-label="@T("Choisir la VM (Guacamole)")" title="@T("Choisir la VM")"
+                                aria-haspopup="menu" aria-expanded="@(_AccessMenu == AccessMenu.Guacamole ? "true" : "false")"><i class="bi bi-chevron-down" aria-hidden="true"></i></button>
+                        @if (_AccessMenu == AccessMenu.Guacamole)
+                        {
+                            <div class="vm-more-backdrop" @onclick="() => _AccessMenu = AccessMenu.None"></div>
+                            <div class="vm-more-menu cs-access-menu" role="menu" @onclick="() => _AccessMenu = AccessMenu.None">
+                                @foreach (var vm in guacamoleVms)
+                                {
+                                    <a class="vm-more-item" role="menuitem" href="@vm.GuacamoleUrl" target="_blank" rel="noopener">
+                                        <i class="bi @VmIcon(vm)" aria-hidden="true"></i> @vm.Name
+                                    </a>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
+            }
+            @if (d.CanRdp && d.Vms.Any(v => v.IsRunning))
+            {
+                var runningVms = d.Vms.Where(v => v.IsRunning).ToList();
+                var target = main is { IsRunning: true } ? main : runningVms[0];
+                <div class="cs-access-split">
+                    <button type="button" class="cs-access-btn" @onclick="() => DownloadRdpAsync(target)" title="@(T("Fichier .rdp de {0} (adresse lue par l'agent QEMU)", target.Name))">
+                        <i class="bi bi-display" aria-hidden="true"></i> @T("RDP")
+                    </button>
+                    @if (runningVms.Count > 1)
+                    {
+                        <button type="button" class="cs-access-arrow" @onclick="() => ToggleAccess(AccessMenu.Rdp)" aria-label="@T("Choisir la VM (RDP)")" title="@T("Choisir la VM")"
+                                aria-haspopup="menu" aria-expanded="@(_AccessMenu == AccessMenu.Rdp ? "true" : "false")"><i class="bi bi-chevron-down" aria-hidden="true"></i></button>
+                        @if (_AccessMenu == AccessMenu.Rdp)
+                        {
+                            <div class="vm-more-backdrop" @onclick="() => _AccessMenu = AccessMenu.None"></div>
+                            <div class="vm-more-menu cs-access-menu" role="menu" @onclick="() => _AccessMenu = AccessMenu.None">
+                                @foreach (var vm in runningVms)
+                                {
+                                    <button class="vm-more-item" role="menuitem" @onclick="() => DownloadRdpAsync(vm)">
+                                        <i class="bi @VmIcon(vm)" aria-hidden="true"></i> @vm.Name
+                                    </button>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
+            }
+            @if (d.Links.Portal is { } portal)
+            {
+                <a class="cs-access-btn" href="@portal" target="_blank" rel="noopener" title="@T("Le client dans le portail (nouvel onglet)")">
+                    <i class="bi bi-grid-1x2" aria-hidden="true"></i> @T("Portail")
+                </a>
+            }
+            @if (_Checks?.AppUrl is { } url)
+            {
+                <span class="cs-url">
+                    <i class="bi bi-globe2" aria-hidden="true"></i>
+                    <a href="@url" target="_blank" rel="noopener" title="@T("Ouvrir l'application du client (nouvel onglet)")">@ClientOperatorRules.ShortUrl(url)</a>
+                    <CopyButton Compact Text="@url" Label="@T("Copier l'adresse du client")"/>
+                </span>
+            }
+        </div>
+    </section>
+
+    @if (d.Error is not null)
+    {
+        <div class="alert alert-warning"><i class="bi bi-exclamation-triangle"></i> @d.Error</div>
+    }
+
+    @* Failed or running deployment: recovery for whoever can deploy on this datacenter, the state for the others. *@
+    @if (client.DeployState != ClientDeployState.None)
+    {
+        @if (d.CanRecoverDeploy)
+        {
+            <ClientDeployRecoveryPanel Code="@client.Code" OnChanged="LoadAsync" OnAbandoned="OnDeployAbandoned"/>
+        }
+        else if (d.DeployRun is { } deployRun)
+        {
+            <div class="alert @(client.DeployState == ClientDeployState.Failed ? "alert-danger" : "alert-info")">
+                <i class="bi @(client.DeployState == ClientDeployState.Failed ? "bi-exclamation-octagon" : "bi-hourglass-split")"></i>
+                @if (client.DeployState == ClientDeployState.Failed)
+                {
+                    <span>
+                        @T("Déploiement en échec le {0} (tâche Semaphore n° {1}, lancée par {2}) : la fiche reste inactive. Une personne qui peut déployer un client sur {3} peut le relancer ou l'abandonner.",
+                            deployRun.EndedAt.GetValueOrDefault(deployRun.StartedAt).ToLocalTime().ToString(T("dd/MM/yyyy à HH:mm"), CultureInfo.CurrentCulture), deployRun.TaskId, deployRun.User, d.Datacenter.Name)
+                    </span>
+                }
+                else
+                {
+                    <span>
+                        @T("Déploiement en cours (tâche Semaphore n° {0}, lancée par {1}) : la fiche devient active s'il réussit ; il se suit dans l'onglet Opérations.", deployRun.TaskId, deployRun.User)
+                    </span>
+                }
+            </div>
+        }
+    }
+
+    @* "Semaphore is not set up" only once per page, here; the tabs do not repeat it. *@
+    @if (!d.Links.SemaphoreReady)
+    {
+        <ConnectorNotConfigured Name="Semaphore"/>
+    }
+
+    @* Tabs: compact menu on one line, icon to the left of a small label (like the page of a VM). *@
+    <div class="cs-tabs-band">
+    <nav class="cs-tabs" role="tablist" aria-label="@T("Onglets du client")" data-tab-fit>
+        @foreach (var (key, label, icon) in Tabs(d))
+        {
+            var active = tab == key;
+            <button type="button" class="dc-tab cs-tab @(active ? "active" : "")" role="tab" aria-selected="@(active ? "true" : "false")" title="@label" aria-label="@label" @onclick="() => SelectTab(key)" data-fit-item>
+                <i class="bi @icon" aria-hidden="true"></i><span class="tab-fit-label">@label</span>
+            </button>
+        }
+        @* Never on two lines: "⋯" then icons alone. *@
+        <TabFitMore Items="@([.. Tabs(d).Select(t => new SheetTab(t.Key, t.Label, t.Icon))])" Current="@tab" OnSelect="SelectTab"/>
+    </nav>
+    </div>
+
+    @switch (tab)
+    {
+        case SynthesisTab:
+            <ClientSummaryTab Detail="d" Checks="_Checks" Locked="actionsOff" OnRelaunchVpn="() => RunActionAsync(ClientActionKind.RelaunchVpn)"
+                              OnPower="args => PowerVmAsync(args.Vm, args.Action)" OnConsole="OpenConsoleAsync"
+                              CanChangeChannel="@(d is { CanLevel2: true, UpdateOperation: not null })" OnChangeChannel="ChangeChannelAsync"
+                              CanRange="@(d.CanEdit && !d.Client.IsDestroyed && !_Access.IsViewingAs)" OnRanged="LoadAsync"/>
+            break;
+        case "operations":
+            <ClientOperationsTab Detail="d" Busy="_Busy" Locked="locked" OnChanged="LoadAsync" Maintenance="_Checks?.Maintenance"/>
+            break;
+        case "controles":
+            <ClientChecksTab Detail="d" Checks="_Checks" Busy="@(_Checking || locked)" OnCheck="CheckAsync"/>
+            break;
+        case "network":
+            <ClientEnvironmentBlock Code="@client.Code"/>
+            <ClientNetworkTab Checks="_Checks" VmCount="d.Vms.Count"/>
+            break;
+        case "sondes":
+            <ProbesPanel ClientCode="@client.Code"/>
+            break;
+        default:
+            <div class="client-tab-card">
+                <ClientHistoryTab Code="@client.Code"/>
+            </div>
+            break;
+    }
+
+    @if (d.UpdateOperation is not null)
+    {
+        <ClientOperationDialog @ref="_UpdateDialog" Code="@client.Code" ClientName="@client.Name" Datacenter="d.Datacenter" OnLaunched="OnUpdateLaunchedAsync"
+                               Maintenance="_Checks?.Maintenance"/>
+    }
+    <TaskLogDialog @ref="_LogDialog"/>
+    <ClientBilanDialog @ref="_BilanDialog" Detail="d" Checks="_Checks"/>
+}
+
+@code {
+    /// <summary>State of the page: destroyed, deployment failed or in progress, disabled; partial view.</summary>
+    private static RenderFragment StateBadges(ClientDetailDto detail) => __builder =>
+    {
+        var client = detail.Client;
+        if (client.IsDestroyed)
+        {
+            <span class="badge badge-danger" title="@T("Environnement détruit le {0:dd/MM/yyyy HH:mm} par {1} ; fiche gardée pour l'historique", client.DestroyedAt!.Value.ToLocalTime(), PersonNames.Display(client.DestroyedBy))">@T("détruit")</span>
+        }
+        else if (client.DeployState == ClientDeployState.Failed)
+        {
+            <span class="badge badge-danger" title="@T("Son déploiement n'a pas réussi : la fiche reste inactive tant qu'il n'est pas relancé avec succès ou abandonné")">@T("déploiement en échec")</span>
+        }
+        else if (client.DeployState == ClientDeployState.Running)
+        {
+            <span class="badge badge-info" title="@T("La fiche devient active quand le déploiement réussit")">@T("déploiement en cours")</span>
+        }
+        else if (!client.Active)
+        {
+            <span class="badge badge-secondary" title="@T("Retiré de l'accueil ; fiche et historique gardés")">@T("désactivé")</span>
+        }
+
+        if (detail.Partial)
+        {
+            <span class="badge badge-secondary" title="@T("Votre périmètre ne couvre que certaines VM de ce client")">@T("vue partielle")</span>
+        }
+    };
+
+    /// <summary>Contacts and maintenance window in a frame under the confirmation message, as in the form of a catalogue operation.</summary>
+    private RenderFragment? MaintenanceNotice() =>
+        _Checks?.Maintenance is { } maintenance ? @<ClientMaintenanceNotice Maintenance="maintenance"/> : null;
+}

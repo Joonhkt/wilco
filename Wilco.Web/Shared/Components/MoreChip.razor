@@ -1,0 +1,54 @@
+@*
+    "+N" pill (IPs, tags of the inventory): the list of hidden items opens on hover, on click (or Enter / Space) and on focus;
+    it is laid over the page (hover-menus.js), never clipped by a scrolling table. Copyable: a "Copy" button per line.
+    The click does not bubble up to the table row (which would open the page). With Text, the pill carries this text instead of "+N" and the
+    list can open with a title (Heading): the "pending config" of the inventory and its changes.
+*@
+<span class="more-chip" @onclick:stopPropagation="true">
+    <button type="button" class="more-chip-btn @ButtonClass" aria-haspopup="true" aria-expanded="false"
+            aria-label="@(Text is null ? T("{0} : {1} de plus", Label, Items.Count) : Label)">@(Text ?? $"+{Items.Count}")</button>
+    <span class="more-chip-pop">
+        <span class="more-chip-list" role="list" aria-label="@(Heading ?? Label)">
+            @if (Heading is not null)
+            {
+                <span class="more-chip-head">@Heading</span>
+            }
+            @foreach (var item in Items)
+            {
+                <span class="more-chip-item" role="listitem">
+                    <span class="more-chip-text">@item</span>
+                    @if (Copyable)
+                    {
+                        <CopyButton Text="@item" Compact="true" Label="@T("Copier {0}", item)"/>
+                    }
+                </span>
+            }
+        </span>
+    </span>
+</span>
+
+@code {
+    /// <summary>Hidden items, shown in the list.</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<string> Items { get; set; } = [];
+
+    /// <summary>Name of the list ("Other IPs", "Other tags"), for screen readers.</summary>
+    [Parameter]
+    public string Label { get; set; } = T("Autres");
+
+    /// <summary>Text of the pill instead of "+N" ("pending config").</summary>
+    [Parameter]
+    public string? Text { get; set; }
+
+    /// <summary>Title at the head of the list ("2 pending config changes, for the next restart:").</summary>
+    [Parameter]
+    public string? Heading { get; set; }
+
+    /// <summary>Class of the pill (page-specific look).</summary>
+    [Parameter]
+    public string? ButtonClass { get; set; }
+
+    /// <summary>A "Copy" button per item.</summary>
+    [Parameter]
+    public bool Copyable { get; set; }
+}

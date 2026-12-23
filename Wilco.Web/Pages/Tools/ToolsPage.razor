@@ -1,0 +1,683 @@
+@page "/tools"
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@implements IDisposable
+@inject RouteResolver _Routes
+@inject IProxmoxApiClient _Api
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@inject PublicSettingsState _PublicSettings
+@using Entities.Settings
+@using Wilco.Pages.Links
+@using Wilco.Pages.Ceph
+@using Wilco.Pages.Datacenters
+
+<PageTitle>@T("Outils - {app}")</PageTitle>
+
+@*
+    Tools page: title alone (the datacenter is chosen in the tool), three groups (Nodes with the maintenance wizard as a
+    large navy tile, Bulk VMs, Plan), one tile per tool with its short description (red triangle: it migrates, stops or moves, reinforced
+    confirmation), the reports produced by the scripts, then the datacenter jobs. A chosen tool opens as a wizard, in the spirit of the
+    maintenance one: numbered steps (datacenter, choice, target, options, preview and launch), only one open at a time, the
+    filled ones collapsed into a clickable summary, those not yet accessible greyed out (ToolSteps); arming stays at the top of the page.
+*@
+<div class="tools-page">
+    @* One-window tools (Change the CPU): opened by their tile, over the tool grid. *@
+    <CpuBulkDialog @ref="_CpuBulk" Datacenters="@(_Datacenters ?? [])" MissingRight="WindowMissingRight"/>
+    <RamReclaimDialog @ref="_RamReclaim" Datacenters="@(_Datacenters ?? [])" MissingRight="WindowMissingRight"/>
+    <CephAlignDialog @ref="_CephRestart" Restart="true" Datacenters="@(_Datacenters ?? [])" MissingRight="@(id => MissingRightOn(Capabilities.NodesMaintenance, id))"/>
+    @if (_Tool is { Wizard: true } wizard)
+    {
+        @* Maintenance wizard: the datacenter and the server are chosen in the wizard (two squares), then move into its title;
+           arming stays at the top of the page. *@
+        <SectionContent SectionName="@PageSections.Actions">
+            <div class="header-actions" data-row-fit="actions">
+                <span data-rf-keep>
+                    @if (_Datacenter is not null)
+                    {
+                        <ArmingControl Datacenter="_Datacenter"/>
+                    }
+                </span>
+            </div>
+        </SectionContent>
+
+        @if (_ScheduleMissing)
+        {
+            <div class="alert alert-warning" role="status"><i class="bi bi-clock-history" aria-hidden="true"></i> @T("Programmation introuvable : déjà lancée ou annulée.")</div>
+        }
+        @* Maintenance of a node: a wizard (choice, action timeline, VM flow, a single job with subtasks) instead of the VM-by-VM preview. *@
+        @MissingRightNote(wizard)
+        @if (!ForeignNode(wizard))
+        {
+            <NodeMaintenanceWizard Datacenters="ToolDatacenters" PartialOnly="_PartialOnly" Datacenter="_Datacenter" Node="@Choice"
+                                   Nodes="@(_NodeStatusesDc == Dc ? _NodeStatuses : null)" DatacenterChanged="SelectDatacenter" NodeChanged="SelectChoice"
+                                   Preset="@(wizard.Steps is { } steps ? MaintenancePlanner.FocusPreset(steps) : MaintenancePlanner.Preset(Ops))" ByZone="@(Zones == "1")"
+                                   Steps="wizard.Steps" Heading="@(wizard.Heading ?? MaintenancePlanner.ClusterRebootHeading(Choice, Ops) ?? T("Maintenance"))" Schedule="_Schedule"
+                                   TitleHint="@T("{0} : remplace {1}. {2}", wizard.Title, wizard.Script, wizard.Description)"/>
+        }
+        <ApiErrorAlert Error="_Error" OnRetry="LoadNodeStatusesAsync" CssClass="mt-3"/>
+    }
+    else if (_Tool is null)
+    {
+        <section class="tools-head">
+            <h1 class="tools-title">@T("Outils")<span class="tools-title-dot" aria-hidden="true">.</span></h1>
+        </section>
+    }
+    else
+    {
+        @* Tool as a wizard: the datacenter is chosen at step 1; arming stays at the top of the page, as for maintenance. *@
+        <SectionContent SectionName="@PageSections.Actions">
+            <div class="header-actions" data-row-fit="actions">
+                <span data-rf-keep>
+                    @if (_Datacenter is not null)
+                    {
+                        <ArmingControl Datacenter="_Datacenter"/>
+                    }
+                </span>
+            </div>
+        </SectionContent>
+    }
+
+    @if (_Tool is null && !_ToolResolved && !string.IsNullOrEmpty(ToolId))
+    {
+        <LoadingSpinner/>
+    }
+    else if (_Tool is null)
+    {
+        @* Groups: Nodes (Maintenance first, on two columns, the Ceph tile last), Bulk VMs, Plan. The datacenter is chosen in the tool. *@
+        @* Nodes: always there ("Add a node" greyed out with its reason when the right is missing). *@
+        <section class="tools-group" aria-labelledby="tools-nodes-title">
+            <h2 id="tools-nodes-title" class="tools-subtitle"><span class="tools-subtitle-dot" aria-hidden="true"></span>@T("Nœuds")<small class="tools-count">@GroupCount(ToolGroup.Nodes)</small></h2>
+            <div class="tools-grid tile-grid">
+                @foreach (var tool in ToolCatalog.Tools.Where(t => t is { Wizard: true, Steps: null } && Offered(t)))
+                {
+                    <button type="button" class="tool-card tools-hero" title="@Hint(tool.Script, tool.Description)" @onclick="() => SelectTool(tool.Id)">
+                        <span class="tools-hero-shape tools-hero-shape-top" aria-hidden="true"></span>
+                        <span class="tools-hero-shape tools-hero-shape-bottom" aria-hidden="true"></span>
+                        <span class="tools-hero-icon" aria-hidden="true"><i class="bi @tool.Icon"></i></span>
+                        <span class="tools-hero-body">
+                            <strong class="tools-hero-name">@tool.TileTitle</strong>
+                            <span class="tools-hero-desc">@tool.Tagline</span>
+                            <span class="tools-pills">
+                                <span class="tools-pill tools-pill-accent">@T("Assistant")</span>
+                                <span class="tools-pill" title="@T("Opérations à cocher (Redémarrer ou Arrêter, l'un ou l'autre), chacune une sous-tâche de l'opération")">@Words.N(MaintenanceSteps, T("opération"), T("opérations"))</span>
+                            </span>
+                        </span>
+                        <span class="tools-hero-open">@T("Ouvrir") <i class="bi bi-arrow-right" aria-hidden="true"></i></span>
+                    </button>
+                }
+                @* Evacuate and Reintegrate: a tile like the others, opened on the maintenance wizard (reduced timeline). *@
+                @* Add a node right after maintenance, then the other node tools, the Ceph tile last. *@
+                @foreach (var tool in ToolCatalog.Tools.Where(t => t is { Optimization: false, Group: ToolGroup.Nodes, InCeph: false } && (!t.Wizard || t.Steps is not null) && (Offered(t) || t.IsNodeJoin)))
+                {
+                    @ToolTile(tool)
+                }
+            </div>
+        </section>
+
+        @if (AnyOffered(t => t is { Optimization: false, Group: ToolGroup.Vms }))
+        {
+        <section class="tools-group" aria-labelledby="tools-vms-title">
+            <h2 id="tools-vms-title" class="tools-subtitle"><span class="tools-subtitle-dot" aria-hidden="true"></span>@T("VM en masse")<small class="tools-count">@GroupCount(ToolGroup.Vms)</small></h2>
+            <div class="tools-grid tile-grid">
+                @foreach (var tool in ToolCatalog.Tools.Where(t => t is { Optimization: false, Group: ToolGroup.Vms } && Offered(t)))
+                {
+                    @ToolTile(tool)
+                }
+                @* Firewall profiles: their page, applied afterwards from the VM page, the datacenter page or the Inventory. *@
+                <a class="tool-card tools-tile" href="@AppLinks.FirewallProfiles" title="@T("Modèles de règles à poser sur des VM, des nœuds ou un datacenter")">
+                    <span class="tools-tile-icon" aria-hidden="true"><i class="bi bi-shield-lock"></i></span>
+                    <span class="tools-tile-text">
+                        <strong class="tools-tile-name">@T("Profils de pare-feu")<span class="tools-new">@T("Nouveau")</span></strong>
+                        <span class="tools-tile-desc">@T("Règles toutes prêtes, posées en un geste")</span>
+                    </span>
+                </a>
+                @* Guest agent: the VMs without a responding qemu-guest-agent, bulk enabling and installation procedure. *@
+                <a class="tool-card tools-tile" href="@AppLinks.GuestAgent" title="@T("Les VM sans agent invité qui répond, à activer en masse, avec la procédure d'installation")">
+                    <span class="tools-tile-icon" aria-hidden="true"><i class="bi bi-plug"></i></span>
+                    <span class="tools-tile-text">
+                        <strong class="tools-tile-name">@T("Agent invité")<span class="tools-new">@T("Nouveau")</span></strong>
+                        <span class="tools-tile-desc">@T("Les VM sans qemu-guest-agent qui répond")</span>
+                    </span>
+                </a>
+            </div>
+        </section>
+        }
+
+        @* Planners: backups (all datacenters as tabs) and actions. *@
+        <section class="tools-group" aria-labelledby="tools-plan-title">
+            <h2 id="tools-plan-title" class="tools-subtitle"><span class="tools-subtitle-dot" aria-hidden="true"></span>@T("Planifier")<small class="tools-count">@T("{0} outils", 3)</small></h2>
+            <div class="tools-grid tile-grid">
+                <a class="tool-card tools-tile" href="@AppLinks.BackupPlanner(Dc)" title="@T("Agenda des sauvegardes programmées, durées estimées, chevauchements, historique")">
+                    <span class="tools-tile-icon" aria-hidden="true"><i class="bi bi-calendar-week"></i></span>
+                    <span class="tools-tile-text">
+                        <strong class="tools-tile-name">@T("Planificateur de sauvegardes")</strong>
+                        <span class="tools-tile-desc">@T("Agenda des sauvegardes, durées et chevauchements")</span>
+                    </span>
+                </a>
+                <a class="tool-card tools-tile" href="@AppLinks.ActionPlanner" title="@T("Programme une suite d'actions, une fois ou à répéter, sur une sélection")">
+                    <span class="tools-tile-icon tools-accent-teal" aria-hidden="true"><i class="bi bi-calendar2-check"></i></span>
+                    <span class="tools-tile-text">
+                        <strong class="tools-tile-name">@T("Actions programmées")<span class="tools-new">@T("Nouveau")</span></strong>
+                        <span class="tools-tile-desc">@T("Programme une suite d'actions sur une sélection")</span>
+                        @if (_PlanSummary is { } planSummary)
+                        {
+                            <span class="tools-tile-count">@planSummary</span>
+                        }
+                    </span>
+                </a>
+                <a class="tool-card tools-tile" href="/tools/app-templates" title="@T("Modèles d'application à installer dans les VM, par l'écran ou MCP")">
+                    <span class="tools-tile-icon" aria-hidden="true"><i class="bi bi-box-seam"></i></span>
+                    <span class="tools-tile-text">
+                        <strong class="tools-tile-name">@T("Modèles d'application")<span class="tools-new">@T("Nouveau")</span></strong>
+                        <span class="tools-tile-desc">@T("Installer une application dans une VM depuis un modèle")</span>
+                    </span>
+                </a>
+            </div>
+        </section>
+
+        @* Node optimizations through the maintenance SSH key: a node-by-node panel (NodeTuningPanel), no VM-by-VM preview. *@
+        @if (AnyOffered(t => t.Optimization))
+        {
+        <section class="tools-reports" aria-labelledby="tools-optim-title">
+            <h2 id="tools-optim-title" class="tools-subtitle"><span class="tools-subtitle-dot" aria-hidden="true"></span>@T("Optimisations")</h2>
+            <div class="tools-report-grid tile-grid">
+                @foreach (var tool in ToolCatalog.Tools.Where(t => t.Optimization && Offered(t)))
+                {
+                    <button type="button" class="tool-card tools-report" title="@Hint(tool.Script, tool.Description)" @onclick="() => SelectTool(tool.Id)">
+                        <span class="tools-tile-icon tools-accent-blue" aria-hidden="true"><i class="bi @tool.Icon"></i></span>
+                        <span class="tools-report-name">@tool.TileTitle</span>
+                        <i class="bi bi-arrow-right tools-report-arrow" aria-hidden="true"></i>
+                    </button>
+                }
+            </div>
+        </section>
+        }
+
+        @* The reports have their own page (Reports menu): no duplicate here. *@
+
+        @* Danger zone, at the bottom: definitive actions, each on its own page. *@
+        <AuthorizeView Roles="@UserRoles.RemoveClusterNodes">
+            @* Member node only: removing a node requires the whole datacenter, the tile is not offered just to be refused. *@
+            @if (_Datacenters?.Any(d => _Access.HoldsOnDatacenter(Capabilities.NodesMaintenance, d.Id)) == true)
+            {
+            <section class="tools-reports tools-danger-zone" aria-labelledby="tools-danger-title">
+                <h2 id="tools-danger-title" class="tools-subtitle tools-danger-title"><span class="tools-subtitle-dot tools-danger-dot" aria-hidden="true"></span>@T("Zone dangereuse")</h2>
+                <div class="tools-report-grid tile-grid">
+                    <a class="tool-card tools-report tools-danger" href="@AppLinks.RemoveNode(Dc)" title="@T("Définitif : le nœud quitte le cluster (VM, HA, Ceph, pvecm delnode)")">
+                        <span class="tools-tile-icon" aria-hidden="true"><i class="bi bi-node-minus"></i></span>
+                        <span class="tools-report-name">@T("Retirer un nœud du cluster")</span>
+                        <i class="bi bi-arrow-right tools-report-arrow" aria-hidden="true"></i>
+                    </a>
+                </div>
+            </section>
+            }
+        </AuthorizeView>
+    }
+    else if (_Tool is { Optimization: true } optimization)
+    {
+        @* Optimisation: tool header, then the node-by-node panel (datacenter or PBS as squares, state read through the SSH key, setting). *@
+        <div class="mw tw">
+            <section class="mw-choice tw-head" aria-label="@T("Outil")">
+                <span class="tools-tile-icon tools-accent-blue" aria-hidden="true"><i class="bi @optimization.Icon"></i></span>
+                <div class="tw-head-text">
+                    <h1 class="mw-title" title="@T("Remplace {0}", optimization.Script)">@optimization.Title<span class="title-accent">.</span></h1>
+                </div>
+                <button type="button" class="btn btn-outline-secondary btn-sm ms-auto" @onclick="() => SelectTool(null)"><i class="bi bi-grid" aria-hidden="true"></i> @T("Tous les outils")</button>
+            </section>
+            <p class="tw-lead">@optimization.Description</p>
+            <NodeTuningPanel Tool="optimization" Datacenters="_Datacenters" Datacenter="_Datacenter" SelectedId="@Dc" DatacenterChanged="SelectDatacenter"/>
+        </div>
+    }
+    else if (_Tool is { Hub: true } cephHub)
+    {
+        @* Ceph tile: the datacenter, then the action as cards to choose (greyed out with their reason), then "Continue" opens the window or page of the action, like the old tile. *@
+        <div class="mw tw">
+            <section class="mw-choice tw-head" aria-label="@T("Outil")">
+                <span class="tools-tile-icon tw-head-icon @Accent(cephHub.Id)" aria-hidden="true"><i class="bi @cephHub.Icon"></i></span>
+                <div class="tw-head-text">
+                    <h1 class="mw-title" title="@T("Remplace {0}", cephHub.Script)">@cephHub.Title<span class="title-accent">.</span></h1>
+                </div>
+                <button type="button" class="btn btn-outline-secondary btn-sm ms-auto" @onclick="() => SelectTool(null)"><i class="bi bi-grid" aria-hidden="true"></i> @T("Tous les outils")</button>
+            </section>
+            <p class="tw-lead">@cephHub.Description</p>
+            @DatacenterStep
+            @if (_Datacenter is not null)
+            {
+                <PickSquares Label="@T("Action")" CssClass="tools-ceph-actions">
+                    @foreach (var action in ToolCatalog.CephActions)
+                    {
+                        var reason = CephActionReason(action);
+                        <PickSquare Icon="@action.Icon" Name="@action.TileTitle" Hint="@action.Tagline" Title="@Hint(action.Script, action.Description)" Selected="@(_HubAction == action.Id)"
+                                    Disabled="@(reason is not null)" DisabledReason="@reason" ShowReason="true" OnClick="() => _HubAction = action.Id">
+                            <NameExtra>
+                                @if (action.Danger)
+                                {
+                                    <i class="bi bi-shield-lock tools-ceph-shield" role="img" aria-label="@T("Confirmation renforcée")" title="@T("Confirmation renforcée")"></i>
+                                }
+                            </NameExtra>
+                        </PickSquare>
+                    }
+                    @{ var zoneReason = CephZoneReason; }
+                    <PickSquare Icon="bi-diagram-3" Name="@T("Maintenance par zone")" Hint="@T("Tout le cluster, une zone à la fois")" Selected="@(_HubAction == ToolsPageRules.CephZoneAction)"
+                                Title="@T("Maintenance de tout le cluster : les serveurs d'une même zone Ceph redémarrent ensemble")"
+                                Disabled="@(zoneReason is not null)" DisabledReason="@zoneReason" ShowReason="true" OnClick="() => _HubAction = ToolsPageRules.CephZoneAction"/>
+                </PickSquares>
+                <div class="tools-ceph-go">
+                    <button type="button" class="btn btn-primary" disabled="@(_HubAction is null || CephReason(_HubAction) is not null)" @onclick="ContinueCephAsync">
+                        <i class="bi bi-arrow-right" aria-hidden="true"></i>
+                        @(_HubAction is null ? T("Choisissez une action") : T("Continuer : {0}", CephActionName(_HubAction)))
+                    </button>
+                </div>
+            }
+        </div>
+    }
+    else if (_Tool is { IsNodeJoin: true } join)
+    {
+        @* Add a node: the datacenter, then the datacenter page's window (NodeJoinDialog) as is, opened by itself then by the button. *@
+        <div class="mw tw">
+            <section class="mw-choice tw-head" aria-label="@T("Outil")">
+                <span class="tools-tile-icon tw-head-icon @Accent(join.Id)" aria-hidden="true"><i class="bi @join.Icon"></i></span>
+                <div class="tw-head-text">
+                    <h1 class="mw-title" title="@T("Remplace {0}", join.Script)">@join.Title<span class="title-accent">.</span></h1>
+                </div>
+                <button type="button" class="btn btn-outline-secondary btn-sm ms-auto" @onclick="() => SelectTool(null)"><i class="bi bi-grid" aria-hidden="true"></i> @T("Tous les outils")</button>
+            </section>
+            <p class="tw-lead">@join.Description</p>
+            @MissingRightNote(join)
+            @DatacenterStep
+            @if (_Datacenter is not null && MissingRightText(join) is null)
+            {
+                <div class="tools-ceph-go">
+                    <button type="button" class="btn btn-primary" disabled="@(_JoinNodesDc != Dc)" @onclick="() => _Join!.ShowAsync()"><i class="bi @join.Icon" aria-hidden="true"></i> @T("Ajouter un nœud")</button>
+                </div>
+                <NodeJoinDialog @ref="_Join" Datacenter="@(new DatacenterRef(_Datacenter.Id, _Datacenter.Name, _Datacenter.Protection))" Nodes="_JoinNodes" OnDone="LoadJoinNodesAsync"/>
+            }
+        </div>
+    }
+    else if (_Tool is { CephAction: { } cephAction } cephTool)
+    {
+        @* Ceph page action opened without a datacenter (palette, several datacenters): the datacenter as squares, then the Ceph page, the action open. *@
+        <div class="mw tw">
+            <section class="mw-choice tw-head" aria-label="@T("Outil")">
+                <span class="tools-tile-icon tw-head-icon @Accent(cephTool.Id)" aria-hidden="true"><i class="bi @cephTool.Icon"></i></span>
+                <div class="tw-head-text">
+                    <h1 class="mw-title" title="@T("Remplace {0}", cephTool.Script)">@cephTool.Title<span class="title-accent">.</span></h1>
+                </div>
+                <button type="button" class="btn btn-outline-secondary btn-sm ms-auto" @onclick="() => SelectTool(null)"><i class="bi bi-grid" aria-hidden="true"></i> @T("Tous les outils")</button>
+            </section>
+            <p class="tw-lead">@cephTool.Description</p>
+            @MissingRightNote(cephTool)
+            <PickSquares Label="Datacenter">
+                @foreach (var dc in _Datacenters ?? [])
+                {
+                    <PickSquare Icon="bi-buildings-fill" Name="@dc.Name" Hint="@ToolChoiceHints.Datacenter(dc.Protection, dc.Description)"
+                                OnClick="() => _Navigation.NavigateTo(AppLinks.CephAction(dc.Id, cephAction))"/>
+                }
+            </PickSquares>
+        </div>
+    }
+    else if (_Tool is { Setup: true } setup)
+    {
+        @* Configure Ceph: tool header, then a single page (datacenter, nodes and roles, disks, target and arming, launch). *@
+        <div class="mw tw">
+            <section class="mw-choice tw-head" aria-label="@T("Outil")">
+                <span class="tools-tile-icon tw-head-icon @Accent(setup.Id)" aria-hidden="true"><i class="bi @setup.Icon"></i></span>
+                <div class="tw-head-text">
+                    <h1 class="mw-title">@setup.Title<span class="title-accent">.</span></h1>
+                </div>
+                <button type="button" class="btn btn-outline-secondary btn-sm ms-auto" @onclick="() => SelectTool(null)"><i class="bi bi-grid" aria-hidden="true"></i> @T("Tous les outils")</button>
+            </section>
+            <p class="tw-lead">@setup.Description</p>
+            @MissingRightNote(setup)
+            <CephSetupPanel Datacenters="_Datacenters" Datacenter="_Datacenter" DatacenterChanged="SelectDatacenter"/>
+        </div>
+    }
+    else if (_Tool is { Wizard: false } tool)
+    {
+        <div class="mw tw">
+            <section class="mw-choice tw-head" aria-label="@T("Outil")">
+                <span class="tools-tile-icon @Accent(tool.Id)" aria-hidden="true"><i class="bi @tool.Icon"></i></span>
+                <div class="tw-head-text">
+                    <h1 class="mw-title" title="@T("Remplace {0}", tool.Script)">@tool.Title<span class="title-accent">.</span></h1>
+                </div>
+                <button type="button" class="btn btn-outline-secondary btn-sm ms-auto" @onclick="() => SelectTool(null)"><i class="bi bi-grid" aria-hidden="true"></i> @T("Tous les outils")</button>
+            </section>
+            <WizardStepper Current="ToolStepNow"/>
+            <p class="tw-lead">@tool.Description</p>
+            @MissingRightNote(tool)
+
+            <ol class="tw-steps" aria-label="@T("Étapes")">
+                @foreach (var step in ToolSteps.Views(StepInput, _Open))
+                {
+                    <li class="tw-step tw-step-@step.State.ToString().ToLowerInvariant() @(step.State == ToolStepState.Current ? "mw-card" : "")"
+                        aria-current="@(step.State == ToolStepState.Current ? "step" : null)">
+                        @if (step.State is ToolStepState.Done or ToolStepState.Ready)
+                        {
+                            <button type="button" class="tw-step-head" @onclick="() => OpenStep(step.Kind)" title="@T("Revenir sur cette étape")">
+                                <span class="tw-num" aria-hidden="true">@step.Number</span>
+                                <span class="tw-step-title">@T("Étape {0} · {1}", step.Number, StepTitle(tool, step.Kind))</span>
+                                <span class="tw-summary">@StepSummary(tool, step.Kind)</span>
+                                <span class="tw-edit">@(step.State == ToolStepState.Ready ? T("Ouvrir") : T("Modifier"))</span>
+                            </button>
+                        }
+                        else
+                        {
+                            <div class="tw-step-head">
+                                <span class="tw-num" aria-hidden="true">@step.Number</span>
+                                <span class="tw-step-title">@T("Étape {0} · {1}", step.Number, StepTitle(tool, step.Kind))</span>
+                                @if (step.State == ToolStepState.Locked)
+                                {
+                                    <span class="tw-summary">@T("après l'étape {0}", step.Number - 1)</span>
+                                }
+                            </div>
+                        }
+                        @if (step.State == ToolStepState.Current)
+                        {
+                            <div class="tw-step-body">
+                                @StepBody(tool, step.Kind)
+                            </div>
+                        }
+                    </li>
+                }
+            </ol>
+        </div>
+    }
+
+    @* The operation history stays in Tasks › Operations. *@
+</div>
+
+@code {
+    /// <summary>Step 1: the datacenters read in full, as squares (protection and description as a hint).</summary>
+    private RenderFragment DatacenterStep => __builder =>
+    {
+        @if (ToolDatacenters is not { Count: > 0 } && _DatacentersError is { } datacentersError)
+        {
+            @* Unreadable datacenters: the error, never "No datacenter". *@
+            <ApiErrorAlert Error="datacentersError" OnRetry="LoadDatacentersAsync"/>
+        }
+        else if (ToolDatacenters is not { } datacenters)
+        {
+            @* Step loading: the block indicator (80 px), never the small inline one (at least 40 px). *@
+            <LoadingSpinner/>
+        }
+        else if (datacenters.Count == 0 && _PartialOnly)
+        {
+            <p class="text-muted mb-0">@T("Vous ne voyez qu'une partie de vos datacenters (page Droits) : cet outil porte sur un datacenter entier.")</p>
+        }
+        else if (datacenters.Count == 0)
+        {
+            <p class="text-muted mb-0">
+                @T("Aucun datacenter.")
+                <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                    @T("Ajoutez-en un dans") <a href="/infrastructure">@T("Administration › Datacenters et PBS")</a>.
+                </AuthorizeView>
+            </p>
+        }
+        else
+        {
+            <PickSquares Label="Datacenter">
+                @foreach (var dc in datacenters)
+                {
+                    <PickSquare Icon="bi-buildings-fill" Name="@dc.Name" Hint="@ToolChoiceHints.Datacenter(dc.Protection, dc.Description)" Selected="@(dc.Id == Dc)"
+                                OnClick="() => ChooseDatacenter(dc.Id)"/>
+                }
+            </PickSquares>
+        }
+    };
+
+    private RenderFragment MissingRightNote(ToolInfo tool) => __builder =>
+    {
+        if (MissingRightText(tool) is { } missing)
+        {
+            <div class="alert alert-warning" role="status"><i class="bi bi-person-lock" aria-hidden="true"></i> @missing</div>
+        }
+    };
+
+    /// <summary>Step 2: source nodes or storages of the tool, as squares, with their hint (VMs, RAM, VMs to bring back, disks).</summary>
+    private RenderFragment ChoiceStep(ToolInfo tool) => __builder =>
+    {
+        // A direct link to a choice absent from the list (node gone offline…) keeps it visible, chosen.
+        var choices = ToolsPageRules.ChoicesWithLink(Choice, _SourceChoices);
+        <ApiErrorAlert Error="_Error" OnRetry="LoadPreviewAsync"/>
+        @if (choices.Count == 0 && _Loading)
+        {
+            @* Step loading: the block indicator (80 px), never the small inline one (at least 40 px). *@
+            <LoadingSpinner/>
+        }
+        else if (choices.Count == 0)
+        {
+            <p class="text-muted mb-0">@(tool.Id == ToolIds.DiskMove ? T("Aucun stockage ne porte de disque déplaçable.") : T("Aucun nœud en ligne."))</p>
+        }
+        else
+        {
+            <PickSquares Label="@tool.ChoiceLabel">
+                @foreach (var choice in choices)
+                {
+                    <PickSquare Icon="@(tool.Id == ToolIds.DiskMove ? StorageIcon : NodeIcon)" Name="@choice" Hint="@_SourceHints.GetValueOrDefault(choice)"
+                                Selected="@(choice == Choice)" OnClick="() => ChooseChoice(choice)"/>
+                }
+            </PickSquares>
+        }
+    };
+
+    /// <summary>Step 3 of Move disks: possible target storages (present on all concerned nodes), with type and free space.</summary>
+    private RenderFragment TargetStep(ToolInfo tool) => __builder =>
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadPreviewAsync"/>
+        @if (_Preview is null)
+        {
+            @* Step loading: the block indicator (80 px), never the small inline one (at least 40 px). *@
+            <LoadingSpinner/>
+        }
+        else if (_Preview.Choices.Count == 0)
+        {
+            <p class="text-muted mb-0">@T("Aucun stockage n'est présent sur tous les nœuds qui portent ces disques.")</p>
+        }
+        else
+        {
+            <PickSquares Label="@tool.TargetLabel">
+                @foreach (var target in _Preview.Choices)
+                {
+                    <PickSquare Icon="@StorageIcon" Name="@target" Hint="@_Preview.ChoiceHints.GetValueOrDefault(target)" Selected="@(target == _Target)"
+                                OnClick="() => ChooseTarget(target)"/>
+                }
+            </PickSquares>
+        }
+    };
+
+    /// <summary>Options: tool checkboxes (HA maintenance according to the node state, with what it will do), parallelism, then the preview.</summary>
+    private RenderFragment OptionsStep(ToolInfo tool) => __builder =>
+    {
+        <div class="tw-options">
+            @foreach (var option in tool.AllOptions.Where(o => OptionVisible(o) && o.Rounds))
+            {
+                @* Exclusive choice as two circles, like the maintenance wizard timeline: "yes" or "no", the chosen one in blue. *@
+                var on = OptionValue(option.Id);
+                <div class="tw-rounds" role="radiogroup" aria-label="@option.Label">
+                    <label class="tw-round @(on ? "tw-round-on" : "")">
+                        <input type="radio" class="visually-hidden" name="@($"tw-{option.Id}")" checked="@on" @onchange="() => SetOptionAsync(option, true)"/>
+                        <span class="tw-dot"><i class="bi @CommandIcons.Reboot" aria-hidden="true"></i></span>
+                        <b>@option.Label</b>
+                        <span class="tw-round-sub">@option.OnHint</span>
+                    </label>
+                    <label class="tw-round @(on ? "" : "tw-round-on")">
+                        <input type="radio" class="visually-hidden" name="@($"tw-{option.Id}")" checked="@(!on)" @onchange="() => SetOptionAsync(option, false)"/>
+                        <span class="tw-dot"><i class="bi bi-dash-circle" aria-hidden="true"></i></span>
+                        <b>@option.OffLabel</b>
+                        <span class="tw-round-sub">@option.OffHint</span>
+                    </label>
+                </div>
+            }
+            @foreach (var option in tool.AllOptions.Where(o => OptionVisible(o) && !o.Rounds))
+            {
+                var ha = option.Id == ToolOptionIds.HaMaintenance;
+                var enabled = !ha || HaOffer.Enabled;
+                <label class="tw-option @(enabled ? "" : "tw-option-disabled")">
+                    <input type="checkbox" class="form-check-input" checked="@OptionValue(option.Id)" disabled="@(!enabled)"
+                           @onchange="e => SetOptionAsync(option, e.Value is true)"/>
+                    <span class="tw-option-text">
+                        <span class="tw-option-label">@option.Label</span>
+                        @if (ha && HaOffer.Hint is { } hint)
+                        {
+                            <span class="tw-option-hint">@hint</span>
+                        }
+                    </span>
+                </label>
+            }
+            @if (tool.Option(ToolOptionIds.HaMaintenance) is not null && !HaOffer.Visible && _Preview is not null)
+            {
+                <p class="tw-option-hint mb-0">@T("{0} n'est pas en maintenance HA : rien à en sortir.", Choice)</p>
+            }
+            <label class="tw-parallel" title="@T("Étapes menées en même temps")">
+                @T("En parallèle")
+                <input type="number" min="1" max="@_MaxParallelism" @bind="_Parallelism" aria-label="@T("Étapes en parallèle")"/>
+            </label>
+        </div>
+        <div class="tw-actions">
+            <button type="button" class="btn btn-primary" @onclick="() => OpenStep(ToolStepKind.Preview)"><i class="bi bi-eye" aria-hidden="true"></i> @T("Voir l'aperçu")</button>
+        </div>
+    };
+
+    /// <summary>Last step: notes, projection, VM-by-VM selection and "Run" (preview computed by the API, nothing is changed).</summary>
+    private RenderFragment PreviewStep(ToolInfo tool) => __builder =>
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadPreviewAsync"/>
+        @if (_Preview is { Blocked: { } blocked })
+        {
+            @* Tool refused on this datacenter (HA on a 2-node cluster without a QDevice): the explanation, and nothing to run. *@
+            <div class="alert alert-danger mb-0 tool-blocked"><i class="bi bi-shield-exclamation"></i> <span>@blocked
+                @if (_Preview.BlockedJobId is { } blockingJob)
+                {
+                    <a href="@JobRules.PagePath(blockingJob)">@T("Voir l'opération")</a>
+                }
+            </span></div>
+            @foreach (var note in _Preview.Notes)
+            {
+                <div class="tool-note"><i class="bi bi-info-circle"></i> @note</div>
+            }
+        }
+        else if (_Preview is { } preview)
+        {
+            @foreach (var note in preview.Notes)
+            {
+                <div class="tool-note"><i class="bi bi-info-circle"></i> @note</div>
+            }
+            @* Rebalancing: the plan (rings per node, one line per migration) replaces the projection and the table. *@
+            var planned = preview.Moves.Count > 0;
+            @if (preview.Projection.Count > 0 && !planned)
+            {
+                <RamProjection Projection="preview.Projection" RamThresholds="(preview.RamWarningPercent, preview.RamCriticalPercent)"/>
+            }
+
+            @if (preview.Items.Count > 0)
+            {
+                var applicable = preview.Items.Where(i => i.Applicable && Refusal(i) is null).ToList();
+                var proposed = applicable.Where(i => i.Preselected).ToList();
+                <div class="bulk-bar mt-3">
+                    <span>
+                        @Strong(T("**{0}** {1} sur {2}", _Selected.Count, Words.Of(_Selected.Count, T("sélectionné"), T("sélectionnés")), Words.N(applicable.Count, T("applicable"), T("applicables"))))
+                        @if (proposed.Count < applicable.Count)
+                        {
+                            <span title="@T("Faisables mais pas cochés d'office : la remarque dit pourquoi")"> · @T("{0} à cocher à la main", applicable.Count - proposed.Count)</span>
+                        }
+                        · @Words.N(preview.Items.Count - applicable.Count, T("exclu"), T("exclus"))
+                    </span>
+                    <button class="btn btn-link btn-sm" @onclick="() => SelectAll(proposed)" title="@T("Tout ce qui est proposé d'office")">@T("Tout")</button>
+                    <button class="btn btn-link btn-sm" @onclick="_Selected.Clear">@T("Aucun")</button>
+                    <CsvExportButton FileName="@($"outil-{tool.Id}")" Build="ExportPreview"/>
+                    <RefreshButton OnClick="LoadPreviewAsync" Loading="@(_Loading)" Title="@T("Recalculer l'aperçu")" />
+                    @* The tools on this whole datacenter, as the API checks them (not only the role); in "view as", the button greyed out, never a missing right. *@
+                    @if (CanLaunch(tool) || _Access.IsViewingAs)
+                    {
+                        <button class="btn btn-lg btn-cmd @LaunchButton(tool) ms-auto" @onclick="ApplyAsync"
+                                disabled="@(_Selected.Count == 0 || _Applying || (tool.TargetLabel is not null && string.IsNullOrEmpty(_Target)) || _Access.IsViewingAs)">
+                            <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Lancer sur {0}", SelectedText)
+                        </button>
+                    }
+                </div>
+                @if (planned)
+                {
+                    <RebalancePlanView Projection="preview.Projection" RamThresholds="(preview.RamWarningPercent, preview.RamCriticalPercent)" Moves="preview.Moves" Selected="_Selected" Toggle="e => Toggle(e.Key, e.On)"
+                                       OnExclude="ExcludeNodeAsync" Busy="_Loading"/>
+                }
+                else
+                {
+                <div class="table-responsive">
+                    <table class="table table-sm tool-table">
+                        <thead>
+                        <tr>
+                            <th style="width:36px"></th>
+                            <th>VM</th>
+                            <th>@T("Nœud")</th>
+                            <th>@T("État")</th>
+                            <th>@T("Actuel")</th>
+                            <th>@T("Proposé")</th>
+                            <th>@T("Remarque")</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var item in preview.Items)
+                        {
+                            var key = Key(item);
+                            var refusal = Refusal(item);
+                            <tr class="@(item.Applicable && refusal is null ? "" : "tool-row-excluded") @(_Selected.Contains(key) ? "row-selected" : "")">
+                                <td>
+                                    <input type="checkbox" class="form-check-input" disabled="@(!item.Applicable || refusal is not null)" checked="@_Selected.Contains(key)"
+                                           @onchange="e => Toggle(key, e.Value is true)" aria-label="@T("Sélectionner {0}", item.VmId)"/>
+                                </td>
+                                <td>
+                                    <a href="@AppLinks.Guest(Dc ?? "", item.VmId)" class="fw-semibold">@item.VmId</a> @item.Name
+                                    @if (item.Type == GuestType.Lxc)
+                                    {
+                                        <span class="badge badge-secondary">CT</span>
+                                    }
+                                </td>
+                                <td>@item.Node</td>
+                                <td><GuestStatus Status="@item.Status"/></td>
+                                <td class="small">@item.Current</td>
+                                <td class="small fw-semibold text-nowrap">@(tool.TargetLabel is not null && !string.IsNullOrEmpty(_Target) ? $"→ {_Target}" : item.Proposed)</td>
+                                <td class="small @(item is { Applicable: true, Preselected: true } && refusal is null ? "text-muted" : "text-warning")">@(refusal ?? item.Reason)</td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+                }
+            }
+            else if (preview.Projection.Count == 0)
+            {
+                @* Rebalancing (projection): the plan note, above, alone says why nothing moves ("Nothing
+                   leaves pve-demo2" then "everything is already compliant"). *@
+                <div class="empty-state"><i class="bi bi-check2-circle"></i><p>@T("Rien à faire : tout est déjà conforme.")</p></div>
+            }
+        }
+        else if (_Loading)
+        {
+            <LoadingSpinner/>
+        }
+    };
+
+    /// <summary>Tile of a tool: icon, short name, short description; the equivalent commands and the detail stay on hover.</summary>
+    private RenderFragment ToolTile(ToolInfo tool) => __builder =>
+    {
+        // "Add a node" without the right: greyed out, the reason on hover (the other tiles are removed when not allowed).
+        var reason = tool.IsNodeJoin ? MissingRightText(tool) : null;
+        <DisabledReason Reason="@reason">
+            <button type="button" class="tool-card tools-tile" disabled="@(reason is not null)" title="@Hint(tool.Script, tool.Description)" @onclick="() => OpenToolAsync(tool)">
+                <span class="tools-tile-icon @Accent(tool.Id)" aria-hidden="true"><i class="bi @tool.Icon"></i></span>
+                <span class="tools-tile-text">
+                    <strong class="tools-tile-name">@tool.TileTitle</strong>
+                    <span class="tools-tile-desc">@tool.Tagline</span>
+                </span>
+                @if (tool.Danger)
+                {
+                    @* Discreet (on hover): the reinforced confirmation handles the risk, the tool is not in error. *@
+                    <i class="bi bi-shield-lock tools-tile-danger" role="img" aria-label="@T("Confirmation renforcée")" title="@T("Confirmation renforcée")"></i>
+                }
+            </button>
+        </DisabledReason>
+    };
+}

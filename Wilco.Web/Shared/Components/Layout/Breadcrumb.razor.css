@@ -1,0 +1,65 @@
+/* Breadcrumb trail (Breadcrumb): each step is a pill (link, or current page), separated by "/". The list is pulled back by
+   half a rem: despite the background of its pill, the text of the first step stays aligned with the page title. */
+
+.breadcrumb {
+    display: flex;
+    flex-wrap: wrap;
+    margin: 0 0 0 -0.5rem;
+    padding: 0;
+    font-size: 0.875rem;
+    list-style: none;
+    background: transparent;
+}
+
+/* Current page alone (Dashboard): its pill has a background, it aligns with the title. */
+.breadcrumb:has(> .breadcrumb-item.active:first-child) { margin-left: 0; }
+
+.breadcrumb-item { display: flex; align-items: center; }
+.breadcrumb-item + .breadcrumb-item::before { content: '/'; padding: 0 0.125rem; color: var(--text-disabled); }
+.breadcrumb-item i { font-size: 0.75rem; }
+
+/* Never underlined: a link gets a grey background on hover; the current page, at the end of the trail, has a light orange background and bold (at
+   the end of the trail, this bold moves nothing). */
+.breadcrumb-item a,
+.breadcrumb-item.active {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.2rem 0.5rem;
+    border-radius: var(--radius-7);
+}
+
+.breadcrumb-item a { color: var(--primary-text); text-decoration: none; }
+.breadcrumb-item a:is(:hover, :focus-visible) { color: var(--primary-text); background: var(--tab-hover-bg); text-decoration: none; }
+.breadcrumb-item.active { color: var(--selected-text); background: var(--selected-bg); font-weight: var(--selected-weight); }
+
+/* "← client": back to the page one came from, at the head of the trail, with no separator after it. */
+.breadcrumb-back { margin-right: 0.5rem; }
+.breadcrumb-back + .breadcrumb-item::before { content: none; }
+
+/* Small screen: a single line, no icons; the middle steps are truncated with "…", the current page stays whole. The list
+   gets back its half rem of pull: a short name ("Lab") is not clipped. */
+@media (max-width: 640px) {
+    .breadcrumb-nav { min-width: 0; max-width: 100%; }
+    .breadcrumb { flex-wrap: nowrap; min-width: 0; max-width: calc(100% + 0.5rem); }
+    .breadcrumb-item { flex-shrink: 1; min-width: 0; }
+    .breadcrumb-item.active { flex-shrink: 0; max-width: 70%; }
+    .breadcrumb-item i { display: none; }
+
+    .breadcrumb-item a,
+    .breadcrumb-item.active {
+        display: block;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+}
+
+/* Phone: the current page alone, in full (truncated beginnings of names said nothing). */
+@media (max-width: 575px) {
+    .breadcrumb { margin-left: 0; max-width: 100%; }
+    .breadcrumb-item:not(.active) { display: none; }
+    /* The current page wraps rather than being cut off with "…" when the badge and read-only mode take its space. */
+    .breadcrumb-item.active { max-width: 100%; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+    .breadcrumb-item + .breadcrumb-item::before { content: none; }
+}

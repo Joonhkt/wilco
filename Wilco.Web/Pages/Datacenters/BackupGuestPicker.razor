@@ -1,0 +1,142 @@
+@*
+    List of the VMs of a scheduled backup, as in Proxmox: the VM name
+    and a few facts, with filters. A single list for "Chosen" (check = back up) and for "All" (check = exclude):
+    search by name, number or tag, Node / Type / State filters, "Checked" (or "Excluded"), "Check all N", columns number, name, node, type,
+    state. A checked number that no longer exists stays at the top, "VM 105 (not found)": nothing is lost silently. Rules:
+    BackupJobPickRules.
+*@
+@{
+    var matching = BackupJobPickRules.Matching(Guests, _Filter);
+    var narrowed = BackupJobPickRules.Narrow(matching, _Nodes, _Types, _States);
+    var shown = BackupJobPickRules.Shown(narrowed, _PickFilter, Picked, Never);
+    var toCheck = BackupJobPickRules.ToCheck(shown, Picked);
+    var narrowing = _Filter.Trim().Length > 0 || _Nodes.Count + _Types.Count + _States.Count > 0;
+    IReadOnlyList<int> gone = narrowing || _PickFilter == BackupPickFilter.NeverBackedUp ? [] : BackupJobPickRules.Missing(Picked, Guests);
+}
+<div class="sv-search">
+    <i class="bi bi-search" aria-hidden="true"></i>
+    <input class="form-control" placeholder="@T("Chercher une VM : nom, n°, tag")" value="@_Filter" @oninput="e => _Filter = e.Value?.ToString() ?? string.Empty"
+           aria-label="@T("Chercher une VM")"/>
+    @if (_Filter.Length > 0)
+    {
+        <button type="button" class="sv-clear" aria-label="@T("Effacer la recherche")" @onclick="() => _Filter = string.Empty"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+    }
+</div>
+<div class="sv-filters">
+    <MultiSelect TValue="string" Label="@T("Nœud")" AllLabel="@T("Tous les nœuds")" Icon="bi-hdd-rack" Options="NodeOptions" Selected="_Nodes" SelectedChanged="set => _Nodes = set"/>
+    <MultiSelect TValue="GuestType" Label="@T("Type")" AllLabel="@T("Tous les types")" Icon="bi-display" Options="TypeOptions" Selected="_Types" SelectedChanged="set => _Types = set"/>
+    <MultiSelect TValue="string" Label="@T("État")" AllLabel="@T("Tous les états")" Icon="bi-activity" Options="StateOptions" Selected="_States" SelectedChanged="set => _States = set"/>
+</div>
+<div class="sv-chips">
+    @foreach (var (filter, label) in PickFilters)
+    {
+        // "Excluded" also counts the numbers not found, listed at the top (the bottom counter counts them).
+        var count = BackupJobPickRules.Shown(BackupJobPickRules.Narrow(matching, _Nodes, _Types, _States), filter, Picked, Never).Count
+                    + (filter == BackupPickFilter.Checked && !narrowing ? BackupJobPickRules.Missing(Picked, Guests).Count : 0);
+        <button type="button" class="bjd-pill @(_PickFilter == filter ? "on" : "")" aria-pressed="@(_PickFilter == filter ? "true" : "false")"
+                @onclick="() => _PickFilter = filter">@label<span class="sv-n">@count</span></button>
+    }
+    @if (toCheck.Count > 0)
+    {
+        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CheckAsync(toCheck)">
+            <i class="bi bi-check2-square" aria-hidden="true"></i> @(Exclude ? T("Exclure les {0}", toCheck.Count) : T("Cocher les {0}", toCheck.Count))
+        </button>
+    }
+</div>
+@if (shown.Count == 0 && gone.Count == 0 && narrowing)
+{
+    <div class="sv-empty">
+        <i class="bi bi-search" aria-hidden="true"></i>
+        <span>@(_Filter.Trim().Length > 0 ? T("Aucune VM ne correspond à « {0} ».", _Filter.Trim()) : T("Aucune VM ne correspond aux filtres."))</span>
+        <button type="button" class="btn btn-secondary btn-sm" @onclick="ClearFilters"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Effacer les filtres")</button>
+    </div>
+}
+else
+{
+    <div class="bjd-vms" role="group" aria-label="@(Exclude ? T("VM exclues") : T("VM choisies"))">
+        <div class="bjd-vm bjd-vm-head" aria-hidden="true">
+            <span></span><span>@T("N°")</span><span>@T("Nom")</span><span>@T("Nœud")</span><span>@T("Type")</span><span>@T("État")</span>
+        </div>
+        @foreach (var id in gone)
+        {
+            <label class="bjd-vm bjd-vm-gone">
+                <input type="checkbox" checked="true" @onchange="e => Toggle(id, e.Value is true)" aria-label="@T("VM {0} (introuvable)", id)"/>
+                <span class="bjd-vm-id">@id</span><span class="bjd-vm-name">@T("VM {0} (introuvable)", id)</span><span></span><span></span><span></span>
+            </label>
+        }
+        @foreach (var guest in shown)
+        {
+            <label class="bjd-vm">
+                <input type="checkbox" checked="@Picked.Contains(guest.VmId)" @onchange="e => Toggle(guest.VmId, e.Value is true)" aria-label="@guest.Name"/>
+                <span class="bjd-vm-id">@guest.VmId</span>
+                <span class="bjd-vm-name">@guest.Name</span>
+                <span class="bjd-vm-info">@guest.Node</span>
+                <span class="bjd-vm-info">@(guest.Type == GuestType.Lxc ? T("CT") : T("VM"))</span>
+                <span class="bjd-vm-info"><i class="bjd-dot @(guest.IsRunning ? "bjd-dot-on" : "")" aria-hidden="true"></i>@GuestFacts.StatusLabel(guest.Status)</span>
+            </label>
+        }
+    </div>
+}
+<small class="bjd-hint">
+    @(Exclude
+        ? T("{0} sur {1}@@exclues", Words.N(Picked.Count, T("exclue"), T("exclues")), BackupJobPickRules.Matching(Guests, null).Count)
+        : T("{0} sur {1} · {2}@@vm", Words.N(shown.Count, T("VM affichée"), T("VM affichées")), BackupJobPickRules.Matching(Guests, null).Count, Words.N(Picked.Count, T("cochée"), T("cochées"))))
+</small>
+
+@code {
+    private string _Filter = "";
+    private BackupPickFilter _PickFilter;
+    private IReadOnlySet<string> _Nodes = new HashSet<string>();
+    private IReadOnlySet<GuestType> _Types = new HashSet<GuestType>();
+    private IReadOnlySet<string> _States = new HashSet<string>();
+
+    /// <summary>VMs of the datacenter, templates included (templates are not offered).</summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<GuestSummary> Guests { get; set; } = [];
+
+    /// <summary>Checked numbers: modified in place (the parent keeps it).</summary>
+    [Parameter, EditorRequired]
+    public HashSet<int> Picked { get; set; } = [];
+
+    /// <summary>True: "All", check = exclude. False: "Chosen", check = back up.</summary>
+    [Parameter]
+    public bool Exclude { get; set; }
+
+    /// <summary>VMs without any backup; null as long as the reading is not done, or failed.</summary>
+    [Parameter]
+    public IReadOnlySet<int>? Never { get; set; }
+
+    /// <summary>The selection changed (the parent recomputes "14 VMs on 3 nodes").</summary>
+    [Parameter]
+    public EventCallback Changed { get; set; }
+
+    private IReadOnlyList<SelectOption<string>> NodeOptions => [.. Guests.Select(g => g.Node).Where(n => n.Length > 0).Distinct(StringComparer.Ordinal).Order().Select(n => new SelectOption<string>(n, n))];
+
+    private IReadOnlyList<SelectOption<GuestType>> TypeOptions => [new(GuestType.Qemu, T("VM")), new(GuestType.Lxc, T("CT"))];
+
+    private IReadOnlyList<SelectOption<string>> StateOptions => [.. Guests.Select(g => g.Status).Distinct(StringComparer.Ordinal).Order().Select(s => new SelectOption<string>(s, GuestFacts.StatusLabel(s)))];
+
+    /// <summary>List filters; "Never backed up" only once the datacenter's backups are read.</summary>
+    private IReadOnlyList<(BackupPickFilter Filter, string Label)> PickFilters =>
+    [
+        (BackupPickFilter.All, T("Toutes")), (BackupPickFilter.Checked, Exclude ? T("Exclues") : T("Cochées")),
+        .. Never is null ? Array.Empty<(BackupPickFilter, string)>() : [(BackupPickFilter.NeverBackedUp, T("Jamais sauvegardées"))]
+    ];
+
+    private void ClearFilters() => (_Filter, _Nodes, _Types, _States) = ("", new HashSet<string>(), new HashSet<GuestType>(), new HashSet<string>());
+
+    private Task Toggle(int vmId, bool on)
+    {
+        if (on)
+            Picked.Add(vmId);
+        else
+            Picked.Remove(vmId);
+        return Changed.InvokeAsync();
+    }
+
+    private Task CheckAsync(IReadOnlyList<int> ids)
+    {
+        Picked.UnionWith(ids);
+        return Changed.InvokeAsync();
+    }
+}

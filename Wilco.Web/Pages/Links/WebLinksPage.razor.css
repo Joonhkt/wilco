@@ -1,0 +1,21 @@
+/* Web links: date of link generation (at the bottom of the card), links not generated yet. */
+.links-generated {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-top: 0.5rem;
+}
+
+.links-pending {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0.25rem;
+}
+
+/* Brand dot of the title, like the other pages ("Tools.", "Tasks."). */
+.links-title-dot { color: var(--primary); }
+
+/* Search and filter above the cards. */
+.links-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-bottom: 1rem; }
+.links-search { flex: 1 1 16rem; max-width: 32rem; }

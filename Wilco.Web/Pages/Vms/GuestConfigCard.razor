@@ -1,0 +1,873 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+@inject NavigationManager _Nav
+
+
+@* Configured resources: four tiles of the same height (CPU and RAM, Disks, Network, Services), each with its pencil that switches
+   the section to editing (modified fields highlighted); disks and network cards: four lines at most, the rest in "See all". *@
+@{
+    RenderFragment<bool> pencil = cpuRam => @<text>
+        @if (Guest.Allows(Capabilities.VmConfig) && !_Editing && !Guest.Summary.IsTemplate)
+        {
+            @* Shutdown, start or reboot in progress: greyed out with the reason on hover, like the rest of the page. *@
+            <DisabledReason Reason="@Why">
+                <button class="btn btn-icon config-card-edit" @onclick="@(cpuRam ? OpenCpuRamAsync : StartEditAsync)" disabled="@(_Access.IsViewingAs || Why is not null)"
+                        title="@(Why is null ? (cpuRam ? T("Modifier le CPU et la RAM (à chaud ou au prochain redémarrage)") : T("Modifier les ressources (à chaud ou au prochain redémarrage)")) : null)"
+                        aria-label="@(cpuRam ? T("Modifier le CPU et la RAM") : T("Modifier les ressources"))">
+                    <i class="bi bi-pencil-fill"></i>
+                </button>
+            </DisabledReason>
+        }
+    </text>;
+
+    RenderFragment<GuestDisk> diskRow = disk => @<text>
+                <div class="config-disk">
+                    <span class="config-disk-name" title="@($"{disk.Key} {disk.Storage}")"><code>@disk.Key</code> <span class="config-muted">@disk.Storage</span></span>
+                    <span class="config-disk-size">
+                        <strong>@(disk.SizeBytes is { } size ? DisplayFormat.Bytes(size) : disk.Size ?? "—")</strong>
+                        @if (!_Editing && PendingConfigRules.Find(Pending, disk.Key) is { } diskChange)
+                        {
+                            <span class="att-gone">@PendingAfter(diskChange)</span>
+                        }
+                        @if (disk.BackupOff)
+                        {
+                            @* Disk ignored by backups (backup=0, no. 18): the restore will come back without its data. *@
+                            <span class="config-nobackup" title="@T("Ce disque est ignoré par les sauvegardes (backup=0) : une restauration reviendra sans ses données.")">@T("hors sauvegarde")</span>
+                        }
+                        @if (!_Editing && !IsContainer && !Guest.Summary.IsTemplate)
+                        {
+                            var diskWhy = _Access.IsViewingAs ? T("Lecture seule (voir comme)") : Why;
+                            @* Pencil (edit the disk, no. 93) and "Detach" (no. 94: keep the volume, or delete it): one window each. *@
+                            @if (OnEditDisk.HasDelegate && DiskEditRules.IsEditable(disk))
+                            {
+                                <DisabledReason Reason="@diskWhy">
+                                    <button type="button" class="btn btn-sm btn-icon config-nic-btn" disabled="@(diskWhy is not null)"
+                                            title="@(Why ?? T("Modifier le disque {0} : cache, rejet, SSD, sauvegarde", disk.Key))" aria-label="@T("Modifier le disque {0}", disk.Key)"
+                                            @onclick="() => OnEditDisk.InvokeAsync(disk)">
+                                        <i class="bi bi-pencil-fill" aria-hidden="true"></i>
+                                    </button>
+                                </DisabledReason>
+                            }
+                            @if (OnDetachDisk.HasDelegate && DiskEditRules.IsDetachable(disk))
+                            {
+                                <DisabledReason Reason="@diskWhy">
+                                    <button type="button" class="btn btn-sm btn-icon config-nic-btn" disabled="@(diskWhy is not null)"
+                                            title="@(Why ?? T("Détacher le disque {0} : le volume reste, ou est supprimé", disk.Key))" aria-label="@T("Détacher le disque {0}", disk.Key)"
+                                            @onclick="() => OnDetachDisk.InvokeAsync(disk)">
+                                        <i class="bi bi-eject" aria-hidden="true"></i>
+                                    </button>
+                                </DisabledReason>
+                            }
+                        }
+                        @if (_Editing && Resizable(disk))
+                        {
+                            <label class="config-grow">
+                                <span>+</span>
+                                <input type="number" min="0" max="65536" class="form-control form-control-sm @Changed(_Grow.GetValueOrDefault(disk.Key) > 0)"
+                                       value="@_Grow.GetValueOrDefault(disk.Key)" @oninput="e => SetGrow(disk.Key, e.Value)" aria-label="@T("Agrandir {0} de (Go)", disk.Key)"/>
+                                <span>@T("Go")</span>
+                            </label>
+                        }
+                    </span>
+                </div>
+    </text>;
+
+    RenderFragment<GuestNetwork> netRow = net => @<text>
+                @if (_Editing)
+                {
+                    // Card that appeared during editing (page read again): its current values stand in for the input.
+                    (string Bridge, string Vlan) edit = _Nets.TryGetValue(net.Key, out var typed) ? typed : (net.Bridge ?? "", net.VlanTag?.ToString(CultureInfo.InvariantCulture) ?? "");
+                    var takesVlan = GuestNetworkChoices.TakesVlan(_Choices, edit.Bridge);
+                    <div class="config-net-edit @(takesVlan ? "" : "no-vlan")">
+                        <code>@net.Key</code>
+                        @if (_Choices.Count > 0)
+                        {
+                            @* Network chosen from a list with search: SDN VNets (alias, VLAN, subnet) then bridges of the node. *@
+                            <SingleSelect TValue="string" Options="NetworkOptions(edit.Bridge)" Value="edit.Bridge" ValueChanged="v => SetBridge(net.Key, v)"
+                                          Searchable="true" AriaLabel="@(T("Réseau de {0}", net.Key))" Placeholder="@T("Choisir un réseau")"
+                                          CssClass="@Changed(edit.Bridge != net.Bridge)"/>
+                        }
+                        else
+                        {
+                            <input class="form-control form-control-sm @Changed(edit.Bridge != net.Bridge)" value="@edit.Bridge"
+                                   @oninput="e => SetBridge(net.Key, e.Value?.ToString())" aria-label="@T("Pont de {0}", net.Key)"/>
+                        }
+                        @if (takesVlan)
+                        {
+                            <input type="number" min="1" max="4094" placeholder="@T("VLAN")" class="form-control form-control-sm @Changed(VlanOf(edit.Vlan) != net.VlanTag) @(ProxmoxValidator.VlanTagText(edit.Vlan) is null ? "" : "is-invalid")"
+                                   value="@edit.Vlan" @oninput="e => SetVlan(net.Key, e.Value)" aria-label="@T("VLAN de {0}", net.Key)"/>
+                        }
+                        else
+                        {
+                            <span class="config-hint">@T("VLAN porté par le VNet")</span>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <div class="config-net" title="@net.Model">
+                        <div class="config-net-line">
+                            <span class="config-net-name" title="@($"{net.Key} {net.Bridge}")"><code>@net.Key</code> @net.Bridge</span>
+                            @if (net.VlanTag is not null)
+                            {
+                                <span class="config-vlan">@T("VLAN {0}", net.VlanTag)</span>
+                            }
+                            <i class="bi @(net.Firewall ? "bi-shield-check config-firewall-on" : "bi-shield-slash config-firewall-off")"
+                               title="@(net.Firewall ? T("Pare-feu Proxmox activé sur cette carte") : T("Pare-feu Proxmox désactivé sur cette carte"))"
+                               aria-label="@(net.Firewall ? T("pare-feu activé") : T("pare-feu désactivé"))"></i>
+                            @if (PendingConfigRules.Find(Pending, net.Key) is { } netChange)
+                            {
+                                <span class="att-gone">@PendingAfter(netChange)</span>
+                            }
+                            @* Unplugged card (link_down=1): flagged, and plugged back in one action (armed window); plugged: "Unplug" as an icon only. *@
+                            @if (net.LinkDown)
+                            {
+                                <span class="badge badge-danger config-link-down" title="@T("Carte débranchée : elle n'est plus sur le réseau")"><i class="bi @CommandIcons.NicUnplug nic-state-off" aria-hidden="true"></i> @T("débranchée")</span>
+                            }
+                            @if (Guest.Allows(Capabilities.VmConfig) && !Guest.Summary.IsTemplate)
+                            {
+                                var key = net.Key;
+                                @if (net.LinkDown)
+                                {
+                                    <DisabledReason Reason="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : Why)">
+                                    <button type="button" class="btn btn-sm btn-icon config-nic-btn config-nic-down" disabled="@(_Access.IsViewingAs || Why is not null)"
+                                            title="@(Why ?? T("Câble débranché : rebrancher la carte {0}", net.Key))" aria-label="@T("Rebrancher la carte {0}", net.Key)" @onclick="() => ShowNicAsync(key)">
+                                        <i class="bi @CommandIcons.NicPlug" aria-hidden="true"></i>
+                                    </button>
+                                    </DisabledReason>
+                                }
+                                else
+                                {
+                                    <DisabledReason Reason="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : Why)">
+                                    <button type="button" class="btn btn-sm btn-icon config-nic-btn" disabled="@(_Access.IsViewingAs || Why is not null)"
+                                            title="@(Why ?? T("Câble branché : débrancher la carte {0} (comme tirer le câble)", net.Key))" aria-label="@T("Débrancher la carte {0}", net.Key)" @onclick="() => ShowNicAsync(key)">
+                                        <i class="bi @CommandIcons.NicPlug nic-state-on" aria-hidden="true"></i>
+                                    </button>
+                                    </DisabledReason>
+                                }
+                                @if (OnEditNetwork.HasDelegate)
+                                {
+                                    var edited = net;
+                                    <DisabledReason Reason="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : Why)">
+                                    <button type="button" class="btn btn-sm btn-icon config-nic-btn" disabled="@(_Access.IsViewingAs || Why is not null)"
+                                            title="@(Why ?? T("Modifier ou retirer la carte {0}", net.Key))" aria-label="@T("Modifier la carte {0}", net.Key)" @onclick="() => OnEditNetwork.InvokeAsync(edited)">
+                                        <i class="bi bi-pencil" aria-hidden="true"></i>
+                                    </button>
+                                    </DisabledReason>
+                                }
+                            }
+                        </div>
+                        <div class="config-hint config-net-mac" title="@($"{net.Mac}{(string.IsNullOrEmpty(net.Ip) ? "" : " · " + net.Ip)}")">
+                            <code>@net.Mac</code>
+                            @if (!string.IsNullOrEmpty(net.Ip))
+                            {
+                                <span class="config-ip">@net.Ip</span>
+                            }
+                        </div>
+                    </div>
+                }
+    </text>;
+
+    var disks = GuestResourceLists.Disks(Guest.Disks);
+    var (shownDisks, hiddenDisks) = _Editing ? (disks, 0) : GuestResourceLists.Split(disks);
+    var unusedVolumes = GuestResourceLists.UnusedVolumes(Guest.Disks);
+    var nets = GuestResourceLists.Networks(Guest.Networks);
+    var (shownNets, hiddenNets) = _Editing ? (nets, 0) : GuestResourceLists.Split(nets);
+    var (diskCount, diskBytes) = GuestFacts.DataDisks(Guest.Disks);
+    var services = Services?.Services ?? [];
+    var gone = Services?.Gone ?? [];
+    var listed = gone.Select(g => (Service: g, Gone: true)).Concat(services.Select(x => (Service: x, Gone: false))).ToList();
+    var (shownServices, hiddenServices) = GuestResourceLists.Split(listed);
+}
+<section id="vm-config" class="config-card @(_Editing ? "editing" : "")" aria-label="@T("Ressources configurées")">
+    <div class="config-card-head">
+        <h2>@T("Ressources")<span class="config-card-dot">.</span></h2>
+        @if (_Editing && Changes.Count > 0)
+        {
+            <span class="badge badge-warning">@Words.N(Changes.Count, T("modification"), T("modifications")) @Words.Of(Changes.Count, T("non appliquée"), T("non appliquées"))</span>
+        }
+        @* Pending config changes: orange, never red; a click opens the Reboot window. *@
+        @if (!_Editing && Pending.Count > 0)
+        {
+            <button type="button" class="att-badge" title="@($"{PendingConfigRules.Summary(Pending, _PendingMax)}\n{T("Un clic : voir, redémarrer")}")" @onclick="OnShowPending">
+                @Words.N(Pending.Count, T("changement de config en attente"), T("changements de config en attente")) ›
+            </button>
+        }
+        @if (!_Editing && Guest.Disks.Any(x => x is { IsEfiOrTpm: true } or { IsCloudInit: true }))
+        {
+            <span class="config-card-sub">@T("EFI, TPM et cloud-init se gèrent dans Disques et Cloud-init.")</span>
+        }
+    </div>
+
+    <div class="config-grid">
+        <div class="config-col config-box config-cpuram">
+            <div class="config-box-head">
+                <span class="config-box-title"><i class="bi bi-cpu" aria-hidden="true"></i>@T("CPU et RAM")</span>
+                @pencil(true)
+            </div>
+            <div class="config-sub">
+                <div class="config-col-title">@T("Processeur")</div>
+            @{ var shown = GuestCpuRules.Shown(IsContainer, Guest.Sockets, Guest.Cores, Guest.Summary.CpuCores, Guest.Vcpus); }
+                @if (PendingConfigRules.PendingVcpus(Pending, Guest.Sockets, Guest.Cores) is { } vcpus)
+                {
+                    <div class="config-value"><span class="att-from">@T("{0} vCPU", PendingConfigRules.CurrentVcpus(Pending, Guest.Sockets, Guest.Cores))</span><span class="att-arrow">→</span><span class="att-new">@T("{0} vCPU", vcpus)</span></div>
+                }
+                else
+                {
+                    <div class="config-value">@(shown.Vcpus > 0 ? T("{0} vCPU", shown.Vcpus) : T("sans limite"))</div>
+                }
+                <div class="config-hint" title="@(IsContainer ? null : T("sockets × cœurs"))">@(shown.Unlimited ? T("tous les cœurs du nœud") : shown.Of is { } of ? T("actifs sur {0} ({1})", of, SocketsCores) : IsContainer ? (Guest.Cores > 1 ? T("{0} cœurs", Guest.Cores) : T("1 cœur")) : SocketsCores)</div>
+            <div class="config-fixed">
+                @if (PendingConfigRules.Find(Pending, "cpu") is { } cpuChange)
+                {
+                    <div class="att-cfg-line"><span class="att-k">@T("Type")</span><span class="att-from">@PendingConfigRules.Before(cpuChange)</span><span class="att-arrow">→</span><span class="att-new">@PendingConfigRules.After(cpuChange)</span>
+                        @if (Guest.Allows(Capabilities.VmConfig))
+                        {
+                            @* Cancel the pending change, without going through the Reboot window. *@
+                            <DisabledReason Reason="@Why">
+                                <button type="button" class="config-link" disabled="@(_Access.IsViewingAs || Why is not null || _Busy)" @onclick="() => CancelCpuAsync(cpuChange)">
+                                    @T("Annuler")
+                                </button>
+                            </DisabledReason>
+                        }
+                    </div>
+                }
+                else if (_Cpu is { } cpu)
+                {
+                    @* CPU type always read; "Change" opens the window (the best type common to the hosts preselected if there is one). *@
+                    <div class="config-hint config-cpu">
+                        <span title="@(cpu.Better is null ? null : cpu.Hosts == 0 ? T("Le meilleur type disponible") : T("Le meilleur type commun aux {0} du datacenter", Words.N(cpu.Hosts, T("nœud"), T("nœuds"))))">@(cpu.Better is { } better ? T("CPU : {0} · {1} possible", cpu.Current, better) : T("CPU : {0}", cpu.Current))</span>
+                        @if (Guest.Allows(Capabilities.VmConfig))
+                        {
+                            <DisabledReason Reason="@Why">
+                                <button type="button" class="config-link" disabled="@(_Access.IsViewingAs || Why is not null || _Busy)" @onclick="() => OpenCpuAsync(cpu)">
+                                    @T("Changer")
+                                </button>
+                            </DisabledReason>
+                        }
+                    </div>
+                    <GuestCpuTypeDialog @ref="_CpuDialog" Guest="Guest" Datacenter="Datacenter" OnChanged="CpuChangedAsync"/>
+                }
+            </div>
+            </div>
+            <div class="config-sub">
+                <div class="config-col-title">@T("Mémoire")</div>
+                @if (PendingConfigRules.PendingMemoryMb(Pending) is { } pendingMb)
+                {
+                    <div class="config-value"><span class="att-from">@DisplayFormat.Bytes(PendingConfigRules.CurrentMemoryMb(Pending, Guest.MemoryMb) * Mib)</span><span class="att-arrow">→</span><span class="att-new">@DisplayFormat.Bytes(pendingMb * Mib)</span></div>
+                }
+                else
+                {
+                    <div class="config-value">@DisplayFormat.Bytes(Guest.MemoryMb * Mib)</div>
+                }
+            <div class="config-fixed">
+                @if (_Balloon is { State: not BalloonState.Unknown } balloon)
+                {
+                    @* Dynamic RAM (balloon): state in one line, the same button as Health. *@
+                    <div class="config-hint config-cpu">
+                        <span>@BalloonLine(balloon)</span>
+                        @if (Guest.Allows(Capabilities.VmConfig) && balloon.State != BalloonState.NoDriver)
+                        {
+                            <DisabledReason Reason="@Why">
+                                <button type="button" class="config-link" disabled="@(_Access.IsViewingAs || Why is not null || _Busy)" @onclick="() => _BalloonDialog?.OpenAsync(balloon) ?? Task.CompletedTask">
+                                    @(balloon.State == BalloonState.Active ? T("Régler") : T("Activer"))
+                                </button>
+                            </DisabledReason>
+                        }
+                    </div>
+                    <GuestBalloonDialog @ref="_BalloonDialog" Guest="Guest" Datacenter="Datacenter" OnChanged="BalloonChangedAsync"/>
+                }
+            </div>
+            </div>
+        </div>
+
+        <div class="config-col config-box">
+            <div class="config-box-head">
+                <span class="config-box-title">
+                    <i class="bi bi-device-hdd" aria-hidden="true"></i>@T("Disques")<span class="title-count">@diskCount</span>
+                    @if (diskBytes > 0)
+                    {
+                        <span class="config-muted">· @DisplayFormat.Bytes(diskBytes)</span>
+                    }
+                </span>
+                @pencil(false)
+            </div>
+            @if (disks.Count == 0)
+            {
+                <span class="config-hint">@T("Aucun disque.")</span>
+            }
+            <div class="config-box-list">
+                @foreach (var disk in shownDisks)
+                {
+                    @diskRow(disk)
+                }
+            </div>
+            @if (!_Editing)
+            {
+                @* Old volumes kept after a move (unusedN): destroyed with the VM, or one by one with their trash icon (VM and
+                   container); same single window as "Delete the disk" (datacenter, arming, name retyped), without detaching. *@
+                @foreach (var old in unusedVolumes)
+                {
+                    <div class="config-disk">
+                        <span class="config-disk-name" title="@($"{old.Key} {old.Storage}:{old.Volume}")"><code>@old.Key</code> <span class="config-muted">@old.Storage</span></span>
+                        <span class="config-disk-size">
+                            <span class="config-muted">@T("inutilisé")</span>
+                            @if (OnAttachDisk.HasDelegate && !IsContainer && !Guest.Summary.IsTemplate)
+                            {
+                                var attachDisk = old;
+                                <DisabledReason Reason="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : Why)">
+                                    <button type="button" class="btn btn-secondary btn-sm" disabled="@(_Access.IsViewingAs || Why is not null)"
+                                            title="@(Why ?? T("Rattacher le volume {0} à la VM", old.Key))" aria-label="@T("Rattacher le volume inutilisé {0}", old.Key)"
+                                            @onclick="() => OnAttachDisk.InvokeAsync(attachDisk)">
+                                        <i class="bi bi-hdd" aria-hidden="true"></i> @T("Rattacher")
+                                    </button>
+                                </DisabledReason>
+                            }
+                            @if (OnRemoveDisk.HasDelegate && !Guest.Summary.IsTemplate)
+                            {
+                                var removeKey = old.Key;
+                                <DisabledReason Reason="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : Why)">
+                                    <button type="button" class="btn btn-sm btn-icon config-nic-btn" disabled="@(_Access.IsViewingAs || Why is not null)"
+                                            title="@(Why ?? T("Supprimer le volume inutilisé {0} : détruit sur {1}", old.Key, old.Storage ?? "—"))"
+                                            aria-label="@T("Supprimer le volume inutilisé {0}", old.Key)"
+                                            @onclick="() => OnRemoveDisk.InvokeAsync(removeKey)">
+                                        <i class="bi @CommandIcons.Delete" aria-hidden="true"></i>
+                                    </button>
+                                </DisabledReason>
+                            }
+                        </span>
+                    </div>
+                }
+            }
+            @if (hiddenDisks > 0)
+            {
+                <div class="config-more"><span>+ @Words.N(hiddenDisks, T("autre"), T("autres")) ·</span><button type="button" class="btn btn-link btn-sm config-all" @onclick="() => _DisksOpen = true">@T("Tout voir")</button></div>
+            }
+            @{
+                // Move the disks: the same button for a VM (row with Add and Insert a CD) and for a container (alone).
+                RenderFragment moveButton = @<DisabledReason Reason="@Why">
+                    <button type="button" class="btn btn-secondary btn-sm config-add-btn" disabled="@(Why is not null || _Access.IsViewingAs)" @onclick="OnMoveDisks" aria-label="@T("Déplacer les disques")"
+                            title="@(Why ?? T("Déplacer les disques (vers un autre stockage du nœud {0})", Guest.Summary.Node))">
+                        <i class="bi bi-arrow-left-right" aria-hidden="true"></i>@T("Déplacer")
+                    </button>
+                </DisabledReason>;
+            }
+            <div class="config-box-actions" inert="@_Editing">
+                @if (!IsContainer)
+                {
+                    @* Add, Move and Insert a CD: a single row, the already inserted CDs above. *@
+                    <GuestCdromDialog Guest="Guest" Datacenter="Datacenter" Locked="Locked" BusyReason="@BusyReason" OnChanged="OnChanged">
+                        <Leading>
+                            @if (OnAddDisk.HasDelegate && Guest.Allows(Capabilities.VmConfig) && !Guest.Summary.IsTemplate)
+                            {
+                                @* Placed in Resources, next to the disks. *@
+                                <DisabledReason Reason="@Why">
+                                    <button type="button" class="btn btn-secondary btn-sm config-add-btn" disabled="@(_Access.IsViewingAs || Why is not null)" @onclick="OnAddDisk"
+                                            aria-label="@T("Ajouter un disque")" title="@(Why is null ? T("Ajouter un disque : disque neuf sur un stockage du nœud") : null)">
+                                        <i class="bi bi-device-hdd" aria-hidden="true"></i>@T("Ajouter")
+                                    </button>
+                                </DisabledReason>
+                            }
+                            @if (OnMoveDisks.HasDelegate && GuestSheetRules.CanMoveDisks(Guest))
+                            {
+                                @moveButton
+                            }
+                            @if (OnBootOrder.HasDelegate && Guest.Allows(Capabilities.VmConfig) && !Guest.Summary.IsTemplate)
+                            {
+                                @* Boot order (no. 96): disks, drives and cards, dragged or moved up with the arrows. *@
+                                <DisabledReason Reason="@Why">
+                                    <button type="button" class="btn btn-secondary btn-sm config-add-btn" disabled="@(_Access.IsViewingAs || Why is not null)" @onclick="OnBootOrder"
+                                            aria-label="@T("Ordre de démarrage")" title="@(Why ?? T("Ordre de démarrage : disques, lecteurs et cartes essayés dans cet ordre"))">
+                                        <i class="bi bi-list-ol" aria-hidden="true"></i>@T("Démarrage")
+                                    </button>
+                                </DisabledReason>
+                            }
+                        </Leading>
+                    </GuestCdromDialog>
+                }
+                else if (OnMoveDisks.HasDelegate && GuestSheetRules.CanMoveDisks(Guest))
+                {
+                    @moveButton
+                }
+            </div>
+        </div>
+
+        <div class="config-col config-box">
+            <div class="config-box-head">
+                <span class="config-box-title"><i class="bi bi-diagram-3" aria-hidden="true"></i>@T("Réseau")<span class="title-count">@Words.N(Guest.Networks.Count, T("carte"), T("cartes"))</span></span>
+                @pencil(false)
+            </div>
+            @if (Guest.Networks.Count == 0)
+            {
+                <span class="config-hint">@T("Aucune carte.")</span>
+            }
+            <div class="config-box-list">
+                @foreach (var net in shownNets)
+                {
+                    @netRow(net)
+                }
+            </div>
+            @if (hiddenNets > 0)
+            {
+                <div class="config-more"><span>+ @Words.N(hiddenNets, T("autre"), T("autres")) ·</span><button type="button" class="btn btn-link btn-sm config-all" @onclick="() => _NetsOpen = true">@T("Tout voir")</button></div>
+            }
+            <div class="config-box-actions" inert="@_Editing">
+                @if (OnAddNetwork.HasDelegate && Guest.Allows(Capabilities.VmConfig) && !Guest.Summary.IsTemplate)
+                {
+                    <DisabledReason Reason="@Why">
+                        <button type="button" class="btn btn-secondary btn-sm config-add-btn" disabled="@(_Access.IsViewingAs || Why is not null)" @onclick="OnAddNetwork"
+                                aria-label="@T("Ajouter une carte réseau")" title="@(Why is null ? T("Ajouter une carte réseau") : null)">
+                            <i class="bi wi-rj45-cable" aria-hidden="true"></i>@T("Ajouter")
+                        </button>
+                    </DisabledReason>
+                    @if (Guest.Summary.Type == GuestType.Qemu)
+                    {
+                        <DisabledReason Reason="@Why">
+                            <button type="button" class="btn btn-secondary btn-sm config-add-btn" disabled="@(_Access.IsViewingAs || Why is not null)" @onclick="OpenDeviceAsync"
+                                    aria-label="@T("Ajouter un périphérique PCI ou USB")" title="@(Why is null ? T("Ajouter un périphérique PCI ou USB") : null)">
+                                <i class="bi bi-usb-plug" aria-hidden="true"></i>@T("PCI/USB")
+                            </button>
+                        </DisabledReason>
+                    }
+                }
+            </div>
+        </div>
+
+        @* Services: what the VM serves (last reading); a service that disappeared is "failed" (red); "Manage" opens the Services tab. *@
+        <div class="config-col config-box">
+            <div class="config-box-head">
+                <span class="config-box-title">
+                    <i class="bi bi-globe" aria-hidden="true"></i>@T("Services")<span class="title-count">@(services.Count + gone.Count)</span>
+                    @if (gone.Count > 0)
+                    {
+                        <span class="config-err">· @gone.Count @T("en erreur")</span>
+                    }
+                </span>
+            </div>
+            @if (listed.Count == 0)
+            {
+                <span class="config-hint">@T("Aucun service lu.")</span>
+            }
+            <div class="config-box-list">
+                @foreach (var (service, isGone) in shownServices)
+                {
+                    <div class="config-svc @(isGone ? "config-svc-err" : "")" title="@GuestServiceRules.Line(service)">
+                        <strong>@(string.IsNullOrWhiteSpace(service.Name) ? $":{service.Port}" : service.Name)</strong>
+                        <span class="config-svc-state">@(isGone ? T("en erreur") : T("actif"))</span>
+                    </div>
+                }
+            </div>
+            @if (hiddenServices > 0)
+            {
+                <div class="config-more"><span>+ @Words.N(hiddenServices, T("autre"), T("autres"))</span></div>
+            }
+            <div class="config-box-actions">
+                @if (OnShowServices.HasDelegate)
+                {
+                    <button type="button" class="btn btn-secondary btn-sm config-add-btn" @onclick="OnShowServices"><i class="bi bi-chevron-right" aria-hidden="true"></i>@T("Gérer")</button>
+                }
+            </div>
+        </div>
+    </div>
+
+    @if (_Editing)
+    {
+        <div class="config-card-foot">
+            <span class="config-hint">
+                @if ((LiveError ?? _ValidationError) is { } shownError)
+                {
+                    <span class="text-danger" role="alert"><i class="bi bi-exclamation-circle"></i> @shownError</span>
+                }
+                else if (Changes.Count == 0)
+                {
+                    <span>@T("Modifiez une valeur : elle sera surlignée.")</span>
+                    <span>@T("Un disque s'agrandit à chaud, il ne se réduit pas. Le changer de stockage : carré de la tuile Disques.")</span>
+                }
+                else
+                {
+                    @string.Join(" · ", Changes)
+                }
+            </span>
+            <button class="btn btn-sm btn-secondary" @onclick="Cancel" disabled="@_Busy"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+            <DisabledReason Reason="@Why" Above="true">
+                <button class="btn btn-sm act-blue" @onclick="ApplyAsync" disabled="@(_Busy || Changes.Count == 0 || Why is not null)">
+                    <i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Appliquer les modifications")
+                </button>
+            </DisabledReason>
+        </div>
+    }
+    @* Pending changes cannot be read: a grey line here, nothing elsewhere. *@
+    @if (!_Editing && Guest.PendingConfig is { Readable: false })
+    {
+        <div class="att-unread" title="@T("La lecture des changements de config en attente a échoué ; le reste de la fiche est à jour")">
+            <i class="bi bi-question-circle" aria-hidden="true"></i>@T("Config en attente : lecture impossible")
+            <button type="button" class="btn btn-link btn-sm" @onclick="OnChanged">@T("Réessayer")</button>
+        </div>
+    }
+</section>
+<SidePanel Title="@(T("Disques") + " · " + diskCount)" @bind-Open="_DisksOpen">
+    @foreach (var disk in disks)
+    {
+        @diskRow(disk)
+    }
+</SidePanel>
+<SidePanel Title="@(T("Réseau") + " · " + Words.N(Guest.Networks.Count, T("carte"), T("cartes")))" @bind-Open="_NetsOpen">
+    @foreach (var net in nets)
+    {
+        @netRow(net)
+    }
+</SidePanel>
+@* "Plug back in" / "Unplug" a card: an armed window (target, warning about an IP address already used, operation no.). *@
+<GuestNicLinkDialog @ref="_NicDialog" Guest="Guest" Datacenter="Datacenter" OnChanged="OnChanged"/>
+
+
+<GuestDeviceDialog @ref="_DeviceDialog" Guest="Guest" Datacenter="Datacenter" OnChanged="OnChanged"/>
+@* Pencil of the CPU and RAM tile: a separate window (sockets, cores, memory), target and arming inside. *@
+<GuestCpuRamDialog @ref="_CpuRamDialog" Guest="Guest" Datacenter="Datacenter" OnChanged="OnChanged"/>
+
+@code {
+    private GuestNicLinkDialog? _NicDialog;
+
+    private Task ShowNicAsync(string key) => _NicDialog?.ShowAsync(key) ?? Task.CompletedTask;
+
+    /// <summary>"Add a disk" (VM only): the window of the page; without a delegate, no button.</summary>
+    [Parameter]
+    public EventCallback OnAddDisk { get; set; }
+
+    /// <summary>"Move the disks" (header of the Disks block): the window of the page; without a delegate, no button.</summary>
+    [Parameter]
+    public EventCallback OnMoveDisks { get; set; }
+
+    /// <summary>Delete a disk, by its key; absent without the right to configure the VM.</summary>
+    [Parameter]
+    public EventCallback<string> OnRemoveDisk { get; set; }
+
+    /// <summary>Pencil of a disk (no. 93): opens "Edit the disk"; absent without the right to configure the VM.</summary>
+    [Parameter]
+    public EventCallback<GuestDisk> OnEditDisk { get; set; }
+
+    /// <summary>"Detach" a disk (no. 94): keep the volume or delete it.</summary>
+    [Parameter]
+    public EventCallback<GuestDisk> OnDetachDisk { get; set; }
+
+    /// <summary>"Attach" an unused volume (no. 95).</summary>
+    [Parameter]
+    public EventCallback<GuestDisk> OnAttachDisk { get; set; }
+
+    /// <summary>"Boot" (no. 96): the boot order window.</summary>
+    [Parameter]
+    public EventCallback OnBootOrder { get; set; }
+
+    /// <summary>"Add a network device": the window of the page; without a delegate, no button.</summary>
+    [Parameter]
+    public EventCallback OnAddNetwork { get; set; }
+
+    /// <summary>"Edit the card": opens the window of the chosen card.</summary>
+    [Parameter]
+    public EventCallback<GuestNetwork> OnEditNetwork { get; set; }
+
+    private const long Mib = 1024 * 1024;
+
+    private bool _Editing;
+    private bool _Busy;
+
+    // CPU type of the VM (read separately, once per VM): "x86-64-v3 possible" hint if there is better.
+    private GuestCpuTypeDto? _Cpu;
+    private GuestBalloonDto? _Balloon;
+    private GuestBalloonDialog? _BalloonDialog;
+    private bool _BalloonOpened;
+    private GuestCpuTypeDialog? _CpuDialog;
+    private GuestCpuRamDialog? _CpuRamDialog;
+    private string? _CpuKey;
+    private string? _GuestIdentity;
+    private string? _ValidationError;
+    private readonly Dictionary<string, int> _Grow = [];
+    private readonly Dictionary<string, (string Bridge, string Vlan)> _Nets = [];
+    private IReadOnlyList<NetworkChoiceDto> _Choices = [];
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>VM locked by a task in progress (blue banner of the page): all commands are greyed out.</summary>
+    [Parameter]
+    public bool Locked { get; set; }
+
+    /// <summary>
+    ///     Reason for a busy page (lock, shutdown, start or reboot in progress), null otherwise: Edit, Add a disk and Insert a
+    ///     CD are greyed out with it, like the rest of the page.
+    /// </summary>
+    [Parameter]
+    public string? BusyReason { get; set; }
+
+    /// <summary>What greys out the card's commands: the page's reason, otherwise the lock.</summary>
+    private string? Why => BusyReason ?? (Locked ? GuestLockRules.Tooltip : LiveError);
+
+    private GuestDeviceDialog? _DeviceDialog;
+
+    /// <summary>"PCI/USB": the "Add a device" window.</summary>
+    private async Task OpenDeviceAsync()
+    {
+        if (_DeviceDialog is not null)
+            await _DeviceDialog.ShowAsync();
+    }
+
+    /// <summary>First typed number out of bounds (VLAN, sockets, cores, RAM, enlargement): the shared validator's message, as soon as typed.</summary>
+    private string? LiveError => _Editing ? VlanError ?? ProxmoxValidator.GuestConfig(BuildRequest()) : null;
+
+    /// <summary>Shared validator's message for the first typed VLAN out of bounds, as soon as typed.</summary>
+    private string? VlanError => _Nets.Where(n => GuestNetworkChoices.TakesVlan(_Choices, n.Value.Bridge)).Select(n => ProxmoxValidator.VlanTagText(n.Value.Vlan)).OfType<string>().FirstOrDefault();
+
+    /// <summary>"N pending config changes ›": the Reboot window of the page (list, Keep the current one, arming).</summary>
+    [Parameter]
+    public EventCallback OnShowPending { get; set; }
+
+    /// <summary>Pending config changes read with the page (none for a stopped or unreadable VM).</summary>
+    private IReadOnlyList<PendingConfigItem> Pending => Guest.PendingConfig?.Changes ?? [];
+
+    /// <summary>Pill of a card or a disk: "removed at reboot", "vmbr2 · VLAN 30 at reboot".</summary>
+    private static string PendingAfter(PendingConfigItem change) => T("{0} au redémarrage", PendingConfigRules.After(change));
+
+    /// <summary>Services of the VM (last reading): the Services tile of the card.</summary>
+    [Parameter]
+    public GuestServicesDto? Services { get; set; }
+
+    /// <summary>"Manage" of the Services tile: the Services tab of the page.</summary>
+    [Parameter]
+    public EventCallback OnShowServices { get; set; }
+
+    private bool _DisksOpen;
+    private bool _NetsOpen;
+
+    private bool IsContainer => Guest.Summary.Type == GuestType.Lxc;
+
+    /// <summary>"2 × 4 cores", singular for one core per socket ("1 × 1 core").</summary>
+    private string SocketsCores => Guest.Cores > 1 ? T("{0} × {1} cœurs", Guest.Sockets, Guest.Cores) : T("{0} × 1 cœur", Guest.Sockets);
+
+    private static bool Resizable(GuestDisk d) => d is { Storage: not null, IsCdrom: false, IsCloudInit: false, IsUnused: false, IsEfiOrTpm: false };
+
+    private static string Changed(bool changed) => changed ? "changed" : "";
+
+    private static int? VlanOf(string text) => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var tag) ? tag : null;
+
+    /// <summary>Changes shown in the tooltip of the "pending config" signal (catalog setting).</summary>
+    private int _PendingMax = (int)Entities.Settings.SettingRules.DefaultInteger(Entities.Settings.ConfigAttenteSettings.TooltipMax);
+
+    protected override async Task OnInitializedAsync() => _PendingMax = (int)await _Settings.GetIntegerAsync(Entities.Settings.ConfigAttenteSettings.TooltipMax);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // The page is reused from one VM to another: the whole state of the old VM (edit in progress, balloon) is cleared on change.
+        var identity = $"{Datacenter.Id}/{Guest.Summary.VmId}";
+        if (identity != _GuestIdentity)
+        {
+            _GuestIdentity = identity;
+            _Editing = false;
+            _ValidationError = null;
+            _Balloon = null;
+            _BalloonOpened = false;
+            _Cpu = null;
+            _CpuKey = null;
+            _DisksOpen = false;
+            _NetsOpen = false;
+        }
+        var key = IsContainer || Guest.Summary.IsTemplate ? null : identity;
+        if (key == _CpuKey)
+            return;
+        _CpuKey = key;
+        _Cpu = null;
+        await ReadCpuAsync();
+    }
+
+    /// <summary>CPU type and the best one common to the hosts; unreadable: no hint.</summary>
+    private async Task ReadCpuAsync()
+    {
+        if (_CpuKey is not { } key)
+            return;
+        var read = await _Api.GetGuestCpuTypeAsync(Datacenter.Id, Guest.Summary.VmId);
+        // Reading of a VM left during the wait: its CPU type is not that of the displayed VM.
+        if (key != _CpuKey)
+            return;
+        _Cpu = read is { Success: true, Data: { } data } ? data : null;
+        await ReadBalloonAsync();
+    }
+
+    /// <summary>Balloon state of the VM; unreadable: no line.</summary>
+    private async Task ReadBalloonAsync()
+    {
+        var identity = _GuestIdentity;
+        var read = await _Api.GetGuestBalloonAsync(Datacenter.Id, Guest.Summary.VmId);
+        if (identity != _GuestIdentity)
+            return;
+        _Balloon = read is { Success: true, Data: { } data } ? data : null;
+    }
+
+    private string BalloonLine(GuestBalloonDto balloon) => balloon.State switch
+    {
+        BalloonState.Active => T("RAM dynamique : active · {0} minimum", DisplayFormat.Bytes((balloon.MinimumMb ?? 0) * Mib)),
+        BalloonState.NoDriver => T("RAM dynamique : pilote absent"),
+        BalloonState.NoMargin => T("RAM dynamique : sans marge"),
+        _ => T("RAM dynamique : désactivée")
+    };
+
+    /// <summary>Balloon set through the window: the page reads the state and the VM again.</summary>
+    private async Task BalloonChangedAsync()
+    {
+        await ReadBalloonAsync();
+        await OnChanged.InvokeAsync();
+        // Health item with several VMs: the next VM opens on the same window.
+        if (_Nav.Uri.Contains("action=balloon", StringComparison.Ordinal)
+            && HealthSolutionRules.NextGuestUrl(Datacenter.Id, "balloon", System.Web.HttpUtility.ParseQueryString(new Uri(_Nav.Uri).Query)["next"]) is { } url)
+            _Nav.NavigateTo(url);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Arrival through "?action=balloon" (Health button): the window opens once, its data read.
+        if (!_BalloonOpened && _Balloon is { State: not (BalloonState.Unknown or BalloonState.NoDriver) } balloon && _BalloonDialog is not null
+            && _Nav.Uri.Contains("action=balloon", StringComparison.Ordinal) && Guest.Allows(Capabilities.VmConfig) && !_Access.IsViewingAs)
+        {
+            _BalloonOpened = true;
+            await _BalloonDialog.OpenAsync(balloon);
+        }
+    }
+
+    /// <summary>"Cancel" the pending CPU type: the current value stays (revert of the key), confirmed with the target.</summary>
+    private async Task CancelCpuAsync(PendingConfigItem change)
+    {
+        var g = Guest.Summary;
+        _Busy = true;
+        var confirm = new ConfirmDialogRequest(T("Garder l'actuel — {0}", g.Name), T("Le type de CPU reste {0}, le changement en attente est annulé.", PendingConfigRules.Before(change)),
+            T("Annuler le changement"), Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.PendingRevert)));
+        var result = await _Runner.RunAsync(confirm, () => _Api.RevertPendingConfigAsync(Datacenter.Id, g.VmId, change.Key), T("Garder l'actuel — {0}", g.Name),
+            string.Format(CultureInfo.CurrentCulture, Messages.Ui_PendingRevert_Done, g.Name, PendingConfigRules.Label(change.Key)), T("Changement annulé"));
+        _Busy = false;
+        if (result is not null)
+            await OnChanged.InvokeAsync();
+    }
+
+    private Task OpenCpuAsync(GuestCpuTypeDto cpu) => _CpuDialog?.OpenAsync(cpu) ?? Task.CompletedTask;
+
+    /// <summary>CPU type changed through the window: the page reads the CPU and the VM again.</summary>
+    private async Task CpuChangedAsync()
+    {
+        await ReadCpuAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private Task OpenCpuRamAsync() => _CpuRamDialog?.OpenAsync() ?? Task.CompletedTask;
+
+    private async Task StartEditAsync()
+    {
+        _Grow.Clear();
+        _Nets.Clear();
+        foreach (var net in Guest.Networks)
+            _Nets[net.Key] = (net.Bridge ?? "", net.VlanTag?.ToString(CultureInfo.InvariantCulture) ?? "");
+        _ValidationError = null;
+        _Editing = true;
+        // Proposed networks (SDN VNets, bridges of the node); unreadable: the previous free field.
+        if (Guest.Networks.Count > 0)
+        {
+            var choices = await _Api.GetGuestNetworkChoicesAsync(Datacenter.Id, Guest.Summary.VmId);
+            _Choices = choices is { Success: true, Data: { } data } ? data.Choices : [];
+        }
+    }
+
+    private void Cancel()
+    {
+        _Editing = false;
+        _ValidationError = null;
+    }
+
+    private void SetGrow(string key, object? value) =>
+        _Grow[key] = int.TryParse(value?.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var gb) ? gb : 0;
+
+    /// <summary>Network of a card: a VNet carries its VLAN, the number entered for a bridge is then cleared.</summary>
+    private void SetBridge(string key, string? value)
+    {
+        var bridge = value?.Trim() ?? "";
+        _Nets[key] = (bridge, GuestNetworkChoices.TakesVlan(_Choices, bridge) && _Nets.TryGetValue(key, out var current) ? current.Vlan : "");
+    }
+
+    /// <summary>SDN VNets then bridges of the node; the current network first if it is no longer proposed (bridge deleted, VNet outside SDN).</summary>
+    private List<SelectOption<string>> NetworkOptions(string current)
+    {
+        var options = _Choices.Select(c => new SelectOption<string>(c.Name, c.Name)
+        {
+            Icon = c.Kind == NetworkChoiceKind.Vnet ? "bi-diagram-3" : "bi-hdd-network", Hint = NetworkHint(c)
+        }).ToList();
+        if (!string.IsNullOrEmpty(current) && options.All(o => o.Value != current))
+            options.Insert(0, new SelectOption<string>(current, current) { Icon = "bi-question-circle", Hint = T("réseau actuel, absent de la liste") });
+        return options;
+    }
+
+    /// <summary>"SDN VNet · client-acme · VLAN 120 · 10.0.120.0/24", "bridge of pve1 · VLAN aware · LAN · 198.51.100.11/24".</summary>
+    private string NetworkHint(NetworkChoiceDto c) => string.Join(" · ", (c.Kind == NetworkChoiceKind.Vnet
+            ? new[] { T("VNet SDN"), c.Alias, c.Tag is { } tag ? $"VLAN {tag}" : null }
+            : new[] { T("pont de {0}", Guest.Summary.Node), c.VlanAware ? T("VLAN aware") : null, c.Comment })
+        .Concat(c.Subnets)
+        .Where(p => !string.IsNullOrEmpty(p)));
+
+    private void SetVlan(string key, object? value) =>
+        _Nets[key] = (_Nets.TryGetValue(key, out var current) ? current.Bridge : Guest.Networks.FirstOrDefault(n => n.Key == key)?.Bridge ?? "", value?.ToString()?.Trim() ?? "");
+
+    private GuestConfigUpdateRequest BuildRequest() => new()
+    {
+        Networks = Guest.Networks
+            .Where(n => _Nets.TryGetValue(n.Key, out var e) && !GuestConfigEdit.SameBridgeAndVlan(n.Bridge, n.VlanTag, e.Bridge, VlanOf(e.Vlan)))
+            .Select(n => new NetworkUpdate { Key = n.Key, Bridge = _Nets[n.Key].Bridge, VlanTag = VlanOf(_Nets[n.Key].Vlan) })
+            .ToList(),
+        DiskResizes = _Grow.Where(g => g.Value > 0).Select(g => new DiskResize { Disk = g.Key, AddGb = g.Value }).ToList()
+    };
+
+    /// <summary>Readable changes (card footer and confirmation).</summary>
+    private List<string> Changes
+    {
+        get
+        {
+            var request = BuildRequest();
+            var list = new List<string>();
+            foreach (var net in request.Networks)
+            {
+                var current = Guest.Networks.First(n => n.Key == net.Key);
+                list.Add($"{net.Key} {current.Bridge}{(current.VlanTag is { } t ? $"/VLAN {t}" : "")} → {net.Bridge}{(net.VlanTag is { } v ? $"/VLAN {v}" : "")}");
+            }
+
+            list.AddRange(request.DiskResizes.Select(d => T("{0} +{1} Go", d.Disk, d.AddGb)));
+            return list;
+        }
+    }
+
+    private async Task ApplyAsync()
+    {
+        var request = BuildRequest();
+        _ValidationError = VlanError ?? ProxmoxValidator.GuestConfig(request);
+        if (_ValidationError is not null)
+            return;
+
+        var g = Guest.Summary;
+        var message = string.Format(CultureInfo.CurrentCulture, Messages.Ui_Config_Message, string.Join(Words.Semicolon, Changes));
+
+        _Busy = true;
+        var confirm = new ConfirmDialogRequest(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Config_Title, g.Name), message, Messages.Ui_Config_Confirm,
+            Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.UpdateConfig)));
+        // Stopped VM: nothing pending, everything is taken into account, it will start with it; the toast says so.
+        var result = g.IsRunning
+            ? await _Runner.RunAsync(confirm, () => _Api.UpdateConfigAsync(Datacenter.Id, g.VmId, request), T("Ressources — {0}", g.Name))
+            : await _Runner.RunAsync(confirm, () => _Api.UpdateConfigAsync(Datacenter.Id, g.VmId, request), T("Ressources — {0}", g.Name),
+                string.Format(CultureInfo.CurrentCulture, Messages.Ui_Config_StoppedDone, g.Name), Messages.Ui_Config_StoppedTitle);
+        _Busy = false;
+        if (result is null)
+            return;
+
+        _Editing = false;
+        await OnChanged.InvokeAsync();
+    }
+}

@@ -1,0 +1,93 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Enable ACME" on a node (wilco configures ACME itself): account (created if missing), domain, HTTP or DNS challenge
+    (plugin and its variables, sent to Proxmox, never kept by wilco), then certificate command; target and arming in the same
+    window. The old certificate stays in place if the command fails.
+*@
+<DetailDialog @ref="_Dialog" Title="@T("Activer ACME")" CssClass="vm-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        @if (_Open && _Datacenter is { } datacenter)
+        {
+            <div class="crt-form">
+                <div><span class="form-label">@T("Nœud")</span><b>@T("{0} · nœud {1}", datacenter.Name, _Node!)</b></div>
+                <label class="form-label">@T("Compte ACME")<input class="form-control" @bind="_Account" @bind:event="oninput"/></label>
+                <label class="form-label">@T("Courriel du compte")<input type="email" class="form-control" @bind="_Email" @bind:event="oninput"/></label>
+                <label class="form-label">@T("Domaine")<input class="form-control" placeholder="@(_Node + ".example.com")" @bind="_Domain" @bind:event="oninput"/></label>
+                <div class="crt-format">
+                    <button type="button" class="btn @(_Dns ? "btn-secondary" : "btn-primary")" @onclick="() => _Dns = false"><i class="bi bi-globe" aria-hidden="true"></i> @T("Défi HTTP")</button>
+                    <button type="button" class="btn @(_Dns ? "btn-primary" : "btn-secondary")" @onclick="() => _Dns = true"><i class="bi bi-diagram-3" aria-hidden="true"></i> @T("Défi DNS")</button>
+                </div>
+                @if (_Dns)
+                {
+                    <label class="form-label">@T("Plugin DNS de Proxmox")<input class="form-control" placeholder="cf" @bind="_DnsApi" @bind:event="oninput"/></label>
+                    <label class="form-label">@T("Variables du plugin, une CLÉ=valeur par ligne")<textarea class="form-control" rows="3" @bind="_DnsData"></textarea></label>
+                }
+                else
+                {
+                    <p class="crt-hint">@T("Le port 80 du nœud doit être joignable depuis Internet sous ce domaine.")</p>
+                }
+                <label><input type="checkbox" @bind="_Staging"/> @T("Annuaire de test de Let's Encrypt")</label>
+                @if (_Invalid is not null)
+                {
+                    <p class="crt-hint">@_Invalid</p>
+                }
+                <OperationTargetCard Target="@(new OperationTarget(datacenter, T("{0} · interface du nœud", _Node!), Passkey: PasskeyPlan.ForAudits([AuditActions.NodeAcme], count: 1)))" ReadyChanged="ready => _Ready = ready"/>
+                <p class="crt-hint">@T("{app} lance la commande ACME du nœud et suit la tâche. L'ancien certificat reste en place si la commande échoue.")</p>
+                @if (_Pinned)
+                {
+                    <p class="crt-hint"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Empreinte épinglée par {app} : le nouveau certificat coupera la connexion. Mettez l'empreinte à jour sur le datacenter.")</p>
+                }
+            </div>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-cmd vm-dialog-primary act-green" disabled="@(_Busy || !_Ready || Invalid() is not null)" @onclick="ActivateAsync"><i class="bi bi-magic" aria-hidden="true"></i> @T("Activer ACME")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private bool _Open, _Ready, _Busy, _Dns, _Staging, _Pinned;
+    private DatacenterRef? _Datacenter;
+    private string? _Node, _Invalid;
+    private string _Account = "default", _Email = "", _Domain = "", _DnsApi = "", _DnsData = "";
+
+    /// <summary>Command launched: the page rereads the list.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    /// <summary><paramref name="pinned" />: the node serves the pinned fingerprint of the datacenter, which the ACME certificate does not reuse.</summary>
+    public async Task ShowAsync(DatacenterRef datacenter, string node, bool pinned = false)
+    {
+        _Pinned = pinned;
+        (_Datacenter, _Node, _Open, _Ready, _Busy, _Dns, _Staging, _Invalid) = (datacenter, node, true, false, false, false, false, null);
+        (_Account, _Email, _Domain, _DnsApi, _DnsData) = ("default", "", "", "", "");
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private AcmeActivationRequest Request() => new()
+        { Account = _Account.Trim(), Email = _Email.Trim(), Domain = _Domain.Trim(), Dns = _Dns, DnsApi = _DnsApi.Trim(), DnsData = _DnsData, Staging = _Staging };
+
+    private string? Invalid() => CertificateRules.CheckAcme(Request());
+
+    private async Task ActivateAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var result = await _Runner.RunInFormAsync(() => _Api.ActivateAcmeAsync(_Datacenter!.Id, _Node!, Request()), T("Activer ACME"),
+            T("ACME activé sur {0}, certificat commandé.", _Node!));
+        _Busy = false;
+        if (result is null)
+            return;
+        _Open = false;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+}

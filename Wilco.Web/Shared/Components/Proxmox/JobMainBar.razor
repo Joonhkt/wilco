@@ -1,0 +1,70 @@
+﻿@using System.Globalization
+@*
+    Main bar of an operation: the same for a bulk action (BulkJobProgress) and for a maintenance page. Segments
+    done (green), running (blue) and failed (red) over the total of steps (a maintenance: subtasks weighted by JobWeights, one share per
+    moved VM), the overall % (JobProgress: never 100% before the end), the progress of the current subtask, then "Started by … at …", the
+    end, and the estimate if there is one.
+*@
+@{
+    // Bulk action: one step per VM; maintenance: one subtask per action (their steps are only known when they start).
+    var phased = Job.Phases.Count > 0;
+    var figures = BulkJobRules.Figures(Job);
+    var total = phased ? Job.Phases.Count : figures.Total;
+    var done = phased ? Job.Phases.Count(IsDone) : figures.Done;
+    var failed = phased ? Job.Phases.Count(IsFailed) : figures.Failed;
+    // Maintenance: segments weighted like the % (JobWeights): a VM move counts one share per VM, the other subtasks one share.
+    var doneShare = phased ? JobWeights.Share(Job, IsDone) : (double)done / Math.Max(1, total);
+    var failedShare = phased ? JobWeights.Share(Job, IsFailed) : (double)failed / Math.Max(1, total);
+    var running = phased ? JobWeights.Running(Job) : null;
+    // Overall progress: the average of the steps, running ones counted at their read progress (JobProgress).
+    // Floor: the highest progress already seen (a maintenance bar never goes back).
+    var overall = Floor is { } floor ? Math.Max(floor, JobProgress.Overall(Job, FractionOf)) : JobProgress.Overall(Job, FractionOf);
+    var percent = Floor is null ? JobProgress.Percent(Job, FractionOf) : (int)Math.Round(overall * 100, MidpointRounding.AwayFromZero);
+    if (!Job.IsFinished)
+        percent = Math.Min(percent, 99);
+    var runningShare = Math.Max(0, overall - doneShare - failedShare);
+}
+<div class="bj-progress" title="@percent %">
+    <span class="bj-bar-global" role="img" aria-label="@T("{0} % terminé", percent)">
+        <span class="bj-seg bj-seg-done" style="width:@(phased ? DisplayFormat.CssWidth(doneShare) : BulkJobRules.Width(done, total))"></span>
+        <span class="bj-seg bj-seg-running" style="width:@DisplayFormat.CssWidth(runningShare)"></span>
+        <span class="bj-seg bj-seg-failed" style="width:@(phased ? DisplayFormat.CssWidth(failedShare) : BulkJobRules.Width(failed, total))"></span>
+    </span>
+    <span class="bj-meta">
+        <b class="bj-percent">@percent@DisplayFormat.PercentSign</b> ·
+        @if (running is { } step)
+        {
+            <text>@T("étape {0}/{1} de la sous-tâche", step.Done, step.Total) · </text>
+        }
+        @T("Lancé par {0} à {1}", Sidebar.DisplayName(Job.RequestedBy), ClockText.Minutes(Job.StartedAt))
+        @if (Job.EndedAt is { } ended)
+        {
+            <text> · @T("fini à {0}", ClockText.Minutes(ended))</text>
+        }
+        else if (Eta is { Length: > 0 })
+        {
+            <text> · @Eta</text>
+        }
+    </span>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public JobDto Job { get; set; } = null!;
+
+    /// <summary>Read fraction of a running step (null: unknown).</summary>
+    [Parameter]
+    public Func<JobStepDto, double?>? FractionOf { get; set; }
+
+    /// <summary>Highest progress already seen, from 0 to 1 (JobFractionReader.Overall); null: no floor (bulk action).</summary>
+    [Parameter]
+    public double? Floor { get; set; }
+
+    /// <summary>End estimate, already written ("ends around 17:40", "~12 min left"); null: none.</summary>
+    [Parameter]
+    public string? Eta { get; set; }
+
+    private static bool IsDone(JobPhaseDto phase) => phase.State is JobState.Ok or JobState.Warning || phase is { State: JobState.Skipped, Planned: true };
+
+    private static bool IsFailed(JobPhaseDto phase) => phase.State is JobState.Error or JobState.Interrupted;
+}

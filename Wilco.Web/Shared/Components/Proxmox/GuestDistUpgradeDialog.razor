@@ -1,0 +1,228 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Upgrade the release" window: one Debian VM (page, ⋯ menu) or the checked VMs (inventory), one
+    datacenter. Checks first read in each VM (nothing is written); a blocking check greys out "Run" and says what to do. Third-party
+    repositories: disabled during the upgrade, then the same one for the target version offered, accepted or refused one by one. Mandatory
+    snapshot (can never be unticked), kept afterwards. Point of no return written out; VM name (or number of VMs) to type; target and arming.
+    Batch: one VM at a time, stop at the first failure.
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="@($"vm-dialog pk-dialog {(Multi ? "pk-wide" : "")}")" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_States.Count == 0 || _Datacenter is null)
+        {
+            @if (_Error is not null)
+            {
+                <p class="text-danger small">@_Error</p>
+            }
+            else
+            {
+                <LoadingSpinner/>
+            }
+        }
+        else
+        {
+            var first = _States[0];
+            <p class="pk-sys du-versions">
+                <span><i class="bi bi-box-arrow-in-up" aria-hidden="true"></i> <b>@(first.From ?? T("Système pas reconnu"))</b></span>
+                <i class="bi bi-arrow-right" aria-hidden="true"></i>
+                <span><b>@(first.To ?? T("pas de version plus récente prise en charge"))</b></span>
+            </p>
+            @if (!Multi)
+            {
+                <span class="pk-label">@T("Contrôles, lus dans la VM")</span>
+                <ul class="du-checks">
+                    @foreach (var line in first.Checks)
+                    {
+                        <li class="du-check du-@line.Status.ToString().ToLowerInvariant()" @key="line.Label">
+                            <i class="bi @CheckIcon(line.Status)" aria-hidden="true"></i>
+                            <b>@line.Label</b>
+                            <span>@line.Detail</span>
+                        </li>
+                    }
+                </ul>
+                @if (first.Blocked is { } why)
+                {
+                    <p class="pk-blocked" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @why</p>
+                }
+            }
+            else
+            {
+                <span class="pk-label">@T("Les VM, une à la fois")</span>
+                <div class="pk-vms">
+                    @foreach (var s in _States)
+                    {
+                        <div class="pk-vm @(s.Blocked is null ? "" : "pk-vm-off")" @key="s.VmId" title="@s.Blocked">
+                            <i class="bi @(s.Blocked is null ? "bi-check-circle" : "bi-slash-circle")" aria-hidden="true"></i>
+                            <b>@s.Name</b>
+                            <span class="pk-vm-sys">@(s.Blocked ?? $"{s.From} → {s.To}")</span>
+                        </div>
+                    }
+                </div>
+            }
+            @if (Repos.Count > 0)
+            {
+                <span class="pk-label">@T("Dépôts tiers : coupés pendant la montée, puis rendus pour {0} si acceptés", ToCodename)</span>
+                <div class="pk-vms">
+                    @foreach (var repo in Repos)
+                    {
+                        <label class="pk-kb @(repo.CanKeep ? "" : "pk-vm-off")" @key="repo.Name" title="@repo.Path">
+                            <span class="pk-kb-id">@repo.Name</span>
+                            <span class="pk-kb-title">@repo.Proposed</span>
+                            <span class="pk-kb-end">
+                                @if (repo.CanKeep)
+                                {
+                                    <input type="checkbox" class="form-check-input" checked="@_Keep.Contains(repo.Name)" @onchange="e => ToggleKeep(repo.Name, e.Value is true)"/>
+                                    @(_Keep.Contains(repo.Name) ? T("accepté") : T("refusé, reste coupé"))
+                                }
+                                else
+                                {
+                                    <i>@T("dans sources.list : reste coupé")</i>
+                                }
+                            </span>
+                        </label>
+                    }
+                </div>
+            }
+            <div class="gdd-check pk-check">
+                <input type="checkbox" class="form-check-input" checked disabled aria-label="@T("Snapshot obligatoire")"/>
+                <span class="pk-check-text">
+                    <b>@(Multi ? T("Un snapshot de chaque VM avant sa montée (obligatoire)") : T("Snapshot avant la montée (obligatoire)"))</b>
+                    <span class="pk-sub">@T("« {0} », gardé ensuite : c'est le seul retour en arrière.", first.Snapshot ?? "avant-…")</span>
+                </span>
+            </div>
+            <p class="pk-note">
+                <i class="bi bi-list-ol" aria-hidden="true"></i>
+                <span>@T("Contrôles relus · snapshot · montée (apt, fichiers de configuration modifiés gardés) · redémarrage · version et services relus. Le premier échec arrête tout et dit la suite.")</span>
+            </p>
+            <p class="pk-note du-noreturn">
+                <i class="bi bi-exclamation-octagon" aria-hidden="true"></i>
+                <span>@T("Point de non-retour : une fois la montée lancée, seul le snapshot ramène l'ancienne version (Debian ne redescend pas).")</span>
+            </p>
+            <label class="du-confirm-label" for="du-confirm">@T("Tapez") <strong>@Expected</strong> @T("pour confirmer :")</label>
+            <input id="du-confirm" type="text" class="form-control du-confirm" @bind="_Confirm" @bind:event="oninput" autocomplete="off" spellcheck="false"/>
+            <ApiErrorAlert Error="_ActionError"/>
+            <OperationTargetCard Target="new OperationTarget(_Datacenter, Scope, Passkey: PasskeyPlan.ForCodes([OperationCodes.GuestDistUpgrade], Ready.Count))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <DisabledReason Reason="@Blocker" Above="true">
+            <button type="button" class="btn btn-primary btn-cmd vm-dialog-primary" disabled="@(Blocker is not null || _Busy)" @onclick="StartAsync">
+                <i class="bi bi-box-arrow-in-up" aria-hidden="true"></i> @ActionLabel
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private IReadOnlyList<GuestTarget> _Targets = [];
+    private List<DistUpgradeStateDto> _States = [];
+    private DatacenterRef? _Datacenter;
+    private readonly HashSet<string> _Keep = new(StringComparer.Ordinal);
+    private string? _Confirm;
+    private string? _Error;
+    private ErrorDetail? _ActionError;
+    private bool _Ready;
+    private bool _Busy;
+
+    private bool Multi => _Targets.Count > 1;
+
+    /// <summary>Opens the window on one VM (page) or on the checked VMs of a datacenter (inventory): checks read, third-party repositories accepted by default.</summary>
+    public async Task OpenAsync(IReadOnlyList<GuestTarget> targets)
+    {
+        _Busy = false;
+        (_Targets, _States, _Datacenter, _Error, _ActionError, _Confirm, _Busy, _Ready) = (targets, [], null, null, null, null, false, false);
+        _Keep.Clear();
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        if (targets.Select(t => t.DatacenterId).Distinct(StringComparer.Ordinal).Count() != 1)
+        {
+            _Error = T("Une montée de version vise un seul datacenter à la fois.");
+            StateHasChanged();
+            return;
+        }
+
+        // Name and protection of the datacenter (target card), like the packages window.
+        var plan = await _Api.PlanGuestPackagesAsync(new GuestPackagesPlanRequest { Targets = [.. targets.Take(1)] });
+        if (plan is { Success: true, Data.Guests: [var g, ..] })
+            _Datacenter = new DatacenterRef(g.DatacenterId, g.DatacenterName, g.Protection);
+        var states = new List<DistUpgradeStateDto>();
+        foreach (var target in targets)
+        {
+            var response = await _Api.GetDistUpgradeAsync(target.DatacenterId, target.VmId);
+            states.Add(response is { Success: true, Data: { } state } ? state : DistUpgradeRules.Unreadable(target, response.Error?.Message ?? T("Lecture impossible")));
+        }
+
+        _States = states;
+        foreach (var repo in Repos.Where(r => r.CanKeep))
+            _Keep.Add(repo.Name);
+        if (_Datacenter is null && _Error is null)
+            _Error = plan.Error?.Message ?? T("Lecture impossible");
+        StateHasChanged();
+    }
+
+    private string Title => Multi ? T("Monter de version {0} VM", _Targets.Count) : T("Monter de version {0}", _States.FirstOrDefault()?.Name ?? "");
+
+    /// <summary>VMs that will be run (checks passed).</summary>
+    private List<DistUpgradeStateDto> Ready => [.. _States.Where(s => s.Blocked is null)];
+
+    /// <summary>Third-party repositories of the VMs that will be run, one per file name.</summary>
+    private List<DistRepoDto> Repos => [.. Ready.SelectMany(s => s.Repos).DistinctBy(r => r.Name)];
+
+    private string ToCodename => Ready.FirstOrDefault()?.To ?? _States.FirstOrDefault()?.To ?? "";
+
+    private string Scope => Ready.Count == 1 ? Ready[0].Name : T("{0} VM", Ready.Count);
+
+    /// <summary>What has to be typed: the VM name, or the number of VMs being run (the API checks again).</summary>
+    private string Expected => Ready.Count == 1 ? Ready[0].Name : !Multi && _States.Count == 1 ? _States[0].Name
+        : Ready.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private string ActionLabel => Multi ? T("Monter {0} VM", Ready.Count) : T("Monter en {0}", ToCodename);
+
+    private string? Blocker =>
+        _States.Count == 0 ? T("Lecture des VM en cours")
+        : _Access.IsViewingAs ? T("Lecture seule (voir comme)")
+        : Ready.Count == 0 ? (_States.FirstOrDefault(s => s.Blocked is not null)?.Blocked ?? T("Aucune VM à monter"))
+        : !string.Equals(_Confirm?.Trim(), Expected, StringComparison.Ordinal) ? T("Tapez « {0} » pour confirmer", Expected)
+        : !_Ready ? T("Armez le datacenter en bas de la fenêtre")
+        : null;
+
+    private void ToggleKeep(string name, bool on)
+    {
+        if (on)
+            _Keep.Add(name);
+        else
+            _Keep.Remove(name);
+    }
+
+    private static string CheckIcon(DistCheckStatus status) => status switch
+    {
+        DistCheckStatus.Ok => "bi-check-circle",
+        DistCheckStatus.Warning => "bi-exclamation-circle",
+        _ => "bi-x-circle"
+    };
+
+    private async Task StartAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (Blocker is not null)
+            return;
+        _Busy = true;
+        _ActionError = null;
+        var request = new DistUpgradeRequest
+        {
+            Targets = [.. Ready.Select(s => new GuestTarget { DatacenterId = s.DatacenterId, VmId = s.VmId })], KeepRepos = [.. _Keep], Confirm = _Confirm?.Trim()
+        };
+        var job = await _Runner.RunClientInFormAsync(() => _Api.StartDistUpgradeAsync(request), ActionLabel, null, error => _ActionError = error);
+        _Busy = false;
+        if (job is not null && _Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+}

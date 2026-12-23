@@ -1,0 +1,199 @@
+@inject IProxmoxApiClient _Api
+@implements IDisposable
+@inject GuestActionRunner _Runner
+@*
+    "Rerun the migration": the failed task, its log, the target and mode taken from the log (editable),
+    four checks before starting; a single window with target and arming. Several failed migrations: one chooses which one.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="vm-dialog" Title="@T("Relancer la migration")" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        @if (_Loading)
+        {
+            <p class="text-muted"><LoadingSpinner Inline="true"/> @T("Lecture du journal")</p>
+        }
+        else if (_Error is not null)
+        {
+            <div class="alert alert-danger"><i class="bi bi-x-octagon" aria-hidden="true"></i> @_Error</div>
+        }
+        else if (_Plan is { } plan)
+        {
+            @if (_Tasks.Count > 1)
+            {
+                <div class="hm-field">
+                    <label for="hm-task">@T("Migration")</label>
+                    <SingleSelect TValue="string" Icon="bi-list-task" Id="hm-task" Options="TaskOptions()" Value="@plan.Task.Upid" ValueChanged="ChooseAsync" Disabled="_Busy"/>
+                </div>
+            }
+            <div class="hm-alert">
+                <span class="hm-cat">@T("VM {0} · {1}", plan.Task.VmId, plan.Task.VmName)</span>
+                <strong>@T("Migration échouée {0}", plan.Task.Ended.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.CurrentCulture))</strong>
+            </div>
+            <pre class="hm-log">@string.Join("\n", plan.Log.TakeLast(12))</pre>
+            <div class="hm-field">
+                <label for="hm-target">@T("Vers")</label>
+                <SingleSelect TValue="string" Icon="bi-hdd-rack" Id="hm-target" Options="NodeOptions(plan)" Value="@_Target" ValueChanged="ChangeTargetAsync" Disabled="_Busy"/>
+            </div>
+            <div class="hm-field">
+                <label for="hm-mode">@T("Mode")</label>
+                <SingleSelect TValue="string" Icon="bi-play-circle" Id="hm-mode" Options="ModeOptions" Value="@(_Online ? "online" : "offline")" ValueChanged="SetMode" Disabled="_Busy"/>
+            </div>
+            <ul class="hm-checks">
+                @foreach (var check in plan.Checks)
+                {
+                    <li class="hm-@check.Kind"><i class="bi @(check.Kind == "ok" ? "bi-check-circle" : check.Kind == "warn" ? "bi-exclamation-triangle" : "bi-x-circle")" aria-hidden="true"></i> @check.Text</li>
+                }
+            </ul>
+            <label class="hm-local">
+                <input type="checkbox" class="form-check-input" checked="@_Local" disabled="@_Busy" @onchange="e => _Local = e.Value is true"/>
+                <span>@T("Migrer aussi les disques locaux")</span>
+            </label>
+            @if (_Datacenter is not null)
+            {
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(_Datacenter, T("VM {0}", plan.Task.VmName), EndpointKind.Pve, Passkey: PasskeyPlan.ForAudits([AuditActions.Migrate], AuditEntityTypes.VirtualMachine, count: 1)))"
+                                     ReadyChanged="@(ready => _Ready = ready)"/>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Plan is { } go && _Datacenter is not null)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(go.Blocked || string.IsNullOrEmpty(_Target))" Tone="ActionTone.Violet" OnClick="RunAsync">
+                <i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Relancer la migration")
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    /// <summary>Reading of the current opening: a window reopened on another target abandons the earlier reading.</summary>
+    private readonly CtsSlot _Reads = new();
+
+    /// <summary>Plan read again for another task or target: the last requested wins.</summary>
+    private readonly CtsSlot _Plans = new();
+
+    public void Dispose()
+    {
+        _Reads.Dispose();
+        _Plans.Dispose();
+    }
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private IReadOnlyList<FailedMigrationDto> _Tasks = [];
+    private MigrationRerunPlanDto? _Plan;
+    private DatacenterRef? _Datacenter;
+    private string? _DatacenterId;
+    private string? _Target;
+    private string? _Error;
+    private bool _Online;
+    private bool _Local;
+    private bool _Loading;
+    private bool _Ready;
+    private bool _Busy;
+
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private void SetMode(string mode) => _Online = mode == "online";
+
+    private IReadOnlyList<SelectOption<string>> ModeOptions => [new("online", T("À chaud")), new("offline", T("À froid"))];
+
+    /// <summary>Opens the window: the most recent failed migration, or that of <paramref name="upid" />.</summary>
+    public async Task ShowAsync(string datacenterId, string? upid = null)
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        _Plans.Cancel();
+        (_DatacenterId, _Plan, _Datacenter, _Error, _Loading, _Busy, _Ready) = (datacenterId, null, null, null, true, false, false);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var list = await _Api.GetFailedMigrationsAsync(datacenterId);
+        if (ct.IsCancellationRequested)
+            return;
+        _Tasks = list.Data ?? [];
+        if (_Tasks.Count == 0)
+        {
+            _Error = list.Error?.Message ?? T("Aucune migration en échec à relancer.");
+            _Loading = false;
+            StateHasChanged();
+            return;
+        }
+
+        var dc = (await _Api.GetDatacenterAsync(datacenterId)).Data;
+        if (ct.IsCancellationRequested)
+            return;
+        if (dc is not null)
+            _Datacenter = new DatacenterRef(dc.Id, dc.Name, dc.Protection);
+        await LoadAsync(upid ?? _Tasks[0].Upid, null);
+        if (ct.IsCancellationRequested)
+            return;
+        _Loading = false;
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task LoadAsync(string upid, string? target)
+    {
+        var ct = _Plans.Renew();
+        var read = await _Api.GetMigrationRerunPlanAsync(_DatacenterId!, upid, target);
+        if (ct.IsCancellationRequested)
+            return;
+        if (read is { Success: true, Data: { } plan })
+        {
+            _Error = null;
+            _Plan = plan;
+            _Target = plan.Target;
+            if (target is null)
+                (_Online, _Local) = (plan.Online, plan.LocalDisks);
+        }
+        else
+        {
+            _Plan = null;
+            _Error = read.Error?.Message ?? T("Lecture impossible");
+        }
+    }
+
+    // Two choices in quick succession: the spinner stays until the end of the last one's reading (the first one finished turned it off).
+    private int _Choosing;
+
+    private async Task ChooseAsync(string upid)
+    {
+        var choice = ++_Choosing;
+        _Loading = true;
+        await LoadAsync(upid, null);
+        if (choice == _Choosing)
+            _Loading = false;
+    }
+
+    /// <summary>Other target: the checks are read again for it (space, node online).</summary>
+    private async Task ChangeTargetAsync(string node)
+    {
+        if (_Plan is null)
+            return;
+        await LoadAsync(_Plan.Task.Upid, node);
+    }
+
+    private IReadOnlyList<SelectOption<string>> TaskOptions() =>
+        [.. _Tasks.Select(t => new SelectOption<string>(t.Upid, T("{0} · {1} depuis {2}", t.VmName, t.Ended.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.CurrentCulture), t.Source)))];
+
+    private static IReadOnlyList<SelectOption<string>> NodeOptions(MigrationRerunPlanDto plan) =>
+        [.. plan.Nodes.Concat(plan.Target is { } t && !plan.Nodes.Contains(t) ? [t] : []).Select(n => new SelectOption<string>(n, n))];
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Plan is null || _DatacenterId is null || _Target is null)
+            return;
+        _Busy = true;
+        var request = new MigrationRerunRequest { DatacenterId = _DatacenterId, Upid = _Plan.Task.Upid, Target = _Target, Online = _Online, WithLocalDisks = _Local };
+        var done = await _Runner.RunInFormAsync(() => _Api.RerunMigrationAsync(_DatacenterId, request), T("migration de {0} vers {1}", _Plan.Task.VmName, _Target));
+        _Busy = false;
+        if (done is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+}

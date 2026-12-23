@@ -1,0 +1,322 @@
+@inject IProxmoxApiClient _Api
+@implements IDisposable
+@inject GuestActionRunner _Runner
+
+@*
+    "Align names" (Health, "Network with different names" item), a single window: the API proposal as a table
+    (node, old → new, VMs affected), each row checkable, the target name editable (ProxmoxValidator.AlignmentTarget), the excluded ones
+    grayed out with their reason; the target and arming at the bottom (OperationTargetCard), then "Apply" (only if there are bridges to
+    align). "Physical cards" section: per node, the card to pin (command shown) or the reason for exclusion; "Pin and
+    restart" starts maintenance of each node, one at a time. The API reads and validates everything again.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="nad" Title="@T("Aligner les noms")" CloseLabel="@(NothingToAlign && !_Loading && _Error is null ? T("Fermer") : T("Annuler"))" OnClose="OnClosed">
+    <ChildContent>
+        @if (_Loading)
+        {
+            <p class="text-muted"><LoadingSpinner Inline="true"/> @T("Lecture du réseau des nœuds")</p>
+        }
+        else if (_Error is not null)
+        {
+            <div class="alert alert-danger"><i class="bi bi-x-octagon" aria-hidden="true"></i> @_Error</div>
+        }
+        else if (NothingToAlign)
+        {
+            <p>@T("Rien à aligner automatiquement : les écarts restants se règlent à la main.")</p>
+            @foreach (var reason in Reasons)
+            {
+                <small class="d-block text-muted">@reason</small>
+            }
+        }
+        else if (_Datacenter is { } datacenter)
+        {
+            @if (_Rows.Count > 0)
+            {
+            <p class="text-muted">@T("Un nœud à la fois ; une VM branchée perd le réseau quelques secondes.")</p>
+            <table class="table nad-table">
+                <thead>
+                    <tr><th></th><th>@T("Nœud")</th><th>@T("Ancien → nouveau")</th><th>@T("VM touchées")</th><th></th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in _Rows)
+                    {
+                        var error = row.Change.Excluded is null && row.Checked ? ProxmoxValidator.AlignmentTarget(row.To, row.Change.From, row.Change.Taken) : null;
+                        <tr class="@(row.Change.Excluded is null ? "" : "nad-excluded")">
+                            <td>
+                                <input type="checkbox" class="form-check-input" checked="@row.Checked" disabled="@(row.Change.Excluded is not null)"
+                                       aria-label="@T("Aligner {0} sur {1}", row.Change.From, row.Change.Node)" @onchange="e => row.Checked = e.Value is true"/>
+                            </td>
+                            <td>@row.Change.Node</td>
+                            <td>
+                                @if (row.Editing)
+                                {
+                                    <span>@row.Change.From → </span>
+                                    <input type="text" class="form-control form-control-sm nad-name" @bind="row.To" @bind:event="oninput" maxlength="15"
+                                           aria-label="@T("Nouveau nom")"/>
+                                }
+                                else
+                                {
+                                    <span>@row.Change.From → <strong>@row.To</strong></span>
+                                }
+                                @if (row.Change.Excluded is { } reason)
+                                {
+                                    <small class="d-block">@reason</small>
+                                }
+                                else if (error is not null)
+                                {
+                                    <small class="d-block text-danger">@error</small>
+                                }
+                                @if (row.Change.Excluded is null && row.Change.Addresses.Count > 0)
+                                {
+                                    <small class="d-block text-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Adresse {0} sur ce pont : son réseau (Ceph, stockage, migration) est coupé un instant.", ObjectList.Values(row.Change.Addresses))</small>
+                                }
+                            </td>
+                            <td>@Guests(row.Change)</td>
+                            <td>
+                                @if (row.Change.Excluded is null && !row.Editing)
+                                {
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => row.Editing = true"><i class="bi bi-pencil" aria-hidden="true"></i> @T("Éditer")</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            }
+            @if (_Cards.Count > 0)
+            {
+                <h3 class="nad-section">@T("Cartes physiques")</h3>
+                <p class="text-muted">@T("Nom épinglé, puis chaque nœud vidé, redémarré et ramené, un à la fois.")</p>
+                <table class="table nad-table">
+                    <thead>
+                        <tr><th></th><th>@T("Nœud")</th><th>@T("Ancien → nouveau")</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var card in _Cards)
+                        {
+                            <tr class="@(card.Excluded is null ? "" : "nad-excluded")">
+                                <td>
+                                    @if (card.Excluded is null && ReferenceEquals(card, _Cards.First(c => c.Excluded is null && c.Node == card.Node)))
+                                    {
+                                        var node = card.Node;
+                                        <input type="checkbox" class="form-check-input" checked="@(_Pinned.Contains(node))"
+                                               aria-label="@T("Épingler {0}", node)" @onchange="e => TogglePin(node, e.Value is true)"/>
+                                    }
+                                </td>
+                                <td>@card.Node</td>
+                                <td>
+                                    <span>@card.From → <strong>@card.To</strong></span>
+                                    @if (card.Excluded is { } reason)
+                                    {
+                                        <small class="d-block">@reason</small>
+                                    }
+                                    else
+                                    {
+                                        <FoldedCommand Command="@card.Command"/>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            @if (PinNodes.Count > 0 && _PinArrivals.Count > 0)
+            {
+                @* Local disks: the destination storage is chosen per target node, empty at first; never a Ceph by default. *@
+                <section class="nad-arrival" aria-label="@T("Stockage d'arrivée")">
+                    <p class="nad-arrival-lead">@T("Disques locaux : choisissez leur stockage d'arrivée.")</p>
+                    @foreach (var choice in _PinArrivals)
+                    {
+                        <div class="nad-arrival-row">
+                            <span class="nad-arrival-node">@choice.Node <small>@(choice.VmIds.Count == 1 ? T("1 VM") : T("{0} VM", choice.VmIds.Count))</small></span>
+                            <SingleSelect TValue="string" Icon="bi-device-hdd" Options="StorageSquare.ArrivalOptions(choice)" Value="@(_PinStorages.GetValueOrDefault(choice.Node) ?? "")"
+                                          ValueChanged="v => SetPinArrival(choice.Node, v)" AriaLabel="@T("Stockage d'arrivée sur {0}", choice.Node)"
+                                          Placeholder="@(choice.Storages.Count == 0 ? T("Aucun stockage avec la place sur ce nœud") : T("Choisir un stockage"))"/>
+                        </div>
+                    }
+                </section>
+            }
+            @if (PinNodes.Count > 0 && PinArrivalReason is { } pinReason)
+            {
+                <p class="nad-arrival-reason"><i class="bi bi-info-circle" aria-hidden="true"></i> @pinReason</p>
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(datacenter, T("Réseau des nœuds · {0} changement(s)", Picks.Count + PinNodes.Count),
+                                                          Passkey: PasskeyPlan.ForCodes([OperationCodes.ForAudit(AuditActions.NetworkAlign, null)!.Value, OperationCodes.NicPinning])))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Rows.Any(r => r.Change.Excluded is null))
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!CanApply)" OnClick="RunAsync">
+                <i class="bi bi-ethernet" aria-hidden="true"></i> @T("Appliquer")
+            </ArmedSubmit>
+        }
+        @if (PinCandidates.Count > 0)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Datacenter is null || PinNodes.Count == 0 || PinArrivalReason is not null)" OnClick="PinAsync">
+                <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @(PinNodes.Count == 1 ? T("Épingler et redémarrer 1 nœud") : T("Épingler et redémarrer {0} nœuds", PinNodes.Count))
+            </ArmedSubmit>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    /// <summary>Reading of the current opening: a window reopened on another target abandons the earlier reading.</summary>
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private DatacenterRef? _Datacenter;
+    private List<Row> _Rows = [];
+    private List<NetworkCardPinDto> _Cards = [];
+    private string? _Error;
+    private bool _Loading;
+    private bool _Ready;
+    private bool _Busy;
+
+    private sealed class Row(NetworkAlignmentChangeDto change)
+    {
+        public NetworkAlignmentChangeDto Change { get; } = change;
+        public bool Checked { get; set; } = change.Excluded is null;
+        public string To { get; set; } = change.To;
+        public bool Editing { get; set; }
+    }
+
+    private List<NetworkAlignmentPick> Picks =>
+        _Rows.Where(r => r.Checked && r.Change.Excluded is null).Select(r => new NetworkAlignmentPick(r.Change.Node, r.Change.From, r.To.Trim())).ToList();
+
+    /// <summary>Nodes with at least one card that can be pinned, ordered by name (one at a time).</summary>
+    private List<string> PinCandidates => _Cards.Where(c => c.Excluded is null).Select(c => c.Node).Distinct().Order(StringComparer.Ordinal).ToList();
+
+    /// <summary>Nodes checked by the user (none at first: the action restarts nodes, explicit choice).</summary>
+    private readonly HashSet<string> _Pinned = new(StringComparer.Ordinal);
+
+    /// <summary>Checked nodes: the ones the API receives (it validates again: subset of its proposal).</summary>
+    private List<string> PinNodes => PinCandidates.Where(_Pinned.Contains).ToList();
+
+    private async Task TogglePin(string node, bool on)
+    {
+        _ = on ? _Pinned.Add(node) : _Pinned.Remove(node);
+        await LoadPinArrivalsAsync();
+    }
+
+    /// <summary>Local disks of the nodes to pin: destination storage per target node, empty at first, chosen by the user.</summary>
+    private List<ArrivalChoiceDto> _PinArrivals = [];
+
+    private readonly Dictionary<string, string> _PinStorages = new(StringComparer.Ordinal);
+    private bool _PinArrivalsLoading;
+    private readonly RequestSequence _PinReads = new();
+
+    private async Task LoadPinArrivalsAsync()
+    {
+        // Two nodes checked quickly: the older response never arrives last; an unchecked node no longer takes its storage with it.
+        var pin = _PinReads.Next();
+        var nodes = PinNodes;
+        foreach (var gone in _PinStorages.Keys.Where(n => !nodes.Contains(n)).ToList())
+            _PinStorages.Remove(gone);
+        if (_Datacenter is not { } datacenter || nodes.Count == 0)
+        {
+            (_PinArrivals, _PinArrivalsLoading) = ([], false);
+            return;
+        }
+        _PinArrivalsLoading = true;
+        StateHasChanged();
+        var read = await _Api.NicPinArrivalsAsync(datacenter.Id, new NicPinRequest { Nodes = nodes });
+        if (!_PinReads.IsCurrent(pin))
+            return;
+        _PinArrivalsLoading = false;
+        _PinArrivals = read is { Success: true, Data: { } choices } ? [.. choices] : [];
+        _PinArrivalsError = read.Success ? null : read.Error?.Message ?? T("Lecture impossible");
+    }
+
+    private string? _PinArrivalsError;
+
+    private void SetPinArrival(string node, string? storage)
+    {
+        if (string.IsNullOrEmpty(storage))
+            _PinStorages.Remove(node);
+        else
+            _PinStorages[node] = storage;
+    }
+
+    /// <summary>"Pin and restart" grayed out while a target node is waiting for its destination storage (or has none with enough space).</summary>
+    private string? PinArrivalReason =>
+        _PinArrivalsLoading ? T("Lecture des disques locaux")
+        : _PinArrivalsError is { } error ? error
+        : _PinArrivals.FirstOrDefault(c => c.Storages.Count == 0) is { } full ? T("Aucun stockage avec la place sur {0}", full.Node)
+        : _PinArrivals.Any(c => !c.Storages.Any(s => s.Storage == _PinStorages.GetValueOrDefault(c.Node))) ? T("Choisissez le stockage d'arrivée des disques locaux")
+        : null;
+
+    private bool CanApply => _Datacenter is not null && Picks.Count > 0
+        && _Rows.Where(r => r.Checked && r.Change.Excluded is null).All(r => ProxmoxValidator.AlignmentTarget(r.To, r.Change.From, r.Change.Taken) is null);
+
+    /// <summary>Neither a bridge to align (no checkable row) nor a card to pin: no target and no arming, only the reasons.</summary>
+    private bool NothingToAlign => !_Rows.Any(r => r.Change.Excluded is null) && PinCandidates.Count == 0;
+
+    private IEnumerable<string> Reasons =>
+        _Rows.Select(r => r.Change.Excluded).Concat(_Cards.Select(c => c.Excluded)).OfType<string>().Distinct(StringComparer.Ordinal);
+
+    private static string Guests(NetworkAlignmentChangeDto change) =>
+        change.Guests.Count == 0 ? "—" : ObjectList.Values(change.Guests.Select(g => $"{g.VmId} {g.Name}".Trim()));
+
+    public async Task ShowAsync(DatacenterRef datacenter)
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_Datacenter, _Rows, _Cards, _Error, _Loading, _Busy, _Ready) = (datacenter, [], [], null, true, false, false);
+        _Pinned.Clear();
+        (_PinArrivals, _PinArrivalsError, _PinArrivalsLoading) = ([], null, false);
+        _PinStorages.Clear();
+        _PinReads.Next();
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        var read = await _Api.GetNetworkAlignmentAsync(datacenter.Id);
+        if (ct.IsCancellationRequested)
+            return;
+        _Loading = false;
+        if (read is { Success: true, Data: { } proposal })
+            (_Rows, _Cards) = (proposal.Changes.Select(c => new Row(c)).ToList(), [.. proposal.Cards]);
+        else
+            _Error = read.Error?.Message ?? T("Lecture impossible");
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Datacenter is not { } datacenter)
+            return;
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.ApplyNetworkAlignmentAsync(datacenter.Id, new NetworkAlignmentApplyRequest { Changes = Picks }),
+            T("Aligner les noms"));
+        _Busy = false;
+        if (job is not null)
+            await _Dialog.CloseAsync();
+    }
+
+    private async Task PinAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Datacenter is not { } datacenter)
+            return;
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.PinNetworkCardsAsync(datacenter.Id, new NicPinRequest
+            {
+                Nodes = PinNodes, ArrivalStorages = new Dictionary<string, string>(_PinStorages, StringComparer.Ordinal)
+            }),
+            T("Épingler et redémarrer"));
+        _Busy = false;
+        if (job is not null)
+            await _Dialog.CloseAsync();
+    }
+
+    private void OnClosed() => (_Rows, _Cards) = ([], []);
+}

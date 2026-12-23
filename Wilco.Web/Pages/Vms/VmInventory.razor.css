@@ -1,0 +1,1014 @@
+﻿/* ==========================================================================
+   VM inventory: title and datacenter tabs, key figures clickable as filters, filter
+   bar, bulk actions as a blue card, VMs indented under their node header. Tokens from theme.css / skin.css only.
+   ========================================================================== */
+
+.inventory-page {
+    /* Steel blue of the load bars and of the node icon: derived from the blue and the text, it follows the theme (light, dark). */
+    --inv-steel: color-mix(in srgb, var(--primary) 45%, var(--text-secondary));
+    --inv-steel-bg: color-mix(in srgb, var(--inv-steel) 14%, var(--bg-card));
+    --inv-error-bg: color-mix(in srgb, var(--danger) 7%, var(--bg-card));
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+/* ------------------------------------------------------------------ Title and datacenter tabs */
+
+.inv-head {
+    justify-content: flex-start;
+    align-items: center;
+    gap: 0.9rem;
+    margin: 0;
+}
+
+.inv-head h1 {
+    font-weight: 600;
+    line-height: 1.15;
+}
+
+.inv-dot { color: var(--primary); }
+
+/* ------------------------------------------------------------------ Key figures */
+
+/* Always on a single line (otherwise "under HA" falls alone onto a second line): the tiles shrink, the
+   detailed total a little wider than the others, and the labels are cut with "…" rather than wrapping. Phone: further down. */
+
+/* The key figures above ALWAYS on one line: one column per tile, 16 rem at most (never stretched), narrower if room
+   is lacking, instead of wrapping (the 4th one would fall below at 1100 px). */
+@media (min-width: 600px) {
+    .inv-tiles { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, var(--tile-s-w)); }
+}
+
+.inv-tiles ::deep .px-stat-card {
+    /* All tiles the same width (16 rem, narrower together if space is short). The "min-width: max-content"
+       of the kpi row (proxmox.css) widened the total tile to 380 px against 240: here the label wraps instead. */
+    flex: 0 1 var(--tile-s-w);
+    min-width: 0 !important;
+    gap: 1rem;
+    padding: 1.15rem 1.25rem;
+    border-radius: var(--radius-12);
+}
+
+.inv-tiles ::deep .px-stat-icon {
+    width: var(--tile-disc-size);
+    height: var(--tile-disc-size);
+    font-size: var(--tile-icon-size);
+}
+
+.inv-tiles ::deep .px-stat-content {
+    align-items: flex-start;
+    gap: 0.2rem;
+    text-align: left;
+}
+
+.inv-tiles ::deep .px-stat-value {
+    line-height: 1;
+}
+
+.inv-tiles ::deep .px-stat-content { min-width: 0; }
+
+/* Full label: it wraps inside the 16 rem tile ("in total · 129 VMs · 34 LXC · 46 Docker"), never cut. */
+.inv-tiles ::deep .px-stat-label,
+.inv-tiles ::deep .inv-tile-all .px-stat-label {
+    display: block;
+    max-width: 100%;
+    font-size: 0.85rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-line-clamp: none;
+    line-clamp: none;
+}
+
+/* Total breakdown without "in total": "24 [VM icon] 2 [template icon]", each number stuck to the icon of its type. */
+.inv-tiles ::deep .inv-total-part { display: inline-flex; align-items: center; gap: 0.25rem; margin-right: 0.6rem; white-space: nowrap; }
+.inv-tiles ::deep .inv-total-part:last-child { margin-right: 0; }
+
+/* Stopped: the number and its label in red, only when there are some. */
+.inv-tiles ::deep .inv-tile-danger .px-stat-value,
+.inv-tiles ::deep .inv-tile-danger .px-stat-label { color: var(--danger-text); }
+
+/* Medium screen: tighter tiles so that all five fit without cutting the labels too early. */
+@media (min-width: 640px) and (max-width: 1279px) {
+    .inv-tiles { gap: 0.6rem; }
+    .inv-tiles ::deep .px-stat-card { gap: 0.6rem; padding: 0.9rem 0.8rem; }
+    .inv-tiles ::deep .px-stat-icon { width: var(--tile-disc-size); height: var(--tile-disc-size); font-size: var(--tile-icon-size); }
+}
+
+/* Medium screen (900 px): without the icon badge the total label fits on 2 lines instead of 3, and a long VM name
+   ("tpl-debian-13-cloud") wraps instead of being cut. */
+@media (min-width: 640px) and (max-width: 1279px) {
+    .inv-tiles ::deep .px-stat-icon { display: none; }
+    .inv-tiles ::deep .px-stat-card { padding: 0.9rem 0.8rem; }
+    .inv-tiles ::deep .px-stat-label, .inv-tiles ::deep .inv-tile-all .px-stat-label { font-size: 0.78rem; }
+}
+
+/* Icon of each tile in the hue of what it counts. */
+.inv-tiles ::deep .inv-tile-running .px-stat-icon {
+    background: var(--success-bg);
+    color: var(--success);
+    font-size: var(--tile-icon-size);
+}
+
+.inv-tiles ::deep .inv-tile-stopped .px-stat-icon {
+    background: var(--badge-neutral-bg);
+    color: var(--text-muted);
+    font-size: var(--tile-icon-size);
+}
+
+.inv-tiles ::deep .inv-tile-paused .px-stat-icon {
+    background: var(--warning-bg);
+    color: var(--warning);
+}
+
+.inv-tiles ::deep .inv-tile-ha .px-stat-icon {
+    background: var(--inv-steel-bg);
+    color: var(--inv-steel);
+}
+
+/* HA resources in error, quorum lost: next to the number of the HA tile. */
+.inv-tile-alert {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    color: var(--danger);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+/* ------------------------------------------------------------------ Filters and tools */
+
+/* Options bar: icons first, text only if space allows (queries on the width of the bar, not of the screen). */
+.inv-bar { container: invbar / inline-size; }
+
+.inv-filters {
+    gap: 0.375rem;
+    margin: 0;
+    font-size: 0.78rem;
+}
+
+/* Narrow: icons only (the name is in the tooltip and in aria-label), active filter = badge with its count. */
+.inv-lbl, .inv-lbl-view { display: none; }
+.inv-filters ::deep .select-btn-text,
+.inv-filters ::deep .select-chevron { display: none; }
+.inv-filters ::deep .select-btn { gap: 0.35rem; padding: 0.25rem 0.55rem; }
+
+/* Phone: "Side by side" and "Panel" make no sense on such a small screen, only the grouping remains. */
+@container invbar (max-width: 39.99rem) {
+    /* .inv-view.inv-layout-bar: .inv-view (further down, same weight) set display: inline-flex again. */
+    .inv-view.inv-layout-bar { display: none; }
+}
+
+/* On a PC (at least 1024 px of content): a single line, never two; below that, two lines at most (icons only, nothing overflows). */
+@container invbar (min-width: 64rem) {
+    .inv-filters { flex-wrap: nowrap; }
+    .inv-tools { flex: 0 0 auto; }
+    .inv-filters ::deep .select, .inv-filters > .inv-kinds { flex: 0 0 auto; }
+}
+
+/* The filter labels come back from 1280 px, the type labels from 1472 px, the view labels from 1664 px. */
+@container invbar (min-width: 80rem) {
+    .inv-filters ::deep .select-btn-text,
+    .inv-filters ::deep .select-chevron { display: inline-flex; }
+}
+@container invbar (min-width: 92rem) {
+    .inv-lbl { display: inline; }
+}
+@container invbar (min-width: 104rem) {
+    .inv-lbl-view { display: inline; }
+}
+
+.inv-head-end {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-left: auto;
+}
+
+/* "Create" on "All": small menu under the button, the question at the top, the state of each datacenter to the right of its name. */
+.inv-head-end ::deep .inv-create-menu { min-width: 280px; }
+.inv-create-question { padding: 0.5rem 0.75rem 0.25rem; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); }
+.inv-create-state { margin-left: auto; padding-left: 0.75rem; font-size: 0.75rem; color: var(--text-muted); }
+
+/* Centered search, fixed width; full width on a phone. */
+.inv-search {
+    display: flex;
+    justify-content: center;
+    margin: 0 0 0.75rem;
+}
+
+.inv-search .search-wrapper {
+    /* 540 px; the space for "N filtered objects" is reserved inside the field (.has-hidden). */
+    flex: 0 1 540px;
+    min-width: 0;
+}
+
+/* Placed on the page background: lists and buttons on the card background (white in light mode), like the fields. */
+.inv-filters ::deep .select-btn,
+.inv-filters ::deep .btn-sm,
+.inv-filters ::deep .btn-icon { height: var(--filter-h); min-height: var(--filter-h); }
+.inv-search .search-input { height: var(--filter-h); min-height: var(--filter-h); }
+
+.inv-filters ::deep .select-btn:not(.active):not(.open):not(:hover) { background: var(--bg-card); }
+
+.inv-filters ::deep .btn-outline-secondary,
+.inv-filters ::deep .btn-outline-secondary:hover:not(:disabled) {
+    background: var(--btn-secondary-on-page);
+}
+
+.inv-tools {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+}
+
+/* ------------------------------------------------------------------ Bulk actions */
+
+/* Bar (BulkBar) floating at the bottom of the screen; here, the Back up or HA panel above the bar. */
+.inv-bulk-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.9rem;
+}
+
+.inv-bulk-field { display: inline-flex; align-items: center; gap: 0.5rem; }
+
+.inv-bulk-label {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.inv-targets {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+/* HA action: card with a radio button; the chosen one on a light orange background (never underlined). Nodes and storages: PickSquare. */
+.inv-target {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin: 0;
+    padding: 0.5rem 0.9rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-10);
+    background: var(--bg-card);
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+
+.inv-target:hover { border-color: var(--primary); }
+
+.inv-target.selected {
+    border-color: var(--primary);
+    background: var(--selected-bg);
+    box-shadow: inset 0 0 0 1px var(--primary);
+}
+
+.inv-target strong {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.inv-bulk-hint {
+    color: var(--text-muted);
+    cursor: help;
+}
+
+.inv-bulk-go { margin-left: auto; }
+
+.inv-bulk-note {
+    flex-basis: 100%;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+}
+
+/* ------------------------------------------------------------------ Bars (node load, target RAM) */
+
+/* Node load with its "max 24 h" (PeakBar, global styles): rail always visible, steel blue, orange at 70%, red at 90%. */
+.inv-load ::deep .inv-peak { --peak-h: 6px; flex: none; width: 90px; }
+.inv-load ::deep .inv-peak .peak-fill.usage-ok { background: var(--inv-steel); }
+.inv-load ::deep .inv-peak .peak-ok { color: var(--inv-steel); }
+
+/* ------------------------------------------------------------------ List: VMs under their node */
+
+/* No zebra striping: only the node headers carry the grey background. */
+.inv-list ::deep .table-container .data-table tbody tr:nth-child(even):not(.group-row) > td { background-color: var(--bg-card); }
+
+.inv-list ::deep .table-container .data-table tbody tr:nth-child(even):not(.group-row):hover > td { background-color: var(--table-row-hover); }
+
+/* HA in error: red edge and background on the row. */
+.inv-list ::deep .table-container .data-table tbody tr.inv-row-ha-error:nth-child(n):not(.group-row) > td { background-color: var(--inv-error-bg); }
+
+.inv-list ::deep .table-container .data-table tbody tr.inv-row-ha-error > td { background: var(--danger-bg); }
+
+.inv-list ::deep .table-container .data-table tbody tr.group-row > td {
+    padding-top: 0.65rem;
+    padding-bottom: 0.65rem;
+}
+
+/* One row = one height: nothing wraps (RAM "16.0 GB", name, IP, tags), everything vertically centered. */
+/* Fixed widths (headers), Name takes all the rest: a name that is too long ends with an ellipsis instead of widening the table. Side
+   margins tightened (0.6 rem) to leave room for the name. */
+@media (min-width: 640px) {
+    .inv-list ::deep .data-table { table-layout: fixed; min-width: var(--inv-table-min); }
+}
+
+/* Medium width (1200 px window, sidebar open): Tags, then HA, then Services collapse (zero width, the column
+   stays for the node rows) and the name keeps its place (InventoryColumns.NameMin), without sideways scrolling. Thresholds: InventoryColumns.Thresholds (tested). */
+.inv-list { container: inv / inline-size; }
+
+/* A single scroll, the page's (main.content-area): the table frame (.table-container, max-height of SortableTable) does not
+   scroll on its own, it takes the full height of the list. overflow: clip (and not hidden): the frame is not a scroll container, so
+   the sticky header (thead) attaches to the page and stays at the top of the area; the rounded corners stay clipped. */
+.inventory-page .inv-list ::deep .table-container {
+    max-height: none;
+    overflow: clip;
+}
+
+/* Window narrower than the table (InventoryColumns.TableMinWidth, 758 px, plus 2 px of border): the list scrolls sideways inside its frame,
+   and the header then scrolls with the page. Threshold: tested (BulkBarLayoutTests). */
+@container inv (max-width: 759.98px) {
+    .inventory-page .inv-list ::deep .table-container { overflow-x: auto; }
+}
+
+/* Side by side: the list keeps only two columns (checkbox, name, never any sideways scrolling): the frame stays a plain clip, the header stays stuck. */
+.inventory-page .inv-views-split.inv-views-open .inv-list ::deep .table-container { overflow: clip; }
+
+@container inv (max-width: 1325.98px) {
+    .inv-list ::deep .data-table thead th:nth-child(10),
+    .inv-list ::deep .data-table tbody tr:not(.group-row) > td:nth-child(10) { width: 0 !important; padding: 0 !important; border: 0; visibility: hidden; }
+}
+
+@container inv (max-width: 1149.98px) {
+    .inv-list ::deep .data-table thead th:nth-child(7),
+    .inv-list ::deep .data-table tbody tr:not(.group-row) > td:nth-child(7) { width: 0 !important; padding: 0 !important; border: 0; visibility: hidden; }
+}
+
+@container inv (max-width: 989.98px) {
+    .inv-list ::deep .data-table thead th:nth-child(8),
+    .inv-list ::deep .data-table tbody tr:not(.group-row) > td:nth-child(8) { width: 0 !important; padding: 0 !important; border: 0; visibility: hidden; }
+}
+
+@container inv (max-width: 937.98px) {
+    .inv-list ::deep .data-table thead th:nth-child(9),
+    .inv-list ::deep .data-table tbody tr:not(.group-row) > td:nth-child(9) { width: 0 !important; padding: 0 !important; border: 0; visibility: hidden; }
+}
+
+@container inv (max-width: 853.98px) {
+    .inv-list ::deep .data-table thead th:nth-child(6),
+    .inv-list ::deep .data-table tbody tr:not(.group-row) > td:nth-child(6) { width: 0 !important; padding: 0 !important; border: 0; visibility: hidden; }
+}
+.inv-list ::deep .data-table thead th,
+.inv-list ::deep .data-table tbody tr:not(.group-row) > td { padding-right: 0.6rem; padding-left: 0.6rem; }
+.inv-list ::deep .data-table tbody tr:not(.group-row) > td { white-space: nowrap; vertical-align: middle; }
+.inv-list ::deep .data-table tbody tr:not(.group-row) > td:not(.inv-actions) { overflow: hidden; }
+.inv-list ::deep .data-table tbody tr:not(.group-row) > td:not(.inv-actions) { padding-top: 0.6rem; padding-bottom: 0.6rem; }
+
+/* Status shifted one notch, under the node icon, and the name right next to it: the VM reads as an item of its node. */
+.inv-list ::deep .data-table tbody tr:not(.group-row) > td.inv-status { padding-left: 0.81rem; }
+
+.inv-status-icon {
+    display: inline-flex;
+    font-size: 0.91rem;
+    vertical-align: middle;
+    cursor: help;
+}
+
+.inv-tone-running { color: var(--success); }
+.inv-tone-stopped { color: var(--text-muted); }
+.inv-tone-paused { color: var(--warning); }
+.inv-tone-unknown { color: var(--text-muted); }
+
+/* Restarted less than the threshold ago (setting "Recently restarted threshold"): small round badge, the time in a tooltip. */
+.inv-rebooted {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    margin-left: -0.25rem;
+    padding: 0.1rem;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--primary) 14%, var(--bg-card));
+    color: var(--pill-active-text, var(--primary));
+    font-size: 0.75rem;
+    cursor: help;
+}
+
+.inv-lock {
+    margin-left: -0.25rem;
+    color: var(--text-muted);
+    font-size: 0.975rem;
+}
+
+/* Badge, icon and name on a single line, the full width of the cell (the node on hover sits at its end); name too long: ellipsis. */
+.inv-name-cell {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.5rem;
+    position: relative;
+    width: 100%;
+    white-space: nowrap;
+}
+
+/* CPU and RAM at the end of the name: phone only (the CPU and RAM columns are hidden there), see below. */
+.inv-meters-tel { display: none; }
+
+.inv-name {
+    overflow: hidden;
+    min-width: 0;
+    color: var(--text-primary);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-decoration: none;
+}
+
+.inv-name:hover,
+.inv-name:focus-visible {
+    color: var(--primary-text);
+    text-decoration: none;
+}
+
+/* Computer and tablet (the column tightens at any width): a long VM name wraps instead of being cut. Placed AFTER the base rule of .inv-name
+   (same specificity: the last one wins), otherwise the ellipsis stays. */
+@media (min-width: 640px) {
+    .inv-name-cell { white-space: normal; }
+    /* Never cut in the middle of a word ("bore/al-app-/01"): the name breaks at hyphens, the "pending config" badge goes below it. */
+    .inv-name { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: break-word; }
+    .att-name-row { flex-wrap: wrap; }
+}
+
+/* "All": "Datacenter · node" always written under the name, small and grey. */
+.inv-name-stack { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.inv-where-under {
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Row of a deleted VM ("deleted on … · backup of …"): complete, wrapping if needed, never cut by "…". */
+.inv-where-under.inv-gone-line { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+
+/* "VM" view of a datacenter: the node on row hover on a screen with a pointer, always written otherwise. */
+.inv-where {
+    flex: 0 0 auto;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 400;
+}
+
+/* On hover, the node appears over the end of the cell, without pushing or cutting the VM name. */
+@media (hover: hover) {
+    .inv-where { display: none; }
+    .inv-list ::deep tr:hover .inv-where {
+        position: absolute;
+        right: 0.25rem;
+        display: inline;
+        padding: 0 0.375rem;
+        border-radius: var(--radius-6);
+        background: var(--bg-card);
+    }
+}
+
+/* View: "VM" (default) or "By host", as pills like the Services page. */
+.inv-view { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--tab-bar-radius, var(--radius-pill)); background: var(--bg-card); }
+
+.inv-view-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: var(--pill-h);
+    padding: 0 0.6rem;
+    border: none;
+    border-radius: var(--tab-radius, var(--radius-pill));
+    background: transparent;
+    color: var(--text-primary);
+    font-size: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.inv-view-pill:hover:not(:disabled) { background: var(--bg-hover); }
+.inv-view-pill.active { background: var(--pill-active-bg, var(--primary-light)); color: var(--pill-active-text, var(--primary)); font-weight: 600; }
+.inv-view-pill:disabled { color: var(--text-muted); cursor: not-allowed; }
+
+.inv-template {
+    padding: 0 0.45rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-6);
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 500;
+}
+
+/* Link to the Proxmox interface: on row hover (or with the keyboard) on a screen with a pointer, always visible otherwise. */
+@media (hover: hover) {
+    .inv-weblink {
+        opacity: 0;
+        transition: opacity 0.15s ease;
+    }
+
+    .inv-list ::deep tr:hover .inv-weblink,
+    .inv-weblink:focus-visible {
+        opacity: 1;
+    }
+}
+
+/* Largeur : InventoryTagFit.ColumnWidth (140 px). */
+.inv-tags-in { display: inline-flex; align-items: center; gap: 0.25rem; max-width: 8.75rem; white-space: nowrap; }
+
+.inv-tag {
+    display: inline-block;
+    overflow: hidden;
+    min-width: 0;
+    max-width: 100%;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+    padding: 0.1rem 0.6rem;
+    border-radius: var(--radius-pill);
+    background: var(--badge-neutral-bg);
+    color: var(--badge-neutral-text);
+    font-size: 0.75rem;
+}
+
+.inv-ha {
+    display: inline-flex;
+    font-size: 0.95rem;
+    cursor: help;
+}
+
+.inv-ha-ok { color: var(--success); }
+.inv-ha-off { color: var(--text-muted); }
+.inv-ha-error { color: var(--danger); }
+
+/* Header of a node: icon, name, running VMs out of the total, HA agent, then CPU and RAM load. */
+.inv-node {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.9rem;
+    width: calc(100% - 1.5rem);
+    font-weight: 400;
+    vertical-align: middle;
+}
+
+.inv-node-icon {
+    color: var(--inv-steel);
+    font-size: 0.95rem;
+}
+
+.inv-node-name {
+    color: var(--text-primary);
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.inv-node-count {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    cursor: help;
+}
+
+.inv-node-dot { font-size: 0.55rem; }
+
+.inv-node-lrm { cursor: help; }
+
+/* Node load right after its name and the HA agent, no longer pushed to the right. */
+.inv-node-load {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.25rem;
+}
+
+.inv-load {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.inv-load strong {
+    min-width: 3.4rem;
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+/* ------------------------------------------------------------------ Phone */
+
+@media (max-width: 639px) {
+    /* A chosen datacenter (TEST, Armed, Sync, Create): the line wraps, on the right, instead of going off screen. */
+    .inv-head-end { flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; max-width: 100%; }
+
+    .inv-tiles {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.5rem;
+    }
+
+    .inv-tiles ::deep .px-stat-card {
+        gap: 0.6rem;
+        padding: 0.75rem;
+    }
+
+    .inv-tiles ::deep .px-stat-icon {
+        width: var(--tile-disc-size);
+        height: var(--tile-disc-size);
+        font-size: var(--tile-icon-size);
+    }
+
+
+    .inv-bulk-go {
+        width: 100%;
+        margin-left: 0;
+    }
+}
+
+
+/* ------------------------------------------------------------------ Bulk bar, IP, console and round "…" button */
+
+/* Bulk bar: the power controls of the VM page (PowerButtons), then Back up… as a big button (BulkButton); HA under "⋯". */
+.inv-bulk-power { flex: 1 1 560px; }
+
+/* VM icon (screen) or container icon (box) before the name; blue screen before the node. */
+/* Row icons: 30% bigger (0.875 rem → 1.14 rem, status 0.7 → 0.91, padlock 0.75 → 0.975, node 1 → 1.3). */
+.inv-kind { color: var(--text-muted); font-size: 1.14rem; }
+.inv-name-cell ::deep .os-icon { font-size: 1.14rem; }
+.inv-list ::deep .inv-node-icon { color: var(--ops-deep); font-size: 1.3rem; }
+
+/* IP instead of the no.: small, "pub" or "no." badge, "+1" and the others on hover. */
+.inv-ip-cell { display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap; font-size: 0.75rem; color: var(--text-muted); }
+.inv-ip-text { font-variant-numeric: tabular-nums; }
+.inv-ip-text.found { color: var(--text-primary); }
+
+.inv-ip-badge {
+    padding: 0 0.35rem;
+    border-radius: var(--radius-pill);
+    background: var(--badge-neutral-bg);
+    color: var(--badge-neutral-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+.inv-ip-pub { background: var(--selected-bg); color: var(--primary-text); }
+
+/* Search highlighting: pale yellow (theme token, light and dark), never an underline. */
+.inv-hit.empty { display: none; }
+.inv-list ::deep td.inv-tags { white-space: nowrap; }
+.inv-list ::deep td.inv-os { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); }
+.inv-list ::deep td.inv-os .inv-os-label { margin-right: 0.35rem; }
+.inv-hit { padding: 0 0.15rem; border-radius: 3px; background: var(--search-hit-bg); color: var(--search-hit-text); text-decoration: none; }
+
+/* Console, access and round "…" button of the rows: styles shared with the Docker page, in proxmox.css ("Round "…" button of the rows"). */
+
+/* Phone: a compact list (checkbox, name, status) with CPU and RAM as two small rings at the end of the name; IP, disk,
+   tags, HA and actions stay on the VM page. */
+@media (max-width: 639px) {
+    .inv-list ::deep .data-table thead th:nth-child(n+3),
+    .inv-list ::deep .data-table tbody tr:not(.group-row) > td:nth-child(n+3) { display: none; }
+    .inv-meters-tel { display: inline-flex; flex: 0 0 auto; gap: 0.4rem; margin-left: auto; padding-left: 0.5rem; }
+    .inv-meters-tel ::deep .meter-ring { width: 30px; height: 30px; }
+    /* Checkbox and name fit on screen: the name takes the rest and gets an ellipsis. */
+    .inv-list ::deep .data-table { table-layout: fixed; width: 100%; min-width: 0; }
+    .inv-list ::deep .data-table tbody tr:not(.group-row) > td:nth-child(2) { overflow: hidden; }
+    .inv-act { display: none; }
+    .inv-bulk-power { flex: 1 1 auto; }
+}
+
+/* Copy the IP: visible on row hover (always on touch). On hover, placed over the end of the cell: it takes
+   no room, the "+1" badge of the other IPs is no longer clipped by the column. */
+@media (hover: hover) {
+    .inv-list ::deep td.inv-ip { position: relative; }
+    .inv-ip-copy { position: absolute; top: 50%; right: 0.35rem; visibility: hidden; border-radius: var(--radius-6); background: var(--table-row-hover); transform: translateY(-50%); }
+    .inv-list ::deep tr:hover .inv-ip-copy { visibility: visible; }
+}
+
+/* Single inventory: type pills with their count, Docker containers under their host VM. */
+/* Narrow screen: the type pills scroll, like the tab bars, instead of leaving the page. */
+.inv-kinds { max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 6px; }
+.inv-kinds .inv-view-pill { flex: 0 0 auto; }
+.inv-kind-count { color: var(--text-muted); font-size: 0.75rem; font-weight: 400; }
+.inv-view-pill.active .inv-kind-count { color: var(--pill-active-text, var(--primary)); }
+
+/* Collapse arrow before the host VM, in the cell margin (VMs stay aligned): discreet. */
+.inv-dk-fold-wrap {
+    position: absolute;
+    right: 100%;
+    display: inline-flex;
+    margin-right: 0.15rem;
+}
+
+.inv-dk-fold {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.15rem;
+    padding: 0.1rem;
+    border: none;
+    border-radius: var(--radius-4);
+    background: none;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+}
+
+.inv-dk-fold i { font-size: 0.75rem; }
+.inv-dk-fold:hover,
+.inv-dk-fold:focus-visible { color: var(--text-primary); }
+
+/* Number of containers then Docker icon, after the host VM name: also collapses or expands. */
+.inv-dk-count {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.05rem 0.3rem;
+    border: none;
+    border-radius: var(--radius-4);
+    background: none;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+}
+
+.inv-dk-count:hover,
+.inv-dk-count:focus-visible { background: var(--bg-hover); color: var(--text-primary); }
+
+/* Docker host: CPU and RAM of the VM right after its name, on row hover (on keyboard focus too); always on a touch screen.
+   The name comes first (otherwise reduced to "c" on hover, from 1280 to 1600 px): the bars only get the space left by the name (basis 0,
+   never more than their width); the one that no longer fits goes to a second, hidden line (RAM, then CPU), instead of being cut. */
+.inv-vm-load {
+    display: inline-flex;
+    flex: 1 1 0;
+    max-width: max-content;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 0.75rem;
+    min-width: 0;
+    height: 1.5rem;
+    overflow: hidden;
+    margin-left: 0.25rem;
+}
+
+/* Empty first item of the line: the CPU bar, even alone, moves to the hidden line rather than showing half. */
+.inv-vm-load::before { content: ""; width: 0; height: 100%; margin-right: -0.75rem; }
+
+.inv-vm-load .inv-load ::deep .inv-peak { width: 56px; }
+.inv-vm-load .inv-load strong { min-width: 2.6rem; }
+
+@media (hover: hover) {
+    .inv-vm-load { display: none; }
+}
+
+/* Stepped checkboxes: node slightly to the left, VM slightly to the right, Docker containers clearly to the
+   right (they do not have the VM actions). Checkbox → content gap halved for the node and the VM, unchanged for the container. */
+.inv-list ::deep .table-container .data-table tbody tr.group-row > td.group-lead { padding-left: 0.65rem; }
+.inv-list ::deep .table-container .data-table tbody tr.group-row > td:not(.group-lead) { padding-left: 0; }
+.inv-list ::deep .table-container .data-table tbody tr.group-row .group-chevron { margin-left: -0.3rem; }
+.inv-list ::deep .data-table tbody tr:not(.group-row):not(.inv-dk-row) > td:first-child { padding-left: 0.9rem; }
+.inv-list ::deep .data-table tbody tr.inv-dk-row > td:first-child { padding-left: 1.4rem; }
+.inv-list ::deep .data-table tbody tr.inv-dk-row > td.inv-status { padding-left: 3.15rem; }
+.inv-list ::deep .table-container .data-table tbody tr.inv-dk-host:nth-child(n):not(.row-selected) > td { background-color: var(--table-row-hover); }
+.inv-list ::deep .data-table tbody tr.inv-dk-row > td { padding-top: 0.35rem; padding-bottom: 0.35rem; font-size: 0.8125rem; }
+.inv-dk-tree { flex: 0 0 auto; width: 0.75rem; height: 1.4rem; margin-left: -1.1rem; border-left: 2px solid var(--border-color); }
+.inv-kind-docker { color: var(--info); }
+/* Container image under its name, complete, never in its place on the name line where it squashes it. */
+.inv-dk-image { min-width: 0; color: var(--text-muted); font-size: 0.75rem; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; }
+.inv-dk-row .inv-name { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+.inv-dk-port {
+    display: inline-block;
+    padding: 0.05rem 0.5rem;
+    border-radius: var(--radius-pill);
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-decoration: none;
+}
+
+.inv-dk-port:hover { color: var(--primary); text-decoration: none; }
+.inv-dk-muted { color: var(--text-muted); font-size: 0.75rem; }
+.inv-dk-stack { color: var(--badge-neutral-text); text-decoration: none; }
+.inv-dk-stack:hover { color: var(--primary-text); text-decoration: none; }
+
+/* Search: grey badge of what the filters hide, cross to clear, inside the field. */
+.inv-search .search-wrapper { position: relative; }
+.inv-search .search-wrapper.has-hidden .search-input { padding-right: 11rem; }
+.inv-hidden { position: absolute; right: 2.1rem; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 0.25rem;
+    padding: 0.125rem 0.5rem; border: 0; border-radius: var(--radius-pill); background: var(--bg-secondary); color: var(--text-muted); font-size: 0.75rem; cursor: pointer; white-space: nowrap; }
+.inv-hidden b { color: var(--text-primary); font-weight: 600; }
+.inv-hidden:hover { color: var(--primary); }
+.inv-clear { position: absolute; right: 0.4rem; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center;
+    width: 1.25rem; height: 1.25rem; padding: 0; border: 0; border-radius: 50%; background: var(--bg-secondary); color: var(--text-muted); font-size: 0.75rem; cursor: pointer; }
+.inv-clear:hover { color: var(--text-primary); }
+/* Their icons do not follow the magnifying glass (.search-wrapper i, placed on the left): otherwise the crossed-out eye covered the number. */
+.inv-hidden i, .inv-clear i { position: static; transform: none; color: inherit; font-size: inherit; }
+
+/* VM kept stopped after a move: faded row, "moved to …" next to the name. */
+.inv-list ::deep .data-table tbody tr.inv-row-relocated > td { color: var(--text-muted); }
+.inv-relocated { border: 0; background: var(--bg-secondary); white-space: nowrap; }
+
+/* Pending config changes: small orange text to the right of the name, orange-tinted tile. */
+.att-name-row { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; }
+
+.att-name-row .inv-name { min-width: 0; }
+
+/* "+N" badge (MoreChip) looking like the small orange text: its list says what is pending, on hover or touch. */
+.att-name-row ::deep .more-chip { flex: 0 0 auto; }
+.att-name-row ::deep .more-chip-btn.att-name-tag,
+.att-name-row ::deep .more-chip-btn.att-name-tag:hover,
+.att-name-row ::deep .more-chip.open .more-chip-btn.att-name-tag {
+    padding: 0;
+    border-radius: var(--radius-4);
+    background: none;
+    color: var(--warning-text);
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: inherit;
+    white-space: nowrap;
+}
+
+.inv-tiles ::deep .inv-tile-pending .px-stat-icon {
+    background: var(--warning-bg);
+    color: var(--warning-text);
+    font-size: var(--tile-icon-size);
+}
+
+/* Phone: "Create" as a round button (the label is still read out); the key figures as small tiles on one row,
+   still clickable: the VMs from the first screen. */
+@media (max-width: 639px) {
+    .inv-head-end .btn-cmd.btn-primary { width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 0; justify-content: center; }
+    .inv-head-end .btn-cmd.btn-primary .bi { margin: 0; font-size: 1.15rem; }
+    /* Only the phone scrolls sideways: the tiles keep a readable width instead of shrinking to nothing. */
+    .inv-tiles { display: grid; grid-template-columns: none; grid-auto-columns: minmax(5.5rem, 1fr); grid-auto-flow: column; gap: 0.4rem; overflow-x: auto; scrollbar-width: thin; }
+    /* data-row-fit="kpi" imposes display: flex (proxmox.css): the grid above no longer applies; "flex: none" left each tile at
+       100% of the row (only one visible out of four, hidden scrolling). The tiles share the width, the total a bit more. */
+    .inv-tiles ::deep .inv-tile { flex: 1 1 0; width: auto; min-width: 0 !important; }
+    .inv-tiles ::deep .inv-tile.inv-tile-all { flex: 1.7 1 0; }
+    .inv-tiles ::deep .inv-tile-all .px-stat-label { white-space: normal; overflow: visible; text-overflow: clip; }
+    .inv-tiles ::deep .px-stat-card { flex-direction: column; align-items: center; gap: 0.15rem; padding: 0.55rem 0.2rem; text-align: center; }
+    .inv-tiles ::deep .inv-tile .px-stat-icon { width: auto; height: auto; background: none; font-size: 0.9375rem; }
+    .inv-tiles ::deep .inv-tile .px-stat-icon .bi { font-size: 0.9375rem; }
+    .inv-tiles ::deep .px-stat-content { align-items: center; width: 100%; min-width: 0; }
+    .inv-tiles ::deep .px-stat-value { font-size: 1.05rem; }
+    .inv-tiles ::deep .px-stat-label,
+    .inv-tiles ::deep .inv-tile-all .px-stat-label { display: block; max-width: 100%; overflow: hidden; font-size: 0.75rem; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+/* Deleted VM that still has a backup: greyed row, only "Restore" stays sharp. */
+.inv-list ::deep .data-table tbody tr.inv-row-deleted > td:not(.inv-actions) {
+    opacity: .55;
+}
+
+.inv-list ::deep .inv-gone-icon {
+    color: var(--text-muted);
+}
+
+.inv-list ::deep .inv-gone-dash {
+    color: var(--text-muted);
+}
+
+/* ------------------------------------------------------------------ Trial views: "Side by side" and "Panel" */
+
+.inv-views, .inv-views .inv-list { outline: none; }
+
+.inv-list ::deep .table-container .data-table tbody tr.inv-row-opened:nth-child(n) > td { background-color: var(--primary-light); }
+
+/* Side by side: the list shrinks to one column (checkbox, status badge, name), the page takes the rest. */
+.inv-views-split.inv-views-open {
+    display: grid;
+    /* Adjustable list width: --inv-list-w (set by split-resize.js, remembered per person), at least 18 rem, and the page keeps at least 32 rem; the handle is the middle column. */
+    grid-template-columns: clamp(18rem, var(--inv-list-w, 22rem), calc(100% - 32rem - 1.25rem)) 1.25rem minmax(0, 1fr);
+    gap: 0;
+    align-items: start;
+}
+
+/* Vertical handle between the list and the page: a thin line in the middle of the column, which takes the theme color on hover and focus. */
+.inv-grip {
+    position: relative;
+    align-self: stretch;
+    min-height: 6rem;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+    outline: none;
+}
+
+.inv-grip::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(50% - 1px);
+    width: 2px;
+    border-radius: 1px;
+    background: var(--border-color);
+    transition: background-color 0.12s ease;
+}
+
+.inv-grip:hover::before,
+.inv-grip:focus-visible::before,
+.inv-grip.inv-grip-drag::before { background: var(--primary); }
+.inv-grip:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; border-radius: var(--radius-8); }
+
+/* The table minimum width is set inline on .inv-list (variable): here it is lifted directly for the two-column list. */
+.inv-views-split.inv-views-open .inv-list ::deep .data-table { width: 100%; min-width: 0; }
+
+.inv-views-split.inv-views-open .inv-list ::deep .data-table th:nth-child(n+3),
+.inv-views-split.inv-views-open .inv-list ::deep .data-table td:nth-child(n+3),
+.inv-views-split.inv-views-open .inv-list ::deep .inv-kind,
+.inv-views-split.inv-views-open .inv-list ::deep .inv-where-under { display: none; }
+
+/* Side by side: the list is narrow; a long name wraps inside its cell, never cut. */
+.inv-views-split.inv-views-open .inv-list ::deep .data-table tbody tr:not(.group-row) > td { white-space: normal; }
+.inv-views-split.inv-views-open .inv-name-cell { white-space: normal; }
+.inv-views-split.inv-views-open .inv-name { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+/* Page in side by side: narrow, the identity (name, badges) was squeezed between the round buttons and the controls (badges stacked in a column, "Linux" alone).
+   The VM icon (the list already shows it) and fewer gaps: the name and its badges keep the room, the controls stay on the same line.
+   */
+.inv-views-split.inv-views-open ::deep .vm-head-top { gap: 0.5rem; }
+.inv-views-split.inv-views-open ::deep .vm-head-top > .sheet-icon { display: none; }
+
+/* Side by side: the list no longer has its own scroll (the page's); the page column takes the full height of the row so that
+   the VM page, stuck at the top, stays in view while you go down the list (8 rem: top bar and instance banner deducted). The
+   bottom of the column overflows by 6 rem into the margin under the list (the .content-area::after one): at the end of the list, the page keeps its place. */
+.inv-sheet-col { align-self: stretch; min-width: 0; margin-bottom: -6rem; }
+
+.inv-sheet-col .inv-sheet {
+    position: sticky;
+    top: 1rem;
+    max-height: calc(var(--vh100) - 8rem);
+    overflow-y: auto;
+}
+
+/* Panel: the list keeps its full width; the page opens on the right, under the filters, without going all the way down. */
+.inv-views-panel { position: relative; }
+
+.inv-views-panel.inv-views-open .inv-list { position: relative; }
+
+.inv-views-panel.inv-views-open .inv-list::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: color-mix(in srgb, var(--backdrop-color) 30%, transparent);
+    pointer-events: none;
+}
+
+/* The rail extends 6 rem below the list (margin of .content-area::after): the list scrolls with the page, the VM page stays stuck to the end. */
+.inv-panel-rail {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: -6rem;
+    z-index: 20;
+    width: 65%;
+    pointer-events: none;
+}
+
+.inv-panel-rail .inv-sheet {
+    position: sticky;
+    top: 1rem;
+    max-height: calc(var(--vh100) - 8rem);
+    overflow-y: auto;
+    padding: 1rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-10);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    pointer-events: auto;
+}
+
+/* Narrow phone: the title, tabs and arming line wraps, nothing sticks out on the right. */
+@media (max-width: 479px) {
+    .inv-head { flex-wrap: wrap; max-width: 100%; }
+    .inv-head-end { margin-left: 0; min-width: 0; flex-wrap: wrap; max-width: 100%; }
+}
+
+/* Phone: the header never overflows the screen, Armed, Sync, Refresh and Create wrap. */
+@media (max-width: 575px) {
+    .inventory-page { max-width: 100vw; }
+    /* data-row-fit imposes nowrap !important (proxmox.css): override it here, otherwise the row leaves the screen. */
+    .inv-head[data-row-fit] { flex-wrap: wrap !important; max-width: 100%; min-width: 0; }
+    .inv-head[data-row-fit] > * { flex-shrink: 1; min-width: 0; }
+    .inv-head-end { flex-wrap: wrap; min-width: 0; max-width: 100%; margin-left: 0; }
+    /* Type bar, "Filters ▾" and tools: two rows on a phone, as announced by the stylesheet above ("below that, two
+       lines at most"); on a single one, "By node", the export and "⋯" went off screen. */
+    .inv-filters[data-row-fit] { flex-wrap: wrap !important; row-gap: 0.375rem; }
+}

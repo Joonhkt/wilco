@@ -1,0 +1,532 @@
+@using Wilco.Pages.Pbs
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+@inject HubService _Hub
+@inject GuestActionRunner _Runner
+
+@*
+    Backups tab of the page: the list only, filtered by storage; "New backup…" and the Restore
+    button of each row each open their own window (GuestBackupDialog, GuestRestoreDialog). The backups seen by the PBS follow.
+    Under the title: the scheduled backup(s) that take it, otherwise why not (orange: not covered, "Add to",
+    "Enable" a disabled one; grey: template, test VM, tag, stopped, unreadable).
+*@
+@if (_Data is null && _Error is null)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+    @if (_Data is not null)
+    {
+        var shown = Shown;
+        <div class="bk-head">
+            <h2 class="bk-title">@T("Sauvegardes")<span class="bk-dot">.</span></h2>
+            @if (_Data.Backups.Count > 0)
+            {
+                <div class="vmx-seg" role="radiogroup" aria-label="@T("Stockage")">
+                    <button type="button" role="radio" aria-checked="@(_Filter is null ? "true" : "false")" class="@(_Filter is null ? "active" : "")"
+                            @onclick="() => _Filter = null">@T("Toutes {0}", _Data.Backups.Count)</button>
+                    @foreach (var group in _Data.Backups.GroupBy(b => b.Storage).OrderByDescending(g => g.Count()))
+                    {
+                        var on = _Filter == group.Key;
+                        <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="@(on ? "active" : "")"
+                                @onclick="() => _Filter = group.Key">@group.Key @group.Count()</button>
+                    }
+                </div>
+            }
+            <span class="bk-spacer"></span>
+            @if (_Data.Backups.Count > 0)
+            {
+                <CsvExportButton FileName="@($"sauvegardes-{Guest.Summary.VmId}")" Build="BuildCsv"/>
+            }
+            @if (CanBackup)
+            {
+                <DisabledReason Reason="@(Why ?? (_Data.Storages.Count == 0 ? T("Aucun stockage n'accepte les sauvegardes depuis le nœud {0}", Guest.Summary.Node) : null))">
+                <button type="button" class="btn btn-primary bk-new" disabled="@(_Access.IsViewingAs || Why is not null || _Data.Storages.Count == 0)"
+                        title="@(Why ?? (_Data.Storages.Count == 0 ? T("Aucun stockage n'accepte les sauvegardes depuis le nœud {0}", Guest.Summary.Node) : T("Sauvegarder la VM maintenant (vzdump)")))"
+                        @onclick="OpenBackupAsync">
+                    <i class="bi @CommandIcons.Backup" aria-hidden="true"></i> @T("Nouvelle sauvegarde")
+                </button>
+                </DisabledReason>
+            }
+        </div>
+
+        @if (ReadsJobs && Jobs is { } jobs)
+        {
+            <section class="vj-plan" aria-label="@T("Sauvegardes programmées de la VM")">
+                @if (jobs.Error is { } jobsError)
+                {
+                    <div class="vj-plan-head"><h3 class="vj-plan-title">@T("Sauvegarde programmée")</h3></div>
+                    <div class="vj-line vj-line-muted">
+                        <i class="bi bi-question-circle" aria-hidden="true"></i>
+                        <span class="vj-why">@Unreadable(jobsError)</span>
+                        <button type="button" class="dcb-new" title="@T("Relire les sauvegardes programmées de {0}", Datacenter.Name)" @onclick="OnReloadJobs">@T("Relire")</button>
+                    </div>
+                }
+                else
+                {
+                    var plan = BackupCoverageRules.ForGuest(Guest.Summary, jobs.Jobs, jobs.PbsNames, jobs.SkippedPrefixes);
+                    @if (plan.State == GuestPlanState.Covered)
+                    {
+                        <div class="vj-plan-head">
+                            <h3 class="vj-plan-title">@(plan.Covering.Count > 1 ? T("{0} sauvegardes programmées", plan.Covering.Count) : T("Sauvegarde programmée"))</h3>
+                            <span class="vj-plan-sub">@(plan.Covering.Count > 1 ? T("celles qui la prennent") : T("celle qui la prend"))</span>
+                        </div>
+                        @foreach (var job in plan.Covering)
+                        {
+                            <BackupJobRow Job="job" Summary="@JobSummary(job)">
+                                <a class="dcb-planner" href="@AppLinks.BackupJob(Datacenter.Id, job.Id)" title="@T("Onglet Sauvegardes de {0}, sur cette sauvegarde programmée", Datacenter.Name)">@T("Voir dans le datacenter")</a>
+                            </BackupJobRow>
+                        }
+                    }
+                    else
+                    {
+                        <div class="vj-plan-head"><h3 class="vj-plan-title">@T("Sauvegarde programmée")</h3></div>
+                        <div class="vj-line @(plan.Alarm ? "vj-line-warn" : "vj-line-muted")">
+                            @{
+                                var (pill, tone, why) = Line(plan, jobs.SkippedPrefixes);
+                            }
+                            <span class="dcb-state @tone">@pill</span>
+                            @if (why.Length > 0)
+                            {
+                                <span class="vj-why">@why</span>
+                            }
+                            @if (CanManageJobs && plan.State != GuestPlanState.Template && plan.Candidates.Count > 0)
+                            {
+                                <button type="button" class="dcb-new" title="@T("Ajouter cette VM à une sauvegarde programmée ; le reste de la sauvegarde ne change pas")"
+                                        @onclick="() => OpenAddAsync(plan)">@T("Ajouter à « {0} »", BackupPlannerRules.Name(plan.Candidates[0]))</button>
+                            }
+                        </div>
+                        @if (plan.State != GuestPlanState.Template)
+                        {
+                            @foreach (var job in plan.Disabled)
+                            {
+                                <BackupJobRow Job="job" Summary="@JobSummary(job)">
+                                    @if (CanManageJobs)
+                                    {
+                                        <button type="button" class="dcb-new act-green" disabled="@(_Sending || _Activating is not null)" title="@T("Réactiver cette sauvegarde programmée : elle reprend toutes ses VM")"
+                                                @onclick="() => ActivateAsync(job)">@T("Activer")</button>
+                                    }
+                                    <a class="dcb-planner" href="@AppLinks.BackupJob(Datacenter.Id, job.Id)" title="@T("Onglet Sauvegardes de {0}, sur cette sauvegarde programmée", Datacenter.Name)">@T("Voir dans le datacenter")</a>
+                                </BackupJobRow>
+                            }
+                        }
+                    }
+                }
+            </section>
+            @if (CanManageJobs)
+            {
+                <BackupJobAddDialog @ref="_AddDialog" Datacenter="Datacenter" OnSaved="OnJobsChanged"/>
+            }
+        }
+
+        @if (_Data.UnreadableStorages.Count > 0)
+        {
+            <div class="alert alert-warning"><i class="bi bi-exclamation-triangle"></i> <ObjectLines Text="@T("Stockages illisibles : {0}", ObjectList.Below(_Data.UnreadableStorages))"/></div>
+        }
+
+        @if (_Data.Backups.Count == 0)
+        {
+            <div class="empty-state"><i class="bi bi-archive"></i><p>@T("Aucune sauvegarde de cette VM.")</p></div>
+        }
+        else
+        {
+            <div class="bk-list">
+            <SortableTable @ref="_Table" TItem="BackupDto" Items="shown" DefaultSortColumn="Date_0" DefaultSortDescending="true" ColumnCount="@(CanBackup ? 7 : 6)">
+                <HeaderTemplate Context="sort">
+                    @sort.Header("Date", b => b.Created)
+                    @sort.Header("Stockage", b => b.Storage)
+                    @sort.Header("Taille", b => b.Size)
+                    @sort.Header("Format", b => b.Format)
+                    @sort.Header("Notes", "")
+                    @sort.Header("État", "width:150px")
+                    @if (CanBackup)
+                    {
+                        @sort.Header("", "width:180px")
+                    }
+                </HeaderTemplate>
+                <RowTemplate Context="backup">
+                    <td class="fw-semibold text-nowrap">@DisplayFormat.DateTime(backup.Created)</td>
+                    <td>@backup.Storage</td>
+                    <td class="text-nowrap">@DisplayFormat.Bytes(backup.Size)</td>
+                    <td class="text-muted">@backup.Format</td>
+                    <td class="text-muted" title="@backup.VolId">@backup.Notes</td>
+                    <td>
+                        @if (backup.OfEarlierGuest)
+                        {
+                            <span class="badge badge-secondary" title="@T("Faite avant la création de cette VM : celle d'une VM qui avait ce n° avant elle")">@T("ancienne VM")</span>
+                        }
+                        @if (backup.Protected)
+                        {
+                            <span class="badge badge-info" title="@T("Protégée : ni supprimée, ni purgée par la rétention")">@T("protégée")</span>
+                        }
+                        @* Encrypted on the Proxmox side: purple padlock, the key fingerprint on hover. *@
+                        @if (PbsEncryptionRules.IsEncrypted(backup.Encrypted))
+                        {
+                            <span class="badge badge-crypt" title="@(PbsEncryptionRules.Fingerprint(backup.Encrypted) is { } key ? T("Chiffrée, clé {0}", PbsEncryptionRules.Short(key)) : T("Chiffrée"))">
+                                <i class="bi bi-lock" aria-hidden="true"></i> @T("chiffrée")
+                            </span>
+                        }
+                        @* PBS state row by row: "verified" only on an "ok" from the PBS. *@
+                        @switch (BackupStatusRules.Verification(backup))
+                        {
+                            case BackupVerification.Ok:
+                                <span class="badge badge-success" title="@T("Vérification PBS : ok")">@T("vérifiée")</span>
+                                break;
+                            case BackupVerification.Failed:
+                                <span class="badge badge-error" title="@T("Vérification PBS : en échec")">@T("vérif. échouée")</span>
+                                break;
+                            case BackupVerification.Unverified:
+                                <span class="badge badge-secondary" title="@T("Le PBS ne l'a pas encore vérifiée")">@T("non vérifiée")</span>
+                                break;
+                        }
+                    </td>
+                    @if (CanBackup)
+                    {
+                        @* Orange round button; "Restore" appears on hover to the left, over the row (the column does not move). *@
+                        @* Backup of a declared PBS: "Restore to a new VM" next to it (copy, the original does not move). *@
+                        @* PBS backup: "Browse files" first; greyed out with its reason if the token lacks the rights. *@
+                        <td class="bk-restore-cell">
+                            <div class="bk-restore-pair">
+                                @if (BackupFileRules.IsBrowsable(backup))
+                                {
+                                    <DisabledReason Reason="@_FilesRefusal">
+                                        <button type="button" class="btn-cmd bk-restore bk-files" @onclick="() => OpenFilesAsync(backup)" disabled="@(_Access.IsViewingAs || _FilesRefusal is not null)"
+                                                aria-label="@T("Parcourir les fichiers")" title="@_FilesRefusal">
+                                            <i class="bi bi-folder2-open" aria-hidden="true"></i><span class="bk-restore-tip" aria-hidden="true">@T("Parcourir les fichiers")</span>
+                                        </button>
+                                    </DisabledReason>
+                                }
+                                @if (CanRestoreToNew && PbsRestoreRules.FromVmBackup(backup, _Pbs?.Groups) is { } source)
+                                {
+                                    <button type="button" class="btn-cmd bk-restore bk-restore-new" @onclick="() => OpenRestoreToNewAsync(source.Group, source.Snapshot)"
+                                            disabled="@_Access.IsViewingAs" aria-label="@T("Restaurer vers une nouvelle VM")">
+                                        <i class="bi bi-copy" aria-hidden="true"></i><span class="bk-restore-tip" aria-hidden="true">@T("Restaurer vers une nouvelle VM")</span>
+                                    </button>
+                                }
+                                @* NAS archive (vzdump of a file storage): the same copy to a new VM, the original does not move. *@
+                                @if (CanRestoreFileToNew && PbsRestoreRules.FromFileBackup(backup) is { } archive)
+                                {
+                                    <button type="button" class="btn-cmd bk-restore bk-restore-new" @onclick="() => OpenFileRestoreToNewAsync(backup, archive)"
+                                            disabled="@_Access.IsViewingAs" aria-label="@T("Restaurer vers une nouvelle VM")">
+                                        <i class="bi bi-copy" aria-hidden="true"></i><span class="bk-restore-tip" aria-hidden="true">@T("Restaurer vers une nouvelle VM")</span>
+                                    </button>
+                                }
+                                <button type="button" class="btn-cmd bk-restore" @onclick="() => OpenRestoreAsync(backup)" disabled="@(_Access.IsViewingAs || Why is not null || Guest.Protected)"
+                                        aria-label="@T("Restaurer en écrasant")" title="@(Why ?? (Guest.Protected ? VmDetail.ProtectedReason : null))">
+                                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i><span class="bk-restore-tip" aria-hidden="true">@T("Restaurer en écrasant")</span>
+                                </button>
+                                @* NAS backup: protect, annotate, delete. *@
+                                @if (BackupVolumeRules.IsFileBackup(backup))
+                                {
+                                    <BackupVolumeMenu Backup="backup" Disabled="_Access.IsViewingAs" OnProtect="protect => _VolumeDialog!.EditAsync(backup, protect)"
+                                                      OnNotes="() => _VolumeDialog!.EditAsync(backup)" OnDelete="() => _VolumeDialog!.DeleteAsync(backup, _Data?.Backups ?? [])"/>
+                                }
+                            </div>
+                        </td>
+                    }
+                </RowTemplate>
+            </SortableTable>
+            </div>
+        }
+
+        @if (_ReadsPbs)
+        {
+            <GuestPbsBackups Data="_Pbs" Error="_PbsError"/>
+        }
+
+        @if (CanBackup)
+        {
+            <GuestBackupDialog @ref="_BackupDialog" Guest="Guest" Datacenter="Datacenter" Data="_Data" Locked="@(Why is not null)"/>
+            <GuestRestoreDialog @ref="_RestoreDialog" Guest="Guest" Datacenter="Datacenter" Locked="@(Why is not null)"/>
+            <GuestBackupVolumeDialog @ref="_VolumeDialog" Guest="Guest" Datacenter="Datacenter" OnChanged="LoadAsync"/>
+            <GuestBackupFilesDialog @ref="_FilesDialog" Guest="Guest" Datacenter="Datacenter" OnRestoreToNew="RestoreToNewFromFilesAsync"/>
+            @if (CanRestoreToNew || CanRestoreFileToNew)
+            {
+                <PbsRestoreDialog @ref="_NewVmDialog" ServerId="" Store=""/>
+            }
+        }
+    }
+}
+
+@code {
+    private GuestBackupsDto? _Data;
+    private ErrorDetail? _Error;
+    private GuestPbsBackupsDto? _Pbs;
+    private ErrorDetail? _PbsError;
+    private string? _Filter;
+    private SortableTable<BackupDto>? _Table;
+    private GuestBackupDialog? _BackupDialog;
+    private GuestRestoreDialog? _RestoreDialog;
+    private PbsRestoreDialog? _NewVmDialog;
+    private GuestBackupVolumeDialog? _VolumeDialog;
+    private GuestBackupFilesDialog? _FilesDialog;
+
+    /// <summary>Token rights missing to browse PBS backups (round button greyed out, the reason on hover); null: nothing is missing.</summary>
+    private string? _FilesRefusal;
+
+    /// <summary>"To a new VM": VM creation on the datacenter, and the PBS section read (it gives server and datastore).</summary>
+    private bool CanRestoreToNew => _ReadsPbs && _Access.CanOnDatacenter(Capabilities.VmCreate, Datacenter.Id);
+
+    /// <summary>Copy of a NAS archive to a new VM: VM creation on this datacenter is enough (no PBS to read).</summary>
+    private bool CanRestoreFileToNew => _Access.CanOnDatacenter(Capabilities.VmCreate, Datacenter.Id);
+
+    // The PBS servers serve several datacenters: reading them ("View PBS") is granted on "everything". Without it, no PBS section (the API
+    // would refuse the reading, a refusal audited on every refresh).
+    private bool _ReadsPbs;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>VM locked by a task in progress (blue banner of the page): all commands are greyed out.</summary>
+    [Parameter]
+    public bool Locked { get; set; }
+
+    private bool CanBackup => Guest.Allows(Capabilities.VmBackups);
+
+    /// <summary>Reason for greying out Back up and Restore: the lock, or hibernation (Proxmox refuses both).</summary>
+    private string? Why => Locked ? GuestLockRules.Tooltip : GuestLockRules.HibernatedReason(Guest.Summary.Lock);
+
+    /// <summary>Scheduled backups of the datacenter (read by the page, for the pill and the header); null until they are read.</summary>
+    [Parameter]
+    public BackupJobsDto? Jobs { get; set; }
+
+    /// <summary>Last known list, read in the background by the page (pill): shown right away, the tab reads it again without a spinner.</summary>
+    [Parameter]
+    public GuestBackupsDto? Known { get; set; }
+
+    /// <summary>Reading scheduled backups allowed (Infrastructure on the datacenter): without it, no section.</summary>
+    [Parameter]
+    public bool ReadsJobs { get; set; }
+
+    /// <summary>"Read again" after a refused reading; also when the tab opens (scheduled backups read afresh).</summary>
+    [Parameter]
+    public EventCallback OnReloadJobs { get; set; }
+
+    /// <summary>List read again (after a backup, a deletion): the tab's pill follows.</summary>
+    [Parameter]
+    public EventCallback<GuestBackupsDto> OnBackupsChanged { get; set; }
+
+    /// <summary>Scheduled backup modified from here (VM added, enabling): the list read again.</summary>
+    [Parameter]
+    public EventCallback<BackupJobsDto> OnJobsChanged { get; set; }
+
+    /// <summary>"Add to", "Enable": modify the scheduled backups of the datacenter, like its Backups tab.</summary>
+    private bool CanManageJobs => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Datacenter.Id);
+
+    private BackupJobAddDialog? _AddDialog;
+
+    /// <summary>Backup being enabled; null otherwise.</summary>
+    private string? _Activating;
+
+    /// <summary>Pill, color and reason of the line of a VM that no active scheduled backup takes.</summary>
+    private (string Pill, string Tone, string Why) Line(GuestPlan plan, IReadOnlyList<string> skippedPrefixes) => plan.State switch
+    {
+        GuestPlanState.Template => (T("modèle"), "dcb-old", T("On n'attend pas de sauvegarde d'un modèle : il se clone, il ne tourne pas. Rien à signaler.")),
+        GuestPlanState.Pbs => ("PBS", "dcb-old", T("C'est le serveur PBS : il garde les sauvegardes, on n'en attend pas de lui. Rien à signaler.")),
+        GuestPlanState.TestVm => (T("VM de test"), "dcb-old",
+            T("Nom en « {0} » (préfixe écarté de la couverture, Paramètres) : on n'en attend pas de sauvegarde, elle n'est ni signalée ni cochée d'office. Rien à signaler.",
+                BackupCoverageRules.SkippingPrefix(Guest.Summary, skippedPrefixes) ?? "")),
+        GuestPlanState.Excluded when BackupPolicy.ExcludingTag(Guest.Summary) is { } tag && string.Equals(tag, BackupPolicy.LaboTag, StringComparison.OrdinalIgnoreCase) =>
+            (tag, "dcb-old", T("VM du labo : elle revient à son état propre, on n'en attend pas de sauvegarde. Rien à signaler.")),
+        GuestPlanState.Excluded => (BackupPolicy.ExcludingTag(Guest.Summary) ?? BackupPolicy.ExcludeTag, "dcb-old",
+            T("Tag « {0} » : on n'en attend pas de sauvegarde. Rien à signaler.", BackupPolicy.ExcludingTag(Guest.Summary) ?? BackupPolicy.ExcludeTag)),
+        GuestPlanState.Stopped => (T("arrêtée"), "dcb-old", T("Dans aucune sauvegarde programmée, mais arrêtée : on n'en attend pas de sauvegarde. Rien à signaler.")),
+        _ when plan.Disabled.Count == 1 => (T("dans aucune sauvegarde programmée active"), "dcb-none",
+            T("« {0} » est désactivée : plus aucun passage.", BackupPlannerRules.Name(plan.Disabled[0]))),
+        _ when plan.Disabled.Count > 1 => (T("dans aucune sauvegarde programmée active"), "dcb-none",
+            T("{0} sont désactivées : plus aucun passage.", ObjectList.Values(plan.Disabled.Select(j => $"« {BackupPlannerRules.Name(j)} »")))),
+        _ => (T("dans aucune sauvegarde programmée"), "dcb-none", _Data is { Backups.Count: > 0 }
+            ? T("Les sauvegardes ci-dessous ont été lancées à la main.")
+            : "")
+    };
+
+    /// <summary>"Scheduled backups unreadable: the token of Lyon Lab does not have the Sys.Audit right on /."; never "none".</summary>
+    private string Unreadable(string error) => BackupCoverageRules.MissingPrivilege(error) is { } missing
+        ? T("Sauvegardes programmées illisibles : le jeton de {0} n'a pas le droit {1} sur {2}. Impossible de vérifier si cette VM y est.", Datacenter.Name,
+            missing.Privilege, missing.Path)
+        : T("Sauvegardes programmées illisibles : {0}. Impossible de vérifier si cette VM y est.", error.TrimEnd('.', ' '));
+
+    /// <summary>"every night at 1 a.m. · to pbs (PBS) · through its list of 18 VMs" (Proxmox schedule in a tooltip).</summary>
+    private string JobSummary(BackupJobDto job)
+    {
+        var type = _Data?.Storages.FirstOrDefault(s => s.Storage == job.Storage)?.Type;
+        var to = job.Storage is not { Length: > 0 } storage ? null
+            : type is { Length: > 0 } ? T("vers {0} ({1})", storage, type.ToUpperInvariant()) : T("vers {0}", storage);
+        var vms = job.Selection switch
+        {
+            BackupSelection.All => job.Excluded.Count > 0 ? T("toutes les VM sauf {0}", job.Excluded.Count) : T("toutes les VM"),
+            BackupSelection.Pool => T("par le pool {0}", job.Pool ?? ""),
+            _ => T("par sa liste de {0}", Words.N(job.VmIds.Count, T("VM"), T("VM@@pluriel")))
+        };
+        return string.Join(" · ", new[] { BackupJobRules.Schedule(job.Schedule), to, vms, job.Node is { } node ? T("sur {0}", node) : null }
+            .Where(s => !string.IsNullOrEmpty(s)));
+    }
+
+    private async Task OpenAddAsync(GuestPlan plan)
+    {
+        if (_AddDialog is not null)
+            await _AddDialog.ShowAsync(plan.Candidates, [Guest.Summary]);
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    /// <summary>
+    ///     "Enable" a disabled scheduled backup that takes the VM: a window (target and arming) that lists the other VMs
+    ///     it takes again; only "enabled" changes.
+    /// </summary>
+    private async Task ActivateAsync(BackupJobDto job)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var name = BackupPlannerRules.Name(job);
+            _Activating = job.Id;
+            var dashboard = await _Api.GetDashboardAsync(Datacenter.Id);
+            var others = dashboard.Data is { } data
+                ? BackupCoverageRules.Taken(job, data.Guests.Where(g => g.DatacenterId == Datacenter.Id && g.VmId != Guest.Summary.VmId && !g.IsTemplate)).Select(g => g.Name).ToList()
+                : null;
+            var when = BackupJobRules.Schedule(job.Schedule);
+            var message = others switch
+            {
+                null => T("« {0} » reprend au prochain passage ({1}) : {2} et ses autres VM.", name, when, Guest.Summary.Name),
+                { Count: 0 } => T("« {0} » reprend au prochain passage ({1}) : {2}.", name, when, Guest.Summary.Name),
+                _ => T("« {0} » reprend au prochain passage ({1}) : {2} et {3}.", name, when, Guest.Summary.Name, Words.N(others.Count, T("autre VM"), T("autres VM")))
+                     + "\n" + T("Les autres : {0}", ObjectList.Below(others))
+            };
+            var saved = await _Runner.RunClientAsync(
+                new ConfirmDialogRequest(T("Activer {0}", name), message, T("Activer"), Target: new OperationTarget(Datacenter, T("Sauvegardes"), Passkey: PasskeyPlan.ForAudit(AuditActions.BackupJob)), Icon: "bi-calendar-check"),
+                () => _Api.SaveBackupJobAsync(Datacenter.Id, job.Id, BackupCoverageRules.Activated(job)), T("Activation de {0}", name), T("{0} activée", name));
+            _Activating = null;
+            if (saved is not null)
+                await OnJobsChanged.InvokeAsync(saved);
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    private List<BackupDto> Shown => _Data is null ? [] : [.. _Data.Backups.Where(b => _Filter is null || b.Storage == _Filter)];
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.TaskUpdated += OnTaskUpdated;
+        await _Access.EnsureLoadedAsync();
+        _ReadsPbs = _Access.Allows(Capabilities.Pbs, ScopeType.All, null);
+        _Data ??= Known;
+        // Scheduled backups read again when the tab opens (already read by the page for the pill: otherwise the reading is in progress).
+        if (ReadsJobs && Jobs is not null)
+            _ = OnReloadJobs.InvokeAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var pbsTask = _ReadsPbs ? _Api.GetGuestPbsBackupsAsync(Datacenter.Id, Guest.Summary.VmId) : null;
+        var response = await _Api.GetBackupsAsync(Datacenter.Id, Guest.Summary.VmId);
+        if (response.Success && response.Data is not null)
+        {
+            _Data = response.Data;
+            _Error = null;
+            if (_Filter is not null && _Data.Backups.All(b => b.Storage != _Filter))
+                _Filter = null;
+            await OnBackupsChanged.InvokeAsync(_Data);
+        }
+        else
+            _Error = response.Error;
+        StateHasChanged();
+
+        // PBS backups: the token rights to browse them (read once per reading of the list).
+        if (CanBackup && _Data?.Backups.Where(BackupFileRules.IsBrowsable).Select(b => b.Storage).Distinct().ToList() is { Count: > 0 } pbsStorages)
+        {
+            _FilesRefusal = (await _Api.GetBackupFilesAccessAsync(Datacenter.Id, Guest.Summary.VmId, pbsStorages)).Data;
+            StateHasChanged();
+        }
+
+        if (pbsTask is null)
+            return;
+        var pbs = await pbsTask;
+        (_Pbs, _PbsError) = pbs.Success ? (pbs.Data, (ErrorDetail?)null) : (_Pbs, pbs.Error);
+        StateHasChanged();
+    }
+
+    private string BuildCsv() => _Table?.BuildCsv() ?? "";
+
+    private async Task OpenBackupAsync()
+    {
+        if (_BackupDialog is not null)
+            await _BackupDialog.ShowAsync();
+    }
+
+    private async Task OpenFilesAsync(BackupDto backup)
+    {
+        if (_FilesDialog is not null && _Data is not null)
+            await _FilesDialog.ShowAsync(backup, _Data.Backups);
+    }
+
+    /// <summary>Unreadable partition in the Files window: "Restore to a new VM" on the same backup, if the PBS is declared.</summary>
+    private async Task RestoreToNewFromFilesAsync(BackupDto backup)
+    {
+        if (CanRestoreToNew && PbsRestoreRules.FromVmBackup(backup, _Pbs?.Groups) is { } source)
+            await OpenRestoreToNewAsync(source.Group, source.Snapshot);
+    }
+
+    private async Task OpenRestoreAsync(BackupDto backup)
+    {
+        if (_RestoreDialog is not null)
+            await _RestoreDialog.ShowAsync(backup);
+    }
+
+    /// <summary>The PBS › Content window, on this snapshot, to a new VM (the original VM stays as is).</summary>
+    private async Task OpenRestoreToNewAsync(GuestPbsGroupDto group, PbsSnapshotDto snapshot)
+    {
+        if (_NewVmDialog is null || group.ServerId is not { } serverId)
+            return;
+        var g = Guest.Summary;
+        var pbsGroup = new PbsGroupDto
+        {
+            BackupType = snapshot.BackupType, BackupId = snapshot.BackupId, Namespace = group.Namespace, Count = group.Count, LastBackup = group.LastBackup,
+            Owner = group.Owner,
+            Match = new PbsGuestMatchDto { Kind = PbsMatchKind.Matched, DatacenterId = Datacenter.Id, DatacenterName = Datacenter.Name, VmId = g.VmId, Name = g.Name, Type = g.Type }
+        };
+        var writer = new PbsWriterDto
+        {
+            DatacenterId = Datacenter.Id, DatacenterName = Datacenter.Name, Storage = group.Storage, Datastore = group.Datastore, Namespace = group.Namespace
+        };
+        await _NewVmDialog.ShowAsync(snapshot, pbsGroup, [writer], serverId, group.Datastore);
+    }
+
+    /// <summary>Opens the restore window on a NAS archive of this VM, to a new VM only.</summary>
+    private async Task OpenFileRestoreToNewAsync(BackupDto backup, PbsSnapshotDto archive)
+    {
+        if (_NewVmDialog is null)
+            return;
+        var g = Guest.Summary;
+        var group = new PbsGroupDto
+        {
+            BackupType = archive.BackupType, BackupId = archive.BackupId, Namespace = "", Count = 1, LastBackup = archive.Time, LastSize = archive.Size,
+            Match = new PbsGuestMatchDto { Kind = PbsMatchKind.Matched, DatacenterId = Datacenter.Id, DatacenterName = Datacenter.Name, VmId = g.VmId, Name = g.Name, Type = g.Type }
+        };
+        var writer = new PbsWriterDto { DatacenterId = Datacenter.Id, DatacenterName = Datacenter.Name, Storage = backup.Storage, Datastore = "" };
+        await _NewVmDialog.ShowFileAsync(archive, group, writer, backup.VolId, copyOnly: true);
+    }
+
+    private void OnTaskUpdated(TaskDto task)
+    {
+        if (task.IsFinished && task.Type == "vzdump" && task.DatacenterId == Datacenter.Id)
+            _ = InvokeAsync(LoadAsync);
+    }
+
+    public void Dispose() => _Hub.TaskUpdated -= OnTaskUpdated;
+}

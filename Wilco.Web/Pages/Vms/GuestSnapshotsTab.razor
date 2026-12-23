@@ -1,0 +1,302 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject HubService _Hub
+
+@{
+    var g = Guest.Summary;
+}
+
+<div class="snap-head">
+    <h2 class="snap-title">@T("Snapshots")<span class="snap-dot">.</span></h2>
+    @if (_Snapshots is { Count: > 0 })
+    {
+        <CsvExportButton FileName="@($"snapshots-{Guest.Summary.VmId}")" Build="BuildCsv"/>
+    }
+</div>
+
+@if (g.IsTemplate)
+{
+    @* Proxmox refuses the snapshot of a template (and the rollback to a snapshot): nothing to offer. *@
+    <p class="text-muted small mb-3">@T("Modèle : Proxmox n'y prend pas de snapshot.")</p>
+}
+else if (Guest.Allows(Capabilities.VmSnapshots))
+{
+    <div class="form-section mb-4">
+        <div class="inline-form">
+            <div>
+                <label class="form-label" for="snap-name">@T("Nom")</label>
+                <input id="snap-name" @ref="_NameInput" class="form-control form-control-sm" @bind="_Name" @bind:event="oninput" @bind:after="SpacesToDashes" data-own-enter @onkeydown="OnNameKeyAsync" placeholder="@($"{T("avant-maj")}-{DateTime.Now:yyyy-MM}")"/>
+            </div>
+            <div class="flex-grow-1">
+                <label class="form-label" for="snap-desc">@T("Description")</label>
+                <input id="snap-desc" class="form-control form-control-sm" @bind="_Description" placeholder="@T("Pourquoi ce snapshot ?")"/>
+            </div>
+            @if (g is { Type: GuestType.Qemu, IsRunning: true })
+            {
+                <label class="form-check mb-1" title="@T("Le retour reprendra la VM exactement là où elle en était (plus long, plus volumineux)")">
+                    <input type="checkbox" class="form-check-input" @bind="_IncludeRam"/> <span class="form-check-label">@T("Inclure la RAM")</span>
+                </label>
+            }
+            <DisabledReason Reason="@(Why ?? (string.IsNullOrEmpty(_Name) ? T("Nom à saisir") : NameError))">
+                <button class="btn btn-primary btn-sm btn-cmd" disabled="@(NameError is not null || _Access.IsViewingAs || Why is not null)" @onclick="CreateAsync">
+                    <i class="bi bi-camera" aria-hidden="true"></i> @T("Créer")
+                </button>
+            </DisabledReason>
+        </div>
+        @if (Guest.Allows(Capabilities.VmSnapshotsDelete))
+        {
+            @* Delete afterwards: one click, "Never" by default; wilco deletes it at the given time, like the pre-update snapshot. *@
+            <div class="snap-auto" role="group" aria-label="@T("Supprimer après")">
+                <span class="snap-auto-label">@T("Supprimer après")</span>
+                <span class="pk-chips">
+                    @foreach (var (mode, label) in _AutoChoices)
+                    {
+                        var value = mode;
+                        <button type="button" class="pk-chip @(_AutoDelete == value ? "on" : "")" aria-pressed="@(_AutoDelete == value ? "true" : "false")"
+                                @onclick="() => _AutoDelete = value">@label</button>
+                    }
+                </span>
+            </div>
+        }
+        @if (!string.IsNullOrEmpty(_Name) && NameError is { } error)
+        {
+            <div class="form-text text-danger">@error</div>
+        }
+        else if (_SpacesReplaced && !string.IsNullOrEmpty(_Name))
+        {
+            <div class="form-text">@T("Les espaces deviennent des tirets : « {0} ».", _Name)</div>
+        }
+    </div>
+}
+
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@if (_Snapshots is null && _Error is null)
+{
+    <LoadingSpinner/>
+}
+else if (_Snapshots is { Count: 0 })
+{
+    <div class="empty-state"><i class="bi bi-camera"></i><p>@T("Aucun snapshot.")</p></div>
+}
+else if (_Snapshots is not null)
+{
+    <div class="snap-list">
+    <SortableTable @ref="_Table" TItem="SnapshotDto" Items="_Snapshots" DefaultSortColumn="Date_1" DefaultSortDescending="true" ColumnCount="6">
+        <HeaderTemplate Context="sort">
+            @sort.Header("Nom", s => s.Name)
+            @sort.Header("Date", s => s.Created)
+            @sort.Header("Par", s => s.CreatedBy)
+            @sort.Header("RAM", s => s.IncludesRam, "width:80px")
+            @sort.Header("Description", "")
+            @sort.Header("Actions", "width:200px")
+        </HeaderTemplate>
+        <RowTemplate Context="snap">
+            <td class="fw-semibold">
+                @snap.Name
+                @if (LaboRules.ShownSnapshotName(snap.Name, Guest.Summary.Tags) != snap.Name)
+                {
+                    <span class="text-muted small fw-normal d-block">@T("snapshot personnel du labo : « {0} » dans la fiche de l'environnement", LaboRules.ShownSnapshotName(snap.Name, Guest.Summary.Tags))</span>
+                }
+                @if (snap.DeleteAt is { } deleteAt)
+                {
+                    <span class="text-muted small fw-normal d-block">@T("sera supprimé automatiquement le {0}", DisplayFormat.DateTime(deleteAt))</span>
+                }
+            </td>
+            <td>@(snap.Created is { } created ? DisplayFormat.DateTime(created) : "—")</td>
+            <td>@(snap.CreatedBy ?? "—")</td>
+            <td>@(snap.IncludesRam ? T("Oui") : T("Non"))</td>
+            <td class="text-muted">@snap.Description</td>
+            <td class="snap-actions">
+                @if (Guest.Allows(Capabilities.VmSnapshots) && !g.IsTemplate)
+                {
+                    <DisabledReason Reason="@Why">
+                    <button class="btn btn-sm btn-cmd btn-outline-warning" disabled="@(_Sending || _Access.IsViewingAs || Why is not null)" @onclick="() => RollbackAsync(snap)" title="@(Why ?? T("Revenir à ce snapshot"))">
+                        <i class="bi bi-skip-backward" aria-hidden="true"></i> @T("Revenir au snapshot")
+                    </button>
+                    </DisabledReason>
+                }
+                @if (Guest.Allows(Capabilities.VmSnapshotsDelete))
+                {
+                    <DisabledReason Reason="@Why">
+                    <button class="btn btn-sm btn-outline-danger btn-icon" disabled="@(_Access.IsViewingAs || Why is not null)" @onclick="() => DeleteAsync(snap)" title="@(Why ?? T("Supprimer ce snapshot"))" aria-label="@T("Supprimer ce snapshot")"><i class="bi bi-trash"></i></button>
+                    </DisabledReason>
+                }
+            </td>
+        </RowTemplate>
+    </SortableTable>
+    </div>
+}
+
+@code {
+    private IReadOnlyList<SnapshotDto>? _Snapshots;
+    private SortableTable<SnapshotDto>? _Table;
+    private ErrorDetail? _Error;
+    private string _Name = "";
+    private string _Description = "";
+    private bool _IncludeRam;
+    private SnapshotAutoDelete _AutoDelete = SnapshotAutoDelete.Manual;
+
+    /// <summary>"Snapshot of the current state first": ticked by default at each opening of the rollback window.</summary>
+    private bool _KeepCurrent = true;
+
+    private static IReadOnlyList<(SnapshotAutoDelete Mode, string Label)> _AutoChoices =>
+        [(SnapshotAutoDelete.Day, T("1 j")), (SnapshotAutoDelete.Week, T("7 j")), (SnapshotAutoDelete.Manual, T("Jamais"))];
+
+    /// <summary>VM locked by a task (backup, migration…): Proxmox refuses snapshots until it ends, the buttons are greyed out.</summary>
+    [Parameter]
+    public bool Locked { get; set; }
+
+    /// <summary>Reason for greying out the actions: the lock, or hibernation (Proxmox then refuses any snapshot).</summary>
+    private string? Why => Locked ? GuestLockRules.Tooltip : GuestLockRules.HibernatedReason(Guest.Summary.Lock);
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>Opened by "Snapshot" of the header: the cursor goes into the name.</summary>
+    [Parameter]
+    public bool FocusName { get; set; }
+
+    private ElementReference _NameInput;
+    private bool _Focused;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!FocusName)
+        {
+            _Focused = false;
+            return;
+        }
+        if (_Focused)
+            return;
+        _Focused = true;
+        try
+        {
+            await _NameInput.FocusAsync();
+        }
+        catch (InvalidOperationException)
+        {
+            // Field not rendered yet (list being read): nothing to do, the person clicks into the field.
+            _Focused = false;
+        }
+    }
+
+    private string? NameError => BulkSnapshotRules.NameError(_Name, _Snapshots?.Select(s => s.Name) ?? []);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.TaskUpdated += OnTaskUpdated;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var response = await _Api.GetSnapshotsAsync(Datacenter.Id, Guest.Summary.VmId);
+        (_Snapshots, _Error) = response.Success ? (response.Data, null) : (_Snapshots, response.Error);
+        StateHasChanged();
+    }
+
+    /// <summary>Spaces typed in the name ("before php8 test"): replaced by hyphens, which Proxmox accepts.</summary>
+    private void SpacesToDashes()
+    {
+        // The help stays as long as a hyphen coming from a space remains; a name retyped without a hyphen ("xyz") removes it.
+        _SpacesReplaced = _Name.Contains(' ', StringComparison.Ordinal) || (_SpacesReplaced && _Name.Contains('-', StringComparison.Ordinal));
+        _Name = _Name.Replace(' ', '-');
+    }
+
+    private bool _SpacesReplaced;
+
+    /// <summary>Enter in the name creates the snapshot, like the button (under the same conditions).</summary>
+    private async Task OnNameKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(_Name) && NameError is null && !_Access.IsViewingAs && Why is null)
+            await CreateAsync();
+    }
+
+    private async Task CreateAsync()
+    {
+        var g = Guest.Summary;
+        var name = _Name.Trim();
+        var result = await _Runner.RunAsync(
+            new ConfirmDialogRequest(Messages.Ui_Snapshot_CreateTitle,
+                string.Format(CultureInfo.CurrentCulture, Messages.Ui_Snapshot_CreateMessage, name, g.Name), Messages.Ui_Snapshot_Create,
+                Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.SnapshotCreate)), Icon: CommandIcons.Snapshot),
+            () => _Api.CreateSnapshotAsync(Datacenter.Id, g.VmId, new SnapshotCreateRequest { Name = name, Description = _Description, IncludeRam = _IncludeRam, AutoDelete = _AutoDelete }),
+            T("Prendre le snapshot « {0} » de {1}", name, g.Name));
+        if (result is not null)
+        {
+            _Name = "";
+            _SpacesReplaced = false;
+            _Description = "";
+            _AutoDelete = SnapshotAutoDelete.Manual;
+        }
+    }
+
+    /// <summary>A send in progress: a second click is ignored.</summary>
+    private bool _Sending;
+
+    private async Task RollbackAsync(SnapshotDto snapshot)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var g = Guest.Summary;
+            // ZFS: Proxmox only rolls back to the most recent snapshot, so the box is hidden and unticked.
+            var storages = await _Api.GetDiskTargetStoragesAsync(Datacenter.Id, g.VmId);
+            var zfs = storages is { Success: true, Data: { } list } && SnapshotLastRules.OnZfs(Guest.Disks, list);
+            _KeepCurrent = !zfs;
+            var result = await _Runner.RunAsync(
+                new ConfirmDialogRequest(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Snapshot_RollbackTitle, snapshot.Name),
+                    string.Format(CultureInfo.CurrentCulture, snapshot.IncludesRam ? Messages.Ui_Snapshot_RollbackRamMessage : Messages.Ui_Snapshot_RollbackMessage,
+                        g.Name, snapshot.Name), Messages.Ui_Snapshot_Rollback, Danger: true,
+                    Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.SnapshotRollback, AuditActions.SnapshotCreate, AuditActions.Start)), Icon: CommandIcons.Rollback, Notice: zfs ? null : KeepCurrentNotice()),
+                () => _Api.RollbackSnapshotAsync(Datacenter.Id, g.VmId, snapshot.Name,
+                    new SnapshotRollbackRequest { ConfirmName = g.Name, StartAfter = g.IsRunning && !snapshot.IncludesRam, KeepCurrent = _KeepCurrent }),
+                T("Revenir au snapshot « {0} » de {1}", snapshot.Name, g.Name));
+            if (result is not null)
+                await OnChanged.InvokeAsync();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>Box under the rollback message: take "avant-retour-JJMM-HHMM" first, ticked by default; the window stays single.</summary>
+    private RenderFragment KeepCurrentNotice() =>
+        @<label class="form-check">
+            <input type="checkbox" class="form-check-input" checked="@_KeepCurrent" @onchange="e => _KeepCurrent = e.Value is true"/>
+            <span class="form-check-label">@T("Garder l'état actuel dans un snapshot avant de revenir")</span>
+        </label>;
+
+    private async Task DeleteAsync(SnapshotDto snapshot)
+    {
+        var g = Guest.Summary;
+        await _Runner.RunAsync(
+            new ConfirmDialogRequest(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Snapshot_DeleteTitle, snapshot.Name),
+                string.Format(CultureInfo.CurrentCulture, Messages.Ui_Snapshot_DeleteMessage, snapshot.Name, g.Name), Messages.Ui_Delete, Danger: true,
+                Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.SnapshotDelete)), Icon: CommandIcons.Delete),
+            () => _Api.DeleteSnapshotAsync(Datacenter.Id, g.VmId, snapshot.Name, g.Name),
+            T("Supprimer le snapshot « {0} » de {1}", snapshot.Name, g.Name));
+    }
+
+    private void OnTaskUpdated(TaskDto task)
+    {
+        if (task.IsFinished && task.DatacenterId == Datacenter.Id && task.TargetId == Guest.Summary.VmId.ToString(CultureInfo.InvariantCulture))
+            _ = InvokeAsync(LoadAsync);
+    }
+
+    private string BuildCsv() => _Table?.BuildCsv() ?? "";
+
+    public void Dispose() => _Hub.TaskUpdated -= OnTaskUpdated;
+}

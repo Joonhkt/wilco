@@ -1,0 +1,866 @@
+/* ==========================================================================
+   Theme tokens: colours, shadows, durations, fonts. Stylesheet loaded first; the following ones only read these variables.
+   Backgrounds, texts, borders, the main colour and the sidebar are defined further down ("Tokens: light theme",
+   "Tokens: dark theme"); this first part gives the rest: states, chart series, loading indicator,
+   durations. Dark applies when the person chooses it ([data-theme="dark"]) or, without a choice, when the system asks for it.
+   ========================================================================== */
+
+:root {
+    color-scheme: light dark;
+
+    /* States: the bright colour, its pale background, the text readable on that background. */
+    --success: #16a34a;
+    --success-bg: #dcfce7;
+    --success-text: #166534;
+    --warning: #d97706;
+    --warning-bg: #fef3c7;
+    --warning-text: #92400e;
+    --danger: #dc2626;
+    --danger-bg: #fee2e2;
+    --danger-text: #991b1b;
+    --info: #0284c7;
+    --info-bg: #e0f2fe;
+    --info-text: #075985;
+
+    /* Text laid on the bright colour of a state: white in light, dark in dark (the light amber and red of the dark theme are too
+       pale for white). */
+    --on-success: #ffffff;
+    --on-warning: #ffffff;
+    --on-danger: #ffffff;
+
+    /* State badges of a monitored object, error or alert lines of a log. */
+    --health-healthy: #22c55e;
+    --health-warning: #f59e0b;
+    --health-critical: #ef4444;
+    --health-unknown: #6b7280;
+    --log-error: #ef4444;
+    --log-line-warning-bg: rgba(245, 158, 11, 0.06);
+
+    /* Console of a VM: the remote screen is black, whatever the theme. */
+    --console-bg: #000000;
+
+    /* Chart series (hosts, datacenters…): one colour per series, in a fixed order, never reused; past the
+       eighth, "others". Hues chosen to stay distinct with protanopia or deuteranopia, and specific to each
+       theme (dark is not an inversion of light). */
+    --series-1: #2a78d6;
+    --series-2: #eb6834;
+    --series-3: #1baf7a;
+    --series-4: #eda100;
+    --series-5: #e87ba4;
+    --series-6: #008300;
+    --series-7: #4a3aa7;
+    --series-8: #e34948;
+    --series-other: var(--text-muted);
+
+    /* Loading indicator (artificial horizon of the logo): sky, ground, reference mark; the plane and the horizon line are white. */
+    --spinner-sky: #5371a2;
+    --spinner-ground: #30425e;
+    --spinner-marker: #d96c35;
+    --spinner-plane: #ffffff;
+    --spinner-horizon: #ffffff;
+
+    /* Width of the object pages: the breadcrumb and its buttons align on it, instead of floating far to the right. */
+    --detail-page-width: 1200px;
+
+    /* Durations. For motion: a curve that slows down on arrival, never an acceleration at the start, always under 300 ms. */
+    --transition-fast: 0.15s ease;
+    --transition-normal: 0.2s ease;
+    --transition-slow: 0.3s ease;
+
+    /* Monospace font; the text font comes from the theme (further down, then theme.json). */
+    --font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, ui-monospace, monospace;
+}
+
+/* Dark chosen by hand. */
+[data-theme="dark"] {
+    /* State badges and log, lightened for a dark background. */
+    --health-healthy: #4ade80;
+    --health-warning: #fbbf24;
+    --health-critical: #f87171;
+    --health-unknown: #9ca3af;
+    --log-error: #f87171;
+    --log-line-warning-bg: rgba(245, 158, 11, 0.05);
+
+    /* Series and loading indicator: dark theme hues. */
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --series-4: #c98500;
+    --series-5: #d55181;
+    --series-7: #9085e9;
+    --series-8: #e66767;
+    --spinner-sky: #6a8cc4;
+    --spinner-ground: #3d5578;
+    --spinner-marker: #e6794a;
+    --spinner-plane: #ffffff;
+    --spinner-horizon: #ffffff;
+}
+
+/* System dark mode, when the person has not chosen light. */
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        /* State badges and log, lightened for a dark background. */
+        --health-healthy: #4ade80;
+        --health-warning: #fbbf24;
+        --health-critical: #f87171;
+        --health-unknown: #9ca3af;
+        --log-error: #f87171;
+
+        /* Series and loading indicator: dark theme hues. */
+        --series-1: #3987e5;
+        --series-2: #d95926;
+        --series-3: #199e70;
+        --series-4: #c98500;
+        --series-5: #d55181;
+        --series-7: #9085e9;
+        --series-8: #e66767;
+        --spinner-sky: #6a8cc4;
+        --spinner-ground: #3d5578;
+        --spinner-marker: #e6794a;
+        --spinner-plane: #ffffff;
+        --spinner-horizon: #ffffff;
+    }
+}
+
+/* Base elements painted with the tokens (in the application, proxmox.css and skin.css then go over them). */
+body { color: var(--text-primary); background-color: var(--bg-primary); transition: background-color var(--transition-normal), color var(--transition-normal); }
+pre { color: var(--code-text); background-color: var(--code-bg); }
+a { color: var(--primary); }
+a:hover { color: var(--primary-hover); }
+.text-muted { color: var(--text-muted) !important; }
+.border { border-color: var(--border-color) !important; }
+.table thead th { color: var(--text-muted); background-color: var(--table-header-bg); }
+.table tbody tr:hover { background-color: var(--table-row-hover); }
+.nav-tabs { border-bottom-color: var(--border-color); }
+.nav-tabs .nav-link { color: var(--text-muted); }
+.nav-tabs .nav-link:hover { color: var(--text-primary); }
+.nav-tabs .nav-link.active { color: var(--primary); background-color: var(--bg-card); border-bottom-color: var(--primary); }
+
+/* Colour tokens moved from proxmox.css: same values, light then dark. */
+
+/* Tokens of the action colours specific to wilco, light then dark: light purple of Migrate (the "violet" hue of the channels), and the
+   three greys of the Snapshot menu (white, slightly grey, mid-dark grey with white text), derived from the theme tokens so that
+   they follow the chosen theme. */
+:root {
+    --act-violet-bg: var(--channel-violet-bg);
+    --act-violet-text: var(--channel-violet-text);
+    --act-pale-bg: var(--bg-card);
+    --act-pale-text: var(--text-primary);
+    /* Reset: solid yellow, not orangey, dark text to stay readable. */
+    --act-force-yellow-bg: #F2C200;
+    --act-force-yellow-text: #1B1B1B;
+    /* Neutral greys, without a theme tint (a grey only, no mauve grey). */
+    --act-neutral-bg: #EEEEEE;
+    --act-grey-bg: #E2E2E2;
+    --act-grey-text: var(--text-primary);
+    --act-slate-bg: #6B6B6B;
+    --act-slate-text: var(--brand-white);
+}
+
+[data-theme="dark"] {
+    --act-neutral-bg: #2B2B2B;
+    --act-grey-bg: #383838;
+    --act-slate-bg: #555555;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --act-neutral-bg: #2B2B2B;
+        --act-grey-bg: #383838;
+        --act-slate-bg: #555555;
+    }
+}
+
+/* Frame of an expanded Docker stack: thin outline and barely tinted background, derived from the theme tokens (they follow light
+   and dark). */
+:root {
+    --docker-stack-frame: color-mix(in srgb, var(--primary) 40%, var(--border-color));
+    --docker-stack-bg: color-mix(in srgb, var(--primary) 4%, var(--bg-card));
+}
+
+/* CPU and RAM tiles of the VM page: area bands (very light below the alert, pale orange, pale red) and bars below the alert, derived
+   from the theme tokens: they follow light, dark and each theme. */
+:root {
+    --tile-band-ok: color-mix(in srgb, var(--text-muted) 14%, var(--bg-card));
+    --tile-band-warn: color-mix(in srgb, var(--warning) 26%, var(--bg-card));
+    --tile-band-crit: color-mix(in srgb, var(--danger) 24%, var(--bg-card));
+    --tile-bar-ok: color-mix(in srgb, var(--text-muted) 40%, var(--bg-card));
+}
+
+/* ------------------------------------------------------------------ Clients space: catalogue map and new client plan (tokens)
+
+   Colours of the template map (ClientsCatalog.razor.css) and of the visual plan (ClientDeploy.razor.css): navy
+   template badge, grey links, accents of the steps and categories (green, light orange, orange, slate blue, red),
+   background of the "Propose" slot, frame of the plan's datacenter. */
+:root {
+    --ops-chip-bg: #0E1A2B;
+    --ops-chip-text: #FFFFFF;
+    --ops-chip-muted: #8A95A5;
+    --ops-link: #BFC7D1;
+    --ops-teal: #5CC48A;
+    --ops-yellow: #F0A57F;
+    --ops-orange: #D96C35;
+    --ops-red: #E07070;
+    --ops-deep: #3E5F86;
+    --ops-on-light: #0E1A2B;
+    --ops-propose-bg: #FEF8F5;
+    --ops-propose-icon: #B45309;
+    --ops-place-deep: #3E5F86;
+    --plan-dc-border: #7A8594;
+    --plan-dc-bg: rgba(255, 255, 255, 0.85);
+}
+
+[data-theme="dark"] {
+    --ops-chip-bg: #0A1422;
+    --ops-chip-muted: #B8C2CF;
+    --ops-link: #3A404D;
+    --ops-deep: #4D6F9B;
+    --ops-propose-bg: rgba(240, 165, 127, 0.08);
+    --ops-propose-icon: #F0A57F;
+    --ops-place-deep: #7E9DC4;
+    --plan-dc-border: #4A5160;
+    --plan-dc-bg: rgba(24, 27, 34, 0.85);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --ops-chip-bg: #0A1422;
+        --ops-chip-muted: #B8C2CF;
+        --ops-link: #3A404D;
+        --ops-deep: #4D6F9B;
+        --ops-propose-bg: rgba(240, 165, 127, 0.08);
+        --ops-propose-icon: #F0A57F;
+        --ops-place-deep: #7E9DC4;
+        --plan-dc-border: #4A5160;
+        --plan-dc-bg: rgba(24, 27, 34, 0.85);
+    }
+}
+
+/* ------------------------------------------------------------------ Channel of an application version
+
+   Badge of the colour chosen in Settings › Clients (AppChannels.Colors palette, its own tokens, light and dark):
+   grey, blue and orange first. Register filter as a pill, light orange when active. Never an edge stripe
+   or an underline. */
+:root {
+    --channel-gray-bg: var(--btn-secondary-bg);
+    --channel-gray-text: var(--text-secondary);
+    --channel-blue-bg: var(--btn-soft-primary-bg);
+    --channel-blue-text: var(--primary-text);
+    --channel-orange-bg: #FFEDD5;
+    --channel-orange-text: #9A3412;
+    --channel-green-bg: var(--success-bg);
+    --channel-green-text: var(--success-text);
+    --channel-violet-bg: #EDE9FE;
+    --channel-violet-text: #5B21B6;
+    --channel-pink-bg: #FCE7F3;
+    --channel-pink-text: #9D174D;
+    --channel-teal-bg: #CCFBF1;
+    --channel-teal-text: #115E59;
+    --channel-red-bg: var(--danger-bg);
+    --channel-red-text: var(--danger-text);
+}
+
+[data-theme="dark"] {
+    --channel-orange-bg: #4A2512;
+    --channel-orange-text: #FDBA74;
+    --channel-violet-bg: #2E1F5E;
+    --channel-violet-text: #C4B5FD;
+    --channel-pink-bg: #4A1430;
+    --channel-pink-text: #F9A8D4;
+    --channel-teal-bg: #0F3B37;
+    --channel-teal-text: #5EEAD4;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --channel-orange-bg: #4A2512;
+        --channel-orange-text: #FDBA74;
+        --channel-violet-bg: #2E1F5E;
+        --channel-violet-text: #C4B5FD;
+        --channel-pink-bg: #4A1430;
+        --channel-pink-text: #F9A8D4;
+        --channel-teal-bg: #0F3B37;
+        --channel-teal-text: #5EEAD4;
+    }
+}
+
+/* Navy panel (Ceph block of the cluster plan): navy in both themes, like the panel of the login page. The state colours
+   of the Ceph page follow the theme: those of the application in light, those of the navy panel in dark (green,
+   light orange and red on navy). The rules are in the isolated stylesheets (DatacenterPlan.razor.css, CephPage.razor.css…). */
+:root {
+    --navy-panel-track: #4A5362;
+    --navy-panel-text: #FFFFFF;
+    --navy-panel-muted: #8A95A5;
+    --navy-panel-blue: var(--brand-accent);
+    --navy-panel-ok: var(--login-accent-infra);
+    --navy-panel-warn: var(--brand-yellow);
+    --navy-panel-bad: var(--login-accent-clients);
+
+    --ceph-ok: var(--success-text);
+    --ceph-ok-fill: var(--success);
+    --ceph-ok-bg: var(--success-bg);
+    --ceph-warn: var(--warning-text);
+    --ceph-warn-fill: var(--warning);
+    --ceph-warn-bg: var(--warning-bg);
+    --ceph-bad: var(--danger-text);
+    --ceph-bad-fill: var(--danger);
+    --ceph-bad-bg: var(--danger-bg);
+    --ceph-track: var(--bar-track);
+    --ceph-accent: var(--brand-yellow);
+}
+
+[data-theme="dark"] {
+    --ceph-ok: var(--navy-panel-ok);
+    --ceph-ok-fill: var(--navy-panel-ok);
+    --ceph-ok-bg: #23373E;
+    --ceph-warn: var(--navy-panel-warn);
+    --ceph-warn-fill: var(--navy-panel-warn);
+    --ceph-warn-bg: #3A343E;
+    --ceph-bad: var(--navy-panel-bad);
+    --ceph-bad-fill: var(--navy-panel-bad);
+    --ceph-bad-bg: #2C2738;
+    --ceph-track: var(--border-color);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --ceph-ok: var(--navy-panel-ok);
+        --ceph-ok-fill: var(--navy-panel-ok);
+        --ceph-ok-bg: #23373E;
+        --ceph-warn: var(--navy-panel-warn);
+        --ceph-warn-fill: var(--navy-panel-warn);
+        --ceph-warn-bg: #3A343E;
+        --ceph-bad: var(--navy-panel-bad);
+        --ceph-bad-fill: var(--navy-panel-bad);
+        --ceph-bad-bg: #2C2738;
+        --ceph-track: var(--border-color);
+    }
+}
+
+/* Client page: translucent alert banner and charcoal grey tiles in dark (never a white block nor a saturated red). */
+:root {
+    --cs-alert-bg: var(--danger-bg);
+    --cs-alert-strong: var(--danger-text);
+    --cs-navy: #0E1A2B;
+    --cs-on-navy: #FFFFFF;
+}
+
+[data-theme="dark"] {
+    --cs-alert-bg: rgba(248, 113, 113, 0.15);
+    --cs-alert-strong: var(--text-primary);
+    --cs-navy: #2B303B;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --cs-alert-bg: rgba(248, 113, 113, 0.15);
+        --cs-alert-strong: var(--text-primary);
+        --cs-navy: #2B303B;
+    }
+}
+
+/* Search highlight (inventory: IP or number found): pale yellow in light, muted amber in dark. */
+:root {
+    --search-hit-bg: #FFF1C2;
+    --search-hit-text: #0E1A2B;
+}
+
+[data-theme="dark"] {
+    --search-hit-bg: #4A3B12;
+    --search-hit-text: #FDE7A6;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --search-hit-bg: #4A3B12;
+        --search-hit-text: #FDE7A6;
+    }
+}
+
+/* Severity badge: critical (dark red), high (orange), medium (yellow), end of support (purple), low (grey). */
+:root {
+    --risk-critical-bg: #7f1d1d;
+    --risk-critical-text: #ffffff;
+    --risk-high-bg: #c2410c;
+    --risk-high-text: #ffffff;
+    --risk-medium-bg: #fde68a;
+    --risk-medium-text: #713f12;
+    --risk-eol-bg: #ede9fe;
+    --risk-eol-text: #5b21b6;
+    --risk-exposed-text: #9a3412;
+}
+
+[data-theme="dark"] {
+    --risk-critical-bg: #b91c1c;
+    --risk-critical-text: #fff1f2;
+    --risk-high-bg: #ea580c;
+    --risk-high-text: #fff7ed;
+    --risk-medium-bg: #854d0e;
+    --risk-medium-text: #fef9c3;
+    --risk-eol-bg: #4c1d95;
+    --risk-eol-text: #ede9fe;
+    --risk-exposed-text: #fdba74;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --risk-critical-bg: #b91c1c;
+        --risk-critical-text: #fff1f2;
+        --risk-high-bg: #ea580c;
+        --risk-high-text: #fff7ed;
+        --risk-medium-bg: #854d0e;
+        --risk-medium-text: #fef9c3;
+        --risk-eol-bg: #4c1d95;
+        --risk-eol-text: #ede9fe;
+        --risk-exposed-text: #fdba74;
+    }
+}
+
+/* Two links that cross do not have the same colour (LinkColorRules). Neither bright red nor bright green (firewall verdict), nor the
+   accent (selection); readable on --bg-card in both themes (cards are white in light and slate in dark). */
+:root {
+    --lkv-c0: #3E5C8A; /* bleu ardoise */
+    --lkv-c1: #7B4FC4; /* violet */
+    --lkv-c2: #0E8FA3; /* cyan */
+    --lkv-c3: #B7791F; /* ocre */
+    --lkv-c4: #C2407E; /* rose */
+    --lkv-c5: #4A9FD8; /* bleu ciel */
+    --lkv-c6: #7A7F1E; /* olive */
+    --lkv-c7: #7C4A2D; /* brun */
+}
+
+[data-theme="dark"] {
+    --lkv-c0: #8FA9D6;
+    --lkv-c1: #B392F0;
+    --lkv-c2: #4FD1E0;
+    --lkv-c3: #E2B04A;
+    --lkv-c4: #F178B0;
+    --lkv-c5: #7CC4FA;
+    --lkv-c6: #B5BB4A;
+    --lkv-c7: #C29272;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --lkv-c0: #8FA9D6;
+        --lkv-c1: #B392F0;
+        --lkv-c2: #4FD1E0;
+        --lkv-c3: #E2B04A;
+        --lkv-c4: #F178B0;
+        --lkv-c5: #7CC4FA;
+        --lkv-c6: #B5BB4A;
+        --lkv-c7: #C29272;
+    }
+}
+
+/* Colours of the screen stylesheets: same value in light and in dark. */
+:root {
+    --mail-frame-bg: #EDEFF2;
+    --sp-bar-muted: #B8C2CF;
+}
+
+/* ==================================================================
+   wilco dressing (moved from skin.css): brand tokens, then light theme, then dark.
+   Placed at the end of the file: it keeps priority over the tokens defined higher up, as before.
+   ================================================================== */
+
+/* ------------------------------------------------------------------ Tokens: light theme */
+
+:root {
+    /* Base colours (the active theme replaces them) */
+    --brand-navy: #0E1A2B;   /* deep blue: sidebar, text of secondary buttons */
+    --brand-navy-2: #1B2A40; /* lightened navy: active sidebar entry */
+    --brand-accent: #BF551C;    /* accent */
+    --brand-accent-light: #E8895A;   /* luminous accent, on a navy background */
+    --brand-yellow: #F0A57F;
+    --brand-white: #FFFFFF;
+
+    --font-sans: 'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif;
+
+    /* Surfaces and texts (theme.css) */
+    --bg-primary: #EDEFF2;
+    --page-bg: var(--bg-primary);    /* background of the content area (navy "Text 2" in dark) */
+    --bg-secondary: #F6F7F8;
+    --bg-card: #FFFFFF;
+    --bg-elevated: #FFFFFF;
+    --bg-input: #FFFFFF;
+    --bg-hover: rgba(27, 35, 48, 0.04);
+    --bg-band: #E1E5EC;              /* banner of a section that stands out from the background (Activity of the VM page) */
+
+    --text-primary: #0E1A2B;
+    --text-secondary: #4A5362;
+    --text-muted: #5F6775;       /* the #7A8594 grey of the wilco theme, darkened for AA contrast (4.9:1 on the grey background) */
+    --text-disabled: #9AA5B5;
+    --text-inverse: #FFFFFF;
+
+    --border-color: #DCE1E8;
+    --border-light: #EDEFF2;
+    --border-subtle: #E8EBF0;
+    --border-focus: #BF551C;
+    --input-border: #C5CCD6;
+    --input-focus-ring: rgba(191, 85, 28, 0.22);
+
+    --primary: #BF551C;
+    --primary-hover: #A84B19;
+    --primary-light: #F9EEE8;
+    --primary-dark: #8F3F15;
+
+    --table-header-bg: #F6F7F8;
+    --table-row-hover: #F1F4F8;
+    --table-border: #E6E9EE;
+
+    --shadow-sm: 0 1px 2px rgba(27, 35, 48, 0.05);
+    --shadow-md: 0 2px 6px rgba(27, 35, 48, 0.08);
+    --shadow-lg: 0 8px 24px rgba(27, 35, 48, 0.1);
+    --shadow-card: 0 1px 2px rgba(27, 35, 48, 0.04), 0 2px 10px rgba(27, 35, 48, 0.03);
+    --shadow-dialog: 0 18px 48px rgba(27, 35, 48, 0.24);
+    --backdrop-color: rgba(27, 35, 48, 0.45);
+
+    --code-bg: #0E1A2B;
+    --code-text: #F1F4F8;
+
+    /* Sidebar: navy in light as in dark */
+    --sidebar-bg: #0E1A2B;
+    --sidebar-text: #B8C2CF;
+    --sidebar-text-active: #FFFFFF;
+    --sidebar-section: #8A95A5;
+    --sidebar-border: rgba(255, 255, 255, 0.08);
+    --sidebar-hover: rgba(255, 255, 255, 0.07);
+    --sidebar-shadow: none;
+    --sidebar-collapse-shadow: 0 2px 6px rgba(27, 35, 48, 0.25);
+    --sidebar-active-bg: #1B2A40;
+    --sidebar-active-icon: #D96C35;
+    --sidebar-accent: #D96C35;
+
+    /* Specific to this stylesheet */
+    --primary-text: #A84B19;     /* accent of a text on a light background (link, active tab): 5:1 on the very light accent */
+    --primary-fill: #BF551C;     /* accent background under white text: 4.6:1 */
+    --primary-fill-hover: #A84B19;
+    --on-primary: #FFFFFF;
+    --tile-number: #0E1A2B;
+
+    --btn-secondary-bg: #EDEFF2;
+    --btn-secondary-hover-bg: #E4E8ED;
+    --btn-secondary-border: #D9DEE6;     /* subtle hairline: the button stays visible laid on the grey background */
+    --btn-secondary-text: #0E1A2B;
+    --btn-secondary-hover-text: #A84B19;
+    --btn-secondary-on-page: #FFFFFF;     /* laid on the grey page background: white */
+    --btn-soft-primary-bg: #F9EEE8;
+    --btn-soft-primary-hover-bg: #F5E4DB;
+    --btn-warning-bg: #F0A57F;
+    --btn-warning-hover-bg: #E8895A;
+    --btn-warning-text: #0E1A2B;
+    --btn-danger-bg: #DC2626;
+    --btn-danger-hover-bg: #B91C1C;
+    --btn-success-bg: #15803D;
+    --btn-success-hover-bg: #116B33;
+
+    --tab-bar-bg: #FFFFFF;
+    --tab-hover-bg: #F6F7F8;
+    --tab-active-bg: #F9EEE8;
+    --tab-active-text: #A84B19;
+
+    /* Selected, active or current item (breadcrumb, menus, palette, filters, lists): light rounded background and weight 600,
+       never an underline. Letter spacing compensates for the change from 500 to 600 (0.007em per character on
+       average, measured on the shipped fonts): the label does not push its neighbours. */
+    --selected-bg: #F9EEE8;
+    --selected-text: var(--primary-text);
+    --selected-weight: 600;
+    --selected-tracking: -0.007em;
+
+    --badge-neutral-bg: #EDEFF2;
+    --badge-neutral-text: #4A5362;
+
+    /* PBS pages as a "navy panel" (server list, page of a server). The figures panel stays navy in both
+       themes, like the login slide; the background shapes, the track of the usage rings and their state colours
+       follow the theme (application state colours in light, those of the navy panel in dark). */
+    --pbs-panel-bg: #0E1A2B;
+    --pbs-panel-text: #FFFFFF;
+    --pbs-panel-muted: #B8C2CF;
+    --pbs-panel-ok: #5CC48A;
+    --pbs-panel-warn: #F0A57F;
+    --pbs-panel-crit: #E07070;
+    --pbs-panel-info: #7E9DC4;
+    --pbs-ring-track: #C5CCD6;
+    --pbs-ok: var(--success);
+    --pbs-warn: var(--warning);
+    --pbs-crit: var(--danger);
+    --pbs-ok-text: var(--success-text);
+    --pbs-warn-text: var(--warning-text);
+    --pbs-crit-text: var(--danger);
+
+    /* Login and pages outside the application (same values in both themes): navy slide and
+       light form panel, for contrast. */
+    --login-hero-bg: #0E1A2B;
+    --login-shape: #1B2A40;
+    --login-shape-deep: #0A1422;
+    --login-shape-blue: #0E1A2B;
+    --login-hero-text: #FFFFFF;
+    --login-hero-muted: #B8C2CF;
+    --login-accent-infra: #5CC48A;
+    --login-accent-labo: #F0A57F;
+    --login-accent-clients: #E07070;
+    --login-panel-bg: #FFFFFF;
+    --login-panel-soft: #F6F7F8;
+    --login-panel-text: #0E1A2B;
+    --login-panel-secondary: #4A5362;
+    --login-panel-muted: #5F6775;
+    --login-panel-border: #DCE1E8;
+    --login-panel-input-border: #C5CCD6;
+    --login-panel-link: #A84B19;
+    --login-panel-focus: #BF551C;
+    --login-panel-focus-ring: rgba(191, 85, 28, 0.22);
+    --login-button-bg: #BF551C;          /* wilco accent: white text at 4.6:1 */
+    --login-button-hover-bg: #A84B19;
+    --login-danger: #DC2626;
+    --login-danger-bg: #FEE2E2;
+    --login-danger-text: #991B1B;
+    --login-warning: #D97706;
+    --login-warning-bg: #FEF3C7;
+    --login-warning-text: #92400E;
+
+    /* Administration page: navy badge of the tiles and colour of each page (same values in both
+       themes, the badge staying navy). */
+    --admin-disc-bg: #0E1A2B;
+    --admin-accent-settings: #5CC48A;
+    --admin-accent-integrations: #F0A57F;
+    --admin-accent-datacenters: #7E9DC4;
+    --admin-accent-rights: #E07070;
+    --admin-accent-audit: #E8895A;
+}
+
+/* ------------------------------------------------------------------ Tokens: dark theme (bluish slate, cards one notch lighter, accent #E8895A; AA contrasts) */
+
+[data-theme="dark"] {
+    --bg-primary: #121726;
+    --page-bg: #121726;            /* bluish slate */
+    --bg-secondary: #161B2B;
+    --bg-card: #1A2032;            /* one notch lighter than the page */
+    --bg-elevated: #232A40;        /* windows, menus, hover */
+    --bg-input: #151A28;
+    --bg-hover: rgba(255, 255, 255, 0.04);
+    --bg-band: #0D111E;
+
+    --text-primary: #F2F4F8;       /* 15.7:1 on a card */
+    --text-secondary: #C8CDD7;     /* 10.8:1 on a card */
+    --text-muted: #9AA1AF;         /* 6.6:1 on a card, 6:1 on a raised background */
+    --text-disabled: #666D7C;
+    --text-inverse: #FFFFFF;
+
+    --border-color: #2E3650;
+    --border-light: #1A2032;
+    --border-subtle: #262D42;
+    --border-focus: #E8895A;
+    --input-border: #3B4460;
+    --input-focus-ring: rgba(232, 137, 90, 0.35);
+
+    --primary: #E8895A;            /* same accent as in light */
+    --primary-hover: #F0A57F;
+    --primary-light: #3C2E33;      /* bright accent at 18% on a card */
+    --primary-dark: #E8895A;
+
+    --success: #4ADE80;
+    --success-bg: #1F362F;         /* tint at 14% on a card, never a saturated block */
+    --success-text: #86EFAC;       /* 9.2:1 on its background */
+    --warning: #FBBF24;
+    --on-warning: #1c1917;
+    --on-danger: #1c1917;
+    --on-success: #1c1917;
+    --warning-bg: #383222;
+    --warning-text: #FCD34D;       /* 8.7:1 on its background */
+    --danger: #F87171;
+    --danger-bg: #37272D;
+    --danger-text: #FCA5A5;        /* 7.2:1 on its background */
+    --info: #38BDF8;
+    --info-bg: #1C3240;
+    --info-text: #7DD3FC;          /* 7.8:1 on its background */
+
+    --table-header-bg: #161B2B;
+    --table-row-hover: #232A40;
+    --table-border: #2A3147;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-md: 0 2px 6px rgba(0, 0, 0, 0.45);
+    --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-dialog: 0 18px 48px rgba(0, 0, 0, 0.6);
+    --backdrop-color: rgba(0, 0, 0, 0.6);
+
+    --code-bg: #151A28;
+    --code-text: #F1F4F8;
+
+    /* Sidebar: #0A1422 banner in dark */
+    --sidebar-bg: #0A1422;
+    --sidebar-text: #B8C2CF;
+    --sidebar-text-active: #FFFFFF;
+    --sidebar-section: #8A95A5;
+    --sidebar-border: rgba(255, 255, 255, 0.08);
+    --sidebar-hover: rgba(255, 255, 255, 0.07);
+    --sidebar-shadow: none;
+    --sidebar-collapse-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+    --sidebar-active-bg: #1B2A40;
+    --sidebar-active-icon: #D96C35;
+    --sidebar-accent: #D96C35;
+
+    --primary-text: #E8895A;       /* 5:1 on a selection background */
+    --primary-fill: #BF551C;       /* same accent as in light */
+    --primary-fill-hover: #A84B19;
+    --on-primary: #FFFFFF;
+    --tile-number: #F2F4F8;
+
+    --btn-secondary-bg: #262A33;
+    --btn-secondary-hover-bg: #2E333D;
+    --btn-secondary-border: #363C48;
+    --btn-secondary-text: #F2F4F8;
+    --btn-secondary-hover-text: #E8895A;
+    --btn-secondary-on-page: #232A40;
+    --btn-soft-primary-bg: #3C2E33;
+    --btn-soft-primary-hover-bg: #483233;
+    --btn-warning-bg: #F0A57F;
+    --btn-warning-hover-bg: #E8895A;
+    --btn-warning-text: #0E1A2B;
+    --btn-danger-bg: #DC2626;
+    --btn-danger-hover-bg: #B91C1C;
+    --btn-success-bg: #15803D;
+    --btn-success-hover-bg: #116B33;
+
+    --tab-bar-bg: #1A2032;
+    --tab-hover-bg: #232A40;
+    --tab-active-bg: #3C2E33;
+    --tab-active-text: #F0A57F;    /* 6,4:1 */
+    --selected-bg: #3C2E33;
+    /* PBS pages (see the light theme): shapes and rings on the neutral background, state colours of the navy panel. */
+    --pbs-ring-track: #2E3650;
+    --pbs-ok: #5CC48A;
+    --pbs-warn: #F0A57F;
+    --pbs-crit: #E07070;
+    --pbs-ok-text: #5CC48A;
+    --pbs-warn-text: #F0A57F;
+    --pbs-crit-text: #E07070;
+
+    --badge-neutral-bg: #262A33;
+    --badge-neutral-text: #C8CDD7;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --bg-primary: #121726;
+        --page-bg: #121726;            /* bluish slate */
+        --bg-secondary: #161B2B;
+        --bg-card: #1A2032;            /* one notch lighter than the page */
+        --bg-elevated: #232A40;        /* windows, menus, hover */
+        --bg-input: #151A28;
+        --bg-hover: rgba(255, 255, 255, 0.04);
+        --bg-band: #0D111E;
+
+        --text-primary: #F2F4F8;       /* 15.7:1 on a card */
+        --text-secondary: #C8CDD7;     /* 10.8:1 on a card */
+        --text-muted: #9AA1AF;         /* 6.6:1 on a card, 6:1 on a raised background */
+        --text-disabled: #666D7C;
+        --text-inverse: #FFFFFF;
+
+        --border-color: #2E3650;
+        --border-light: #1A2032;
+        --border-subtle: #262D42;
+        --border-focus: #E8895A;
+        --input-border: #3B4460;
+        --input-focus-ring: rgba(232, 137, 90, 0.35);
+
+        --primary: #E8895A;            /* same accent as in light */
+        --primary-hover: #F0A57F;
+        --primary-light: #3C2E33;      /* bright accent at 18% on a card */
+        --primary-dark: #E8895A;
+
+        --success: #4ADE80;
+        --success-bg: #1F362F;         /* tint at 14% on a card, never a saturated block */
+        --success-text: #86EFAC;       /* 9.2:1 on its background */
+        --warning: #FBBF24;
+        --on-warning: #1c1917;
+        --on-danger: #1c1917;
+        --on-success: #1c1917;
+        --warning-bg: #383222;
+        --warning-text: #FCD34D;       /* 8.7:1 on its background */
+        --danger: #F87171;
+        --danger-bg: #37272D;
+        --danger-text: #FCA5A5;        /* 7.2:1 on its background */
+        --info: #38BDF8;
+        --info-bg: #1C3240;
+        --info-text: #7DD3FC;          /* 7.8:1 on its background */
+
+        --table-header-bg: #161B2B;
+        --table-row-hover: #232A40;
+        --table-border: #2A3147;
+
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+        --shadow-md: 0 2px 6px rgba(0, 0, 0, 0.45);
+        --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+        --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
+        --shadow-dialog: 0 18px 48px rgba(0, 0, 0, 0.6);
+        --backdrop-color: rgba(0, 0, 0, 0.6);
+
+        --code-bg: #151A28;
+        --code-text: #F1F4F8;
+
+        /* Sidebar: #0A1422 banner in dark */
+        --sidebar-bg: #0A1422;
+        --sidebar-text: #B8C2CF;
+        --sidebar-text-active: #FFFFFF;
+        --sidebar-section: #8A95A5;
+        --sidebar-border: rgba(255, 255, 255, 0.08);
+        --sidebar-hover: rgba(255, 255, 255, 0.07);
+        --sidebar-shadow: none;
+        --sidebar-collapse-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+        --sidebar-active-bg: #1B2A40;
+        --sidebar-active-icon: #D96C35;
+        --sidebar-accent: #D96C35;
+
+        --primary-text: #E8895A;       /* 5:1 on a selection background */
+        --primary-fill: #BF551C;       /* same accent as in light */
+        --primary-fill-hover: #A84B19;
+        --on-primary: #FFFFFF;
+        --tile-number: #F2F4F8;
+
+        --btn-secondary-bg: #262A33;
+        --btn-secondary-hover-bg: #2E333D;
+        --btn-secondary-border: #363C48;
+        --btn-secondary-text: #F2F4F8;
+        --btn-secondary-hover-text: #E8895A;
+        --btn-secondary-on-page: #232A40;
+        --btn-soft-primary-bg: #3C2E33;
+        --btn-soft-primary-hover-bg: #483233;
+        --btn-warning-bg: #F0A57F;
+        --btn-warning-hover-bg: #E8895A;
+        --btn-warning-text: #0E1A2B;
+        --btn-danger-bg: #DC2626;
+        --btn-danger-hover-bg: #B91C1C;
+        --btn-success-bg: #15803D;
+        --btn-success-hover-bg: #116B33;
+
+        --tab-bar-bg: #1A2032;
+        --tab-hover-bg: #232A40;
+        --tab-active-bg: #3C2E33;
+        --tab-active-text: #F0A57F;    /* 6,4:1 */
+        --selected-bg: #3C2E33;
+        /* PBS pages (see the light theme): shapes and rings on the neutral background, state colours of the navy panel. */
+        --pbs-ring-track: #2E3650;
+        --pbs-ok: #5CC48A;
+        --pbs-warn: #F0A57F;
+        --pbs-crit: #E07070;
+        --pbs-ok-text: #5CC48A;
+        --pbs-warn-text: #F0A57F;
+        --pbs-crit-text: #E07070;
+
+        --badge-neutral-bg: #262A33;
+        --badge-neutral-text: #C8CDD7;
+    }
+}
+
+/* Colours of the screen stylesheets, continued: same value in light and in dark. */
+:root {
+    --shadow-peek: 0 4px 16px rgba(0, 0, 0, 0.18);
+    --gauge-track-dark: rgba(255, 255, 255, 0.14);
+    --thm-mini-nav: rgba(255, 255, 255, 0.25);
+    --wall-tile-bg: rgba(255, 255, 255, 0.06);
+    --fl-pv-side-bg: rgba(255, 255, 255, 0.14);
+    --fl-pv-side-on-bg: rgba(255, 255, 255, 0.32);
+}

@@ -1,0 +1,246 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "New pool" (Ceph page, Pools tab, no. 32·57), a single window: name, usage, copies and
+    Proxmox storage; the rest folded under "Advanced settings" (minimum, autoscaler, CRUSH rule, PGs, target size). Refusals said as
+    you type under each field (CephCreateRules, revalidated by the API), exact command shown as long as there are none, target and
+    arming at the bottom.
+    The node that executes is chosen by the application (the one that answered the Ceph read).
+*@
+<ArmedDialog @ref="_Dialog" CssClass="cpc" Title="@T("Nouveau pool Ceph")" TitleIcon="bi-database-add" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Open && _Plan is null && _Error is null)
+        {
+            <LoadingSpinner/>
+        }
+        else if (_Open && _Plan is { } plan)
+        {
+            var errors = Errors;
+            <label class="cpc-field">
+                <span class="form-label">@T("Nom")</span>
+                <input type="text" class="form-control @(errors.Name is null ? "" : "is-invalid")" maxlength="64" @bind="_Name" aria-label="@T("Nom du pool")"/>
+            </label>
+            <FormError Message="@errors.Name"/>
+            <p class="cpc-hint">@T("Lettres, chiffres, point, tiret et souligné.")</p>
+
+            <div class="cpc-field">
+                <span class="form-label">@T("Usage")</span>
+                <SingleSelect TValue="string" Icon="bi-database" AriaLabel="@T("Usage du pool")" Options="ApplicationOptions" @bind-Value="_Application"/>
+            </div>
+            <p class="cpc-hint">@T("Pour des fichiers, utiliser « Nouveau CephFS ».")</p>
+
+            <div class="cpc-field">
+                <span class="form-label">@T("Copies")</span>
+                <div class="cpc-step @(errors.Size is null ? "" : "is-invalid")">
+                    <button type="button" class="btn btn-secondary btn-icon btn-sm" aria-label="@T("Une copie de moins")" disabled="@(_Size <= 1)" @onclick="() => _Size--"><i class="bi bi-dash" aria-hidden="true"></i></button>
+                    <span class="cpc-step-value">@_Size</span>
+                    <button type="button" class="btn btn-secondary btn-icon btn-sm" aria-label="@T("Une copie de plus")" disabled="@(_Size >= ProxmoxValidator.MaxCephCopies)" @onclick="() => _Size++"><i class="bi bi-plus" aria-hidden="true"></i></button>
+                </div>
+            </div>
+            <FormError Message="@errors.Size"/>
+            @if (errors.Size is null)
+            {
+                <p class="cpc-hint">@T("{0} exemplaires de chaque donnée, sur {0} nœuds différents ({1} nœuds avec des OSD ici).", _Size, CephCreateRules.OsdHosts(plan).Count)</p>
+            }
+            @* A single copy remains allowed: warning, never a refusal (the API writes it on the step too). *@
+            @if (CephCreateRules.SingleCopyWarning(_Size, _MinSize) is { } singleCopy)
+            {
+                <div class="alert alert-warning" role="status"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><div>@singleCopy</div></div>
+            }
+
+            @if (_Application == "rbd")
+            {
+                <label class="form-check form-switch cpc-switch">
+                    <input type="checkbox" class="form-check-input" @bind="_AddStorage"/>
+                    <span><strong>@T("Ajouter aux stockages de Proxmox")</strong><small>@T("Le pool devient tout de suite un stockage de disques de VM.")</small></span>
+                </label>
+            }
+
+            <button type="button" class="cpc-fold" aria-expanded="@(_Advanced ? "true" : "false")" @onclick="() => _Advanced = !_Advanced">
+                <i class="bi @(_Advanced ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Réglages avancés")
+            </button>
+            @if (_Advanced)
+            {
+                <div class="cpc-advanced">
+                    <div>
+                        <span class="form-label">@T("Minimum de copies pour écrire")</span>
+                        <div class="cpc-step @(errors.MinSize is null ? "" : "is-invalid")">
+                            <button type="button" class="btn btn-secondary btn-icon btn-sm" aria-label="@T("Un de moins")" disabled="@(_MinSize <= 1)" @onclick="() => _MinSize--"><i class="bi bi-dash" aria-hidden="true"></i></button>
+                            <span class="cpc-step-value">@_MinSize</span>
+                            <button type="button" class="btn btn-secondary btn-icon btn-sm" aria-label="@T("Un de plus")" disabled="@(_MinSize >= ProxmoxValidator.MaxCephCopies)" @onclick="() => _MinSize++"><i class="bi bi-plus" aria-hidden="true"></i></button>
+                        </div>
+                        <FormError Message="@errors.MinSize"/>
+                        <p class="cpc-hint">@T("Sous ce nombre, le pool se met en pause.")</p>
+                    </div>
+                    <div>
+                        <span class="form-label">@T("Autoscaler des PG")</span>
+                        <SingleSelect TValue="string" Icon="bi-lightning-charge" AriaLabel="@T("Autoscaler des PG")" Options="AutoscaleOptions" @bind-Value="_Autoscale"/>
+                        <p class="cpc-hint">@(_Autoscale == "on" ? T("Ceph ajuste les PG seul.") : T("Les PG restent ceux choisis."))</p>
+                    </div>
+                    <div>
+                        <span class="form-label">@T("Règle CRUSH")</span>
+                        <SingleSelect TValue="string" Icon="bi-diagram-3" AriaLabel="@T("Règle CRUSH")" Options="CephPoolRuleOptions.Of(plan.CrushRules, Rules)" @bind-Value="_Rule"/>
+                        <FormError Message="@errors.Other"/>
+                    </div>
+                    <div>
+                        <label>
+                            <span class="form-label">@T("PG au départ")</span>
+                            <input type="number" class="form-control @(errors.PgNum is null ? "" : "is-invalid")" min="1" max="@ProxmoxValidator.MaxCephPgNum" @bind="_PgTyped" @bind:event="oninput" aria-label="@T("PG au départ")"/>
+                        </label>
+                        <FormError Message="@errors.PgNum"/>
+                        @* Proxmox sends pg_num even with the autoscaler on: it is the starting number, which Ceph then adjusts. *@
+                        <p class="cpc-hint">@(_Autoscale == "on" ? T("Point de départ : l'autoscaler l'ajuste ensuite.") : T("Gardé tel quel : l'autoscaler n'y touche pas."))</p>
+                    </div>
+                    <div class="cpc-wide">
+                        <label>
+                            <span class="form-label">@T("Taille cible (facultatif)")</span>
+                            <span class="cpc-unit">
+                                <input type="number" class="form-control @(errors.TargetSize is null ? "" : "is-invalid")" min="1" @bind="_TargetTyped" @bind:event="oninput" aria-label="@T("Taille cible en Go")"/>
+                                <span>@T("Go")</span>
+                            </span>
+                        </label>
+                        <FormError Message="@errors.TargetSize"/>
+                        <p class="cpc-hint">@T("La place prévue ; aide l'autoscaler à choisir les PG.")</p>
+                    </div>
+                </div>
+            }
+
+            @* No command shown as long as a refusal remains. *@
+            @if (errors.First is null)
+            {
+                <FoldedCommand Command="@CephCreateRules.PoolCommand(Request)"/>
+            }
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("pool Ceph {0}", _Name), Passkey: PasskeyPlan.ForTool(ToolIds.CephPoolCreate)))"
+                                 ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Plan is null || Errors.First is not null)" OnClick="RunAsync">
+            <i class="bi bi-database-add" aria-hidden="true"></i> @T("Créer le pool")
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose() => _Reads.Dispose();
+
+    private static IReadOnlyList<SelectOption<string>> ApplicationOptions =>
+    [
+        new("rbd", "RBD") { Hint = T("disques de VM et conteneurs"), Icon = "bi-hdd-stack" },
+        new("cephfs", "CephFS") { Hint = T("fichiers"), Icon = "bi-folder" },
+        new("rgw", "RGW") { Hint = T("objets S3"), Icon = "bi-bucket" }
+    ];
+
+    private static IReadOnlyList<SelectOption<string>> AutoscaleOptions =>
+    [
+        new("on", T("Automatique")) { Hint = T("recommandé"), Icon = "bi-lightning-charge" },
+        new("warn", T("Avertir seulement")) { Icon = "bi-exclamation-triangle" },
+        new("off", T("Désactivé")) { Icon = "bi-slash-circle" }
+    ];
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CephCreatePlanDto? _Plan;
+    private ErrorDetail? _Error;
+    private bool _Open;
+    private bool _Ready;
+    private bool _Busy;
+    private bool _Advanced;
+
+    private string _Name = "";
+    private string _Application = "rbd";
+    private int _Size = 3;
+    private int _MinSize = 2;
+    private bool _AddStorage = true;
+    private string _Autoscale = "on";
+    private string _Rule = CephCreateRules.DefaultRule;
+    private string _PgTyped = "128";
+    private string _TargetTyped = "";
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Rules of the CRUSH map read by the page: each said in plain words in the list.</summary>
+    [Parameter]
+    public IReadOnlyList<CephCrushRuleDto> Rules { get; set; } = [];
+
+    /// <summary>Job launched, with the pool name: the page follows the job, rereads Ceph and highlights the new line.</summary>
+    [Parameter]
+    public EventCallback<(JobDto Job, IReadOnlyList<string> Pools)> OnLaunched { get; set; }
+
+    /// <summary>
+    ///     Request as entered: PGs sent only from the opened advanced settings; an unreadable number becomes an out-of-range value, which
+    ///     validation refuses as you type.
+    /// </summary>
+    private CephPoolCreateRequest Request => new()
+    {
+        Name = _Name.Trim(),
+        Application = _Application,
+        Size = _Size,
+        MinSize = _MinSize,
+        Autoscale = _Autoscale,
+        PgNum = _Advanced ? int.TryParse(_PgTyped, NumberStyles.None, CultureInfo.InvariantCulture, out var pg) ? pg : -1 : null,
+        CrushRule = _Rule == CephCreateRules.DefaultRule ? null : _Rule,
+        TargetGib = string.IsNullOrWhiteSpace(_TargetTyped) ? null : long.TryParse(_TargetTyped, NumberStyles.None, CultureInfo.InvariantCulture, out var gib) ? gib : 0,
+        AddStorage = _AddStorage
+    };
+
+    private CephPoolCreateErrors Errors => CephCreateRules.PoolErrors(Request, _Plan);
+
+    public async Task ShowAsync()
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        (_Open, _Busy, _Ready, _Plan, _Error, _Advanced) = (true, false, false, null, null, false);
+        (_Application, _AddStorage, _Autoscale, _Rule, _PgTyped, _TargetTyped) = ("rbd", true, "on", CephCreateRules.DefaultRule, "128", "");
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await ReadAsync(ct);
+    }
+
+    private Task LoadAsync() => ReadAsync(_Reads.Renew());
+
+    private async Task ReadAsync(CancellationToken ct)
+    {
+        _Error = null;
+        var response = await _Api.GetCephCreatePlanAsync(Datacenter.Id);
+        if (ct.IsCancellationRequested)
+            return;
+        (_Plan, _Error) = (response.Data, response.Error);
+        if (_Plan is { } plan)
+        {
+            (_Size, _MinSize) = CephCreateRules.DefaultCopies(plan);
+            _Name = CephCreateRules.FreeName("vm-pool", "-", name => CephCreateRules.PoolErrors(new CephPoolCreateRequest { Name = name }, plan).Name is null);
+        }
+
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        var request = Request;
+        _Busy = true;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.CreateCephPoolAsync(Datacenter.Id, request), T("Nouveau pool Ceph"));
+        _Busy = false;
+        if (job is null)
+            return;
+        await _Dialog.CloseAsync();
+        await OnLaunched.InvokeAsync((job, [request.Name]));
+    }
+
+    private void OnClosed()
+    {
+        _Reads.Cancel();
+        _Open = false;
+    }
+}

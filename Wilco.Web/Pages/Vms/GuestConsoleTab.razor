@@ -1,0 +1,445 @@
+﻿@implements IAsyncDisposable
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+@inject AccessState _Access
+@inject AiTerminalHandoff _Terminals
+
+@*
+    Embedded console, automatic: the best one first (container: xterm.js terminal; VM: noVNC VNC, or serial terminal if
+    its display is the serial port), then the other mode if opening fails (ConsoleModeRules). The stream goes through the interface and the API
+    (never directly from the browser to Proxmox); opening without arming, even in production (ArmingExemptions allow list of
+    the API), audited.
+*@
+@if (Guest.Allows(Capabilities.VmConsole))
+{
+        <div class="vnc-toolbar">
+            @if (State is ConsoleState.Connected or ConsoleState.Connecting)
+            {
+                <span class="vnc-status @(State == ConsoleState.Connected ? "text-success" : "text-muted")">
+                    @if (State == ConsoleState.Connected)
+                    {
+                        <i class="bi bi-circle-fill"></i>
+                    }
+                    else
+                    {
+                        <LoadingSpinner Inline="true" />
+                    }
+                    @* Without Proxmox's VNC screen name ("VNC Command Terminal" for a container): the VM is already named on the page. *@
+                    @(State == ConsoleState.Connected ? T("Connecté") : T("Connexion en cours"))
+                </span>
+                @if (_Mode == ConsoleMode.Vnc)
+                {
+                    <button class="btn btn-outline-secondary btn-sm btn-cmd" @onclick="CtrlAltDelAsync" disabled="@(State != ConsoleState.Connected)" title="@T("Envoyer Ctrl+Alt+Suppr")">
+                        <i class="bi bi-keyboard" aria-hidden="true"></i> @T("Ctrl+Alt+Suppr")
+                    </button>
+                    <button class="btn btn-outline-secondary btn-sm btn-cmd" @onclick="TypeClipboardAsync" disabled="@(State != ConsoleState.Connected)" title="@T("Envoyer le texte du presse-papiers en frappes clavier, sans Entrée")">
+                        <i class="bi bi-clipboard" aria-hidden="true"></i> @T("Taper")
+                    </button>
+                    <button class="btn btn-outline-secondary btn-sm btn-cmd" @onclick="CaptureAsync" disabled="@(State != ConsoleState.Connected)" title="@T("Télécharger l'écran en PNG")">
+                        <i class="bi bi-camera" aria-hidden="true"></i> @T("Capture")
+                    </button>
+                    @* Keys: Ctrl+Alt+F1 to F6 (the browser keeps these combinations), to switch to a text console. *@
+                    <DropdownMenu>
+                        <Trigger Context="menu">
+                            <button class="btn btn-outline-secondary btn-sm btn-cmd" @onclick="menu.Toggle" disabled="@(State != ConsoleState.Connected)"
+                                    title="@T("Envoyer une combinaison de touches à la VM")" aria-haspopup="menu" aria-expanded="@menu.Expanded">
+                                <i class="bi bi-keyboard" aria-hidden="true"></i> @T("Touches")
+                            </button>
+                        </Trigger>
+                        <ChildContent>
+                            @for (var n = 1; n <= 6; n++)
+                            {
+                                var key = n;
+                                <button class="vm-more-item" role="menuitem" @onclick="() => _Vnc.CtrlAltFnAsync(key)"><i class="bi bi-keyboard" aria-hidden="true"></i> Ctrl+Alt+F@(key)</button>
+                            }
+                        </ChildContent>
+                    </DropdownMenu>
+                }
+                <button class="btn btn-outline-secondary btn-sm" @onclick="FullscreenAsync" title="@T("Plein écran (Échap pour sortir)")">
+                    <i class="bi bi-arrows-fullscreen" aria-hidden="true"></i> @T("Plein écran")
+                </button>
+                <button class="btn btn-outline-danger btn-sm btn-cmd" @onclick="DisconnectAsync">
+                    <i class="bi bi-x-circle" aria-hidden="true"></i> @T("Déconnecter")
+                </button>
+            }
+            else
+            {
+                @if (Guest.Summary.IsRunning)
+                {
+                    @* Session opened on arriving on the tab; cut off or refused, this button reopens it. *@
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@(_Opening || _Access.IsViewingAs)" @onclick="() => ConnectAsync()"
+                            title="@(_Access.IsViewingAs ? T("Indisponible en « Voir comme »") : T("Ouvrir une session console sur la VM"))"><i class="bi bi-display" aria-hidden="true"></i> @T("Ouvrir la console")</button>
+                }
+                @if (!Guest.Summary.IsRunning)
+                {
+                    <span class="text-muted small">@(Guest.Summary.IsTemplate ? Messages.Ui_PowerBlocker_Template : T("La VM doit être démarrée."))</span>
+                }
+                else if (State == ConsoleState.Failed)
+                {
+                    <span class="text-danger small"><i class="bi bi-exclamation-circle"></i> @T("Connexion perdue ou refusée{0}.", (string.IsNullOrEmpty(Reason) ? "" : $" : {Reason}"))</span>
+                }
+                else if (State == ConsoleState.Disconnected)
+                {
+                    @if (string.IsNullOrEmpty(Reason))
+                    {
+                        <span class="text-muted small">@T("Console fermée.")</span>
+                    }
+                    else
+                    {
+                        @* Closed by the API: maximum duration reached, account disabled, right removed. *@
+                        <span class="text-warning small"><i class="bi bi-exclamation-triangle"></i> @Reason</span>
+                    }
+                }
+            }
+            @if (Guest.Summary.IsRunning && _Available.Count > 1 && !_Access.IsViewingAs)
+            {
+                @* Choice of mode: forcing VNC or terminal, without fallback; the open mode is ticked. *@
+                <div class="console-mode" role="radiogroup" aria-label="@T("Mode de la console")">
+                    @foreach (var mode in _Available)
+                    {
+                        var on = _Mode == mode && State is ConsoleState.Connected or ConsoleState.Connecting;
+                        <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="@(on ? "active" : "")" disabled="@_Opening"
+                                title="@(mode == ConsoleMode.Vnc ? T("Écran de la machine (VNC)") : T("Terminal texte (port série, console du conteneur)"))"
+                                @onclick="() => SelectAsync(mode)">
+                            <i class="bi @(mode == ConsoleMode.Vnc ? "bi-display" : "bi-terminal")" aria-hidden="true"></i> @(mode == ConsoleMode.Vnc ? T("VNC") : T("Terminal"))
+                        </button>
+                    }
+                </div>
+            }
+            @if (_Prefill is not null && _Mode == ConsoleMode.Terminal && State is ConsoleState.Connected)
+            {
+                @* Terminal ready: the command proposed by the AI is typed, never run. *@
+                <span class="console-notice text-muted small"><i class="bi bi-keyboard" aria-hidden="true"></i> @T("Commande tapée, sans Entrée : relisez-la, puis Entrée pour la lancer.")</span>
+            }
+            @if (_Notice is not null && State is ConsoleState.Connected or ConsoleState.Connecting)
+            {
+                @* Automatic fallback: a discreet line, without a banner. *@
+                <span class="console-notice text-muted small"><i class="bi bi-info-circle" aria-hidden="true"></i> @_Notice</span>
+            }
+            @if (Guest.ConsoleUrl is { } url)
+            {
+                <a class="btn btn-link btn-sm ms-auto" href="@url" target="_blank" rel="noopener" title="@T("Console dans l'interface Proxmox, dans un nouvel onglet")">
+                    @T("Ouvrir dans Proxmox") <i class="bi bi-arrow-up-right" aria-hidden="true"></i>
+                </a>
+            }
+        </div>
+        <div class="vnc-frame @(State is ConsoleState.Connected or ConsoleState.Connecting ? "" : "vnc-idle")" @ref="_Frame">
+            <div class="vnc-screen @(_Mode == ConsoleMode.Terminal ? "console-off" : "")" @ref="_Screen"></div>
+            <div class="console-term @(_Mode == ConsoleMode.Terminal ? "" : "console-off")" @ref="_Term"></div>
+            @if (State is not (ConsoleState.Connected or ConsoleState.Connecting))
+            {
+                <div class="vnc-placeholder">
+                    <i class="bi bi-display"></i>
+                    <p>@T("Console {0} {1}", (Guest.Summary.Type == GuestType.Lxc ? T("du conteneur") : T("de la VM")), Guest.Summary.Name)</p>
+                    <small>@T("Clavier et souris sont transmis à la VM quand la console a le focus (cliquez dedans).")</small>
+                </div>
+            }
+        </div>
+        @if (PasteCommands is { Count: > 0 })
+        {
+            @* Block of the AI conversation: "Paste the command" types it into the terminal, without Enter; in VNC, it is copied. *@
+            <div class="console-paste">
+                @foreach (var command in PasteCommands)
+                {
+                    <div class="console-paste-row">
+                        <code class="console-paste-cmd">@command</code>
+                        @if (_Mode == ConsoleMode.Terminal && State is ConsoleState.Connected)
+                        {
+                            <button type="button" class="btn btn-outline-secondary btn-sm" title="@T("La commande est tapée sans Entrée : vous la relisez, puis la lancez vous-même")"
+                                    @onclick="() => PasteAsync(command)"><i class="bi bi-keyboard" aria-hidden="true"></i> @T("Coller la commande")</button>
+                        }
+                        else
+                        {
+                            <CopyButton Text="@command" CssClass="btn btn-outline-secondary btn-sm"/>
+                        }
+                    </div>
+                }
+            </div>
+        }
+}
+else
+{
+    <div class="empty-state"><i class="bi bi-lock"></i><p>@T("La console demande la fonction « Console des VM » sur cette VM (page Droits).")</p></div>
+}
+
+@code {
+    private ElementReference _Frame;
+    private ElementReference _Screen;
+    private ElementReference _Term;
+    private VncConsoleSession _Vnc = null!;
+    private TerminalConsoleSession _Terminal = null!;
+    private bool _Opening;
+
+    /// <summary>Mode open or being opened (null: nothing open yet, the VNC screen serves as a waiting screen).</summary>
+    private ConsoleMode? _Mode;
+
+    /// <summary>Discreet line of the automatic fallback ("VNC unavailable, terminal opened").</summary>
+    private string? _Notice;
+
+    /// <summary>Successive openings: a "Disconnect" or another choice voids those still waiting.</summary>
+    private int _Generation;
+
+    private TaskCompletionSource<ConsoleAttempt>? _Attempt;
+    private ConsoleMode _AttemptMode;
+    private ErrorDetail? _OpenError;
+
+    /// <summary>Terminal ready: command proposed by the AI, typed without Enter in the terminal, and its conversation (audit).</summary>
+    private string? _Prefill;
+
+    private long? _AiConversation;
+
+    [Parameter, EditorRequired]
+    public GuestDetailDto Guest { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Commands of the AI's answer (conversation block): each has its own "Paste the command".</summary>
+    [Parameter]
+    public IReadOnlyList<string>? PasteCommands { get; set; }
+
+    /// <summary>Conversation that opened this block: noted in the audit of the console opening.</summary>
+    [Parameter]
+    public long? AiConversationId { get; set; }
+
+    /// <summary>"Paste the command": typed into the terminal, never run; the person confirms with Enter.</summary>
+    private async Task PasteAsync(string command)
+    {
+        if (!await _Terminal.TypeAsync(command))
+            _Toasts.ShowWarning(T("La commande n'a pas pu être collée : copiez-la."));
+    }
+
+    /// <summary>Modes the machine offers: VNC, and the terminal (container, or VM with a serial port).</summary>
+    private IReadOnlyList<ConsoleMode> _Available => ConsoleModeRules.Available(Guest.Summary.Type, Guest.HasSerial);
+
+    private ConsoleState State => _Mode == ConsoleMode.Terminal ? _Terminal.State : _Vnc.State;
+
+    private string? Reason => _Mode == ConsoleMode.Terminal ? _Terminal.Reason : _Vnc.Reason;
+
+    protected override void OnInitialized()
+    {
+        // Close reason sent by the API (maximum duration, rights removed): displayed, and reported even outside the view.
+        _Vnc = new VncConsoleSession(_Js, change => InvokeAsync(() => { change(); StateHasChanged(); })) { Interrupted = reason => _Toasts.ShowWarning(reason) };
+        _Terminal = new TerminalConsoleSession(_Js, change => InvokeAsync(() => { change(); StateHasChanged(); })) { Interrupted = reason => _Toasts.ShowWarning(reason) };
+        _Vnc.Observed += (status, _) => Observe(ConsoleMode.Vnc, status);
+        _Terminal.Observed += (status, _) => Observe(ConsoleMode.Terminal, status);
+    }
+
+    /// <summary>
+    ///     Opening the tab (or the Console button of the header) opens the console right away, without arming; cut off, "Open the console" reopens it.
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        _Rendered = true;
+        if (!Guest.Allows(Capabilities.VmConsole) || !Guest.Summary.IsRunning || _Access.IsViewingAs)
+            return;
+        // Terminal ready: the terminal only (container, or VM with a serial port), the command written after connecting, without Enter.
+        if (_Terminals.TakeGuest(Datacenter.Id, Guest.Summary.VmId) is { } pending && _Available.Contains(ConsoleMode.Terminal))
+        {
+            (_Prefill, _AiConversation) = (pending.Command, pending.ConversationId);
+            await ConnectAsync(ConsoleMode.Terminal);
+            return;
+        }
+
+        await ConnectAsync();
+    }
+
+    /// <summary>First render done: an AI command that arrives afterwards (same address, tab already open) is picked up here.</summary>
+    private bool _Rendered;
+
+    /// <summary>
+    ///     "Open in this VM's terminal" when its Console tab is already open: the same address does not recreate the tab, the
+    ///     pending command is picked up here and the terminal reopened with it (typed, never run).
+    /// </summary>
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!_Rendered || _Opening || !Guest.Allows(Capabilities.VmConsole) || !Guest.Summary.IsRunning || _Access.IsViewingAs
+            || !_Available.Contains(ConsoleMode.Terminal))
+            return;
+        if (_Terminals.TakeGuest(Datacenter.Id, Guest.Summary.VmId) is not { } pending)
+            return;
+        await DisconnectAsync();
+        (_Prefill, _AiConversation) = (pending.Command, pending.ConversationId);
+        await ConnectAsync(ConsoleMode.Terminal);
+    }
+
+    /// <summary>
+    ///     Opens the console (without arming, audited) in the order of <see cref="ConsoleModeRules.Order" />: a mode that fails (Proxmox
+    ///     refusal, WebSocket closed before the first image or the first byte, delay from Settings exceeded) makes way for the next one;
+    ///     <paramref name="forced" />: the person's choice, alone. A double click opens only one.
+    /// </summary>
+    private async Task ConnectAsync(ConsoleMode? forced = null)
+    {
+        if (_Opening || _Access.IsViewingAs)
+            return;
+        _Opening = true;
+        var generation = ++_Generation;
+        _Notice = null;
+        try
+        {
+            ConsoleMode? failed = null;
+            foreach (var mode in ConsoleModeRules.Order(Guest.Summary.Type, Guest.HasSerial, Guest.VgaIsSerial, forced))
+            {
+                var verdict = await TryAsync(mode, generation);
+                if (generation != _Generation)
+                    return;
+                if (verdict == ConsoleAttempt.Ready)
+                {
+                    if (failed is { } before)
+                        _Notice = T("{0} indisponible, {1} ouvert", Label(before), Label(mode));
+                    return;
+                }
+
+                failed = mode;
+                await AbandonAsync(mode);
+            }
+
+            // All modes failed: the error of the last opening, if Proxmox or the API refused it, otherwise "Connection lost or refused".
+            if (_OpenError is not null)
+                _Toasts.ShowError(_OpenError, Messages.Ui_Console_OpenFailed);
+            if (failed is { } last)
+            {
+                if (last == ConsoleMode.Terminal)
+                    _Terminal.Fail();
+                else
+                    _Vnc.Fail();
+            }
+        }
+        finally
+        {
+            _Opening = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    ///     One attempt: session opened by the API, connected, then waiting for the first image (VNC) or the first byte (terminal) within the delay
+    ///     from Settings. A terminal that is silent but still open at the end of the delay holds (serial port with nothing to say).
+    /// </summary>
+    private async Task<ConsoleAttempt> TryAsync(ConsoleMode mode, int generation)
+    {
+        var vnc = mode == ConsoleMode.Vnc;
+        _Mode = mode;
+        _OpenError = null;
+        var attempt = _Attempt = new TaskCompletionSource<ConsoleAttempt>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _AttemptMode = mode;
+        try
+        {
+            if (vnc)
+            {
+                _Vnc.Prepare();
+                // Scripts loaded before the Proxmox session, which waits only a few seconds for the connection.
+                await _Vnc.LoadAsync();
+            }
+            else
+            {
+                _Terminal.Prepare();
+                await _Terminal.LoadAsync();
+            }
+        }
+        catch (JSException)
+        {
+            // Browser module not imported: the attempt fails cleanly, without crashing the circuit.
+            return ConsoleAttempt.Failed;
+        }
+
+        if (generation != _Generation)
+            return ConsoleAttempt.Failed;
+        var prefill = vnc ? null : _Prefill;
+        var response = await _Api.OpenConsoleAsync(Datacenter.Id, Guest.Summary.VmId, mode, prefill is null ? AiConversationId : _AiConversation);
+        if (generation != _Generation)
+            return ConsoleAttempt.Failed;
+        if (!response.Success || response.Data is null)
+        {
+            _OpenError = response.Error;
+            return ConsoleAttempt.Failed;
+        }
+
+        if (vnc)
+            await _Vnc.ConnectAsync(_Screen, response.Data.SessionId, response.Data.Password, StateHasChanged);
+        else
+            await _Terminal.ConnectAsync(_Term, response.Data.SessionId, StateHasChanged, prefill);
+
+        using var delay = new CancellationTokenSource();
+        var winner = await Task.WhenAny(attempt.Task, Task.Delay(TimeSpan.FromSeconds(Math.Max(1, response.Data.OpenTimeoutSeconds)), delay.Token));
+        await delay.CancelAsync();
+        if (generation != _Generation)
+            return ConsoleAttempt.Failed;
+        if (winner == attempt.Task)
+            return attempt.Task.Result;
+        var verdict = ConsoleModeRules.OnDelayElapsed(mode, !vnc && _Terminal.SocketOpen);
+        if (verdict == ConsoleAttempt.Ready)
+            _Terminal.Settle();
+        return verdict;
+    }
+
+    /// <summary>Callback from the browser during an attempt: the mode holds (first image, first byte) or closed before.</summary>
+    private void Observe(ConsoleMode mode, string status)
+    {
+        if (_Attempt is not { Task.IsCompleted: false } attempt || _AttemptMode != mode)
+            return;
+        if (status is "connected" && mode == ConsoleMode.Vnc || status is "ready" && mode == ConsoleMode.Terminal)
+            attempt.TrySetResult(ConsoleAttempt.Ready);
+        else if (status is "failed" or "disconnected" && mode == ConsoleMode.Vnc || status is "closed" && mode == ConsoleMode.Terminal)
+            attempt.TrySetResult(ConsoleAttempt.Failed);
+    }
+
+    /// <summary>Attempt abandoned: the session of this mode is cut quietly, the screen is free for the next one.</summary>
+    private Task AbandonAsync(ConsoleMode mode) => mode == ConsoleMode.Terminal ? _Terminal.AbandonAsync() : _Vnc.AbandonAsync();
+
+    private static string Label(ConsoleMode mode) => mode == ConsoleMode.Terminal ? "Terminal" : "VNC";
+
+    /// <summary>"VNC" / "Terminal" choice: this mode only, without fallback, in place of the open one.</summary>
+    private async Task SelectAsync(ConsoleMode mode)
+    {
+        if (_Opening || _Access.IsViewingAs || (_Mode == mode && State is ConsoleState.Connected or ConsoleState.Connecting))
+            return;
+        await DisconnectAsync();
+        await ConnectAsync(mode);
+    }
+
+    private async Task CtrlAltDelAsync()
+    {
+        await _Vnc.CtrlAltDelAsync();
+        _Toasts.ShowSuccess(T("Ctrl+Alt+Suppr envoyé"));
+    }
+
+    /// <summary>"Capture": the VNC screen as a PNG, named VM-date-time.</summary>
+    private async Task CaptureAsync()
+    {
+        if (!await _Vnc.CaptureAsync(ConsoleCaptureRules.FileName(Guest.Summary.Name, DateTime.Now)))
+            _Toasts.ShowWarning(T("Rien à capturer : l'écran n'est pas encore affiché."));
+    }
+
+    /// <summary>"Type": the clipboard is sent as keystrokes to the VNC screen, without Enter.</summary>
+    private async Task TypeClipboardAsync()
+    {
+        if (!await _Vnc.TypeClipboardAsync())
+            _Toasts.ShowWarning(T("Presse-papiers vide ou illisible : autorisez sa lecture dans le navigateur."));
+    }
+
+    private Task FullscreenAsync() => _Mode == ConsoleMode.Terminal ? _Terminal.FullscreenAsync(_Frame) : _Vnc.FullscreenAsync(_Frame);
+
+    /// <summary>"Disconnect": intentional close; an opening still waiting is abandoned.</summary>
+    private async Task DisconnectAsync()
+    {
+        _Generation++;
+        // Only once: a reconnection or another mode does not retype the command.
+        _Prefill = null;
+        _Notice = null;
+        _Attempt?.TrySetResult(ConsoleAttempt.Failed);
+        await _Vnc.DisconnectAsync();
+        await _Terminal.DisconnectAsync();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _Generation++;
+        _Attempt?.TrySetResult(ConsoleAttempt.Failed);
+        await _Vnc.DisposeAsync();
+        await _Terminal.DisposeAsync();
+    }
+}

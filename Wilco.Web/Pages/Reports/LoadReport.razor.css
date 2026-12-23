@@ -1,0 +1,107 @@
+/* Reports › Load and optimization: filters as pills, one block per datacenter, white cards. Everything goes through ::deep (child blocks). */
+.lr { display: flex; flex-direction: column; gap: 1rem; }
+/* The filters wrap among themselves; the actions stay at the end of the bar, never below the filters (1400 px). */
+.lr-bar { display: flex; flex-wrap: nowrap; align-items: flex-end; justify-content: space-between; gap: 0.75rem 1rem; }
+.lr-filters { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem 1.25rem; min-width: 0; }
+.lr-filter { display: flex; flex-direction: column; gap: 0.3rem; }
+.lr-label { color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.lr-hint { margin: -0.5rem 0 0; color: var(--text-muted); font-size: 0.75rem; }
+/* Top bar buttons (raw data, AI): the shape of Refresh, width fitting the label, one line; icons only when space is tight (row-fit). */
+.lr-head-btn { display: inline-flex; align-items: center; width: auto; height: 38px; gap: 0.4rem; padding: 0 0.9rem; font-size: 0.8125rem; white-space: nowrap; }
+.lr-ai-card { min-width: 0; }
+.lr-stack { position: relative; }
+.lr-loading { display: flex; justify-content: center; padding: 2.125rem 0 1.625rem; }
+.lr-loading.lr-over { position: absolute; inset: 0; z-index: 2; align-items: flex-start; padding: 0; pointer-events: none; }
+.lr-loading.lr-over ::deep .ld { position: sticky; top: 2.125rem; margin-top: 2.125rem; align-self: flex-start; }
+.lr-body { display: flex; flex-direction: column; gap: 1rem; }
+.lr-body.lr-faded { opacity: 0.3; pointer-events: none; user-select: none; transition: opacity 0.2s ease; }
+.lr-generated { margin: 0; color: var(--text-secondary); font-size: 0.8125rem; }
+.lr-dim { color: var(--text-muted); }
+
+/* Block of a datacenter. */
+.lr ::deep .lr-dim { color: var(--text-muted); }
+.lr ::deep .lr-spacer { flex: 1; }
+.lr ::deep .lr-error { margin: 0; color: var(--danger-text); }
+.lr ::deep .lr-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr)); gap: 0.75rem 1.25rem; margin: 0 0 1rem; }
+.lr ::deep .lr-facts > div { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.lr ::deep .lr-facts dt { color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.lr ::deep .lr-facts dd { margin: 0; font-size: 0.9375rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lr ::deep .lr-facts dd.lr-dim { font-size: 0.75rem; font-weight: 400; }
+.lr ::deep .lr-warning { margin: 0 0 1rem; padding: 0.6rem 0.9rem; border-radius: var(--radius-18); background: var(--warning-bg); color: var(--warning-text); font-size: 0.8125rem; }
+
+.lr ::deep .lr-card { min-width: 0; margin-top: 1.75rem; }
+.lr ::deep .lr-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.75rem; margin-bottom: 0.6rem; }
+.lr ::deep .lr-card-head h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+.lr ::deep .lr-count { padding: 0.1rem 0.6rem; border-radius: var(--radius-pill); background: var(--badge-neutral-bg); color: var(--badge-neutral-text); font-size: 0.75rem; font-weight: 600; }
+.lr ::deep .lr-sub { display: flex; align-items: center; gap: 0.75rem; margin: 1rem 0 0.4rem; font-size: 0.875rem; font-weight: 600; }
+.lr ::deep .lr-note { margin: 0.5rem 0 0; color: var(--text-muted); font-size: 0.75rem; }
+.lr ::deep .lr-empty { margin: 0; color: var(--text-muted); font-size: 0.8125rem; }
+.lr ::deep .lr-node { white-space: nowrap; }
+.lr ::deep .lr-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lr ::deep .lr-when { margin-left: 0.4rem; font-size: 0.75rem; }
+.lr ::deep .lr-more { margin-top: 0.5rem; border-radius: var(--radius-pill); }
+.lr ::deep .lr-badge { margin-left: 0.4rem; padding: 0.1rem 0.5rem; border-radius: var(--radius-pill); background: var(--warning-bg); color: var(--warning-text); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+
+/* Ceph health. */
+.lr ::deep .lr-health { padding: 0.1rem 0.6rem; border-radius: var(--radius-pill); font-size: 0.8125rem; font-weight: 600; }
+.lr ::deep .lr-health-ok { background: var(--success-bg); color: var(--success-text); }
+.lr ::deep .lr-health-warn { background: var(--warning-bg); color: var(--warning-text); }
+.lr ::deep .lr-health-bad { background: var(--danger-bg); color: var(--danger-text); }
+.lr ::deep .lr-health-muted { background: var(--badge-neutral-bg); color: var(--badge-neutral-text); }
+
+/* Heat map: 24 hours x 7 days, a single hue (the primary), from lightest to darkest. */
+.lr ::deep .lh-wrap { display: flex; flex-direction: column; gap: 0.5rem; overflow-x: auto; }
+.lr ::deep .lh-grid { display: grid; grid-template-columns: 2.5rem repeat(24, minmax(0.9rem, 1fr)); gap: 3px; min-width: 24rem; }
+.lr ::deep .lh-hour, .lr ::deep .lh-day { color: var(--text-muted); font-size: 0.75rem; line-height: 1.2; }
+.lr ::deep .lh-hour { text-align: left; }
+.lr ::deep .lh-cell { aspect-ratio: 1.6; border-radius: var(--radius-4); background: var(--bg-hover); }
+.lr ::deep .lh-1 { background: color-mix(in srgb, var(--primary) 16%, var(--bg-card)); }
+.lr ::deep .lh-2 { background: color-mix(in srgb, var(--primary) 34%, var(--bg-card)); }
+.lr ::deep .lh-3 { background: color-mix(in srgb, var(--primary) 52%, var(--bg-card)); }
+.lr ::deep .lh-4 { background: color-mix(in srgb, var(--primary) 74%, var(--bg-card)); }
+.lr ::deep .lh-5 { background: var(--primary); }
+.lr ::deep .lh-scale { display: flex; align-items: center; gap: 0.5rem; color: var(--text-muted); font-size: 0.75rem; }
+.lr ::deep .lh-ramp { width: 8rem; height: 0.5rem; border-radius: var(--radius-pill); background: linear-gradient(to right, color-mix(in srgb, var(--primary) 16%, var(--bg-card)), var(--primary)); }
+
+/* Tightened vCPU table: no horizontal scrolling at 1400 px (headers on two lines, reduced margins). */
+.lr ::deep .data-table.lr-vcpu thead th { padding: 0.6rem 0.5rem; font-size: 0.75rem; letter-spacing: 0; white-space: normal; vertical-align: bottom; line-height: 1.25; }
+.lr ::deep .data-table.lr-vcpu tbody td { padding: 0.7rem 0.5rem; font-size: 0.8125rem; }
+.lr ::deep .data-table.lr-vcpu .lr-when { display: block; margin-left: 0; }
+
+@media (max-width: 639px) {
+    .lr-bar { flex-wrap: wrap; }
+    }
+
+/* "Change datacenter": the title pill of the maintenance wizard (back to the choice). */
+/* ---------------------------------------------------------------- Title: datacenter and server as clickable pills (back to the choice) */
+.lr-crumb {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 40px;
+    padding: 0 0.875rem 0 0.375rem;
+    border: 0;
+    border-radius: var(--radius-12);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 1rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.lr-crumb:hover { color: var(--primary-text); }
+
+.lr-crumb-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-8);
+    background: var(--primary-fill);
+    color: var(--on-primary);
+    font-size: 1rem;
+}
+

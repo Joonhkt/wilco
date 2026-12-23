@@ -1,0 +1,186 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Add a theme: the chosen .zip is checked by the API before anything is added; the window shows the file,
+    what it contains line by line (colors, rounding, logo, backgrounds) and the light and dark previews, or the first error. Same window
+    to "Replace" an already added theme.
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="op-detail-dialog thm-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        <div class="thm-dlg">
+            @if (_FileName is not null)
+            {
+                <div class="thm-file">
+                    <span class="thm-file-ico"><i class="bi bi-file-earmark-zip-fill" aria-hidden="true"></i></span>
+                    <span class="thm-file-text">
+                        <b>@_FileName</b>
+                        <small>@(_Check?.Name is { } name ? T("{0} · thème « {1} »", DisplayFormat.Bytes(_Size), name) : DisplayFormat.Bytes(_Size))</small>
+                    </span>
+                    <label class="btn btn-secondary btn-sm thm-browse @(_Busy ? "disabled" : "")">
+                        <i class="bi bi-folder2-open" aria-hidden="true"></i> @T("Parcourir")
+                        <InputFile accept=".zip" OnChange="PickAsync" disabled="@_Busy" class="thm-file-input"/>
+                    </label>
+                </div>
+            }
+            @if (_Busy && _Check is null)
+            {
+                <LoadingSpinner/>
+            }
+            @if (_Check is { Error: { } error })
+            {
+                <div class="thm-err" role="alert">
+                    <i class="bi bi-x-octagon-fill" aria-hidden="true"></i>
+                    <span><b>@T("Fichier invalide.")</b> @error</span>
+                </div>
+            }
+            @if (_Check is { Lines.Count: > 0 } check)
+            {
+                <ul class="thm-checks">
+                    @foreach (var line in check.Lines)
+                    {
+                        <li class="@(line.State == ThemeCheckState.Bad ? "bad" : "")">
+                            <i class="bi @Icon(line.State)" aria-hidden="true"></i>
+                            <span>@line.Label</span>
+                            <b>@line.Value</b>
+                        </li>
+                    }
+                </ul>
+            }
+            @if (_Check is { Valid: true, Light: { } light, Dark: { } dark })
+            {
+                <p class="thm-note">@(_ReplaceId is null ? T("Ajouté, il est proposé à tous dans Mon compte.") : T("Remplacé, il reste choisi par les mêmes personnes."))</p>
+                <div class="thm-big">
+                    <figure><ThemeMini Preview="light" Label="@T("Aperçu {0} clair", _Check.Name ?? "")"/><figcaption>@T("Clair")</figcaption></figure>
+                    <figure><ThemeMini Preview="dark" Label="@T("Aperçu {0} sombre", _Check.Name ?? "")"/><figcaption>@T("Sombre")</figcaption></figure>
+                    @if (_Check.Spinner is { } spinner)
+                    {
+                        <figure class="thi-spinner"><img src="@spinner" alt="@T("Indicateur de chargement de {0}", _Check.Name ?? "")"/><figcaption>@T("Chargement")</figcaption></figure>
+                    }
+                </div>
+            }
+        </div>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary" disabled="@(_Busy || _Check is not { Valid: true })" @onclick="SaveAsync">
+            <i class="bi @(_ReplaceId is null ? "bi-palette" : "bi-arrow-repeat")" aria-hidden="true"></i> @(_ReplaceId is null ? T("Ajouter") : T("Remplacer"))
+        </button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private string? _FileName;
+    private long _Size;
+    private byte[]? _Content;
+    private ThemeCheckDto? _Check;
+    private string? _ReplaceId;
+    private string? _ReplaceName;
+    private bool _Busy;
+
+    /// <summary>Maximum size of a .zip (Settings › Interface).</summary>
+    [Parameter]
+    public long MaxBytes { get; set; } = 5 * 1024 * 1024;
+
+    /// <summary>Theme added or replaced: the list re-reads itself.</summary>
+    [Parameter]
+    public EventCallback<ThemeDto> OnSaved { get; set; }
+
+    private string Title => _ReplaceName is null ? T("Ajouter un thème") : T("Remplacer « {0} »", _ReplaceName);
+
+    /// <summary>
+    ///     Opens the window on the file chosen by the page's "Browse", already read by <see cref="LoadAsync" /> (read before opening: a
+    ///     modal window makes the rest of the page inert); <paramref name="replace" />: the theme to replace.
+    /// </summary>
+    public async Task ShowAsync(string fileName, long size, byte[]? content, ThemeDto? replace = null)
+    {
+        _Busy = false;
+        (_ReplaceId, _ReplaceName) = (replace?.Id, replace?.Name);
+        (_FileName, _Size, _Content, _Check, _Busy) = (fileName, size, content, null, true);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        // Called by the page, not by an event of this window: it redraws itself.
+        await CheckAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>File content, or null if it exceeds the allowed size or cannot be read.</summary>
+    public static async Task<byte[]?> LoadAsync(IBrowserFile file, long maxBytes)
+    {
+        if (file.Size > maxBytes)
+            return null;
+        try
+        {
+            using var buffer = new MemoryStream();
+            await using (var stream = file.OpenReadStream(maxBytes))
+                await stream.CopyToAsync(buffer);
+            return buffer.ToArray();
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
+    private async Task PickAsync(InputFileChangeEventArgs e)
+    {
+        (_FileName, _Size, _Content, _Check, _Busy) = (e.File.Name, e.File.Size, null, null, true);
+        StateHasChanged();
+        _Content = await LoadAsync(e.File, MaxBytes);
+        await CheckAsync();
+    }
+
+    private async Task CheckAsync()
+    {
+        if (_Content is null)
+        {
+            _Check = new ThemeCheckDto
+            {
+                FileName = _FileName ?? "", Size = _Size,
+                Error = _Size > MaxBytes
+                    ? string.Format(CultureInfo.CurrentCulture, Messages.Theme_Error_TooLarge, DisplayFormat.Bytes(MaxBytes))
+                    : Messages.Theme_Error_NotZip
+            };
+            _Busy = false;
+            return;
+        }
+
+        var response = await _Api.CheckThemeAsync(_Content, _FileName ?? "theme.zip");
+        _Busy = false;
+        _Check = response.Success && response.Data is not null
+            ? response.Data
+            : new ThemeCheckDto { FileName = _FileName ?? "", Size = _Size, Error = response.Error?.Message ?? T("Contrôle impossible.") };
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_Content is null || _FileName is null)
+            return;
+        _Busy = true;
+        var response = _ReplaceId is null ? await _Api.AddThemeAsync(_Content, _FileName) : await _Api.ReplaceThemeAsync(_ReplaceId, _Content, _FileName);
+        _Busy = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toasts.ShowError(response.Error, _ReplaceId is null ? T("Thème non ajouté") : T("Thème non remplacé"));
+            return;
+        }
+
+        _Toasts.ShowSuccess(_ReplaceId is null ? T("{0} est proposé à tous dans Mon compte.", response.Data.Name) : T("{0} est remplacé.", response.Data.Name),
+            _ReplaceId is null ? T("Thème ajouté") : T("Thème remplacé"));
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnSaved.InvokeAsync(response.Data);
+    }
+
+    private static string Icon(ThemeCheckState state) => state switch
+    {
+        ThemeCheckState.Ok => "bi-check-circle-fill ok",
+        ThemeCheckState.Bad => "bi-x-circle-fill ko",
+        _ => "bi-dash-circle na"
+    };
+}

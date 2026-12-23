@@ -1,0 +1,25 @@
+.gfw-options,
+.gfw-log {
+    margin-bottom: 0.75rem;
+}
+
+.gfw-options-list {
+    display: grid;
+    grid-template-columns: max-content 1fr max-content 1fr;
+    gap: 0.25rem 1rem;
+    margin: 0;
+}
+
+.gfw-options-list dd {
+    margin: 0;
+}
+
+@media (max-width: 700px) {
+    .gfw-options-list {
+        grid-template-columns: max-content 1fr;
+    }
+}
+
+/* Profiles set: a pill and its "Remove from this VM", under the action bar. */
+.gfw-profiles { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin-bottom: 0.75rem; }
+.gfw-profile { display: inline-flex; align-items: center; gap: 0.5rem; }

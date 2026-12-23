@@ -1,0 +1,116 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    4-digit code to ACCEPT an access request (granting admin): the same in the bell, in the list of
+    Permissions › People and on the link of a notification. The code to copy is displayed (single use, short lifetime, limited attempts: the
+    settings of "Code to copy to arm") and is typed into boxes; "Confirm" accepts with this code, "Cancel" closes without doing anything.
+    Code disabled in Settings: accepted right away, without boxes. Refusing never asks for one.
+*@
+<div class="ace" role="group" aria-label="@T("Code pour accepter la demande")">
+    @if (_Challenge is { Required: true } challenge)
+    {
+        <span class="ace-label">@T("Recopiez ce code à 4 chiffres")</span>
+        <span class="ace-digits" aria-hidden="true">@challenge.Code</span>
+        <span class="visually-hidden">@T("Code à recopier : {0}", string.Join(" ", (challenge.Code ?? "").ToCharArray()))</span>
+        <CodeBoxes Id="@_Id" Length="@ArmingCode.Length" Value="@_Input" ValueChanged="OnInputAsync" Valid="@(_Error is null ? null : false)" Disabled="@_Busy"/>
+        <span class="ace-hint">@T("Valable jusqu'à {0}, une seule fois.", challenge.ExpiresAt?.ToLocalTime().ToString("HH:mm:ss", CultureInfo.CurrentCulture))</span>
+    }
+    else if (_Challenge is null && _Error is null)
+    {
+        <LoadingSpinner Inline/>
+    }
+
+    <span class="ace-error" role="alert">@_Error</span>
+    <span class="ace-actions">
+        @if (_Challenge is null && _Error is not null)
+        {
+            <button type="button" class="btn btn-secondary btn-cmd" disabled="@_Busy" @onclick="StartAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")</button>
+        }
+        else if (_Challenge is { Required: true })
+        {
+            <button type="button" class="btn btn-primary btn-cmd" disabled="@(_Busy || !ArmingCode.IsComplete(_Input))" @onclick="ConfirmAsync">
+                <i class="bi bi-check2" aria-hidden="true"></i> @T("Confirmer")
+            </button>
+        }
+        <button type="button" class="btn btn-secondary btn-cmd" disabled="@_Busy" @onclick="OnCancel"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+    </span>
+</div>
+
+@code {
+    private readonly string _Id = "ace-" + Guid.NewGuid().ToString("N")[..8];
+    private ArmingChallengeDto? _Challenge;
+    private string _Input = "";
+    private string? _Error;
+    private bool _Busy;
+
+    /// <summary>Access request to accept.</summary>
+    [Parameter, EditorRequired]
+    public string RequestId { get; set; } = "";
+
+    /// <summary>Link received by email (single-use token): the decision goes through it; null from the list, the bell or the notification.</summary>
+    [Parameter]
+    public string? LinkToken { get; set; }
+
+    /// <summary>Request accepted (the API response), or refused by the API for a reason other than the code (<c>Error</c>).</summary>
+    [Parameter]
+    public EventCallback<ApiResponse<AdminRevocationDto>> OnAnswered { get; set; }
+
+    [Parameter]
+    public EventCallback OnCancel { get; set; }
+
+    protected override Task OnInitializedAsync() => StartAsync();
+
+    private async Task StartAsync()
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        _Error = null;
+        var response = await _Api.GetAdminRevocationCodeAsync(RequestId);
+        _Busy = false;
+        if (response is not { Success: true, Data: { } challenge })
+        {
+            (_Challenge, _Error) = (null, response.Error?.Message ?? T("Code non obtenu."));
+            return;
+        }
+
+        (_Challenge, _Input) = (challenge, "");
+        // Code disabled in Settings: a simple click, the request is accepted right away.
+        if (!challenge.Required)
+            await AcceptAsync(null);
+    }
+
+    private Task OnInputAsync(string? value)
+    {
+        _Input = ArmingCode.Normalize(value);
+        _Error = null;
+        return Task.CompletedTask;
+    }
+
+    private Task ConfirmAsync() => _Challenge is { Required: true } challenge && ArmingCode.IsComplete(_Input)
+        ? AcceptAsync(new ArmRequest { ChallengeId = challenge.ChallengeId, Code = _Input })
+        : Task.CompletedTask;
+
+    private async Task AcceptAsync(ArmRequest? code)
+    {
+        _Busy = true;
+        var response = LinkToken is { Length: > 0 } token ? await _Api.DecideAdminRevocationLinkAsync(token, true, code) : await _Api.DecideAdminRevocationAsync(RequestId, true, code);
+        _Busy = false;
+        switch (response.Error?.Code)
+        {
+            // Wrong code: the same one remains valid for the remaining attempts, the boxes are cleared.
+            case ApiErrorCodes.ArmingCodeWrong:
+                (_Input, _Error) = ("", response.Error.Message);
+                return;
+            // Expired, too many errors or forgotten by the API: a new code is displayed.
+            case ApiErrorCodes.ArmingCodeExpired or ApiErrorCodes.ArmingCodeRequired:
+                var message = response.Error.Message;
+                await StartAsync();
+                _Error = message;
+                return;
+        }
+
+        await OnAnswered.InvokeAsync(response);
+    }
+}

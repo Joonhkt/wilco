@@ -1,0 +1,2 @@
+.ci-paste { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; }
+.ci-paste textarea { flex: 1 1 320px; min-width: 0; font-size: 0.75rem; }

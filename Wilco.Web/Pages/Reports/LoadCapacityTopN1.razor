@@ -1,0 +1,52 @@
+@*
+    "If a node goes down" tile: the biggest node is removed; holds or does not hold, CPU in % and RAM in % (or what is missing).
+*@
+<article class="lct-panel">
+    <div class="lct-th">
+        <i class="bi bi-hdd-network" aria-hidden="true"></i>
+        <span>@T("Si un nœud tombe")</span>
+    </div>
+    <div class="lct-n1s" title="@LoadCapacityTopDisplay.TraceTip(N1.Trace)">
+        <i class="bi @(N1.Fits ? "bi-check-circle" : "bi-x-circle") lct-n1-icon lct-n1-@(N1.Fits ? "ok" : "bad")" aria-hidden="true"></i>
+        <span class="lct-n1big lct-n1-@(N1.Fits ? "ok" : "bad")">@LoadCapacityTopDisplay.N1State(N1)</span>
+    </div>
+    <p class="lct-n1sub">@LoadCapacityTopDisplay.N1Sub(N1)</p>
+    @if (LoadCapacityTopDisplay.N1ProjectionLine(Projection) is { } projected)
+    {
+        <p class="lct-n1sub" title="@LoadCapacityTopDisplay.ProjectionTip()">@projected</p>
+    }
+    @if (WhatIf is { } whatIf && WhatIfInput is { } whatIfInput)
+    {
+        <p class="lct-whatif lct-whatif-@(whatIf.Fits ? "ok" : "bad")">
+            @T("Avec +{0} : CPU {1}, RAM {2}", Words.N(whatIfInput.Count, "VM", T("VM@@pluriel")), LoadCapacityTopDisplay.Pct(whatIf.CpuPercent), LoadCapacityTopDisplay.Pct(whatIf.RamPercent))
+            · @(whatIf.Fits ? T("tient") : T("ne tient pas"))
+        </p>
+    }
+    @foreach (var bar in LoadCapacityTopDisplay.N1Bars(N1, Thresholds))
+    {
+        <div class="lct-n1r" title="@bar.Tip">
+            <span>@bar.Label</span>
+            <span class="lct-bt"><span class="lct-bf lct-@bar.Tone" style="width: @LoadCapacityTopDisplay.BarWidth(bar.Fraction)%"></span></span>
+            <span class="lct-n1t lct-t-@bar.Tone">@bar.Text</span>
+        </div>
+    }
+</article>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoadN1Dto N1 { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public LoadCapacityThresholds Thresholds { get; set; } = null!;
+
+    /// <summary>Projection with the target CPU (N-1 line); null without an entered target.</summary>
+    [Parameter]
+    public LoadCpuProjectionDto? Projection { get; set; }
+
+    /// <summary>Loss of the biggest node after the simulated addition; null without a simulation.</summary>
+    [Parameter]
+    public LoadWhatIfN1? WhatIf { get; set; }
+
+    [Parameter]
+    public LoadWhatIfInput? WhatIfInput { get; set; }
+}

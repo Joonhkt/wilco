@@ -1,0 +1,433 @@
+@inject IProxmoxApiClient _Api
+@inject ReportsHomeState _Home
+@inject AiStatusState _Ai
+@inject NavigationManager _Navigation
+@inject RouteResolver _Routes
+@inject IJSRuntime _Js
+
+@*
+    Reports › Load and optimization: facts drawn from the Proxmox measurement history (vCPU, heat map, saturated VMs,
+    RAM, hosts, Ceph), never a recommendation. Read only. One block per datacenter, never a sum across datacenters. Filters:
+    datacenter, node, period, value (Maximum by default). Nothing is read before the datacenter is chosen:
+    the "Which datacenter?" card is displayed right away, the last choice preselected; "Run" reads the report, an
+    address with "?dc=" runs it on its own. After that, each filter change reads again (the RRD is read from Proxmox).
+*@
+<div class="lr">
+    @if (!_Launched)
+    {
+        <LoadDatacenterChoice Datacenters="Datacenters" Value="@_Dc" ValueChanged="SelectDatacenterAsync" OnLaunch="LaunchAsync"/>
+    }
+    else
+    {
+    @* Top bar, next to Refresh (the export highlighted, above): the raw data and the AI. *@
+    <SectionContent SectionName="@ReportsPage.HeadActions">
+        @* Raw data: metrics of all nodes and all VMs, never for an account limited to pools or VMs. *@
+        @if (!Partial)
+        {
+            <a class="btn refresh-btn btn-cmd lr-head-btn lr-export" href="@LoadRawDownloadEndpoint.Url(_Dc, _Node, _Timeframe, _Cf)" download
+               title="@T("Un zip daté, pour un tableur ou un script : inventaire.csv, vm-metrics.csv, node-metrics.csv, ceph.csv, source.txt")">
+                <i class="bi bi-file-earmark-zip" aria-hidden="true"></i> <span class="rf-label">@T("Données brutes (zip)")</span>
+            </a>
+        }
+        <AuthorizeView Roles="@UserRoles.ExplainAlerts" Context="auth">
+            @* Grayed out: the real reason (AI not configured, nothing read, no capacity figures); AI to be set up: the button to the setting. *@
+            @{ var why = AiDisabledReason(); }
+            <DisabledReason Reason="@why">
+                <button type="button" class="btn refresh-btn btn-cmd lr-head-btn lr-ai" disabled="@(why is not null)"
+                        title="@(why is null ? T("Parler de ce rapport avec l'IA : le manque, l'échéance, quoi faire") : null)" @onclick="Chat">
+                    <i class="bi bi-stars" aria-hidden="true"></i> <span class="rf-label">@T("Discuter avec l'IA")</span>
+                </button>
+            </DisabledReason>
+            @if (_AiAvailable == false)
+            {
+                <AuthorizeView Roles="@UserRoles.ManageSettings" Context="settings">
+                    <a class="btn refresh-btn btn-cmd lr-head-btn act-blue" href="/settings?p=ia.active"><i class="bi bi-gear" aria-hidden="true"></i> <span class="rf-label">@T("Régler l'IA")</span></a>
+                </AuthorizeView>
+            }
+        </AuthorizeView>
+    </SectionContent>
+    <div class="lr-bar">
+        <div class="lr-filters">
+        <div class="lr-filter">
+            <span class="lr-label">@T("Datacenter")</span>
+            @* Only the chosen datacenter is shown; the pill brings back to the choice. *@
+            <button type="button" class="lr-crumb" title="@T("Changer de datacenter")" aria-label="@T("Changer de datacenter ({0})", DatacenterName)" @onclick="ChangeDatacenter">
+                <span class="lr-crumb-icon"><i class="bi bi-buildings-fill" aria-hidden="true"></i></span>@DatacenterName
+                <i class="bi bi-chevron-down lr-crumb-more" aria-hidden="true"></i>
+            </button>
+        </div>
+        @if (!Partial)
+        {
+            <div class="lr-filter">
+                <span class="lr-label">@T("Nœud")</span>
+                <MultiSelect TValue="string" Label="Nœud" Icon="bi-hdd-rack" AllLabel="Tous les nœuds" Options="NodeOptions" Selected="_SelectedNodes" SelectedChanged="SelectNodesAsync"/>
+            </div>
+        }
+        <div class="lr-filter">
+            <span class="lr-label">@T("Période")</span>
+            <div class="report-pills" role="group" aria-label="@T("Période")">
+                @foreach (var timeframe in _Timeframes)
+                {
+                    <button type="button" class="report-pill @(_Timeframe == timeframe ? "active" : "")" aria-pressed="@(_Timeframe == timeframe ? "true" : "false")"
+                            @onclick="() => SelectTimeframeAsync(timeframe)">@LoadReportDisplay.TimeframeLabel(timeframe)</button>
+                }
+            </div>
+        </div>
+        <div class="lr-filter">
+            <span class="lr-label">@T("Valeur")</span>
+            <div class="report-pills" role="group" aria-label="@T("Valeur")">
+                @foreach (var cf in _Cfs)
+                {
+                    <button type="button" class="report-pill @(_Cf == cf ? "active" : "")" aria-pressed="@(_Cf == cf ? "true" : "false")"
+                            @onclick="() => SelectCfAsync(cf)">@LoadReportDisplay.CfLabel(cf)</button>
+                }
+            </div>
+        </div>
+        </div>
+    </div>
+
+    @if (LoadReportDisplay.UpperBoundNote(_Cf) is { } bound)
+    {
+        <p class="lr-hint" title="@T("En Maximum, on additionne le pic de chaque VM, même s'ils n'arrivent pas en même temps : le total réel est au plus égal à cette somme.")">@bound</p>
+    }
+
+    @if (_Chat is { } chat)
+    {
+        <div class="lr-ai-card"><AiExplainCard Request="chat" OnClose="() => _Chat = null"/></div>
+    }
+
+    <ApiErrorAlert Error="_Error" OnRetry="() => LoadAsync()"/>
+
+    @* Loading: a two-ring card at the center of the report area; during a new reading, the report already displayed stays dimmed behind. *@
+    <div class="lr-stack" aria-busy="@(_Reading ? "true" : "false")">
+        @if (_Reading)
+        {
+            <div class="lr-loading @(_Report is not null ? "lr-over" : "")"><LoadingRings Active="true" ReadId="@_ReadId" ExpectedSeconds="_EtaSeconds"/></div>
+        }
+        <div class="lr-body @(_Reading && _Report is not null ? "lr-faded" : "")">
+    @if (_Report is null)
+    {
+        @* First load: the ring card serves as the indicator. *@
+    }
+    else if (_Report.Datacenters.Count == 0)
+    {
+        <div class="empty-state"><i class="bi bi-cpu"></i><p>@T("Aucun datacenter à afficher : aucun n'est configuré, ou vous n'en voyez qu'un pool, des VM ou des nœuds (page Droits).")</p></div>
+    }
+    else
+    {
+        var report = _Report;
+        <p class="lr-generated">
+            @T("Généré le {0}", LoadReportDisplay.GeneratedAt(report.GeneratedAt)).
+            <span class="lr-dim">@T("Périodes et heures : {0}.", LoadReportDisplay.ZoneLabel())</span>
+        </p>
+        @* Recommandations (remplissage, achats CPU/RAM). *@
+        @foreach (var dc in report.Datacenters)
+        {
+            <LoadDatacenterBlock @key="dc.DatacenterId" Report="report" Dc="dc" OnChanged="() => LoadAsync()"/>
+        }
+    }
+        </div>
+    </div>
+    }
+</div>
+
+@code {
+    private static readonly string[] _Timeframes = ["hour", "day", "week", "month", "year"];
+    private static readonly string[] _Cfs = ["MAX", "AVERAGE"];
+
+    private LoadReportDto? _Report;
+
+    private ErrorDetail? _Error;
+    private int _LoadedKey = -1;
+    private int _Generation;
+    private bool _Reading;
+    /// <summary>AI configured; null while not read (read after the first render).</summary>
+    private bool? _AiAvailable;
+
+    /// <summary>Reading started ("Run", or "?dc=" in the address): before that, nothing is read.</summary>
+    private bool _Launched;
+
+    /// <summary>Last chosen datacenter, kept in the browser for the user (preselected, never run automatically).</summary>
+    private string? _Remembered;
+    private AiExplainRequest? _Chat;
+
+    private string _Dc = "";
+    /// <summary>Checked nodes; empty: all.</summary>
+    private IReadOnlySet<string> _SelectedNodes = new HashSet<string>();
+
+    /// <summary>Checked nodes as one value for the API (names separated by commas), empty for all.</summary>
+    private string _Node => string.Join(',', _SelectedNodes.Order(StringComparer.CurrentCultureIgnoreCase));
+    private string _Timeframe = "month";
+    private string _Cf = "MAX";
+
+
+    private double _EtaSeconds = 15;
+    private string _ReadId = "";
+
+    private readonly SortedSet<string> _Nodes = new(StringComparer.CurrentCultureIgnoreCase);
+
+    /// <summary>Report reduced to the VMs of a limited account: no node filter, no raw data.</summary>
+    private bool Partial => _Report?.Datacenters.Any(d => d.Partial) == true;
+
+    /// <summary>
+    ///     Datacenters the user reads in full, or of which they read a pool or VMs (Reports page); null while they are not
+    ///     read.
+    /// </summary>
+    [Parameter]
+    public IReadOnlyList<DatacenterDto>? Datacenters { get; set; }
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    /// <summary>Changes at each "Read now" of the Reports page.</summary>
+    [Parameter]
+    public int RefreshKey { get; set; }
+
+    /// <summary>Reading announced in the header: in progress, then finished with the generation time.</summary>
+    [Parameter]
+    public EventCallback<ReportReading> Reading { get; set; }
+
+    /// <summary>Filters kept in the address: "?dc=&amp;nodes=&amp;tf=&amp;cf=", read again on opening; copying the link shows the same view.</summary>
+    [SupplyParameterFromQuery(Name = "dc")]
+    public string? QueryDc { get; set; }
+
+    [SupplyParameterFromQuery(Name = "nodes")]
+    public string? QueryNodes { get; set; }
+
+    [SupplyParameterFromQuery(Name = "tf")]
+    public string? QueryTimeframe { get; set; }
+
+    [SupplyParameterFromQuery(Name = "cf")]
+    public string? QueryCf { get; set; }
+
+    /// <summary>After the first render: the AI state and the last chosen datacenter (nothing is awaited before the page is displayed).</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        try
+        {
+            _Remembered = await _Js.InvokeAsync<string?>("localStorage.getItem", await StoreKeyAsync());
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // Browser storage unreadable (private browsing, circuit cut): nothing preselected.
+        }
+        Preselect();
+        StateHasChanged();
+        _AiAvailable = await _Ai.IsAvailableAsync();
+        StateHasChanged();
+    }
+
+    protected override void OnParametersSet() => Preselect();
+
+    /// <summary>
+    ///     Last choice preselected if still visible, otherwise the only visible datacenter (like the maintenance wizard);
+    ///     never run automatically.
+    /// </summary>
+    private void Preselect()
+    {
+        if (_Launched || _Dc.Length > 0 || Datacenters is null)
+            return;
+        if (_Remembered is { Length: > 0 } id && Datacenters.Any(d => d.Id == id))
+            _Dc = id;
+        else if (Datacenters.Count == 1)
+            _Dc = Datacenters[0].Id;
+    }
+
+    /// <summary>Key of the last choice, specific to the signed-in user (two accounts on the same browser do not get mixed up).</summary>
+    private async Task<string> StoreKeyAsync()
+    {
+        var user = _AuthenticationState is null ? null : (await _AuthenticationState).User.Identity?.Name;
+        return $"wilco.charge.dc.{user ?? ""}";
+    }
+
+    private async Task RememberChoiceAsync()
+    {
+        try
+        {
+            await _Js.InvokeVoidAsync("localStorage.setItem", await StoreKeyAsync(), _Dc);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // Browser storage unavailable: the choice applies to this visit only.
+        }
+    }
+
+    /// <summary>"Run": the reading of the chosen datacenter, kept in the address and in the browser.</summary>
+    private async Task LaunchAsync()
+    {
+        if (_Dc.Length == 0)
+            return;
+        _Launched = true;
+        WriteQuery();
+        await RememberChoiceAsync();
+        await LoadAsync();
+    }
+
+    /// <summary>Name of the datacenter run (page list, otherwise that of the report read).</summary>
+    private string DatacenterName => Datacenters?.FirstOrDefault(d => d.Id == _Dc)?.Name
+        ?? _Report?.Datacenters.FirstOrDefault(d => d.DatacenterId == _Dc)?.DatacenterName ?? _Dc;
+
+    /// <summary>"Change datacenter": back to the choice, the current datacenter preselected; nothing is read again before "Run".</summary>
+    private Task ChangeDatacenter()
+    {
+        _Launched = false;
+        (_Report, _Error, _Chat) = (null, null, null);
+        _Generation++;
+        _Reading = false;
+        return Reading.InvokeAsync(new ReportReading(false));
+    }
+
+    /// <summary>Why "Chat with the AI" is grayed out, according to the real cause; null: active.</summary>
+    private string? AiDisabledReason() => LoadReportDisplay.AiDisabledReason(_AiAvailable, _Report, _Reading);
+
+    /// <summary>Same conversation as "Explain" (card below the bar, "Open as a page" for the rest), with the capacity figures displayed.</summary>
+    private void Chat() => _Chat = _Report is null ? null : LoadCapacityAdviceRules.ConversationRequest(_Report);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == RefreshKey)
+            return;
+        // First reading: normal; after that, the header Refresh also reads the kept hardware again.
+        var first = _LoadedKey < 0;
+        _LoadedKey = RefreshKey;
+        if (first)
+        {
+            // "?dc=" in the address: the link starts the reading; otherwise, the card waits for the choice.
+            if (string.IsNullOrEmpty(QueryDc))
+                return;
+            await ApplyQueryAsync();
+            _Launched = _Dc.Length > 0;
+        }
+        if (!_Launched)
+        {
+            // Nothing run: the header Refresh has nothing to read again.
+            await Reading.InvokeAsync(new ReportReading(false));
+            return;
+        }
+        await LoadAsync(!first);
+    }
+
+    /// <summary>Filters of the address (datacenter by its name or identifier); an unknown value keeps the default setting.</summary>
+    private async Task ApplyQueryAsync()
+    {
+        if (!string.IsNullOrEmpty(QueryDc))
+            _Dc = await _Routes.DatacenterQueryAsync(QueryDc) ?? "";
+        if (!string.IsNullOrEmpty(QueryNodes))
+            _SelectedNodes = new HashSet<string>(QueryNodes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.Ordinal);
+        if (_Timeframes.FirstOrDefault(t => string.Equals(t, QueryTimeframe, StringComparison.OrdinalIgnoreCase)) is { } timeframe)
+            _Timeframe = timeframe;
+        if (_Cfs.FirstOrDefault(c => string.Equals(c, QueryCf, StringComparison.OrdinalIgnoreCase)) is { } cf)
+            _Cf = cf;
+    }
+
+    /// <summary>Writes the filters in the address (without a new history entry); the default values do not appear in it.</summary>
+    private void WriteQuery() => _Navigation.NavigateTo(_Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+    {
+        ["dc"] = _Dc.Length == 0 ? null : AppLinks.Dc(_Dc),
+        ["nodes"] = _Node.Length == 0 ? null : _Node,
+        ["tf"] = _Timeframe == "month" ? null : _Timeframe,
+        ["cf"] = _Cf == "MAX" ? null : _Cf
+    }), replace: true);
+
+    /// <summary>Chosen datacenter: preselection only while nothing is run; after that, it is read right away (and kept).</summary>
+    private async Task SelectDatacenterAsync(string id)
+    {
+        _Dc = id ?? "";
+        _SelectedNodes = new HashSet<string>();
+        _Nodes.Clear();
+        if (_Dc.Length == 0)
+            return;
+        // Kept as soon as it is chosen, even without "Run": the next visit finds it again.
+        _Remembered = _Dc;
+        await RememberChoiceAsync();
+        if (!_Launched)
+            return;
+        WriteQuery();
+        await LoadAsync();
+    }
+
+    private IReadOnlyList<SelectOption<string>> NodeOptions => [.. _Nodes.Select(n => new SelectOption<string>(n, n))];
+
+    private Task SelectNodesAsync(IReadOnlySet<string> nodes)
+    {
+        _SelectedNodes = nodes;
+        WriteQuery();
+        return LoadAsync();
+    }
+
+    private Task SelectTimeframeAsync(string timeframe)
+    {
+        _Timeframe = timeframe;
+        WriteQuery();
+        return LoadAsync();
+    }
+
+    private Task SelectCfAsync(string cf)
+    {
+        _Cf = cf;
+        WriteQuery();
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync(bool refresh = false)
+    {
+        var generation = ++_Generation;
+        _Error = null;
+        _Reading = true;
+        await Reading.InvokeAsync(new ReportReading(true));
+        _EtaSeconds = 15;
+        var readId = _ReadId = Guid.NewGuid().ToString("N");
+        // Report requested right away (served from the snapshot); the expected duration of the rings arrives in the meantime.
+        var reading = _Api.GetLoadReportAsync(string.IsNullOrEmpty(_Dc) ? null : _Dc, string.IsNullOrEmpty(_Node) ? null : _Node, _Timeframe, _Cf, refresh: refresh, readId: readId);
+        try
+        {
+            if ((await _Api.GetLoadReportEtaAsync(string.IsNullOrEmpty(_Dc) ? null : _Dc, _Timeframe, refresh)) is { Success: true, Data: { } eta })
+                _EtaSeconds = eta.Seconds;
+        }
+        catch (HttpRequestException)
+        {
+            // Without an expected duration, the rings keep the default duration.
+        }
+        LoadReportDto? loaded = null;
+        try
+        {
+            var response = await reading;
+            if (generation != _Generation)
+                return;
+            if (response.Success && response.Data is { } data)
+            {
+                loaded = _Report = data;
+                Remember(data);
+            }
+            else
+            {
+                _Error = response.Error;
+            }
+        }
+        finally
+        {
+            if (generation == _Generation)
+            {
+                _Reading = false;
+                // The home page keeps the last reading of the default opening (tile), never that of a filtered reading.
+                if (loaded is not null && _Node.Length == 0 && _Timeframe == "month" && _Cf == "MAX")
+                    _Home.Load = loaded;
+                // "The home page keeps the last reading of the default opening": the view of a datacenter, without a node or period filter.
+                await Reading.InvokeAsync(new ReportReading(false, _Report?.GeneratedAt, LoadRefreshRules.RrdStep(_Timeframe)));
+            }
+        }
+    }
+
+    private void Remember(LoadReportDto report)
+    {
+        foreach (var dc in report.Datacenters)
+        {
+            foreach (var node in dc.Nodes.Select(n => n.Node).OfType<string>())
+                _Nodes.Add(node);
+        }
+        foreach (var node in _SelectedNodes)
+            _Nodes.Add(node);
+    }
+}

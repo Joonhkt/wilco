@@ -1,0 +1,13 @@
+.hg { display: block; width: 100%; max-width: 220px; height: auto; overflow: visible; }
+.hg-track, .hg-fill { fill: none; stroke-width: 18; stroke-linecap: round; }
+.hg-track { stroke: var(--bar-track); }
+.hg-ok { stroke: var(--ops-deep); }
+.hg-warn { stroke: var(--ops-orange); }
+.hg-bad { stroke: var(--danger); }
+.hg-mark { fill: none; stroke-width: 3; stroke-linecap: round; }
+.hg-mark-warn { stroke: var(--ops-orange); }
+.hg-mark-bad { stroke: var(--danger); }
+::deep .hg-value { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; fill: var(--text-primary); }
+::deep .hg-text-warn { fill: var(--warning-text); }
+::deep .hg-text-bad { fill: var(--danger-text); }
+::deep .hg-name { font-size: 13px; font-weight: 600; fill: var(--text-muted); }

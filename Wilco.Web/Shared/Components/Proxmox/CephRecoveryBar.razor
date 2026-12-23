@@ -1,0 +1,25 @@
+﻿@*
+    Bar of the "Ceph healthy" step of a maintenance, the same line bar as the other steps (JobStepBar, full width): the bar, its % right after, then below
+    what Ceph is still waiting for ("441 / 505 clean PGs · 2 OSDs down"). Computation: CephRecoveryProgress (returned OSDs first, then clean PGs).
+    Operation page (JobTree) and My tasks (TaskTray).
+*@
+@if (CephRecoveryProgress.Fraction(Recovery) is { } fraction)
+{
+    var percent = CephRecoveryProgress.Percent(Recovery);
+    var label = CephRecoveryProgress.Label(Recovery);
+    <span class="crb" role="status">
+        <span class="crb-line">
+            <JobStepBar Fraction="fraction" Tone="JobStepTone.Running"/>
+            <span class="crb-num">@percent@DisplayFormat.PercentSign</span>
+        </span>
+        @if (label.Length > 0)
+        {
+            <span class="crb-label">@label</span>
+        }
+    </span>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public CephRecoveryDto Recovery { get; set; } = null!;
+}

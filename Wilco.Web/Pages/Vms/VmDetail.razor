@@ -1,0 +1,723 @@
+﻿@page "/datacenters/{DatacenterId}/vms/{VmId:int}"
+@using Entities.Settings
+@using Wilco.Pages.Docker
+@attribute [Authorize(Roles = UserRoles.ReadInventory)]
+@implements IAsyncDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject LiveStore _Live
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inject NavigationManager _Navigation
+@inject UiState _Ui
+@inject PublicSettingsState _Settings
+@inject PageHistory _History
+@inject InventoryReturnState _InventoryReturn
+@inject IToastService _Toasts
+@inject IDialogService _Dialogs
+@inject RouteResolver _Routes
+
+@if (!Embedded)
+{
+    <PageTitle>@T("{0} - {app}", (_Guest?.Summary.Name ?? $"VM {VmId}"))</PageTitle>
+}
+
+@* Breadcrumb on the page; "CLI equivalent" is in the "…" menu, "Refresh" next to it (VM header). *@
+<CliHelp @ref="_Cli" Commands="Commands" HideButton/>
+<GuestDeleteDialog @ref="_DeleteDialog" OnLaunched="OnDeleteLaunched"/>
+<Wilco.Pages.Isos.ReadyTemplateDialog @ref="_ReadyDialog"/>
+
+@if (_DatacenterUnknown)
+{
+    @* Address on an unknown datacenter or out of rights: the same "not found" as a datacenter page (no network error with "Retry"). *@
+    <NotFoundScreen/>
+}
+else if (_Error is { Code: ApiErrorCodes.NotFound } && _Guest is null)
+{
+    @* Deleted (or not found) VM: tombstone screen, when and by whom, its life, what is left of it. *@
+    <GuestGone @key="@((DatacenterId, VmId))" DatacenterId="@DatacenterId" VmId="VmId" Deletion="_Deletion" OnRestored="LoadAsync"/>
+}
+else if (_Error is not null || _Guest is null || _Datacenter is null)
+{
+    @* Page opened right away: the header known from the address, the page loads underneath with its spinner. *@
+    <SheetShellHeader Name="@(_Guest?.Summary.Name ?? $"VM {VmId}")" Icon="bi-display" Label="@T("Identité de la VM")"/>
+    <SectionLoad Error="_Error" OnRetry="LoadAsync"/>
+}
+else
+{
+    var g = _Guest.Summary;
+    var status = GuestFacts.EffectiveStatus(g.Status, _Guest.QmpStatus);
+    var tone = GuestFacts.Tone(status, g.Lock);
+    var lockLabel = GuestFacts.LockLabel(g.Lock);
+    var os = DisplayFormat.OsType(_Guest.OsType);
+    var locked = Locked;
+    var powerOff = !_Guest.Allows(Capabilities.VmPower) || _Busy || _Access.IsViewingAs || locked;
+    // Shutdown, start or reboot in progress: everything is greyed out except "Force stop" (Back up, Migrate, "…" menu included).
+    // Hibernation ("suspended" lock): Proxmox refuses any modification, Start (which resumes it) stays allowed.
+    var busyReason = locked ? GuestLockRules.Tooltip : GuestLockRules.HibernatedReason(g.Lock)
+        ?? (PowerShown is { } running ? TextRules.Capitalize(GuestSheetRules.PowerTaskLabel(running.Type)) : null);
+    // A greyed out action of the ⋯ menu always says why (bubble on hover), even in "view as".
+    var viewWhy = _Access.IsViewingAs ? T("Lecture seule (voir comme)") : null;
+
+    @* Header of the page, the same on all tabs (Console included): identity, banner of the task that locks the VM, power
+       as large buttons and "Migrate…". *@
+    <section class="sheet-head" aria-label="@T("Identité de la VM")">
+        <div class="sheet-head-top vm-head-top">
+            @* Back to the previous page (the inventory with its filters, its collapsed nodes and its position); no breadcrumb on the page. *@
+            @if (Embedded)
+            {
+                @* Page inside the Inventory (Side by side and Panel trial views): ✕ closes, Expand opens the page itself. *@
+                <button type="button" class="sheet-back" @onclick="OnClose" title="@T("Fermer")" aria-label="@T("Fermer")">
+                    <i class="bi bi-x-lg" aria-hidden="true"></i>
+                </button>
+                <button type="button" class="vm-embed-expand" @onclick="OnExpand" title="@T("Agrandir")" aria-label="@T("Agrandir")">
+                    <i class="bi bi-arrows-angle-expand" aria-hidden="true"></i>
+                </button>
+            }
+            else
+            {
+                <button type="button" class="sheet-back" @onclick="GoBack" title="@T("Retour à la liste")" aria-label="@T("Retour à la liste")">
+                    <i class="bi bi-arrow-left" aria-hidden="true"></i>
+                </button>
+            }
+            <span class="sheet-icon" aria-hidden="true"><i class="bi @(g.Type == GuestType.Lxc ? "bi-box" : "bi-display")"></i></span>
+            <div class="sheet-identity">
+                @* First line: the name (and its pencil) next to the actions; all the rest flows below over the full width of the header. *@
+                <div class="vm-title-line">
+                    <OsIcon Class="os-icon-title" OsType="@(_Guest.OsType ?? g.OsType)" OsName="@g.OsName" Label="@g.OsLabel"/>
+                    <h1 class="sheet-title">@g.Name<span class="title-accent">.</span></h1>
+                    @if (g is { IsTemplate: false } && _Guest.Allows(Capabilities.VmConfig) && !_Access.IsViewingAs)
+                    {
+                        @* Shutdown, start or reboot in progress: greyed out like the rest (Proxmox would refuse, the VM being busy). *@
+                        <button type="button" class="btn btn-icon vm-rename-btn" disabled="@(busyReason is not null)" @onclick="() => OpenRenameAsync()"
+                                title="@(busyReason ?? T("Renommer"))" aria-label="@T("Renommer {0}", g.Name)">
+                            <i class="bi bi-pencil" aria-hidden="true"></i>
+                        </button>
+                    }
+                </div>
+                <div class="vm-head-sub">
+                    @if (PowerShown is null)
+                    {
+                        @* A single state pill: during a start, a shutdown or a reboot, that of the task replaces "running for…". *@
+                        <span class="sheet-chip vm-state vm-state-@tone.ToString().ToLowerInvariant()" title="@StateTitle(g, status, lockLabel)">
+                            <i class="bi bi-circle-fill" aria-hidden="true"></i>
+                            @* Uptime in the pill: its tile makes room for the live network. *@
+                            @(status == "running" ? T("{0} depuis {1}", GuestFacts.StatusLabel(status), DisplayFormat.Uptime(Math.Max(1, g.UptimeSeconds))) : GuestFacts.StatusLabel(status))
+                            @if (lockLabel is not null && _LockInfo is not { Stale: true })
+                            {
+                                <span class="vm-state-lock"><i class="bi bi-lock" aria-hidden="true"></i> @lockLabel</span>
+                            }
+                        </span>
+                    }
+                    @if (g.OsLabel is { } osLabel)
+                    {
+                        @* System version and "end of support" if it is past or near, as in Vulnerabilities. *@
+                        <span class="sheet-chip vm-os-chip" title="@T("Système")">@osLabel <OsSupportBadge Support="g.OsSupport"/></span>
+                    }
+                    @if (status == "running" && PowerShown is null)
+                    {
+                        <LiveBadge/>
+                    }
+                    @if (PowerShown is { } powerTask)
+                    {
+                        @* Start, shutdown or reboot in progress, wherever it comes from (wilco or Proxmox): buttons greyed out except "Force stop". *@
+                        <span class="sheet-chip vm-power-task" role="status">
+                            <i class="bi bi-circle-fill icon-pulse" aria-hidden="true"></i> @GuestSheetRules.PowerTaskLabel(powerTask.Type)
+                        </span>
+                        <span class="vm-power-since">@GuestSheetRules.PowerTaskDetail(powerTask, DateTimeOffset.UtcNow)</span>
+                    }
+                    @if (_Client is { } client)
+                    {
+                        <a class="sheet-chip vm-client-chip" href="@AppLinks.Client(client.Code)" title="@T("Fiche du client {0}", client.Name)">
+                            <i class="bi bi-building" aria-hidden="true"></i> @T("Client : {0} ›", client.Name)
+                        </a>
+                    }
+                    @if (_LockInfo is { Stale: true } && _Relocated is { } relocated)
+                    {
+                        @* Stopped copy kept from a relocation: its "migrate" lock is intended (not "Leftover lock"), link to the VM in service. *@
+                        <a class="sheet-chip vm-stale-pill" href="@(relocated.KeptOnSource ? AppLinks.Guest(relocated.DestinationId, relocated.TargetVmId) : AppLinks.Guest(relocated.SourceId, relocated.VmId))"
+                           title="@T("Gardée arrêtée, rappel le {0}", relocated.ReminderAt?.ToLocalTime().ToString("dd/MM", CultureInfo.CurrentCulture))">
+                            @(relocated.KeptOnSource ? T("déménagée à {0}", relocated.DestinationName) : T("revenue à {0}", relocated.SourceName)) ›
+                        </a>
+                    }
+                    else if (_LockInfo is { Stale: true })
+                    {
+                        <button type="button" class="sheet-chip vm-stale-pill" title="@T("Verrou resté sans tâche : voir sa cause, débloquer")" @onclick="OpenStaleAsync">
+                            @T("Verrou resté ›")
+                        </button>
+                    }
+                    @if (_Evacuated is { } evacuated)
+                    {
+                        @* Moved off its node by a maintenance: where, when, and "Bring back" (this VM only, right of the tools). *@
+                        <AuthorizeView Roles="@UserRoles.ApplyTools">
+                            <Authorized>
+                                <button type="button" class="sheet-chip vm-stale-pill" disabled="@(busyReason is not null || _Access.IsViewingAs || _ReturnRefusal is not null)" @onclick="ReturnEvacuatedAsync"
+                                        title="@(_ReturnRefusal ?? T("Évacuée de {0} par {1} : la ramener sur {0}", evacuated.SourceNode, evacuated.By))">
+                                    @T("Évacuée de {0} le {1}", evacuated.SourceNode, evacuated.At.ToLocalTime().ToString("dd/MM", CultureInfo.CurrentCulture)) · @T("Ramener ›")
+                                </button>
+                            </Authorized>
+                            <NotAuthorized>
+                                <span class="sheet-chip" title="@T("Évacuée de {0} par {1}", evacuated.SourceNode, evacuated.By)">
+                                    @T("Évacuée de {0} le {1}", evacuated.SourceNode, evacuated.At.ToLocalTime().ToString("dd/MM", CultureInfo.CurrentCulture))
+                                </span>
+                            </NotAuthorized>
+                        </AuthorizeView>
+                    }
+                    @if (_Packages is { RebootRequired: true } packages)
+                    {
+                        @* After a package update: until the reboot; the Reboot window. *@
+                        <button type="button" class="pk-chip" title="@(packages.RebootReason is { } why ? T("Redémarrage nécessaire : {0}. Ouvrir Redémarrer", why) : T("Redémarrage nécessaire après la mise à jour des paquets. Ouvrir Redémarrer"))"
+                                disabled="@powerOff" @onclick="OpenRebootAsync">
+                            @T("redémarrage nécessaire ›")
+                        </button>
+                    }
+                    @if (Plan is { Alarm: true })
+                    {
+                        @* In no active scheduled backup: towards the Backups tab. *@
+                        <button type="button" class="sheet-chip vm-stale-pill" title="@T("Dans aucune sauvegarde programmée : voir l'onglet Sauvegardes, l'y ajouter")"
+                                @onclick="@(() => SelectTab("backups"))">
+                            @T("Hors sauvegarde programmée ›")
+                        </button>
+                    }
+                    @if (g.IsTemplate)
+                    {
+                        <span class="vm-chip" title="@T("Modèle Proxmox : il se clone, il ne démarre pas")">@T("modèle")</span>
+                    }
+                    @if (_Guest.Protected)
+                    {
+                        <span class="vm-chip" title="@ProtectedReason"><i class="bi bi-lock-fill" aria-hidden="true"></i> @T("protégée")</span>
+                    }
+                <div class="sheet-meta">
+                    <span title="@T("VMID")">#@g.VmId</span>
+                    <span class="vm-identity-where">
+                        <a href="@AppLinks.Datacenter(_Datacenter.Id)" title="@T("Fiche du datacenter")">@_Datacenter.Name</a>
+                        <span aria-hidden="true">›</span>
+                        <a href="@AppLinks.Node(_Datacenter.Id, g.Node)" title="@T("Fiche du nœud")">@g.Node</a>
+                    </span>
+                    @if (g.OsLabel is null)
+                    {
+                        @* The system version is already in the header pill: a single mention. *@
+                        <span title="@T("Système")">@(os ?? (g.Type == GuestType.Lxc ? T("Conteneur") : T("Système non renseigné")))</span>
+                    }
+                    @if (!string.IsNullOrEmpty(g.Pool))
+                    {
+                        <span class="vm-identity-pool" title="@T("Pool")"><i class="bi bi-collection" aria-hidden="true"></i> @g.Pool</span>
+                    }
+                    @if (g.Tags.Count > 0)
+                    {
+                        <span class="vm-identity-tags" title="@T("Tags")">
+                            @foreach (var tag in g.Tags)
+                            {
+                                <a class="vm-chip" href="@AppLinks.TagInventory(DatacenterId, tag)" title="@T("Inventaire filtré sur le tag {0}", tag)">@tag</a>
+                            }
+                        </span>
+                    }
+                    @if (CanEditTagsPool)
+                    {
+                        @* Pencil of the tags and pool: a single window, target and arming inside. *@
+                        <button type="button" class="vm-note-add" disabled="@(busyReason is not null)" @onclick="ShowTagsPoolAsync"
+                                title="@(busyReason ?? T("Modifier les tags et le pool"))" aria-label="@T("Modifier les tags et le pool")">
+                            <i class="bi bi-pencil" aria-hidden="true"></i>
+                        </button>
+                    }
+                    @if (CanAddNote)
+                    {
+                        @* Without a note: a discreet button in the info line; the input opens under the header. *@
+                        <button type="button" class="vm-note-add" disabled="@(busyReason is not null)" @onclick="() => _NoteEditing = true"
+                                title="@(busyReason ?? (g.Type == GuestType.Lxc ? T("Note enregistrée dans la description du conteneur sur Proxmox") : T("Note enregistrée dans la description de la VM sur Proxmox")))">
+                            @T("+ Ajouter une note")
+                        </button>
+                    }
+                </div>
+                @* A single line under the identity: Docker containers, then on the right Services · N, then Updates · N (packages to update, Software tab). *@
+                @{
+                    var updates = SoftwareSheetRules.Updates(_Packages);
+                }
+                @if (_DockerContainers is > 0 || _Services is { Services.Count: > 0 } || updates.State == PackageUpdateState.Pending)
+                {
+                    <div class="vm-head-chips">
+                        @if (_DockerContainers is > 0)
+                        {
+                            @* Docker host: its containers, on the host's page. *@
+                            <a class="btn btn-secondary btn-sm vm-docker-link" href="@DockerRules.HostUrl(DatacenterId, VmId)" title="@T("Conteneurs Docker de cette VM")">
+                                <i class="bi @DockerRules.ContainerIcon" aria-hidden="true"></i> @Words.N(_DockerContainers ?? 0, T("conteneur Docker"), T("conteneurs Docker"))
+                            </a>
+                        }
+                        <GuestServicesMenu Services="_Services" Name="@g.Name" OnShowAll="@(() => SelectTab("services"))"/>
+                        @if (updates.State == PackageUpdateState.Pending)
+                        {
+                            <button type="button" class="svc-chip vm-upd-chip @(updates.Security > 0 ? "vm-upd-chip-security" : "")" @onclick="@(() => SelectTab("software"))"
+                                    title="@(updates.Security > 0 ? T("{0} à mettre à jour, dont {1} de sécurité : voir l'onglet Logiciels", Words.N(updates.Count, T("paquet"), T("paquets")), updates.Security) : T("{0} à mettre à jour : voir l'onglet Logiciels", Words.N(updates.Count, T("paquet"), T("paquets"))))"
+                                    aria-label="@T("{0} mises à jour en attente", updates.Count)">
+                                <i class="bi bi-arrow-up-circle" aria-hidden="true"></i> @T("MAJ · {0}", updates.Count)
+                            </button>
+                        }
+                    </div>
+                }
+                </div>
+                @if (_PackageBar is { } packageBar)
+                {
+                    <div class="vm-head-pkg">
+                        <PackageUpdateBar Task="packageBar" Windows="_Packages?.Windows == true"/>
+                    </div>
+                }
+            </div>
+
+            @* Arming, Refresh and "…" menu (suspend or resume, links to Proxmox, CLI equivalent); the API checks each function again. *@
+            @* A single line: arming, Refresh and "⋯" kept together, never wrapped below; it is the name that shrinks. *@
+            <div class="sheet-actions" data-row-fit="actions">
+                <span class="vm-arming" data-rf-keep><ArmingControl Datacenter="_Datacenter" OnChanged="OnArmingChanged"/></span>
+                @if (CanReadErrors(g))
+                {
+                    @* The last errors of the VM's log (QEMU agent or pct exec), read-only; at the top of the page. *@
+                    <button type="button" class="btn btn-secondary" disabled="@_ReadingErrors" @onclick="ReadErrorsAsync"
+                            title="@(g.Type == GuestType.Lxc ? T("Lit les dernières erreurs du journal du conteneur, sans rien modifier") : T("Lit les dernières erreurs du journal de la VM, sans rien modifier"))">
+                        <i class="bi bi-exclamation-octagon" aria-hidden="true"></i> @T("Dernières erreurs")
+                    </button>
+                }
+                <RefreshButton OnClick="LoadAsync" Loading="@(_Loading)" data-rf-keep />
+                <span class="vm-more-wrap" data-rf-keep data-rf-more-host>
+                <DropdownMenu @ref="_More">
+                    <Trigger Context="menu">
+                        <button class="btn btn-icon page-more-btn @(menu.IsOpen ? "active" : "")" @onclick="menu.Toggle"
+                                title="@T("Autres actions")" aria-label="@T("Autres actions")"
+                                aria-haspopup="menu" aria-expanded="@menu.Expanded">
+                            <i class="bi bi-three-dots"></i>
+                        </button>
+                    </Trigger>
+                    <ChildContent>
+                        @* Paused: "Resume" is in place of "Start", no longer here. *@
+                        @* Not on a container (experimental Proxmox suspend, often refused) nor on a template. *@
+                        @if (g is { Type: GuestType.Qemu, IsTemplate: false } && _Guest.Allows(Capabilities.VmPower) && !_Guest.AllowedActions.Contains(PowerAction.Resume))
+                        {
+                            var suspendWhy = busyReason ?? viewWhy ?? (!_Guest.AllowedActions.Contains(PowerAction.Suspend) ? (g.IsStopped ? T("La VM est arrêtée.") : T("Seulement une VM en marche")) : null);
+                            <DisabledReason Reason="@suspendWhy" Side="true" CssClass="why-block">
+                            <button class="vm-more-item" role="menuitem" disabled="@(powerOff || suspendWhy is not null)"
+                                    @onclick="() => PowerAsync(PowerAction.Suspend)" title="@(locked ? GuestLockRules.Tooltip : suspendWhy ?? T("Mettre en pause, la RAM est gardée"))">
+                                <i class="bi bi-pause-fill"></i> @T("Suspendre")
+                            </button>
+                            </DisabledReason>
+                        }
+                        @if (g is { Type: GuestType.Qemu, IsTemplate: false } && _Guest.Allows(Capabilities.VmConfig) && IsoRules.Loaded(_Guest.Disks).Count > 0)
+                        {
+                            @* Infrequent: "Eject all" here; "Insert a CD" stays in Resources. *@
+                            <DisabledReason Reason="@(busyReason ?? viewWhy)" Side="true" CssClass="why-block">
+                            <button class="vm-more-item" role="menuitem" disabled="@(busyReason is not null || _Access.IsViewingAs)" @onclick="EjectAllAsync"
+                                    title="@(locked ? GuestLockRules.Tooltip : T("Retirer les ISO de tous les lecteurs CD"))">
+                                <i class="bi bi-eject" aria-hidden="true"></i> @T("Tout éjecter")
+                            </button>
+                            </DisabledReason>
+                        }
+                        @if (_Guest.Allows(Capabilities.VmConfig) && !g.IsTemplate)
+                        {
+                            @* Update the packages: blue like every "Update"; greyed out with its reason. *@
+                            var packagesWhy = busyReason ?? PackagesBlocked ?? (_Access.IsViewingAs ? T("Lecture seule (voir comme)") : null);
+                            <DisabledReason Reason="@packagesWhy" Side="true" CssClass="why-block">
+                            <button class="vm-more-item act-blue" role="menuitem" disabled="@(packagesWhy is not null || _Packages is null)" @onclick="OpenPackagesAsync"
+                                    title="@(packagesWhy ?? (_Packages?.Windows == true ? T("Windows Update par l'agent QEMU : tout, ou la sécurité seulement ; snapshot avant") : T("apt ou dnf par l'agent QEMU : tout, ou la sécurité seulement ; snapshot avant")))">
+                                <i class="bi @CommandIcons.UpdatePackages" aria-hidden="true"></i> @(_Packages?.Windows == true ? T("Mettre à jour Windows") : T("Mettre à jour les paquets"))
+                            </button>
+                            </DisabledReason>
+                            @if (_DistOffer is { } dist)
+                            {
+                                @* Upgrade the release: only for a recognized Debian with a newer version in the rules. *@
+                                <DisabledReason Reason="@(busyReason ?? (_Access.IsViewingAs ? T("Lecture seule (voir comme)") : null))" Side="true" CssClass="why-block">
+                                <button class="vm-more-item act-blue" role="menuitem" disabled="@(busyReason is not null || _Access.IsViewingAs)" @onclick="OpenDistUpgradeAsync"
+                                        title="@T("{0} → {1} : contrôles lus d'abord, snapshot obligatoire", dist.From ?? "", dist.To ?? "")">
+                                    <i class="bi bi-box-arrow-in-up" aria-hidden="true"></i> @T("Monter de version")
+                                </button>
+                                </DisabledReason>
+                            }
+                        }
+                        @if (_Guest.Allows(Capabilities.VmCommand) && !g.IsTemplate)
+                        {
+                            @* Run a command: one VM per command; stopped, the window says why nothing is sent. *@
+                            <DisabledReason Reason="@viewWhy" Side="true" CssClass="why-block">
+                            <button class="vm-more-item" role="menuitem" disabled="@(_Access.IsViewingAs)" @onclick="OpenCommandAsync"
+                                    title="@T("Commande dans la VM, par l'agent QEMU ou pct exec : armée et auditée")">
+                                <i class="bi bi-terminal" aria-hidden="true"></i> @T("Lancer une commande")
+                            </button>
+                            </DisabledReason>
+                        }
+                        @if ((_Guest.Allows(Capabilities.AppInstall) || _Access.Has(Capabilities.AppTemplatesManage)) && g.Type == GuestType.Qemu && !g.IsTemplate)
+                        {
+                            @* Install an application: a template open to the person, played by the QEMU agent in a job. *@
+                            <DisabledReason Reason="@viewWhy" Side="true" CssClass="why-block">
+                            <button class="vm-more-item" role="menuitem" disabled="@(_Access.IsViewingAs)" @onclick="OpenAppInstallAsync"
+                                    title="@T("Installer une application depuis un modèle : armé et audité")">
+                                <i class="bi bi-box-arrow-down" aria-hidden="true"></i> @T("Installer une application")
+                            </button>
+                            </DisabledReason>
+                        }
+                        @if (_Guest.Allows(Capabilities.VmConfig) && !g.IsTemplate && _Packages?.Windows == true)
+                        {
+                            @* Windows Defender: Windows VM only; the window reads the state and says what to do without an agent. *@
+                            <DisabledReason Reason="@viewWhy" Side="true" CssClass="why-block">
+                            <button class="vm-more-item" role="menuitem" disabled="@(_Access.IsViewingAs)" @onclick="OpenDefenderAsync"
+                                    title="@T("Protection en temps réel de Windows Defender : état, désactiver ou réactiver")">
+                                <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Windows Defender")
+                            </button>
+                            </DisabledReason>
+                        }
+                        @if (_Guest.Allows(Capabilities.VmCreate))
+                        {
+                            <DisabledReason Reason="@(busyReason ?? viewWhy)" Side="true" CssClass="why-block">
+                            <button class="vm-more-item" role="menuitem" disabled="@(busyReason is not null || _Access.IsViewingAs)" @onclick="OpenCloneAsync"
+                                    title="@(g.IsTemplate ? T("Nouvelle VM tirée de ce modèle") : (g.Type == GuestType.Lxc ? T("Copie complète du conteneur") : T("Copie complète de la VM")))">
+                                <i class="bi bi-copy" aria-hidden="true"></i> @T("Cloner")
+                            </button>
+                            </DisabledReason>
+                        }
+                        @if (_CanSeeMigration && !_Guest.Allows(Capabilities.VmPower))
+                        {
+                            @* Without the power buttons, "Migrate" is placed here, greyed out without the function. *@
+                            var migrateWhy = busyReason ?? MigrateWhy;
+                            <DisabledReason Reason="@migrateWhy" Side="true" CssClass="why-block">
+                            <button class="vm-more-item act-violet" role="menuitem" disabled="@(migrateWhy is not null)" @onclick="OpenMigrationAsync"
+                                    title="@(migrateWhy is null ? T("Plan de migration : cibles, RAM après migration, verdict") : null)">
+                                <i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Migrer")
+                            </button>
+                            </DisabledReason>
+                        }
+                        @if (_Guest.Allows(Capabilities.VmMigrate))
+                        {
+                            @* "Relocate" to another datacenter: secondary action, here rather than next to "Migrate". *@
+                            var relocateWhy = busyReason ?? (g.IsTemplate ? T("Modèle : il se clone, il ne déménage pas") : _Access.IsViewingAs ? T("Lecture seule (voir comme)") : null);
+                            <DisabledReason Reason="@relocateWhy" Side="true" CssClass="why-block">
+                            <button class="vm-more-item" role="menuitem" disabled="@(relocateWhy is not null)" @onclick="OpenRelocationAsync"
+                                    title="@T("Déménager : vers un autre datacenter")">
+                                <i class="bi @CommandIcons.Relocate" aria-hidden="true"></i> @T("Déménager")
+                            </button>
+                            </DisabledReason>
+                        }
+                        @if (g is { IsTemplate: false } && _Guest.Allows(Capabilities.VmConfig))
+                        {
+                            <DisabledReason Reason="@viewWhy" Side="true" CssClass="why-block">
+                            <button class="vm-more-item" role="menuitem" disabled="@_Access.IsViewingAs" @onclick="OpenDockerConnectAsync"
+                                    title="@T("Lire les conteneurs Docker de cette VM : la fenêtre de connexion de la page Docker")">
+                                <i class="bi bi-box-seam" aria-hidden="true"></i> @T("Connecter à Docker")
+                            </button>
+                            </DisabledReason>
+                        }
+                        @if (HasProxmoxLinks && _Guest.Allows(Capabilities.VmPower))
+                        {
+                            <span class="vm-more-separator" role="separator"></span>
+                        }
+                        @if (_Guest.ConsoleUrl is { } console)
+                        {
+                            <a class="vm-more-item" role="menuitem" href="@console" target="_blank" rel="noopener" title="@T("Console dans l'interface Proxmox")">
+                                @T("Console Proxmox") <i class="bi bi-arrow-up-right" aria-hidden="true"></i>
+                            </a>
+                        }
+                        @if (WebLinks.HasUi(_Datacenter))
+                        {
+                            <a class="vm-more-item" role="menuitem" href="@WebLinks.Guest(_Datacenter, g.Type, g.VmId)" target="_blank" rel="noopener"
+                               title="@T("Ouvrir la VM dans l'interface Proxmox")">
+                                @T("Ouvrir dans Proxmox") <i class="bi bi-arrow-up-right" aria-hidden="true"></i>
+                            </a>
+                        }
+                        @if (HasProxmoxLinks || _Guest.Allows(Capabilities.VmPower))
+                        {
+                            <span class="vm-more-separator" role="separator"></span>
+                        }
+                        <AuthorizeView Roles="@UserRoles.ScheduleGuestActions">
+                            @* Schedule an action: the planner page prefilled with this VM (like the Inventory for ticked VMs); limited account: its VMs. *@
+                            @if (UserRoles.AnyOf(context.User, UserRoles.ScheduleActions) || _Access.PlansOnPart(DatacenterId))
+                            {
+                            <DisabledReason Reason="@(g.IsTemplate ? T("Un template ne se programme pas") : viewWhy)" Side="true" CssClass="why-block">
+                            <button class="vm-more-item" role="menuitem" disabled="@(g.IsTemplate || _Access.IsViewingAs)" @onclick="@(() => _Navigation.NavigateTo(AppLinks.ActionPlannerNew(DatacenterId, [VmId])))"
+                                    title="@(g.IsTemplate ? T("Un modèle ne se programme pas") : _Access.IsViewingAs ? T("Lecture seule (voir comme)") : T("Programmer une suite d'actions sur cette VM"))">
+                                <i class="bi bi-calendar-plus" aria-hidden="true"></i> @T("Programmer une action")
+                            </button>
+                            </DisabledReason>
+                            }
+                        </AuthorizeView>
+                        <AuthorizeView Roles="@UserRoles.ReadAudit">
+                            <button class="vm-more-item" role="menuitem" @onclick="OpenOperationsAsync"
+                                    title="@(g.Type == GuestType.Lxc ? T("Dernières opérations du conteneur, avec leur n°") : T("Dernières opérations de la VM, avec leur n°"))">
+                                <i class="bi bi-hash" aria-hidden="true"></i> @T("Opérations")
+                            </button>
+                        </AuthorizeView>
+                        <button class="vm-more-item" role="menuitem" @onclick="() => _Cli?.OpenAsync() ?? Task.CompletedTask"
+                                title="@T("Commandes Proxmox équivalentes")">
+                            <i class="bi bi-terminal" aria-hidden="true"></i> @T("Équivalent CLI")
+                        </button>
+                        @if (_Guest.Allows(Capabilities.VmConfig) && !_Access.IsViewingAs)
+                        {
+                            @* Proxmox protection: next to Delete, which it greys out; set or removed in one window (arming). *@
+                            <span class="vm-more-separator" role="separator"></span>
+                            <DisabledReason Reason="@busyReason" Side="true" CssClass="why-block">
+                            <button class="vm-more-item" role="menuitem" disabled="@(busyReason is not null)" @onclick="ToggleProtectionAsync"
+                                    title="@(_Guest.Protected ? T("Rendre possibles la suppression et la restauration par-dessus") : ProtectedReason)">
+                                <i class="bi @(_Guest.Protected ? CommandIcons.Unprotect : CommandIcons.Protect)" aria-hidden="true"></i> @(_Guest.Protected ? T("Retirer la protection") : T("Protéger"))
+                            </button>
+                            </DisabledReason>
+                            @if (g is { Type: GuestType.Qemu, IsTemplate: false })
+                            {
+                                @* Convert to template: stopped VM, no way back, name retyped, arming and log. *@
+                                var templateWhy = busyReason ?? (g.IsStopped ? null : T("Arrêtez la VM d'abord"));
+                                <DisabledReason Reason="@templateWhy" Side="true" CssClass="why-block">
+                                <button class="vm-more-item" role="menuitem" disabled="@(templateWhy is not null)" @onclick="ConvertToTemplateAsync"
+                                        title="@(templateWhy ?? T("La VM devient un template à cloner : sans retour"))">
+                                    <i class="bi @CommandIcons.ConvertToTemplate" aria-hidden="true"></i> @T("Convertir en template")
+                                </button>
+                                </DisabledReason>
+                                @if (_Guest.Allows(Capabilities.VmCreate) && !_Access.LimitedToGroups(Capabilities.VmCreate, _DatacenterRef.Id))
+                                {
+                                    @* Ready-to-use template: function of the whole datacenter, like the API (not for an account limited to its groups): running VM accepted,
+       the assistant works on a copy. *@
+                                    var readyWhy = busyReason ?? (_Access.IsViewingAs ? T("Lecture seule (voir comme)") : null);
+                                    <DisabledReason Reason="@readyWhy" Side="true" CssClass="why-block">
+                                    <button class="vm-more-item" role="menuitem" disabled="@(readyWhy is not null)" @onclick="() => _ReadyDialog!.OpenAsync(_DatacenterRef, g.VmId)"
+                                            title="@(readyWhy ?? T("Copie préparée pour cloud-init, puis modèle : la VM reste intacte"))">
+                                        <i class="bi bi-magic" aria-hidden="true"></i> @T("En faire un modèle prêt à l'emploi")
+                                    </button>
+                                    </DisabledReason>
+                                }
+                            }
+                        }
+                        @* Template member of a group: Clone only, never Delete. *@
+                        @if (_Guest.Allows(Capabilities.VmCreate) && !_Access.IsViewingAs && _Access.CanDeleteGuest(g.DatacenterId, g.VmId, g.Pool))
+                        {
+                            @if (!_Guest.Allows(Capabilities.VmConfig))
+                            {
+                                <span class="vm-more-separator" role="separator"></span>
+                            }
+                            @* Proxmox protection: Proxmox would refuse the deletion (the API too, before it). *@
+                            var deleteWhy = busyReason ?? (_Guest.Protected ? ProtectedReason : null);
+                            <DisabledReason Reason="@deleteWhy" Side="true" CssClass="why-block">
+                            <button class="vm-more-item act-red" role="menuitem" disabled="@(deleteWhy is not null)" @onclick="OpenDeleteAsync"
+                                    title="@(g.IsRunning ? T("Arrêter puis supprimer la VM et ses disques") : T("Supprimer la VM et ses disques (et, au choix, ses sauvegardes PBS)"))">
+                                <i class="bi @CommandIcons.Delete" aria-hidden="true"></i> @T("Supprimer")
+                            </button>
+                            </DisabledReason>
+                        }
+                    </ChildContent>
+                </DropdownMenu>
+                </span>
+            </div>
+        </div>
+
+        @* Banner of the task that locks the VM (backup, migration, snapshot, disk move…), on all tabs. *@
+        @if (locked && _LockInfo is not { Stale: true })
+        {
+            var progress = _LockProgress;
+            var progressText = GuestSheetRules.ProgressText(progress, _LockTask?.Type);
+            <div class="vm-lock" role="status" aria-label="@T("Tâche en cours")">
+                <span class="vm-lock-icon" aria-hidden="true"><i class="bi @LockIcon icon-pulse"></i></span>
+                <span class="vm-lock-body">
+                    <span class="vm-lock-line">
+                        <strong>@GuestSheetRules.LockTitle(g.Lock, _LockTask?.Type)</strong>
+                        @if (progress?.Target is { } target)
+                        {
+                            <span>@(" " + T("vers {0}", target))</span>
+                        }
+                        @if (progressText is not null)
+                        {
+                            <span> · @progressText</span>
+                        }
+                    </span>
+                    <span class="vm-lock-track @(progress?.Fraction is null ? "indeterminate" : "")">
+                        <span class="vm-lock-fill" style="width:@CssLength.Progress(progress?.Fraction)"></span>
+                    </span>
+                    <span class="vm-lock-note">@T("VM verrouillée : modifications bloquées jusqu'à la fin ; console et journaux restent ouverts.")</span>
+                </span>
+                <button type="button" class="btn btn-link btn-sm vm-lock-link" @onclick="ShowLockTaskAsync">@T("Voir la tâche")</button>
+            </div>
+        }
+
+        @if (_Guest.Allows(Capabilities.VmPower))
+        {
+            <PowerButtons Row="true" ShowPower="@(!g.IsTemplate)" Allowed="@(a => !powerOff && _Guest.AllowedActions.Contains(a) && (PowerShown is null || GuestSheetRules.AllowedDuringPowerTask(a)))"
+                          Title="PowerTitle" ShowForceStop="@(PowerShown is not null && _Guest.AllowedActions.Contains(PowerAction.Stop))"
+                          ShowResume="@_Guest.AllowedActions.Contains(PowerAction.Resume)"
+                          ShowReset="@(g.Type != GuestType.Lxc)" OnPower="PowerAsync" ShowMigrate="_CanSeeMigration" MigrateDisabled="@(busyReason is not null || MigrateWhy is not null)"
+                          MigrateTitle="@(busyReason ?? MigrateWhy ?? T("Plan de migration : cibles, RAM après migration, verdict"))" OnMigrate="OpenMigrationAsync"
+                          OnBackup="@(CanBackup ? EventCallback.Factory.Create(this, OpenBackupAsync) : default)"
+                          BackupDisabled="@(busyReason is not null || _Access.IsViewingAs || _Busy)"
+                          BackupTitle="@(busyReason ?? (_Access.IsViewingAs ? T("Lecture seule (voir comme)") : (g.Type == GuestType.Lxc ? T("Sauvegarder le conteneur maintenant (vzdump)") : T("Sauvegarder la VM maintenant (vzdump)"))))"
+                          BackupRunning="@(BackupHolding is not null && _Guest.Allows(Capabilities.TasksStop))"
+                          OnStopBackup="StopRunningBackupAsync" StopBackupDisabled="@(_Access.IsViewingAs || _Busy)"
+                          OnSnapshot="@(_Guest.Allows(Capabilities.VmSnapshots) && !g.IsTemplate ? EventCallback.Factory.Create(this, OpenSnapshot) : default)"
+                          SnapshotDisabled="@(busyReason is not null || _Access.IsViewingAs)"
+                          SnapshotTitle="@(busyReason ?? (_Access.IsViewingAs ? T("Lecture seule (voir comme)") : T("Prendre un snapshot : onglet Snapshots, nom à taper")))"
+                          OnSnapshotLast="@(_Guest.Allows(Capabilities.VmSnapshots) && !g.IsTemplate ? EventCallback.Factory.Create<SnapshotLastAction>(this, OpenSnapshotLastAsync) : default)"
+                          SnapshotLastHeader="@(_SnapshotList is null ? T("Lecture des snapshots") : SnapshotLastRules.Header(SnapshotLastRules.Last(_SnapshotList)))"
+                          SnapshotLastWhy="@SnapshotLastRules.Unavailable(_SnapshotList)" SnapshotLastCanDelete="@_Guest.Allows(Capabilities.VmSnapshotsDelete)"/>
+        }
+
+        @if (_NoteEditing)
+        {
+            @* Adding, or editing a note already written: the same input, the text taken up; it replaces the Notes card. *@
+            <GuestNoteEditor Guest="_Guest" Datacenter="_DatacenterRef" Initial="@_Guest.Description" OnCancel="() => _NoteEditing = false" OnSaved="OnNoteSavedAsync"/>
+        }
+
+        @* Notes and firewall at the top of the page: the 1st line of the notes, the rest in one click. *@
+        @if (!string.IsNullOrWhiteSpace(_Guest.Description) || _Guest.FirewallEnabled is not null)
+        {
+            <div class="vm-head-cards">
+                @if (!string.IsNullOrWhiteSpace(_Guest.Description) && !_NoteEditing)
+                {
+                    var notes = _Guest.Description.Trim();
+                    var firstLine = notes.Split('\n')[0].Trim();
+                    var more = notes.Length > firstLine.Length;
+                    var editable = CanEditNote && busyReason is null;
+                    @* One line: a click edits it (if allowed); several: a click expands them, the pencil edits them. *@
+                    <button type="button" class="vm-head-card vm-head-notes @(_NotesOpen ? "open" : "")" @onclick="() => OnNotesClick(more)"
+                            disabled="@(!more && !editable)" aria-expanded="@(_NotesOpen ? "true" : "false")"
+                            title="@(more ? _NotesOpen ? T("Replier les notes") : T("Toutes les notes") : editable ? T("Modifier la note") : NoteWhy(busyReason))">
+                        <strong>@T("Notes")</strong>
+                        @if (_NotesOpen)
+                        {
+                            <pre class="vm-head-notes-text">@notes</pre>
+                        }
+                        else
+                        {
+                            <span class="vm-head-card-text">@firstLine</span>
+                            @if (more)
+                            {
+                                @* Notes on several lines: only the 1st is shown, the arrow says there are others. *@
+                                <i class="bi bi-chevron-down vm-head-notes-more" aria-hidden="true"></i>
+                            }
+                        }
+                    </button>
+                    @if (CanEditNote)
+                    {
+                        <button type="button" class="vm-note-edit" disabled="@(busyReason is not null)" @onclick="() => _NoteEditing = true"
+                                title="@(busyReason ?? T("Modifier la note"))" aria-label="@T("Modifier la note")">
+                            <i class="bi bi-pencil" aria-hidden="true"></i>
+                        </button>
+                    }
+                }
+            </div>
+        }
+    </section>
+
+    @* Tabs (DetailTabs, like the node and datacenter pages): pills of the number of services, of snapshots and of the age of the last backup. *@
+    <DetailTabs AriaLabel="@T("Onglets de la VM")" Current="@CurrentTab" Items="SheetTabs" OnSelect="SelectTab"/>
+
+    @if (CurrentTab == "summary")
+    {
+        @* Usage tiles: their stat in the panel on the right; in the side-by-side view (Embedded), the VM's stats page. *@
+        <CascadingValue Value="Slide" IsFixed="true">
+            <GuestSummaryTab @key="SheetKey" Guest="_Guest" ReadToken="_RefreshToken" Datacenter="_DatacenterRef" Locked="locked" BusyReason="@busyReason" OnChanged="LoadAsync" OnShowTasks="@(() => SelectTab("tasks"))"
+                             OnAddDisk="@(_Guest.Allows(Capabilities.VmDisks) ? EventCallback.Factory.Create(this, OpenAddDiskAsync) : default)"
+                             OnAddNetwork="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create(this, OpenAddNetworkAsync) : default)"
+                             OnEditNetwork="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create<GuestNetwork>(this, OpenEditNetworkAsync) : default)"
+                             OnRemoveDisk="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create<string>(this, RemoveDiskAsync) : default)"
+                             OnEditDisk="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create<GuestDisk>(this, d => _EditDiskDialog?.ShowAsync(d) ?? Task.CompletedTask) : default)"
+                             OnDetachDisk="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create<GuestDisk>(this, d => _DetachDiskDialog?.ShowAsync(d) ?? Task.CompletedTask) : default)"
+                             OnAttachDisk="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create<GuestDisk>(this, d => _AttachDiskDialog?.ShowAsync(d) ?? Task.CompletedTask) : default)"
+                             OnBootOrder="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create(this, () => _BootOrderDialog?.ShowAsync() ?? Task.CompletedTask) : default)"
+                             OnMoveDisks="OpenDisksMoveAsync" OnOpenHa="OpenHaAsync" HaPending="_HaPending is not null" Addresses="_Addresses" TasksRead="_TasksRead"
+                             Services="_Services" OnShowServices="@(() => SelectTab("services"))" OnShowPending="OpenRebootAsync" OnAgentRestart="OpenAgentAsync"/>
+        </CascadingValue>
+        @if (!Embedded)
+        {
+            <StatsSlide Host="Slide"/>
+        }
+    }
+    else
+    {
+        @* Key = the displayed VM (not the address): moving to another VM recreates the tab (console, firewall, snapshots… of the previous one closed). *@
+        <div class="vm-tab-card" role="tabpanel" @key="SheetKey">
+            @switch (CurrentTab)
+            {
+                case "services":
+                    @if (_Client is { } probeClient)
+                    {
+                        <AuthorizeView Roles="@UserRoles.ReadProbes">
+                            <Wilco.Pages.Clients.ProbesPanel Compact ClientCode="@probeClient.Code" DatacenterId="@DatacenterId" VmId="@VmId"/>
+                        </AuthorizeView>
+                    }
+                    <GuestServicesTab Guest="_Guest" Datacenter="_DatacenterRef" Services="_Services" Locked="locked"
+                                      OnRefreshed="@(read => _Services = read)" OnChanged="LoadAsync" OnAgentRestart="OpenAgentAsync"/>
+                    break;
+                case "software":
+                    @* Update the packages (reading banner) and "Update <paquet>" of a vulnerability: the packages window, same reason as the ⋯ menu. *@
+                    var canPackages = _Guest.Allows(Capabilities.VmConfig) && !_Guest.Summary.IsTemplate;
+                    <GuestSoftwareTab Guest="_Guest" Datacenter="_DatacenterRef" Software="_Software" OnRefreshed="OnSoftwareRefreshedAsync" Packages="_Packages"
+                                      OnUpdatePackages="@(canPackages ? EventCallback.Factory.Create(this, OpenPackagesAsync) : default)"
+                                      OnUpdatePackage="@(canPackages ? EventCallback.Factory.Create<FixDto>(this, OpenPackageAsync) : default)"
+                                      UpdateBlocked="@(busyReason ?? PackagesBlocked ?? (_Access.IsViewingAs ? T("Lecture seule (voir comme)") : null))"/>
+                    break;
+                case "snapshots":
+                    <GuestSnapshotsTab Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync" FocusName="_FocusSnapshotName"/>
+                    break;
+                case "backups":
+                    <GuestBackupsTab Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" Jobs="_Jobs" ReadsJobs="ReadsJobs" Known="_BackupsKnown"
+                                     OnReloadJobs="LoadJobsAsync" OnJobsChanged="OnJobsChanged"
+                                     OnBackupsChanged="OnBackupsChanged"/>
+                    break;
+                case "firewall":
+                    <GuestFirewallTab Guest="_Guest" Datacenter="_DatacenterRef" BusyReason="@busyReason" OnChanged="LoadAsync"/>
+                    break;
+                case "tasks":
+                    <GuestTasksTab Guest="_Guest"/>
+                    break;
+                case "console":
+                    <GuestConsoleTab Guest="_Guest" Datacenter="_DatacenterRef"/>
+                    break;
+                default:
+                    @* Tab of a module (Entities/Modules, VmTabs). *@
+                    <ModuleSlotView Slot="@Entities.Modules.ModuleSlots.VmTab" Id="@CurrentTab" Values="@(new Dictionary<string, object?> { ["Guest"] = _Guest, ["Datacenter"] = _DatacenterRef })"/>
+                    break;
+            }
+        </div>
+    }
+
+    @if (_Guest.Allows(Capabilities.VmDisks))
+    {
+        <GuestDisksMoveDialog @ref="_DisksDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" SnapshotNames="@(_SnapshotList?.Select(s => s.Name).ToList())" OnChanged="OnOperationDoneAsync"/>
+        <GuestAddDiskDialog @ref="_AddDiskDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
+    }
+    @* "Clone" of the "…" menu: the same function as its entry (Create VMs), not the disks one. *@
+    @if (_Guest.Allows(Capabilities.VmCreate))
+    {
+        <GuestCloneDialog @ref="_CloneDialog" Guest="_Guest" Datacenter="_DatacenterRef" OnChanged="OnOperationDoneAsync"/>
+    }
+    <GuestMigrationDialog @ref="_MigrationDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
+    @if (_Guest.Allows(Capabilities.VmMigrate))
+    {
+        <RelocationDialog @ref="_RelocationDialog" Source="_DatacenterRef" Guests="[_Guest.Summary]" OnChanged="OnOperationDoneAsync"/>
+    }
+    @if (_Guest.Allows(Capabilities.VmConfig))
+    {
+        <GuestAddNetworkDialog @ref="_AddNetworkDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
+        <GuestEditDiskDialog @ref="_EditDiskDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
+        <GuestDetachDiskDialog @ref="_DetachDiskDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
+        <GuestAttachDiskDialog @ref="_AttachDiskDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
+        <GuestBootOrderDialog @ref="_BootOrderDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"
+                              OnAddCloudInit="@(() => _CloudInitDriveDialog?.ShowAsync() ?? Task.CompletedTask)"/>
+        <GuestCloudInitDriveDialog @ref="_CloudInitDriveDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
+        <GuestPackagesDialog @ref="_PackagesDialog"/>
+        <GuestDistUpgradeDialog @ref="_DistDialog"/>
+        <GuestDefenderDialog @ref="_DefenderDialog" Guest="_Guest" Datacenter="_DatacenterRef"/>
+    }
+    @if (_Guest.Allows(Capabilities.VmCommand))
+    {
+        <GuestCommandDialog @ref="_CommandDialog" Guest="_Guest" Datacenter="_DatacenterRef"/>
+        <AppInstallDialog @ref="_AppInstallDialog" Guest="_Guest" Datacenter="_DatacenterRef"/>
+    }
+    @if (_Guest.Allows(Capabilities.VmHa))
+    {
+        <GuestHaDialog @ref="_HaDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked || _HaPending is not null" OnApplied="WaitHaAsync" OnChanged="LoadAsync"/>
+    }
+    <DockerConnectDialog @ref="_DockerConnect" PublicKey="@_DockerKey" OnSaved="OnDockerConnectedAsync"/>
+    @if (_BackupData is not null)
+    {
+        <GuestBackupDialog @ref="_BackupDialog" Guest="_Guest" Datacenter="_DatacenterRef" Data="_BackupData" Locked="Locked"/>
+    }
+    <GuestStaleLockDialog @ref="_StaleDialog" Guest="_Guest" Datacenter="_DatacenterRef" Lock="_LockInfo" Tasks="_RecentTasks"
+                          ShowLog="ShowTaskLogAsync" OnChanged="OnUnlockedAsync"/>
+    <GuestTagsPoolDialog @ref="_TagsPoolDialog" Guest="_Guest" Datacenter="_DatacenterRef" OnChanged="LoadAsync"/>
+    <GuestRenameDialog @ref="_RenameDialog" Guest="_Guest" Datacenter="_DatacenterRef" OnChanged="LoadAsync" OnRenamed="RenamedAsync"/>
+    @* Pending config changes: Reboot lists them, with "Keep current" and the arming, in a single window. *@
+    <GuestRebootDialog @ref="_RebootDialog" Guest="_Guest" Datacenter="_DatacenterRef" BusyReason="@busyReason" OnChanged="LoadAsync"/>
+    @* QEMU agent changed on a running VM: Restart now, Later or Cancel, in a single armed window. *@
+    <GuestAgentDialog @ref="_AgentDialog" Guest="_Guest" Datacenter="_DatacenterRef" BusyReason="@busyReason" OnChanged="LoadAsync"/>
+    @* ▾ menu of the Snapshot button: roll back to the latest snapshot, and/or delete it, in a single armed window (VM name to retype). *@
+    <SnapshotLastDialog @ref="_SnapshotLastDialog" OnLaunched="@(_ => LoadAsync())"/>
+    <GuestOperationsDialog @ref="_OperationsDialog" Guest="_Guest" Datacenter="_DatacenterRef" ShowLog="ShowTaskLogAsync"/>
+    <TaskLogDialog @ref="_LogDialog"/>
+}

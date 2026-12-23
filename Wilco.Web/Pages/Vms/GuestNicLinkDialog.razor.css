@@ -1,0 +1,6 @@
+.gnl-card { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: var(--radius-10); background: var(--bg-secondary); font-size: 0.875rem; }
+.gnl-lead { margin: 0.75rem 0; color: var(--text-muted); }
+
+/* Same IP address as a running machine: orange, never red (a warning, not a refusal). */
+.gnl-warning { display: flex; gap: 0.5rem; align-items: flex-start; margin: 0 0 0.75rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-10); background: var(--warning-bg); color: var(--warning-text); font-size: 0.875rem; }
+.gnl-warning ul { margin: 0.25rem 0; padding-left: 1.125rem; }

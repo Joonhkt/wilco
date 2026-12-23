@@ -1,0 +1,278 @@
+@*
+    Links view: detail of a link below the diagram, read only: the path from the Internet (verdict of each
+    hop), the Proxmox firewall rules of the deciding VM in order (the one that applies highlighted, or the policy), and the reverse
+    proxy in front of the service. "Open the Firewall tab" leads to the tab of the page, where changes are made.
+*@
+<section class="lkv-card lkd" aria-label="@T("Détail du lien")">
+    <div class="lkd-head">
+        <h2 class="lkv-title"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> <span>@Title<span class="lkv-dot">.</span></span></h2>
+        @if (Link.Firewall is { Verdict: not LinkVerdict.Unknown } verdict)
+        {
+            @LinksView.Chip(verdict.Verdict)
+            <span class="lkv-rule">@LinksView.RuleText(verdict)</span>
+        }
+        <span class="lkd-spacer"></span>
+        @if (Link.Firewall is { Rules.Count: > 0 })
+        {
+            <CsvExportButton FileName="regles-pare-feu" Build="BuildRulesCsv"/>
+        }
+        <button type="button" class="btn btn-sm btn-secondary" @onclick="OnClose"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+    </div>
+    <div class="lkd-grid @(Proxies ? "" : "lkd-grid-2")">
+        <div class="lkd-col">
+            <div class="lkd-chain">
+                @{ var first = Hops[0].From; }
+                <div class="lkd-node">
+                    <i class="bi @(first.Kind == LinkEndKind.Internet ? "bi-globe2" : IsProxy(first) ? "bi-signpost-split" : "bi-hdd-network")" aria-hidden="true"></i>
+                    <span><strong>@first.Name</strong><em>@NodeSub(first, Hops[0])</em></span>
+                </div>
+                @foreach (var hop in Hops)
+                {
+                    var current = ReferenceEquals(hop, Link);
+                    <div class="lkd-hop @(current ? "lkd-hop-cur" : "")">
+                        @if (hop.Firewall is { Verdict: not LinkVerdict.Unknown } f)
+                        {
+                            @LinksView.Chip(f.Verdict)
+                        }
+                        <span class="lkd-hop-l">@HopText(hop)</span>
+                    </div>
+                    <div class="lkd-node @(current ? "lkd-node-cur" : "")">
+                        <i class="bi @(IsProxy(hop.To) ? "bi-signpost-split" : "bi-hdd-network")" aria-hidden="true"></i>
+                        <span><strong>@hop.To.Name</strong><em>@(hop.Published?.Site.Host ?? $"{T(hop.Service)} · {hop.Port}")</em></span>
+                    </div>
+                }
+            </div>
+        </div>
+        <div class="lkd-col">
+            @Firewall()
+        </div>
+        @if (Proxies)
+        {
+            <div class="lkd-col">
+                @Proxy()
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public GuestLinkDto Link { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public LinksDto Links { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    private string Title => $"{Link.From.Name} → {Link.To.Name} · {T(Link.Service)} {Link.Port}";
+
+    /// <summary>Reverse proxies read: third block.</summary>
+    private bool Proxies => Links.Proxies.Count > 0 || Links.Sites.Count > 0;
+
+    private static LinkEndDto Box(LinkEndDto end) => end.Container is null ? end : end with { Container = null };
+
+    private bool IsProxy(LinkEndDto end) => Links.Proxies.Any(p => p.Key == Box(end).Key);
+
+    /// <summary>Hops from the Internet: the link from the Internet to the proxy when the link starts from the proxy, then the link itself.</summary>
+    private IReadOnlyList<GuestLinkDto> Hops =>
+        IsProxy(Link.From) && Links.Links.FirstOrDefault(l => l.From.Kind == LinkEndKind.Internet && Box(l.To).Key == Box(Link.From).Key) is { } entry
+            ? [entry, Link]
+            : [Link];
+
+    private static string NodeSub(LinkEndDto end, GuestLinkDto hop) =>
+        end.Kind == LinkEndKind.Internet ? hop.SourceName is { } firewall ? T("par {0}", firewall) : "" : end.Address ?? "";
+
+    private static string HopText(GuestLinkDto hop) =>
+        $"{T(hop.Service)} {hop.Port}" + (hop.NatPort is { } nat ? $" · {T("NAT {0} → {1}", nat, hop.Port)}" : "");
+
+    private static string Policy(string policy) => policy switch
+    {
+        "ACCEPT" => T("permise"),
+        "REJECT" => T("rejetée"),
+        _ => T("refusée")
+    };
+
+    private static string Action(string action) => action switch
+    {
+        "ACCEPT" => T("accepter"),
+        "REJECT" => T("rejeter"),
+        "DROP" => T("refuser"),
+        _ => action
+    };
+
+    private static string MatchText(LinkRuleMatch match) => match switch
+    {
+        LinkRuleMatch.OtherSource => T("autre source"),
+        LinkRuleMatch.OtherDest => T("autre destination"),
+        LinkRuleMatch.Disabled => T("désactivée"),
+        LinkRuleMatch.Unreadable => T("illisible"),
+        _ => T("ne correspond pas")
+    };
+
+    // Firewall rules of the deciding VM, in order, with what they do for this link.
+    private string BuildRulesCsv() => CsvExport.Build(Link.Firewall?.Rules ?? [],
+    [
+        new CsvColumn<LinkRuleCheckDto>(T("N°"), r => r.Pos + 1), new(T("Groupe"), r => r.Group), new(T("Action"), r => Action(r.Action)),
+        new(T("Quoi"), r => r.What.Length == 0 ? T("tout") : r.What), new(Link.Firewall?.Outgoing == true ? T("Destination") : T("Source"), r => r.Peer ?? T("tous")),
+        new(T("Détail"), r => r.PeerDetail), new(T("Commentaire"), r => r.Comment),
+        new(T("Pour ce lien"), r => r.Match == LinkRuleMatch.Applies ? T("Celle-ci") : MatchText(r.Match))
+    ]);
+
+    private RenderFragment Firewall() => __builder =>
+    {
+        if (Link.Firewall is not { } fw)
+        {
+            <div class="lkd-fwhead"><strong><i class="bi bi-shield" aria-hidden="true"></i> @T("Pare-feu Proxmox")</strong></div>
+            <p class="lkd-explain">@T("Aucune VM de ce lien : le pare-feu Proxmox ne s'applique pas.")</p>
+            return;
+        }
+
+        <div class="lkd-fwhead">
+            <strong><i class="bi bi-shield" aria-hidden="true"></i> @T("Pare-feu Proxmox de {0}", fw.VmName)</strong>
+            @if (fw.GuestEnabled == true)
+            {
+                <span class="badge badge-success"><i class="bi bi-circle-fill vm-fw-on" aria-hidden="true"></i> @T("Activé")</span>
+            }
+            else if (fw.GuestEnabled == false)
+            {
+                <span class="badge badge-secondary"><i class="bi bi-circle-fill vm-fw-off" aria-hidden="true"></i> @T("Désactivé")</span>
+            }
+            @if (fw.GuestEnabled is not null)
+            {
+                <span class="text-muted lkd-small">
+                    @T("Entrée {0} · Sortie {1}", Policy(fw.PolicyIn), Policy(fw.PolicyOut))
+                    @(fw.DatacenterEnabled == true ? " · " + T("Datacenter activé") : fw.DatacenterEnabled == false ? " · " + T("Datacenter éteint") : "")
+                </span>
+            }
+        </div>
+        @switch (fw.Reason)
+        {
+            case LinkVerdictReason.DatacenterOff:
+                <p class="lkd-explain">@T("Le pare-feu du datacenter est éteint : Proxmox n'applique aucune règle, celles des VM comprises. Le lien passe, rien ne le filtre.")</p>
+                break;
+            case LinkVerdictReason.GuestOff:
+                <p class="lkd-explain">@T("Le pare-feu de cette VM est éteint : Proxmox ne filtre rien vers elle. Le lien passe, sans règle qui le dise ; rien ne protège ce port.")</p>
+                break;
+            case LinkVerdictReason.NicOff:
+                <p class="lkd-explain">@T("Aucune carte de cette VM n'a la case « Pare-feu » cochée : Proxmox ne filtre rien vers elle.")</p>
+                break;
+            case LinkVerdictReason.Unread when fw.Rules.Count == 0:
+                <p class="lkd-explain">@T("Pare-feu non lu : le rapport Réseau ne l'a pas encore lu, ou le jeton n'a pas le droit de le lire.")</p>
+                break;
+            default:
+                @Rules(fw)
+                break;
+        }
+        @if (fw is { DatacenterId: { } dc, VmId: { } vmId })
+        {
+            <a class="lkd-open" href="@AppLinks.Guest(dc, vmId, "firewall")"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> @T("Ouvrir l'onglet Pare-feu de {0}", fw.VmName)</a>
+        }
+    };
+
+    private RenderFragment Rules(LinkFirewallDto fw) => __builder =>
+    {
+        <table class="lkd-rules">
+            <thead>
+            <tr><th>@T("N°")</th><th>@T("Action")</th><th>@T("Quoi")</th><th>@(fw.Outgoing ? T("Destination") : T("Source"))</th><th>@T("Pour ce lien")</th></tr>
+            </thead>
+            <tbody>
+            @foreach (var rule in fw.Rules)
+            {
+                var hit = rule.Match == LinkRuleMatch.Applies;
+                <tr class="@(hit ? rule.Action == "ACCEPT" ? "lkd-hit" : "lkd-hit lkd-hit-block" : "lkd-skip")" title="@rule.Comment">
+                    <td>@(rule.Pos + 1)@(rule.Group is { } g ? $" · {g}" : "")</td>
+                    <td>@Action(rule.Action)</td>
+                    <td>@(rule.What.Length == 0 ? T("tout") : rule.What)</td>
+                    <td>
+                        @(rule.Peer ?? T("tous"))
+                        @if (rule.PeerDetail is { } detail)
+                        {
+                            <span class="text-muted">@(" · " + detail)</span>
+                        }
+                    </td>
+                    <td>
+                        @if (hit)
+                        {
+                            <span class="lkv-v @(rule.Action == "ACCEPT" ? "lkv-v-ok" : "lkv-v-block")"><i class="bi @(rule.Action == "ACCEPT" ? "bi-check-lg" : "bi-x-lg")" aria-hidden="true"></i> @T("Celle-ci")</span>
+                        }
+                        else
+                        {
+                            <span class="text-muted">@MatchText(rule.Match)</span>
+                        }
+                    </td>
+                </tr>
+            }
+            @if (fw.Reason == LinkVerdictReason.Policy)
+            {
+                var policy = fw.Outgoing ? fw.PolicyOut : fw.PolicyIn;
+                <tr class="lkd-hit @(policy == "ACCEPT" ? "" : "lkd-hit-block")">
+                    <td>—</td><td>@Action(policy)</td><td>@T("tout le reste")</td><td>@T("tous")</td>
+                    <td>
+                        <span class="lkv-v @(policy == "ACCEPT" ? "lkv-v-ok" : "lkv-v-block")"><i class="bi @(policy == "ACCEPT" ? "bi-check-lg" : "bi-x-lg")" aria-hidden="true"></i> @(fw.Outgoing ? T("Politique de sortie") : T("Politique d'entrée"))</span>
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+        <p class="lkd-explain">@Explain(fw)</p>
+    };
+
+    /// <summary>One sentence: what decides, and for a blocked link seen by Docker alone, what that means.</summary>
+    private string Explain(LinkFirewallDto fw)
+    {
+        var what = $"{T(Link.Service)} {Link.Port}";
+        var text = fw switch
+        {
+            { Reason: LinkVerdictReason.Unread } => T("Une règle cite une liste, un alias ou un port illisible : le verdict n'est pas sûr, la suite n'est pas lue."),
+            { Reason: LinkVerdictReason.Rule, Verdict: LinkVerdict.Allowed } =>
+                T("{0} passe : {1}, première qui correspond (les suivantes ne sont pas lues).", what, LinksView.RuleText(fw)),
+            { Reason: LinkVerdictReason.Rule } => T("{0} est refusé : {1}, première qui correspond.", what, LinksView.RuleText(fw)),
+            { Verdict: LinkVerdict.Allowed } => T("{0} passe : aucune règle ne le vise, la politique le permet.", what),
+            { Outgoing: true } => T("Politique de sortie « {0} » de {1} : aucune règle n'ouvre {2} vers {3}.", Policy(fw.PolicyOut), fw.VmName, Link.Port,
+                Link.To.Address ?? Link.To.Name),
+            _ => T("Politique d'entrée « {0} » de {1} : aucune règle n'ouvre {2} à {3}.", Policy(fw.PolicyIn), fw.VmName, Link.Port,
+                Link.From.Address ?? Link.From.Name)
+        };
+        if (fw.Verdict == LinkVerdict.Blocked && Link.SeenBy.Count == 1 && Link.Source == LinkSource.Docker)
+            text += " " + T("Lien déclaré par Docker Compose, jamais vu en réseau : soit il n'est pas utilisé, soit il est bloqué comme ici.");
+        else if (fw.Verdict == LinkVerdict.Blocked)
+            text += " " + T("Pourtant vu en réseau : connexion ouverte avant la règle, ou autre chemin.");
+        return text;
+    }
+
+    private RenderFragment Proxy() => __builder =>
+    {
+        if (Link.Published is { } published)
+        {
+            <div class="lkd-fwhead">
+                <strong><i class="bi bi-signpost-split" aria-hidden="true"></i> @T("Reverse proxy · {0}", published.ProxyName)</strong>
+                <span class="badge badge-success">@(published.ProxyKind == ReverseProxyKind.HaProxy ? T("lu en SSH") : T("lu par son API"))</span>
+            </div>
+            <dl class="lkd-dl">
+                <dt>@T("Nom public")</dt>
+                <dd>@LinksView.PublishedCell(published.Site with { Others = [], OtherHosts = [] })</dd>
+                <dt>@T("Renvoie vers")</dt>
+                <dd>@published.Site.Targets[0] · @LinksView.EndCell(published.Target ?? Link.To)</dd>
+                @if (published.Site.OtherHosts.Count > 0)
+                {
+                    <dt>@T("Autres noms")</dt>
+                    <dd>@ObjectList.Values(published.Site.OtherHosts)</dd>
+                }
+                <dt>@T("Certificat")</dt>
+                <dd>@(published.LetsEncrypt ? "Let's Encrypt" : "—")</dd>
+            </dl>
+            return;
+        }
+
+        <div class="lkd-fwhead"><strong><i class="bi bi-signpost-split" aria-hidden="true"></i> @T("Reverse proxy")</strong></div>
+        @if (Links.Proxies.FirstOrDefault(p => p.Key == Box(Link.To).Key) is { } proxy)
+        {
+            <p class="lkd-explain">@T("Entrée du proxy : {0} est le reverse proxy « {1} », il sert {2}.", Link.To.Name, proxy.Name, Words.N(proxy.Sites, T("site"), T("sites")))</p>
+        }
+        else
+        {
+            <p class="lkd-explain">@T("Pas publié : aucun reverse proxy lu ne renvoie vers ce serveur. Service interne.")</p>
+        }
+    };
+}

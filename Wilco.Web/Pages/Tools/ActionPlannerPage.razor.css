@@ -1,0 +1,57 @@
+/* Action planner: header, List | Calendar tabs, datacenter segments, schedules table.
+   Theme tokens only; the color of an action is a token set inline (--ap-tone). */
+.ap { display: flex; flex-direction: column; gap: 1rem; padding-bottom: 4rem; }
+.ap-head { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
+.ap-head h1 { margin: 0; }
+.ap-dot { color: var(--primary); }
+.ap-new { margin-left: auto; }
+
+.ap-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+.ap-hint { font-size: 0.8125rem; color: var(--text-muted); }
+.ap-dcs { margin-left: auto; }
+
+.ap-seg { display: inline-flex; flex-wrap: nowrap; gap: 2px; padding: 3px; border-radius: var(--radius-pill); background: var(--bg-secondary); }
+.ap-seg button { padding: 0.2rem 0.75rem; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-secondary); font: inherit; font-size: 0.8125rem; font-weight: 500; cursor: pointer; }
+.ap-seg button.on { background: var(--primary-light); color: var(--primary-dark); font-weight: 600; }
+
+.ap-card { container-type: inline-size; display: flex; flex-direction: column; gap: 0.75rem; padding: 1rem; border-radius: var(--radius-16); background: var(--bg-card); box-shadow: var(--shadow-card); }
+.ap-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+.ap-search { max-width: 14rem; }
+.ap-empty, .ap-foot { margin: 0; font-size: 0.8125rem; color: var(--text-muted); }
+
+.ap-table { margin: 0; }
+.ap-table th { text-align: left; white-space: nowrap; }
+.ap-table td { vertical-align: top; }
+/* One line per cell: Target, When, State never wrap; the secondary columns (DC, Next run)
+   are hidden when the frame narrows (the target and the "when" already say the DC). */
+.ap-table td:not(:first-child) { white-space: nowrap; }
+@container (max-width: 62rem) { .ap-table .ap-col-next { display: none; } }
+@container (max-width: 52rem) { .ap-table .ap-col-dc { display: none; } }
+/* The target icon no longer sticks to the text. */
+.ap-table td > i.bi { margin-right: 0.375rem; }
+.ap-row-link { cursor: pointer; }
+.ap-row-link:hover { background: var(--bg-secondary); }
+.ap-name { display: block; margin-bottom: 0.25rem; }
+.ap-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
+.ap-step { padding: 0.05rem 0.5rem; border-radius: var(--radius-pill); background: var(--bg-secondary); font-size: 0.75rem; }
+.ap-step::before { content: ""; display: inline-block; width: 0.5rem; height: 0.5rem; margin-right: 0.35rem; border-radius: 50%; background: var(--ap-tone, var(--primary)); }
+.ap-arrow { font-size: 0.75rem; color: var(--text-muted); }
+.ap-note { font-size: 0.75rem; color: var(--text-muted); }
+.ap-refused { display: block; margin-top: 0.25rem; font-size: 0.75rem; color: var(--danger-text); }
+.ap-deferred { display: block; margin-top: 0.25rem; font-size: 0.75rem; color: var(--warning-text); }
+.ap-more-col { width: 3.5rem; text-align: right; }
+
+.ap-state { padding: 0.1rem 0.5rem; border-radius: var(--radius-pill); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.ap-state-on { background: var(--success-bg); color: var(--success-text); }
+.ap-state-off { background: var(--bg-secondary); color: var(--text-muted); }
+.ap-state-bad { background: var(--danger-bg); color: var(--danger-text); }
+
+.ap-legend-item { display: inline-flex; align-items: center; gap: 0.3rem; margin-right: 0.75rem; }
+.ap-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+
+/* Calendar, like that of backups: overlaps, unknown duration (lightened color, without an edge stripe). */
+.ap-grow { flex: 1; }
+.ap-pill { padding: 0.15rem 0.625rem; border-radius: var(--radius-pill); background: var(--primary-light); color: var(--primary-dark); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.ap-pill-warning { background: var(--warning-bg); color: var(--warning-text); }
+.ap-key-warning { background: var(--warning); }
+.ap-key-unknown { background: color-mix(in srgb, var(--primary) var(--planning-soft-mix), var(--bg-card)); }

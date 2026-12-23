@@ -1,0 +1,10 @@
+{
+  "Rien n'est encore écrit": "Nothing written yet",
+  "Le journal se remplit dès que l'étape démarre.": "The log fills in as soon as the step starts.",
+  "Copier le journal de cet élément, pour un ticket": "Copy this item's log, for a ticket",
+  "Journal de la sous-tâche": "Sub-task log",
+  "Journal de l'étape": "Step log",
+  "Journal de l'opération": "Operation log",
+  "Journal de l'opération : chaque sous-tâche et étape, horodatées, en direct": "Operation log: every sub-task and step, timestamped, live",
+  "Journal Proxmox de cette ligne": "Proxmox log of this line"
+}

@@ -1,0 +1,124 @@
+@using Entities.Settings
+@inject IProxmoxApiClient _Api
+@inject PublicSettingsState _PublicSettings
+
+@* VM page, Backups tab: the VM's backups as seen by the PBS (namespace, group owner, VMID collisions), per PBS storage
+   of its datacenter. An inconsistent owner announces the failure of the next backups, with the fix. *@
+
+@if (Error is not null)
+{
+    <h3 class="pbsg-title">@T("Côté PBS")</h3>
+    <ApiErrorAlert Error="Error"/>
+}
+else if (Data is { } data && PbsContentRules.ShownGroups(data.Groups) is var groups && (groups.Count > 0 || data.Warnings.Count > 0))
+{
+    <h3 class="pbsg-title">@T("Côté PBS")</h3>
+    @foreach (var warning in data.Warnings)
+    {
+        <div class="alert alert-warning py-2 mb-2"><i class="bi bi-exclamation-triangle"></i> @warning</div>
+    }
+    @if (groups.Count > 0)
+    {
+        @* Same list as the backups above: PBS, group, count, latest; storage, datastore, namespace and owner on hover. *@
+        <div class="pbsg-list">
+            <SortableTable TItem="GuestPbsGroupDto" ExportFileName="sauvegardes-pbs-vm" Items="groups" DefaultSortColumn="PBS_0" ColumnCount="4"
+                           RowCssClass="@(g => g.OwnerAlert is not null ? "pbs-row-alert" : "")">
+                <HeaderTemplate Context="sort">
+                    @sort.Header("PBS", g => g.ServerName)
+                    @sort.Header("Groupe", g => g.Group)
+                    @sort.Header("Snapshots", g => g.Count)
+                    @sort.Header("Dernière", g => g.LastBackup)
+                </HeaderTemplate>
+                <RowTemplate Context="group">
+                    <td title="@GroupTitle(group)">
+                        @if (group.ServerId is { } serverId)
+                        {
+                            <a href="@AppLinks.PbsGroup(serverId, group.Datastore, group.Group, group.Namespace)" title="@T("Contenu du PBS, filtré sur {0}", group.Group)">@group.ServerName</a>
+                        }
+                        else
+                        {
+                            <span class="text-muted">@T("non déclaré")</span>
+                        }
+                    </td>
+                    <td class="fw-semibold" title="@GroupTitle(group)">
+                        @group.Group
+                        @if (group.OwnerAlert is not null)
+                        {
+                            <span class="badge badge-danger"><i class="bi bi-person-x"></i> @T("incohérent")</span>
+                        }
+                    </td>
+                    <td>@(group.Error is null ? DisplayFormat.Count(group.Count) : "—")</td>
+                    <td class="@(group.Error is null && group.Exists ? $"pbs-age-{PbsContentRules.AgeLevel(group.LastBackup, DateTimeOffset.UtcNow, _WarningHours, _AlertHours)}" : "")">
+                        @if (group.Error is { } error)
+                        {
+                            <span class="text-danger small" title="@error"><i class="bi bi-eye-slash"></i> @T("non lisible")</span>
+                        }
+                        else if (group.LastBackup is { } last)
+                        {
+                            @DisplayFormat.DateTime(last)
+                        }
+                        else
+                        {
+                            <span class="text-muted">@T("aucune")</span>
+                        }
+                    </td>
+                </RowTemplate>
+            </SortableTable>
+        </div>
+
+        @foreach (var group in groups.Where(g => g.OwnerAlert is not null))
+        {
+            var alert = group.OwnerAlert!;
+            <div class="alert alert-danger">
+                <p class="mb-2">
+                    <strong>@T("Les prochaines sauvegardes vers « {0} » échoueront.", group.Storage)</strong> @T("Le groupe") <code>@group.Group</code> @T("du namespace")
+                    <code>@PbsContentRules.NamespaceLabel(group.Namespace)</code> @T("appartient à") <code>@alert.Owner</code>@T(", or le stockage sauvegarde avec")
+                    <code>@alert.ExpectedOwner</code> @T(": PBS refuse alors la sauvegarde (« backup owner check failed »).")
+                </p>
+                <p class="mb-1">
+                    @T("Corrigez le propriétaire dans PBS (Datastore « {0} » › Contenu ›", group.Datastore) <em>@T("Changer le propriétaire")</em>@T("), ou avec un compte qui a Datastore.Modify sur ce datastore :")
+                </p>
+                <div class="copy-block"><pre>@alert.ChangeOwnerCommand</pre><CopyButton Text="@alert.ChangeOwnerCommand" Compact Title="@T("Copier la commande")"/></div>
+                <p class="small mb-0 mt-2">
+                    <i class="bi bi-exclamation-triangle"></i> @T("Vérifiez d'abord que ce groupe est bien celui de cette VM : deux clusters dans le même namespace, avec le même VMID, partagent un groupe.")
+                </p>
+            </div>
+        }
+
+        @foreach (var group in groups.Where(g => g.Collisions.Count > 0))
+        {
+            <div class="alert alert-warning">
+                <i class="bi bi-intersect"></i>
+                <span>
+                    <strong>@T("Collision de VMID")</strong> @T("dans le namespace") <code>@PbsContentRules.NamespaceLabel(group.Namespace)</code>
+                    @T("de « {0} » : {1} y sauvegarde(nt) aussi un", group.Datastore, ObjectList.Values(group.Collisions)) <code>@group.Group</code>@T(". Leurs sauvegardes se mélangent : donnez un namespace à chaque cluster (stockage PBS côté PVE).")
+                </span>
+            </div>
+        }
+    }
+}
+
+@code {
+    /// <summary>Hover of a row: PVE storage, datastore, namespace and owner of the group.</summary>
+    private static string GroupTitle(GuestPbsGroupDto group) =>
+        T("Stockage PVE {0} · datastore {1} · namespace {2} · propriétaire {3}", group.Storage, group.Datastore, PbsContentRules.NamespaceLabel(group.Namespace), group.Owner ?? T("inconnu"));
+
+    private long _WarningHours = SettingRules.DefaultInteger(PbsSettings.AgeWarningHours);
+    private long _AlertHours = SettingRules.DefaultInteger(PbsSettings.AgeAlertHours);
+
+    /// <summary>PBS groups of the VM (null: being read).</summary>
+    [Parameter]
+    public GuestPbsBackupsDto? Data { get; set; }
+
+    [Parameter]
+    public ErrorDetail? Error { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if ((await _PublicSettings.GetValuesAsync()) is { } values)
+        {
+            _WarningHours = SettingRules.IntegerOf(PbsSettings.AgeWarningHours, values);
+            _AlertHours = SettingRules.IntegerOf(PbsSettings.AgeAlertHours, values);
+        }
+    }
+}

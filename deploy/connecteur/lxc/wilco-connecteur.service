@@ -1,0 +1,33 @@
+[Unit]
+Description=wilco connector (outbound tunnel to the core)
+After=network-online.target
+Wants=network-online.target
+# Only starts once enrolled (wilco-connecteur enroler … writes the certificate).
+ConditionPathExists=/etc/wilco-connecteur/certificat.pem
+
+[Service]
+Type=simple
+User=wilco
+Group=wilco
+WorkingDirectory=/opt/wilco-connecteur
+ExecStart=/opt/wilco-connecteur/Wilco.Connecteur.Host
+Environment=DOTNET_gcServer=0
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=/etc/wilco-connecteur
+# Vault of the VM (provisioning and people's tokens) and renewed certificate (tls/, read before that of /etc):
+# /var/lib/wilco-connecteur, 0700, the only writable directory (StateDirectory opens it despite ProtectSystem=strict).
+StateDirectory=wilco-connecteur
+StateDirectoryMode=0700
+PrivateTmp=yes
+ProtectHome=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

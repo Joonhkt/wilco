@@ -1,0 +1,295 @@
+@*
+    Load of a datacenter: a Total row then one row per host, two bars per row and no written figure (hover and
+    keyboard focus give the values). CPU and RAM: now, extended by a dotted line up to the maximum of the maxima period (24 h
+    by default), maximum line at the end, like any "max 24 h" bar (UsagePeak; that of the Total is taken on the aggregated series). One color per host (categorical palette of the theme, stable by name order): the Total
+    bar is segmented by host (CPU weighted by cores, RAM in bytes, see NodeLoadSegments). Mark of the RAM threshold on each bar.
+    Node with unreadable statistics (Proxmox returns neither CPU nor RAM: Sys.Audit right of the token, see NodeStatsRules): neither "0 cores" nor
+    empty bars, but "statistics unreadable" and a hatched neutral bar; all nodes affected: one line of explanation.
+*@
+<div class="chart-card load-card">
+    <h3 class="chart-title">
+        <i class="bi bi-buildings"></i>
+        @if (Href is not null)
+        {
+            <a class="text-reset" href="@Href">@Title</a>
+        }
+        else
+        {
+            <span>@Title</span>
+        }
+        @if (OverThreshold > 0)
+        {
+            <span class="badge badge-warning" title="@T("Nœuds au-dessus du seuil RAM")">
+                <i class="bi bi-exclamation-triangle"></i> @T("{0} au-dessus de {1} RAM", OverThreshold, DisplayFormat.WholePercent(RamThreshold))
+            </span>
+        }
+        <span class="chart-legend-inline ms-auto nl-legend">
+            <span><strong>CPU</strong>, <strong>RAM</strong> @T("maintenant") <span class="nl-legend-peak" aria-hidden="true"></span> max @PeakHours h</span>
+            <span><span class="legend-threshold"></span> @T("seuil {0}", DisplayFormat.WholePercent(RamThreshold))</span>
+        </span>
+    </h3>
+
+    @if (Nodes.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucun nœud.")</div>
+    }
+    else
+    {
+        var online = Nodes.Where(n => n.Online).ToList();
+        var cores = online.Sum(n => n.CpuCores);
+        var colors = NodeLoadSegments.Colors(Nodes).ToDictionary(c => c.Node, c => c.Slot, StringComparer.Ordinal);
+        var cpu = NodeLoadSegments.Cpu(Nodes, ClusterCpuPeak);
+        var ram = NodeLoadSegments.Ram(Nodes, ClusterMemPeak);
+        var cpuNow = cores == 0 ? 0 : online.Sum(n => n.CpuUsage * n.CpuCores) / cores;
+        var memUsed = online.Sum(n => n.MemUsed);
+        var memTotal = online.Sum(n => n.MemTotal);
+        var unreadable = NodeStatsRules.Unreadable(Nodes);
+        var allUnreadable = NodeStatsRules.AllUnreadable(Nodes);
+        <div class="nl-rows">
+            @* Labels of the two columns, only once above the bars (each bar keeps its own on a phone, in one column). *@
+            <div class="nl-row nl-head" aria-hidden="true">
+                <span></span>
+                <span>CPU</span>
+                <span>RAM</span>
+            </div>
+            <div class="nl-row nl-total">
+                <div class="nl-name">
+                    <span class="nl-swatch nl-c-total" aria-hidden="true"></span>
+                    <span class="nl-label">
+                        <strong>@T("Total · {0}/{1} {2}", online.Count, Nodes.Count, Words.Of(Nodes.Count, T("nœud"), T("nœuds")))</strong>
+                        @if (allUnreadable)
+                        {
+                            <small>@T("statistiques illisibles")</small>
+                        }
+                        else if (unreadable.Count > 0)
+                        {
+                            <small title="@UnreadableTitle(unreadable)">@T("{0} cœurs · {1} sans statistiques", cores, unreadable.Count)</small>
+                        }
+                        else
+                        {
+                            <small>@T("{0} cœurs", cores)</small>
+                        }
+                    </span>
+                </div>
+                @if (allUnreadable)
+                {
+                    @Unknown("CPU", TotalUnknownTip)
+                    @Unknown("RAM", TotalUnknownTip)
+                }
+                else
+                {
+                    @Metric("CPU", TotalCpuTip(cpu, cpuNow, cores), cpu.Width, cpu.Segments, Permille(cpu.Peak), null, false)
+                    @Metric("RAM", TotalRamTip(ram, memUsed, memTotal), ram.Width, ram.Segments, Permille(ram.Peak), null, true)
+                }
+            </div>
+            @foreach (var node in Nodes.OrderBy(n => n.Name, StringComparer.Ordinal))
+            {
+                var slot = colors.GetValueOrDefault(node.Name, -1);
+                var nodeRam = DisplayFormat.Ratio(node.MemUsed, node.MemTotal);
+                var over = node.Online && nodeRam > RamThreshold;
+                var blind = node is { Online: true, StatsUnavailable: true };
+                <div class="nl-row @(node.Online ? "" : "nl-offline") @(over ? "nl-over" : "") @(blind ? "nl-unknown" : "")">
+                    <div class="nl-name">
+                        <span class="nl-swatch @SlotClass(slot)" aria-hidden="true"></span>
+                        <span class="nl-label">
+                            <a class="text-reset" href="@(AppLinks.NodeInventory(node.DatacenterId, node.Name))"
+                               title="@T("VM de {0}", node.Name)">
+                                @if (over)
+                                {
+                                    <i class="bi bi-exclamation-triangle-fill text-warning" title="@T("RAM au-dessus du seuil de {0}", DisplayFormat.WholePercent(RamThreshold))"></i>
+                                }
+                                <strong>@node.Name</strong>
+                            </a>
+                            @if (blind)
+                            {
+                                <small title="@NodeUnknownTip(node)">@T("{0}/{1} VM · statistiques illisibles", node.RunningGuestCount, node.GuestCount)</small>
+                            }
+                            else
+                            {
+                                <small>@T("{0}/{1} VM · {2} cœurs", node.RunningGuestCount, node.GuestCount, node.CpuCores)</small>
+                            }
+                        </span>
+                    </div>
+                    @if (blind)
+                    {
+                        @Unknown("CPU", NodeUnknownTip(node))
+                        @Unknown("RAM", NodeUnknownTip(node))
+                    }
+                    else if (node.Online)
+                    {
+                        @Metric("CPU", NodeCpuTip(node), Permille(node.CpuUsage) ?? 0, [], Permille(UsagePeak.Shown(node.CpuPeak, node.CpuUsage)), slot, false)
+                        @Metric("RAM", NodeRamTip(node, nodeRam, over), Permille(nodeRam) ?? 0, [], Permille(UsagePeak.Shown(node.MemPeak, nodeRam)), slot, true)
+                    }
+                    else
+                    {
+                        <div class="nl-offline-text"><i class="bi bi-x-circle"></i> @T("hors ligne")</div>
+                    }
+                </div>
+            }
+        </div>
+        @if (allUnreadable)
+        {
+            <p class="nl-stats-note">
+                <i class="bi bi-info-circle" aria-hidden="true"></i>
+                @T("Proxmox renvoie ces nœuds sans CPU ni RAM : le jeton n'a pas le droit") <code>Sys.Audit</code> @T("sur les nœuds (le plus souvent une ACL restée sur") <code>/nodes</code>@T(", qui remplace celle héritée de") <code>/</code>).
+                <a href="/infrastructure?tab=token">@T("Voir les jetons d'API")</a>
+            </p>
+        }
+    }
+</div>
+
+@code {
+    [Parameter]
+    public string Title { get; set; } = "";
+
+    /// <summary>Datacenter page.</summary>
+    [Parameter]
+    public string? Href { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<NodeSummary> Nodes { get; set; } = [];
+
+    /// <summary>RAM threshold (fraction) marked by a mark on each RAM bar (setting "Dashboard RAM threshold").</summary>
+    [Parameter]
+    public double RamThreshold { get; set; } = 0.8;
+
+    /// <summary>Maxima period, in hours (setting "Dashboard maxima period").</summary>
+    [Parameter]
+    public int PeakHours { get; set; } = 24;
+
+    /// <summary>Datacenter CPU at its highest over the period, aggregated series of the nodes (null: not read yet).</summary>
+    [Parameter]
+    public double? ClusterCpuPeak { get; set; }
+
+    [Parameter]
+    public double? ClusterMemPeak { get; set; }
+
+    private int OverThreshold => Nodes.Count(n => n.Online && DisplayFormat.Ratio(n.MemUsed, n.MemTotal) > RamThreshold);
+
+    /// <summary>
+    ///     One measure: label, bar (segments per host for the Total, otherwise the host color), dotted line and line up to the maximum,
+    ///     threshold mark on the RAM. The tooltip opens on hover and keyboard focus; the same text is read by screen readers.
+    /// </summary>
+    private RenderFragment Metric(string label, IReadOnlyList<string> tip, int width, IReadOnlyList<LoadSegment> segments, int? peak, int? slot,
+        bool threshold) => __builder =>
+    {
+        var color = slot is { } own ? SlotClass(own) : "nl-c-total";
+        <div class="nl-metric">
+            <span class="nl-metric-label" aria-hidden="true">@label</span>
+            <span class="nl-bar-wrap" tabindex="0" role="img" aria-label="@string.Join(" · ", tip)">
+                <span class="nl-bar">
+                    @if (segments.Count > 0)
+                    {
+                        @foreach (var segment in segments.Where(s => s.Width > 0))
+                        {
+                            <span class="nl-fill @SlotClass(segment.Slot)" style="width:@Tenths(segment.Width)"></span>
+                        }
+                    }
+                    else if (width > 0)
+                    {
+                        <span class="nl-fill @color" style="width:@Tenths(width)"></span>
+                    }
+                    @if (peak is { } top && top > width)
+                    {
+                        <span class="nl-peak @color" style="width:@Tenths(top - width)"></span>
+                    }
+                </span>
+                @if (peak is { } mark && mark > width)
+                {
+                    <span class="nl-peak-mark @color" style="left:@Tenths(mark)" aria-hidden="true"></span>
+                }
+                @if (threshold)
+                {
+                    <span class="nl-threshold" style="left:@Tenths((int)Math.Round(RamThreshold * 1000))" aria-hidden="true"></span>
+                }
+                <span class="nl-tip" aria-hidden="true">
+                    @foreach (var line in tip)
+                    {
+                        <span>@line</span>
+                    }
+                </span>
+            </span>
+        </div>
+    };
+
+    /// <summary>
+    ///     Hatched neutral bar of a node (or of the total) with unreadable statistics: nothing is measured, nothing is filled; the title says
+    ///     why (the same text is read by screen readers).
+    /// </summary>
+    private RenderFragment Unknown(string label, string tip) => __builder =>
+    {
+        <div class="nl-metric">
+            <span class="nl-metric-label" aria-hidden="true">@label</span>
+            <span class="nl-bar-wrap" tabindex="0" role="img" aria-label="@tip" title="@tip">
+                <span class="nl-bar nl-bar-unknown"></span>
+            </span>
+        </div>
+    };
+
+    private static string TotalUnknownTip =>
+        T("Total · statistiques illisibles : Proxmox ne renvoie ni CPU ni RAM pour les nœuds de ce datacenter (droit Sys.Audit du jeton sur les nœuds)");
+
+    private static string NodeUnknownTip(NodeSummary node) =>
+        T("{0} · statistiques illisibles : Proxmox ne renvoie ni CPU ni RAM pour ce nœud (droit Sys.Audit du jeton sur /nodes/{1})", node.Name, node.Name);
+
+    private static string UnreadableTitle(IReadOnlyList<NodeSummary> nodes) =>
+        T("Cœurs, CPU et RAM inconnus, hors du total : {0} (droit Sys.Audit du jeton)", ObjectList.Values(nodes.Select(n => n.Name)));
+
+    private IReadOnlyList<string> TotalCpuTip(LoadBar cpu, double now, int cores)
+    {
+        var lines = new List<string>
+        {
+            T("Total · CPU : {0} maintenant ({1} cœurs)", DisplayFormat.Percent(now), cores)
+            + (cpu.Peak is { } peak ? T(" · {0} au plus haut sur {1} h", DisplayFormat.Percent(peak), PeakHours) : "")
+        };
+        lines.AddRange(Shares(cpu, s => $"CPU {DisplayFormat.Percent(s.Value)}"));
+        return lines;
+    }
+
+    private IReadOnlyList<string> TotalRamTip(LoadBar ram, long used, long total)
+    {
+        var lines = new List<string>
+        {
+            T("Total · RAM : {0} maintenant ({1} / {2})", DisplayFormat.Percent(ram.Value), DisplayFormat.Bytes(used), DisplayFormat.Bytes(total))
+            + (ram.Peak is { } peak ? T(" · {0} au plus haut sur {1} h", DisplayFormat.Percent(peak), PeakHours) : "")
+        };
+        lines.AddRange(Shares(ram, s => $"RAM {DisplayFormat.Percent(s.Value)}"));
+        return lines;
+    }
+
+    /// <summary>Detail of the Total: the share of each host (rounded to add up to 100%) and its own measure.</summary>
+    private static IEnumerable<string> Shares(LoadBar bar, Func<LoadSegment, string> own)
+    {
+        var shares = NodeLoadSegments.Apportion(bar.Segments.Select(s => s.Share).ToList(), 1000);
+        return bar.Segments.Select((s, i) => T("{0} : {1:0.0} % du total ({2})", s.Node ?? T("Autres nœuds"), shares[i] / 10.0, own(s)));
+    }
+
+    private IReadOnlyList<string> NodeCpuTip(NodeSummary node) =>
+    [
+        UsagePeak.Shown(node.CpuPeak, node.CpuUsage) is { } peak && node.CpuPeak is not null
+            ? T("{0} · CPU : {1} maintenant · {2} au plus haut sur {3} h", node.Name, DisplayFormat.Percent(node.CpuUsage), DisplayFormat.Percent(peak), PeakHours)
+            : T("{0} · CPU : {1} maintenant (historique pas encore lu)", node.Name, DisplayFormat.Percent(node.CpuUsage)),
+        T("{0} cœurs", node.CpuCores)
+    ];
+
+    private IReadOnlyList<string> NodeRamTip(NodeSummary node, double ram, bool over)
+    {
+        var lines = new List<string>
+        {
+            T("{0} · RAM : {1} maintenant ({2} / {3})", node.Name, DisplayFormat.Percent(ram), DisplayFormat.Bytes(node.MemUsed), DisplayFormat.Bytes(node.MemTotal))
+            + (UsagePeak.Shown(node.MemPeak, ram) is { } peak && node.MemPeak is not null ? T(" · {0} au plus haut sur {1} h", DisplayFormat.Percent(peak), PeakHours) : "")
+        };
+        if (over)
+            lines.Add(T("Au-dessus du seuil de {0}", DisplayFormat.WholePercent(RamThreshold)));
+        return lines;
+    }
+
+    /// <summary>Color of a host: slot of the categorical palette (proxmox.css), "others" beyond.</summary>
+    private static string SlotClass(int slot) => slot is >= 0 and < NodeLoadSegments.Slots
+        ? string.Create(CultureInfo.InvariantCulture, $"nl-c{slot + 1}")
+        : "nl-c-other";
+
+    private static int? Permille(double? fraction) => fraction is { } f ? (int)Math.Round(Math.Clamp(f, 0, 1) * 1000) : null;
+
+    private static string Tenths(int permille) => string.Create(CultureInfo.InvariantCulture, $"{Math.Clamp(permille, 0, 1000) / 10.0:0.#}%");
+}

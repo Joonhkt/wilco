@@ -1,0 +1,103 @@
+/* Datacenter choice of Load: the same square and the same list as the maintenance wizard (NodeMaintenanceWizard.razor.css), without the second square. */
+.mw-pick {
+    align-items: center;
+    gap: 1.375rem;
+    padding: 2.25rem 1.75rem 2rem;
+}
+
+.mw-pick-lead { margin: 0; font-size: 0.9375rem; color: var(--text-muted); text-align: center; }
+.mw-pick-note { margin: 0; font-size: 0.8125rem; color: var(--text-muted); text-align: center; }
+
+.mw-pick-col { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+
+.mw-square-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: center;
+    cursor: pointer;
+}
+
+.mw-square {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 96px;
+    height: 96px;
+    border-radius: var(--radius-20);
+    background: var(--btn-secondary-bg);
+    box-shadow: 0 0 0 4px var(--bg-card);
+    color: var(--text-muted);
+    font-size: 2.25rem;
+    transition: background var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.mw-square-on .mw-square { background: var(--primary-fill); color: var(--on-primary); }
+.mw-square-btn b { font-size: 1rem; font-weight: 600; }
+.mw-square-btn:not(.mw-square-on) b { color: var(--text-muted); font-weight: 500; }
+.mw-square-btn:not(:disabled):hover .mw-square { box-shadow: 0 0 0 4px var(--bg-card), 0 0 0 9px color-mix(in srgb, var(--primary) 25%, transparent); }
+.mw-square-btn:focus-visible { outline: none; }
+.mw-square-btn:focus-visible .mw-square { outline: 2px solid var(--border-focus); outline-offset: 6px; }
+.mw-square-btn:disabled { cursor: not-allowed; opacity: 0.55; }
+
+.mw-pick-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: max-content;
+    min-width: min(300px, 100%);
+    max-width: min(28rem, 100%);
+    margin: 0.75rem 0 0;
+    padding: 6px;
+    border-radius: var(--radius-14);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-lg);
+    list-style: none;
+}
+
+.mw-pick-item {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    padding: 0.625rem 0.75rem;
+    border: 0;
+    border-radius: var(--radius-10);
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.mw-pick-item:hover { background: var(--bg-hover); }
+
+/* Selection: rounded light background and weight 600, never underlined. */
+.mw-pick-item[aria-pressed="true"] { background: var(--selected-bg); }
+.mw-pick-item[aria-pressed="true"] b { color: var(--selected-text); font-weight: var(--selected-weight); letter-spacing: var(--selected-tracking); }
+
+.mw-pick-icon {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-8);
+    background: var(--primary-light);
+    color: var(--primary);
+    font-size: 1rem;
+}
+
+.mw-pick-text { display: flex; flex-direction: column; min-width: 0; }
+.mw-pick-text b { font-size: 0.875rem; font-weight: 500; }
+.mw-pick-text span { color: var(--text-muted); font-size: 0.75rem; }
+.mw-sub { font-size: 0.75rem; color: var(--text-muted); }
+
+.ldc-launch { min-width: 8rem; }

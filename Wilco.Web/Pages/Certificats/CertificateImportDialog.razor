@@ -1,0 +1,219 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject IToastService _Toasts
+@inject WilcoCertificateStore _Wilco
+
+@*
+    "Import a certificate": for a node (PFX, or PEM and key; target and arming in the
+    same window, the node's interface reloads) or for wilco (no arming: no write to Proxmox; HTTPS binding reloaded).
+    Immediate check of the file; a refused certificate leaves the current one in place. The key is never kept by wilco for a node.
+*@
+<DetailDialog @ref="_Dialog" Title="@(_Node is null ? T("Importer un certificat pour {app}") : T("Importer un certificat"))" CssClass="vm-dialog" CloseLabel="Annuler">
+    <ChildContent>
+        @if (_Open)
+        {
+            <div class="crt-form">
+                <div><span class="form-label">@T("Pour")</span><b>@(_Node is { } node ? T("{0} · nœud {1}", _Datacenter!.Name, node) : AppIdentity.Name + (_Wilco.PublicUrl is { Length: > 0 } url ? " · " + url : ""))</b></div>
+                <div class="crt-format">
+                    <button type="button" class="btn @(_Pfx ? "btn-primary" : "btn-secondary")" @onclick="() => SetFormat(true)"><i class="bi bi-file-earmark-lock" aria-hidden="true"></i> PFX</button>
+                    <button type="button" class="btn @(_Pfx ? "btn-secondary" : "btn-primary")" @onclick="() => SetFormat(false)"><i class="bi bi-file-earmark-text" aria-hidden="true"></i> @T("PEM et clé")</button>
+                </div>
+                @if (_Pfx)
+                {
+                    <label class="form-label">@T("Certificat, chaîne et clé dans un seul fichier")
+                        <InputFile accept=".pfx,.p12" OnChange="e => ReadAsync(e, 0)"/></label>
+                    <label class="form-label">@T("Mot de passe du fichier")
+                        <input type="password" class="form-control" autocomplete="off" @bind="_Password" @bind:after="Check"/></label>
+                }
+                else
+                {
+                    <label class="form-label">@T("Certificat et chaîne")
+                        <InputFile accept=".pem,.crt,.cer" OnChange="e => ReadAsync(e, 1)"/></label>
+                    <label class="form-label">@T("Clé privée, jamais conservée par {app}")
+                        <InputFile accept=".pem,.key" OnChange="e => ReadAsync(e, 2)"/></label>
+                }
+                @if (_Check is { } check)
+                {
+                    <div class="alert @(check.Valid ? "alert-success" : "alert-danger")">
+                        <i class="bi @(check.Valid ? "bi-check-circle" : "bi-x-circle")" aria-hidden="true"></i>
+                        <div class="crt-check">
+                            <b>@(check.Valid ? T("Certificat valide.") : CheckText(check.Error))</b>
+                            @if (check.NotAfter is { } notAfter)
+                            {
+                                var count = Words.N(check.Count, T("certificat lu"), T("certificats lus"));
+                                <small>@(check.DaysLeft is < 0 and var late
+                                           ? T("{0}, expiré depuis {1} (le {2}), {3}.", check.Subject ?? "", Words.N(-late, T("jour"), T("jours")), DisplayFormat.Date(notAfter), count)
+                                           : T("{0}, expire le {1} ({2}), {3}.", check.Subject ?? "", DisplayFormat.Date(notAfter), Words.N(check.DaysLeft ?? 0, T("jour"), T("jours")), count))</small>
+                            }
+                        </div>
+                    </div>
+                }
+                @if (_Node is { } target)
+                {
+                    <OperationTargetCard Target="@(new OperationTarget(_Datacenter!, T("{0} · interface du nœud", target), Passkey: PasskeyPlan.ForAudits([AuditActions.NodeCertificate], count: 1)))" ReadyChanged="ready => _Ready = ready"/>
+                    <p class="crt-hint">@T("Réservé à la fonction Certificats. L'import est audité ; l'interface du nœud se recharge en une seconde.")</p>
+                    @if (_Pinned)
+                    {
+                        <p class="crt-hint"><i class="bi bi-pin-angle" aria-hidden="true"></i> @T("Empreinte épinglée par {app} : remplacée par celle de ce certificat une fois servi, audité.")</p>
+                    }
+                }
+                else
+                {
+                    <p class="crt-hint">@T("{app} recharge sa liaison HTTPS : la page se reconnecte seule en quelques secondes. Réservé à la fonction Certificats, pas d'armement, import audité.")</p>
+                }
+            </div>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || _Check?.Valid != true || (_Node is not null && !_Ready))" @onclick="ImportAsync"><i class="bi bi-upload" aria-hidden="true"></i> @T("Importer")</button>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private const long MaxBytes = 256 * 1024;
+    private DetailDialog? _Dialog;
+    private bool _Open, _Ready, _Busy, _Pfx = true;
+    private DatacenterRef? _Datacenter;
+    private bool _Pinned;
+    private string? _Node, _Password, _Pem, _Key;
+    private byte[]? _PfxBytes;
+    private CertificateCheck? _Check;
+
+    /// <summary>Slot whose file exceeds the allowed size: the refusal stays displayed as long as another file has not been read there.</summary>
+    private int? _TooBigSlot;
+
+    /// <summary>Import done: the page rereads the list.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    /// <summary>Import on a node; <paramref name="pinned" />: the node serves the pinned fingerprint of the datacenter (re-pinned after the import).</summary>
+    public Task ShowNodeAsync(DatacenterRef datacenter, string node, bool pinned = false) => ShowAsync(datacenter, node, pinned);
+
+    public Task ShowWilcoAsync() => ShowAsync(null, null, false);
+
+    private async Task ShowAsync(DatacenterRef? datacenter, string? node, bool pinned)
+    {
+        _Pinned = pinned;
+        (_Datacenter, _Node, _Open, _Ready, _Busy, _Pfx) = (datacenter, node, true, false, false, node is null);
+        (_Password, _Pem, _Key, _PfxBytes, _Check, _TooBigSlot) = (null, null, null, null, null, null);
+        StateHasChanged();
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+    }
+
+    private void SetFormat(bool pfx) => (_Pfx, _Check, _PfxBytes, _Pem, _Key, _TooBigSlot) = (pfx, null, null, null, null, null);
+
+    private async Task ReadAsync(InputFileChangeEventArgs e, int slot)
+    {
+        using var memory = new MemoryStream();
+        try
+        {
+            await using var stream = e.File.OpenReadStream(MaxBytes);
+            await stream.CopyToAsync(memory);
+        }
+        catch (IOException)
+        {
+            // File beyond the allowed size: readable refusal, no circuit error; the old content of the slot does not remain.
+            switch (slot)
+            {
+                case 0: _PfxBytes = null; break;
+                case 1: _Pem = null; break;
+                default: _Key = null; break;
+            }
+
+            _TooBigSlot = slot;
+            _Check = new CertificateCheck(null, 0, null, null, null, CertificateRules.ErrorTooBig);
+            return;
+        }
+
+        if (_TooBigSlot == slot)
+            _TooBigSlot = null;
+        var bytes = memory.ToArray();
+        switch (slot)
+        {
+            case 0: _PfxBytes = bytes; break;
+            case 1: _Pem = System.Text.Encoding.UTF8.GetString(bytes); break;
+            default: _Key = System.Text.Encoding.UTF8.GetString(bytes); break;
+        }
+
+        Check();
+    }
+
+    private void Check()
+    {
+        // A too large file stays reported, even after choosing the other file.
+        if (_TooBigSlot is not null)
+            return;
+
+        var now = TimeProvider.System.GetUtcNow();
+        _Check = _Pfx ? _PfxBytes is null ? null : CertificateRules.CheckPfx(_PfxBytes, _Password, now)
+            : _Pem is null || _Key is null ? null : CertificateRules.CheckPem(_Pem, _Key, now);
+    }
+
+    private string CheckText(string? error) => error switch
+    {
+        CertificateRules.ErrorKey => T("La clé ne correspond pas au certificat."),
+        CertificateRules.ErrorExpired => T("Certificat expiré."),
+        CertificateRules.ErrorNoKey => T("Le fichier ne contient pas de clé privée."),
+        CertificateRules.ErrorEmpty => T("Fichier vide."),
+        CertificateRules.ErrorTooBig => T("Fichier trop gros (256 Ko au plus)."),
+        CertificateRules.ErrorWrite => T("Écriture impossible (volume plein ou en lecture seule)."),
+        _ => T("Fichier illisible (format ou mot de passe).")
+    };
+
+    private async Task ImportAsync()
+    {
+        // Double click: the second one goes out before the button is disabled on screen.
+        if (_Busy)
+            return;
+        _Busy = true;
+        var done = _Node is { } node ? await ImportNodeAsync(node) : await ImportWilcoAsync();
+        _Busy = false;
+        if (!done)
+            return;
+        _Open = false;
+        if (_Dialog is not null)
+            await _Dialog.CloseAsync();
+        await OnDone.InvokeAsync();
+    }
+
+    private async Task<bool> ImportNodeAsync(string node)
+    {
+        var (pem, key) = _Pfx && _PfxBytes is not null ? CertificatePem.FromPfx(_PfxBytes, _Password) ?? ("", "") : (_Pem ?? "", _Key ?? "");
+        var request = new NodeCertificateImportRequest { Certificates = pem, Key = key };
+        return await _Runner.RunInFormAsync(() => _Api.ImportNodeCertificateAsync(_Datacenter!.Id, node, request), T("Importer un certificat"),
+            T("Certificat importé sur {0}.", node)) is not null;
+    }
+
+    private async Task<bool> ImportWilcoAsync()
+    {
+        CertificateCheck check;
+        try
+        {
+            check = _Wilco.Import(_Pfx ? _PfxBytes : null, _Password, _Pem, _Key, TimeProvider.System.GetUtcNow());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Volume full or read only: the current certificate remains, the failure is audited and displayed.
+            check = new CertificateCheck(null, 0, null, null, null, CertificateRules.ErrorWrite);
+        }
+
+        var audited = await _Api.AuditWilcoCertificateAsync(new WilcoCertificateAuditRequest
+        {
+            Subject = check.Subject ?? "", Fingerprint = check.Fingerprint ?? "", NotAfter = check.NotAfter ?? default, Success = check.Valid,
+            Error = check.Valid ? null : CheckText(check.Error)
+        });
+        // Trace refused or API unreachable: said, no longer ignored (the certificate is already replaced, the trace is missing from the audit
+        // log).
+        if (!audited.Success)
+            _Toasts.ShowError(audited.Error, T("Trace d'audit du certificat non écrite."));
+        if (!check.Valid)
+        {
+            _Check = check;
+            return false;
+        }
+
+        _Toasts.ShowSuccess(T("Certificat de {app} remplacé, valable jusqu'au {0}.", DisplayFormat.Date(check.NotAfter!.Value)));
+        return true;
+    }
+}

@@ -1,0 +1,31 @@
+@*
+    VMs per datacenter (all) or per node (one datacenter): colors of the categorical palette, in order. Per node, each host keeps
+    the color of the load card (NodeLoadSegments), even if a node without a VM is missing from the ring.
+*@
+<WidgetLoad Response="Board.Data.Dashboard(Board.DatacenterOf(Widget))" Context="dashboard">
+    <DonutChart Bare Title="@T("Répartition des VM")" Unit="VM" Segments="Segments(dashboard)"/>
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+
+    private IReadOnlyList<DonutSegment> Segments(DashboardDto dashboard)
+    {
+        var guests = dashboard.Guests.Where(g => !g.IsTemplate).ToList();
+        if (Board.DatacenterOf(Widget) is { } dc)
+        {
+            var slots = NodeLoadSegments.Colors(dashboard.Nodes.Where(n => n.DatacenterId == dc)).ToDictionary(c => c.Node, c => c.Slot, StringComparer.Ordinal);
+            return guests.GroupBy(g => g.Node, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal)
+                .Select(g => new DonutSegment(g.Key, g.Count(), ChartPalette.Series(slots.GetValueOrDefault(g.Key, -1)),
+                    AppLinks.NodeInventory(dc, g.Key))).ToList();
+        }
+
+        return guests.GroupBy(g => (g.DatacenterId, g.DatacenterName)).OrderBy(g => g.Key.DatacenterName, StringComparer.CurrentCulture)
+            .Select((g, i) => new DonutSegment(g.Key.DatacenterName, g.Count(), ChartPalette.Series(i), AppLinks.Inventory(g.Key.DatacenterId)))
+            .ToList();
+    }
+}

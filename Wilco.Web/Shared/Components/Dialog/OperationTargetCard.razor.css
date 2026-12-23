@@ -1,0 +1,58 @@
+/* Bottom of an action form: target datacenter, inline arming, name to retype (styles taken from ConfirmDialog). */
+.otc { display: flex; flex-direction: column; gap: 0.625rem; margin-top: 1rem; }
+
+.otc-target {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-8);
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    font-size: 0.875rem;
+}
+
+.otc-target.otc-production { border-color: var(--danger); }
+.otc-target.otc-test { border-color: var(--success); }
+/* Target object ("VM 141055 "name" on pve-demo2"): a 63-character name wraps inside the card, in full, instead of overflowing it;
+   the card grows in height. The name is only broken as a last resort (min-width 0 + overflow-wrap). */
+.otc-scope { min-width: 0; color: var(--text-muted); overflow-wrap: anywhere; }
+
+/* To the right of the target: "Read-only" and "Arm", the code to enter, or "armed until 15:42". Same place at
+   every step: width and height of the code are reserved from read-only on, the card does not change size when "Arm" is clicked. */
+.otc-end {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    min-width: min(100%, 22rem);
+    min-height: 2.5rem;
+    margin-left: auto;
+}
+.otc-ro {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.15rem 0.6rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-card);
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+.otc-ro > i { font-size: 0.75rem; }
+/* "armed until 15:42": a green pill at its own size, on the right in the reserved space (otc-end), not a full-width bar. */
+.otc-armed { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.2rem 0.7rem; border-radius: var(--radius-pill); background: var(--success-bg);
+    color: var(--success-text); font-size: 0.875rem; font-weight: 600; }
+/* Names of the targeted VMs on this datacenter (bulk action), under its name. */
+.otc-detail { flex-basis: 100%; overflow-wrap: anywhere; color: var(--text-primary); }
+
+/* Instruction for the name to type: normal size, dark text. */
+.otc-heavy { display: flex; flex-direction: column; gap: 0.375rem; font-size: 0.9375rem; color: var(--text-primary); }
+.otc-heavy strong { color: var(--text-primary); }
+
+/* Two datacenters on one line (Relocate): "source → destination", the arming of both on the right. */
+.otc-arrow { color: var(--text-muted); font-size: 0.8rem; }
+.otc-pair .otc-end { min-width: 0; }

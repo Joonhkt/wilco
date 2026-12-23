@@ -1,0 +1,15 @@
+{
+  "Paquets, abonnement et certificats gardés sur la fiche d'un nœud": "Packages, subscription and certificates kept on a node's page",
+  "Réglages de l'hôte gardés sur la fiche d'un nœud": "Host settings kept on a node's page",
+  "Durée pendant laquelle « Configurer l'hôte » (dépôts, NTP, horloge, DNS) sert sa dernière lecture ; relue en fond ensuite. 0 : relue en fond à chaque ouverture.": "How long « Set up the host » (repositories, NTP, clock, DNS) serves its last read; read again in the background afterwards. 0: read again in the background at every opening.",
+  "Durée pendant laquelle la fiche d'un nœud sert sa dernière lecture, préchargée à l'ouverture du datacenter ; relue en fond ensuite. 0 : relue à chaque ouverture.": "How long a node's page serves its last read, preloaded when the datacenter opens; then re-read in the background. 0: read again on every opening.",
+  "Courbes de charge gardées d'un nœud": "Node load charts kept",
+  "Durée pendant laquelle les courbes d'un nœud servent leur dernière lecture, préchargée à l'ouverture du datacenter. 0 : relues à chaque fois.": "How long a node's charts serve their last read, preloaded when the datacenter opens. 0: read again every time.",
+  "Plein dans environ {0}": "Full in about {0}",
+  "nuit": "night",
+  "Copier la liste des paquets": "Copy the package list",
+  "Prochain nœud à traiter": "Next node to update",
+  "Met en avant le nœud à redémarrer qui porte le moins d'invités, sans casser le quorum": "Highlights the node to restart with the fewest guests, without breaking quorum",
+  "Prochain : {0}": "Next: {0}",
+  "Aucun nœud à redémarrer, ou le quorum serait cassé": "No node to restart, or quorum would break"
+}

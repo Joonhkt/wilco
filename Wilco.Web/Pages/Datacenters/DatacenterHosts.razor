@@ -1,0 +1,234 @@
+@using Wilco.Shared.Components.Widgets
+@inject AccessState _Access
+
+@*
+    Hosts of a datacenter page (Nodes tab): one card per node, quick facts (threads, RAM, address, online since), CPU (and
+    I/O delay) and RAM of the last 5 minutes live (click: the detail), Ceph site and zone, VMs, OSDs and what
+    needs a look (Health alerts, reboot, updates, maintenance). A click on the card opens the node page; the
+    footer, its inventory. "Add a node" at the top (removal is in the node page).
+*@
+<section class="dch" aria-label="@T("Nœuds")">
+    <div class="dch-head">
+        <h2 class="dch-title">@T("Nœuds")<span class="title-accent">.</span></h2>
+        <span class="np-note">@T("CPU, attente E/S et RAM des 5 dernières minutes")</span>
+        @if (Overview.Health.Reachable)
+        {
+            <LiveBadge/>
+        }
+        @if (NodeFacts?.Any(f => f.NoManagementCard) == true)
+        {
+            @* One-click filter: keep only the nodes without a management card. *@
+            <button type="button" class="btn btn-outline-secondary btn-sm dch-add @(_OnlyNoCard ? "active" : "")" aria-pressed="@(_OnlyNoCard ? "true" : "false")" @onclick="() => _OnlyNoCard = !_OnlyNoCard"
+                    title="@T("Ne garder que les nœuds sans carte de gestion (IPMI, Redfish)")"><i class="bi bi-plug" aria-hidden="true"></i> @T("Sans IPMI")</button>
+        }
+        @if (NodeFacts is { Count: > 1 })
+        {
+            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="ShowNext"
+                    title="@T("Met en avant le nœud à redémarrer qui porte le moins d'invités, sans casser le quorum")">
+                <i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Prochain nœud à traiter")
+            </button>
+            @if (_NextShown)
+            {
+                <span class="np-note" role="status">@(NextNode is { } next ? T("Prochain : {0}", next) : T("Aucun nœud à redémarrer, ou le quorum serait cassé"))</span>
+            }
+        }
+        @if (CanAdd)
+        {
+            <button type="button" class="btn btn-outline-secondary btn-sm dch-add" @onclick="() => _Join!.ShowAsync()"
+                    title="@T("Faire entrer un nouveau nœud dans le cluster (pvecm add par la clé SSH de {app})")">
+                <i class="bi bi-hdd-rack" aria-hidden="true"></i> @T("Ajouter un nœud")
+            </button>
+        }
+    </div>
+    @if (CanAdd)
+    {
+        <NodeJoinDialog @ref="_Join" Datacenter="@(new DatacenterRef(Overview.Datacenter.Id, Overview.Datacenter.Name, Overview.Datacenter.Protection))"
+                        Nodes="Overview.Nodes" OnDone="OnChanged"/>
+    }
+    <LiveScope Targets="_LiveTargets" Context="live">
+    @{
+        var samples = live.Samples(Overview.Datacenter.Id);
+        var end = live.End(Overview.Datacenter.Id);
+        var frozen = live.DownSince(Overview.Datacenter.Id) is not null;
+    }
+    <div class="dch-grid">
+        @foreach (var node in Overview.Nodes.Where(n => !_OnlyNoCard || NodeFacts?.FirstOrDefault(f => f.Summary.Name == n.Name)?.NoManagementCard == true))
+        {
+            var id = Overview.Datacenter.Id;
+            var cpuLine = LivePlot.Node(samples, node.Name, m => m.Cpu);
+            var ioLine = LivePlot.Node(samples, node.Name, m => m.IoWait);
+            var memLine = LivePlot.Node(samples, node.Name, LivePlot.MemoryRatio);
+            var request = new LiveDetailRequest(LiveTarget.ForNode(id, node.Name), node.Name, Overview.Datacenter.Name, AppLinks.Node(id, node.Name), T("Ouvrir la fiche du nœud"));
+            var facts = NodeFacts?.FirstOrDefault(f => f.Summary.Name == node.Name);
+            var place = DatacenterSheetRules.Place(Ceph, node.Name);
+            var alerts = DatacenterSheetRules.NodeAlerts(Health, id, node.Name, livePending: facts?.PendingUpdates is not null);
+            var vms = DatacenterSheetRules.InventoryCount(Guests, Docker, node.Name);
+            var (vmCount, lxcCount) = DatacenterSheetRules.GuestCounts(Guests, node.Name);
+            <div class="dch-host @(_NextShown && NextNode == node.Name ? "dch-host-next" : "")">
+                <span class="dch-host-head">
+                    <i class="bi bi-circle-fill dch-dot @Dot(node, alerts.Count > 0 || facts?.RebootRequired == true)" aria-hidden="true"></i>
+                    <a class="dch-host-link" href="@AppLinks.Node(id, node.Name)" title="@(T("Fiche de {0}", node.Name))">@node.Name</a>
+                    @if (place is { Site: not null } or { Zone: not null })
+                    {
+                        <small title="@T("Site et zone Ceph (carte CRUSH)")">@string.Join(" · ", new[] { place!.Site, place.Zone }.OfType<string>())</small>
+                    }
+                    else if (!node.Online)
+                    {
+                        <small>@T("hors ligne")</small>
+                    }
+                </span>
+                @if (QuickInfo(node) is { Length: > 0 } quick)
+                {
+                    <span class="dch-quick">@quick</span>
+                }
+                @if (node is { Online: true, StatsUnavailable: true })
+                {
+                    @* Proxmox hides the CPU and RAM of this node (token without Sys.Audit): "Unreadable", never 0 %. *@
+                    <span class="dch-unreadable" title="@UnreadableStats.Cause">@T("Illisible")</span>
+                }
+                else if (node.Online)
+                {
+                    <span class="dch-figs">
+                        @Figure("CPU", frozen ? null : LivePlot.Last(cpuLine) ?? node.CpuUsage, "dch-cpu",
+                            @<LiveSpark Points="cpuLine" Second="ioLine" End="end" Top="1" Height="46" Label="CPU" SecondLabel="@T("attente E/S")" Frozen="frozen"
+                                        OnOpen="() => live.OpenAsync(request)"/>)
+                        @Figure("RAM", frozen ? null : LivePlot.Last(memLine) ?? DisplayFormat.Ratio(node.MemUsed, node.MemTotal), "dch-ram",
+                            @<LiveSpark Points="memLine" End="end" Top="1" Height="46" Label="RAM" Frozen="frozen" OnOpen="() => live.OpenAsync(request)"/>)
+                    </span>
+                    <span class="dch-wait"><i class="dch-wait-key" aria-hidden="true"></i>@T("attente E/S {0}", LiveFormat.Or(frozen ? null : LivePlot.Last(ioLine), LiveFormat.Percent))</span>
+                }
+                <span class="dch-chips">
+                    @* "N VM · Y LXC" of the node, excluding templates and without Docker; the link to the Inventory filtered on the node keeps its object
+count. *@
+                    <a class="np-chip dch-vms" href="@AppLinks.NodeInventory(id, node.Name)"
+                       title="@(vms == 1 ? T("Voir l'objet dans l'Inventaire") : T("Voir les {0} objets dans l'Inventaire", vms))"><i class="bi bi-display" aria-hidden="true"></i>@Words.N(vmCount, "VM", T("VM@@pluriel")) · @T("{0} LXC", lxcCount)</a>
+                    @if (place is { Osds: > 0 })
+                    {
+                        <span class="np-chip"><i class="bi bi-database" aria-hidden="true"></i>@T("{0} OSD", place.Osds)</span>
+                    }
+                    @if (node.Maintenance is { } maintenance)
+                    {
+                        <span class="np-chip np-chip-info" title="@maintenance"><i class="bi bi-gear-fill" aria-hidden="true"></i>@T("maintenance")</span>
+                    }
+                    @if (facts?.RebootRequired == true)
+                    {
+                        <span class="np-chip np-chip-warning"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>@T("redémarrage")</span>
+                    }
+                    else if (facts?.PendingUpdates is > 0 and var pending)
+                    {
+                        <span class="np-chip @(facts.KernelUpdatePending ? "np-chip-info" : "")" title="@(facts.KernelUpdatePending ? T("dont un nouveau noyau") : null)">
+                            <i class="bi bi-cloud-arrow-down" aria-hidden="true"></i>@Words.N(pending, T("mise à jour"), T("mises à jour"))
+                        </span>
+                    }
+                    @if (Scripts.FirstOrDefault(h => h.Node == node.Name) is { } script && NodeSshScriptRules.Late(script.ScriptState))
+                    {
+                        @* Outdated SSH key script: what it blocks as a tooltip. *@
+                        <span class="np-chip np-chip-warning" title="@(NodeSshScriptRules.Waiting(script.ScriptVersion))">
+                            <i class="bi bi-key" aria-hidden="true"></i>@(script.ScriptState == NodeSshScriptState.Reinstall
+                                ? NodeSshScriptRules.Chip(script.ScriptVersion)
+                                : T("script SSH {0}", NodeSshScriptRules.Transition(script.ScriptVersion)))
+                        </span>
+                    }
+                    @if (facts?.NoManagementCard == true)
+                    {
+                        <span class="np-chip" title="@T("Aucune carte de gestion enregistrée : impossible de rallumer ce nœud à distance")"><i class="bi bi-plug" aria-hidden="true"></i>@T("Sans IPMI")</span>
+                    }
+                    @if (alerts.Count > 0)
+                    {
+                        <span class="np-chip dch-chip-alert @(alerts[0].Severity == HealthSeverity.Critical ? "np-chip-danger" : "np-chip-warning")"
+                              title="@string.Join(" · ", alerts.Select(a => a.Title))">
+                            <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i><span class="dch-chip-text">@(alerts.Count == 1 ? alerts[0].Title : T("{0} alertes", alerts.Count))</span>
+                        </span>
+                    }
+                </span>
+                <a class="dch-foot" href="@AppLinks.NodeInventory(id, node.Name)" title="@(T("Inventaire filtré sur {0}", node.Name))">@T("Inventaire de {0}", node.Name)</a>
+            </div>
+        }
+    </div>
+    </LiveScope>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatacenterOverviewDto Overview { get; set; } = null!;
+
+    /// <summary>Nodes with versions and updates (null as long as they are not read).</summary>
+    [Parameter]
+    public IReadOnlyList<NodeOverviewDto>? NodeFacts { get; set; }
+
+    /// <summary>VMs and containers of the datacenter, templates included (the Inventory shows them).</summary>
+    [Parameter]
+    public IReadOnlyList<GuestSummary> Guests { get; set; } = [];
+
+    /// <summary>Docker containers of each host VM, counted with the Inventory objects.</summary>
+    [Parameter]
+    public IReadOnlyDictionary<(string DatacenterId, int VmId), int>? Docker { get; set; }
+
+    [Parameter]
+    public HealthReportDto? Health { get; set; }
+
+    /// <summary>SSH key script of the datacenter's hosts (pill "SSH script v1.0.0 → v1.1.0").</summary>
+    [Parameter]
+    public IReadOnlyList<NodeSshScriptHostDto> Scripts { get; set; } = [];
+
+    /// <summary>Ceph of the datacenter (site, zone and OSDs of each host), null as long as it is not read.</summary>
+    [Parameter]
+    public CephOverviewDto? Ceph { get; set; }
+
+    /// <summary>Changes on opening and on "Read everything again" (the curves are live: nothing left to read again here).</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    /// <summary>Node added (job started): the page is read again.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private bool _NextShown;
+
+    private void ShowNext() => _NextShown = true;
+
+    /// <summary>Node to handle first (reboot required, fewest guests, quorum kept), null if there is none.</summary>
+    private string? NextNode => MaintenancePlanner.NextNodeToUpdate([.. Overview.Nodes.Select(n =>
+    {
+        var (vms, lxc) = DatacenterSheetRules.GuestCounts(Guests, n.Name);
+        return (n.Name, n.Online, NodeFacts?.FirstOrDefault(f => f.Summary.Name == n.Name)?.RebootRequired == true, vms + lxc);
+    })]);
+
+    /// <summary>"Add a node" window.</summary>
+    private NodeJoinDialog? _Join;
+
+    /// <summary>"No IPMI" filter.</summary>
+    private bool _OnlyNoCard;
+
+    /// <summary>"Add a node": "Node maintenance" right on this datacenter, outside "View as".</summary>
+    private bool CanAdd => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Overview.Datacenter.Id) && !_Access.IsViewingAs;
+
+    // Live subscription: the datacenter (its nodes), if it responds.
+    private IReadOnlyList<LiveTarget> _LiveTargets = [];
+
+    protected override void OnParametersSet()
+    {
+        var target = LiveTarget.ForDatacenter(Overview.Datacenter.Id);
+        _LiveTargets = Overview.Partial || !Overview.Health.Reachable ? [] : _LiveTargets is [var current] && current == target ? _LiveTargets : [target];
+    }
+
+    /// <summary>Quick facts: threads, RAM, address, online since.</summary>
+    private static string QuickInfo(NodeSummary node)
+    {
+        var cpu = node.CpuCores > 0 ? Words.N(node.CpuCores, T("thread"), T("threads")) : null;
+        var memory = node.MemTotal > 0 ? DisplayFormat.Bytes(node.MemTotal) : null;
+        var uptime = node.Online && node.UptimeSeconds > 0 ? T("en ligne depuis {0}", DisplayFormat.Uptime(node.UptimeSeconds)) : null;
+        return string.Join(" · ", new[] { cpu, memory, node.Ip, uptime }.OfType<string>());
+    }
+
+    private static RenderFragment Figure(string title, double? now, string css, RenderFragment chart) => __builder =>
+    {
+        <figure class="dch-fig @css">
+            <figcaption>@title<b>@LiveFormat.Or(now, DisplayFormat.CompactPercent)</b></figcaption>
+            <span class="dch-plot">@chart</span>
+        </figure>
+    };
+
+    private static string Dot(NodeSummary node, bool attention) =>
+        !node.Online ? "np-danger" : node.Maintenance is not null || attention ? "np-warning" : "dch-on";
+}

@@ -1,0 +1,31 @@
+@* Load per node: one card per reachable datacenter (CPU / RAM bars, total split per host). *@
+<WidgetLoad Response="Board.Data.Dashboard(Board.DatacenterOf(Widget))" Context="dashboard">
+    @{ var reachable = dashboard.Datacenters.Where(d => d.Reachable).OrderBy(d => d.Datacenter.Name, StringComparer.CurrentCulture).ToList(); }
+    @foreach (var down in dashboard.Datacenters.Where(d => !d.Reachable))
+    {
+        <ApiErrorAlert Error="@(down.Error is null ? null : down.Error with { Message = T("{0} : {1}", down.Datacenter.Name, down.Error.Message) })" CssClass="mb-2"/>
+    }
+    @if (reachable.Count == 0)
+    {
+        <div class="chart-empty">@T("Aucun datacenter joignable.")</div>
+    }
+    else
+    {
+        <div class="tile-grid">
+            @foreach (var dc in reachable)
+            {
+                <NodeLoadCard Title="@dc.Datacenter.Name" Href="@($"{AppLinks.Datacenter(dc.Datacenter.Id)}")" RamThreshold="Board.RamThreshold"
+                              PeakHours="dashboard.PeakHours" ClusterCpuPeak="dc.CpuPeak" ClusterMemPeak="dc.MemPeak"
+                              Nodes="@dashboard.Nodes.Where(n => n.DatacenterId == dc.Datacenter.Id).ToList()"/>
+            }
+        </div>
+    }
+</WidgetLoad>
+
+@code {
+    [Parameter, EditorRequired]
+    public WidgetContext Board { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public WidgetPlacement Widget { get; set; } = default!;
+}

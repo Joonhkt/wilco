@@ -1,0 +1,64 @@
+@*
+    Small ring (card of a node on the cluster map): track always visible, filling according to the load (blue, orange at 70%, red
+    at 90%), label and value in the center; the detail is on hover. Text and Tone replace the value and color (IO delay ring of the
+    page of a datacenter: own scale, purple).
+*@
+<svg class="ring-gauge" width="@Size" height="@Size" viewBox="0 0 36 36" role="img" aria-label="@($"{Label} {Text ?? DisplayFormat.Percent(Fraction)}")">
+    <title>@Title</title>
+    <circle cx="18" cy="18" r="15.9155" class="ring-track"/>
+    @if (Fraction > 0)
+    {
+        <circle cx="18" cy="18" r="15.9155" class="ring-fill @(Tone ?? Level)" stroke-dasharray="@Dash" transform="rotate(-90 18 18)"/>
+    }
+    <RingPeak Fraction="Fraction" Peak="Peak" PeakLevel="@PeakLevel" PeakLevelOf="UsagePeak.BlueLevel"/>
+    <text x="18" y="16" class="ring-label @(Label.Length > 5 ? "ring-label-long" : null)">@Label</text>
+    <text x="18" y="24" class="ring-value">@(Text ?? Value)@if (Text is null)
+        {<tspan class="ring-unit" dx="@(DisplayFormat.PercentSign.Length > 1 ? "0.12em" : null)">%</tspan>}</text>
+</svg>
+
+@code {
+    /// <summary>Taux, fraction 0..1.</summary>
+    [Parameter]
+    public double Fraction { get; set; }
+
+    /// <summary>Short label above the value ("CPU", "RAM").</summary>
+    [Parameter]
+    public string Label { get; set; } = "";
+
+    /// <summary>Title on hover (detailed figures).</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>Maximum of the period of the maxima (fraction 0..1): dashed arc and mark after the fill (RingPeak).</summary>
+    [Parameter]
+    public double? Peak { get; set; }
+
+    /// <summary>Value written in the center instead of the rounded percentage ("0,4").</summary>
+    [Parameter]
+    public string? Text { get; set; }
+
+    /// <summary>Class of the filling instead of that of the level (<c>ring-io</c>…).</summary>
+    [Parameter]
+    public string? Tone { get; set; }
+
+    /// <summary>Forced level of the maximum (<c>usage-io</c>…), otherwise that of its value.</summary>
+    [Parameter]
+    public string? PeakLevel { get; set; }
+
+    /// <summary>Side in pixels.</summary>
+    [Parameter]
+    public int Size { get; set; } = 52;
+
+    /// <summary>The rounded percentage, without unit (the label and title say it).</summary>
+    private string Value => string.Create(CultureInfo.InvariantCulture, $"{Math.Round(Math.Clamp(Fraction, 0, 1) * 100):0}");
+
+    // Circumference of 100 (radius 15.9155): the dash array reads as a percentage.
+    private string Dash => CssLength.Dash(Fraction, 2);
+
+    private string Level => DisplayFormat.UsageLevel(Fraction) switch
+    {
+        "usage-critical" => "ring-critical",
+        "usage-warning" => "ring-warning",
+        _ => "ring-ok"
+    };
+}

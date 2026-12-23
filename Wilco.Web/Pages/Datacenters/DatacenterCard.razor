@@ -1,0 +1,504 @@
+@using Entities.Settings
+@using Wilco.Pages.Infrastructure
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject AccessState _Access
+@inject PublicSettingsState _Settings
+@inject ContextMenuService _Menu
+
+@*
+    A datacenter of the Datacenters page, as a column: the roof (name, Health pill, protection and arming, cluster and quorum,
+    version, HA), four load rings (CPU, RAM, storage with their "24 h max", running VMs), one brick per node (state, marks,
+    CPU and RAM with their "24 h max", VMs) which
+    leads to its page, the Ceph base which leads to the Ceph page, and the footer (active URL, link to Proxmox). The node maintenance
+    buttons are on the datacenter page (host table) and on each node page; the brick only says what is pending
+    (evacuated VMs to bring back, maintenance in progress), based on the state read once for the whole card and followed as jobs go.
+*@
+@{
+    var d = Data.Datacenter;
+    var totals = Data.Totals;
+    // Unreadable statistics (token without Sys.Audit on /nodes/<nœud>): "Unreadable" and a banner, never 0 %.
+    var summaries = Data.Nodes.Select(n => n.Summary).ToList();
+    var unreadable = NodeStatsRules.Unreadable(summaries);
+    var allUnreadable = NodeStatsRules.AllUnreadable(summaries);
+    var fallback = WebLinks.HasUi(d) && WebLinks.Ui(d) != d.ApiUrl;
+}
+<section class="dcs-card @(Data.Health.Reachable ? null : "dcs-card-down")" aria-labelledby="@_TitleId"
+         @oncontextmenu="e => _Menu.ShowDatacenter(e, d.Id, d.Name)" @oncontextmenu:preventDefault="true">
+    <div class="dcs-roof dcs-roof-@Tone">
+        <span class="dcs-roof-shape" aria-hidden="true"></span>
+        <div class="dcs-roof-head">
+            <i class="bi bi-buildings-fill dcs-roof-icon" aria-hidden="true"></i>
+            <h2 class="dcs-card-title" id="@_TitleId">
+                @if (d.Number > 0)
+                {
+                    <span class="dc-no" title="@T("N° du datacenter : il entre dans le n° de ses opérations")">@T("N° {0}", d.Number)</span>
+                }
+                <a href="@AppLinks.Datacenter(d.Id)" title="@T("Fiche du datacenter")">@d.Name</a>
+            </h2>
+            @HealthPill
+        </div>
+        <div class="dcs-roof-facts">
+            <ArmingControl Datacenter="d" Compact/>
+            @if (Data.Health.Reachable)
+            {
+                <span class="dcs-facts">
+                <span class="dcs-fact" title="@ClusterTitle">
+                    @if (Data.Health.Quorate is { } quorate)
+                    {
+                        <i class="bi @(quorate ? "bi-check-circle-fill dcs-ok" : "bi-x-circle-fill dcs-bad")" aria-hidden="true"></i>
+                    }
+                    <span>@(Data.Health.ClusterName ?? T("nœud isolé"))</span>
+                </span>
+                @if (Data.Version is not null)
+                {
+                    <span class="dcs-fact dcs-fact-next" title="@T("Proxmox VE")">@Data.Version</span>
+                }
+                @if (Data.Ha.Enabled)
+                {
+                    var resources = Data.Ha.Started + Data.Ha.Stopped + Data.Ha.Error;
+                    <span class="dcs-fact dcs-fact-next @(Data.Ha.Error > 0 ? "dcs-bad" : null)" title="@HaTitle(resources)">
+                        <i class="bi @(Data.Ha.Error > 0 ? "bi-shield-fill-exclamation" : "bi-shield-fill-check")" aria-hidden="true"></i>
+                        <span>@T("HA {0}", resources)</span>
+                    </span>
+                }
+                </span>
+            }
+        </div>
+    </div>
+
+    @if (Data.Health.Reachable && unreadable.Count > 0)
+    {
+        <div class="dcs-banner" role="status">
+            <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+            <span class="dcs-banner-text" title="@NodeStatsRules.Detail(d.TokenId, unreadable[0].Name)">
+                <b>@T("Statistiques des nœuds illisibles")</b>@T(" : droit Sys.Audit manquant au jeton de {0}", d.Name)
+            </span>
+            <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                <Authorized>
+                    <button type="button" class="dcs-banner-link" @onclick="OpenRightsAsync" data-tone="none">
+                        @T("Vérifier les droits")<i class="bi bi-arrow-right" aria-hidden="true"></i>
+                    </button>
+                    <TokenRightsDialog @ref="_Rights"/>
+                </Authorized>
+            </AuthorizeView>
+        </div>
+    }
+
+    <div class="dcs-body">
+        @if (!Data.Health.Reachable)
+        {
+            <ApiErrorAlert Error="@Data.Health.Error" CssClass="mb-0"/>
+        }
+        else if (Data.Nodes.Count == 0)
+        {
+            @* Restricted scope (pool, object groups): neither node nor ring at 0 %. *@
+            <p class="text-muted small mb-0">@T("Périmètre restreint : nœuds et RAM non visibles.")</p>
+        }
+        else
+        {
+            var memory = DisplayFormat.Ratio(totals.MemUsed, totals.MemTotal);
+            var storage = DisplayFormat.Ratio(totals.StorageUsed, totals.StorageTotal);
+            var guests = DisplayFormat.Ratio(totals.GuestsRunning, totals.GuestsTotal);
+            <div class="dcs-rings">
+                <UsageRing Fraction="totals.CpuUsage" Peak="totals.CpuPeak" Label="CPU" Unreadable="allUnreadable"
+                           AriaLabel="@(allUnreadable ? T("CPU illisible") : $"CPU {DisplayFormat.Percent(totals.CpuUsage)}")"
+                           Title="@(allUnreadable ? UnreadableTitle : T("CPU {0} · {1} threads{2}", DisplayFormat.Percent(totals.CpuUsage), totals.CpuCores, UsagePeak.Suffix(_PeakHours, totals.CpuPeak, totals.CpuUsage)))"/>
+                <UsageRing Fraction="memory" Peak="totals.MemPeak" Label="RAM" Unreadable="allUnreadable"
+                           AriaLabel="@(allUnreadable ? T("RAM illisible") : $"RAM {DisplayFormat.Percent(memory)}")"
+                           Title="@(allUnreadable ? UnreadableTitle : T("RAM {0} · {1} / {2}{3}", DisplayFormat.Percent(memory), DisplayFormat.Bytes(totals.MemUsed), DisplayFormat.Bytes(totals.MemTotal), UsagePeak.Suffix(_PeakHours, totals.MemPeak, memory)))"/>
+                @* Only NAS (not counted): no Storage ring rather than a misleading 0 %. *@
+                @if (totals.StorageTotal > 0)
+                {
+                    <UsageRing Fraction="storage" Peak="totals.StoragePeak" Label="@T("Stockage")" AriaLabel="@(T("Stockage {0}", DisplayFormat.Percent(storage)))"
+                               Title="@(T("Stockage {0} · {1} / {2} (Ceph et disques des nœuds, hors NAS){3}", DisplayFormat.Percent(storage), DisplayFormat.Bytes(totals.StorageUsed), DisplayFormat.Bytes(totals.StorageTotal), UsagePeak.Suffix(_PeakHours, totals.StoragePeak, storage)))"/>
+                }
+                <UsageRing Fraction="guests" Good Value="@totals.GuestsRunning.ToString(CultureInfo.CurrentCulture)" Label="@(T("VM / {0}", totals.GuestsTotal))"
+                           AriaLabel="@(T("{0} VM en marche sur {1}", totals.GuestsRunning, totals.GuestsTotal))" Href="@($"/inventory?dc={AppLinks.Dc(d.Id)}&status=running")"
+                           Title="@(T("VM et CT en marche : {0} / {1}, hors templates (inventaire)", totals.GuestsRunning, totals.GuestsTotal))"/>
+            </div>
+
+            <ul class="dcs-nodes" aria-label="@T("Nœuds")">
+                @foreach (var node in Data.Nodes)
+                {
+                    var s = node.Summary;
+                    var state = DatacenterCardRules.BrickState(node);
+                    var (running, total) = NodeRules.Guests(node);
+                    var maintenance = StatusOf(s.Name);
+                    <li @key="s.Name">
+                        <a data-tone="none" class="dcs-node dcs-node-@state.ToString().ToLowerInvariant()" href="@AppLinks.Node(d.Id, s.Name)" title="@BrickTitle(node, maintenance)"
+                           @oncontextmenu="e => _Menu.ShowNode(e, d.Id, s.Name)" @oncontextmenu:preventDefault="true" @oncontextmenu:stopPropagation="true">
+                            <i class="bi @StateIcon(state) dcs-node-state" role="img" aria-label="@StateLabel(state)"></i>
+                            <span class="dcs-node-main">
+                                <span class="dcs-node-name">
+                                    <span class="dcs-node-label">@s.Name</span>
+                                    <NodeMaintenanceBadge Reason="@s.Maintenance"/>
+                                    @if (node.HaMaster)
+                                    {
+                                        <i class="bi bi-star-fill dcs-mark" role="img" aria-label="@T("Maître HA")"></i>
+                                    }
+                                    @if (DatacenterCardRules.LrmWorthShowing(node.LrmState))
+                                    {
+                                        <i class="bi @NodesTable.LrmIcon(node.LrmState!)" role="img" aria-label="@(T("Agent HA : {0}", NodesTable.LrmLabel(node.LrmState!)))"></i>
+                                    }
+                                    @if (node.RebootRequired)
+                                    {
+                                        <i class="bi bi-arrow-repeat dcs-mark-warning" role="img" aria-label="@T("Redémarrage requis")"></i>
+                                    }
+                                    else if (node.KernelUpdatePending)
+                                    {
+                                        <i class="bi bi-clock-fill dcs-mark-info" role="img" aria-label="@T("Redémarrage à prévoir")"></i>
+                                    }
+                                    @if (node.PendingUpdates is > 0 and var pending)
+                                    {
+                                        <span class="dcs-chip" role="img" aria-label="@(Words.N(pending, T("paquet en attente"), T("paquets en attente")))">
+                                            <i class="bi bi-arrow-down-circle-fill" aria-hidden="true"></i><span>@pending</span>
+                                        </span>
+                                    }
+                                    @if (maintenance is { PendingReturn: > 0 } back)
+                                    {
+                                        <span class="dcs-chip" role="img" aria-label="@(Words.Of(back.PendingReturn, T("{0} VM évacuée à récupérer", back.PendingReturn), T("{0} VM évacuées à récupérer", back.PendingReturn)))">
+                                            <i class="bi bi-box-arrow-in-left" aria-hidden="true"></i><span>@back.PendingReturn</span>
+                                        </span>
+                                    }
+                                    @if (maintenance is { ActiveJobId: not null })
+                                    {
+                                        <span class="dcs-chip dcs-chip-busy" role="img" aria-label="@T("Maintenance en cours")">
+                                            <LoadingSpinner Inline="true" />
+                                        </span>
+                                    }
+                                </span>
+                                @if (s.Online && s.StatsUnavailable)
+                                {
+                                    <span class="dcs-node-unreadable" title="@UnreadableTitle">@T("Illisible")</span>
+                                }
+                                else if (s.Online)
+                                {
+                                    var nodeMemory = DisplayFormat.Ratio(s.MemUsed, s.MemTotal);
+                                    <span class="dcs-node-bars">
+                                        <span>@T("CPU")</span>
+                                        <PeakBar CssClass="dcs-peak" Fraction="s.CpuUsage" Peak="s.CpuPeak" LevelOf="UsagePeak.BlueLevel" PeakLevelOf="UsagePeak.BlueLevel"/>
+                                        <span>@T("RAM")</span>
+                                        <PeakBar CssClass="dcs-peak" Fraction="nodeMemory" Peak="s.MemPeak" LevelOf="UsagePeak.BlueLevel" PeakLevelOf="UsagePeak.BlueLevel"/>
+                                    </span>
+                                }
+                                else
+                                {
+                                    <span class="dcs-node-down">@T("hors ligne")</span>
+                                }
+                            </span>
+                            <span class="dcs-node-guests" title="@(s.Online ? T("{0} VM et CT en marche sur {1}", running, total) : null)">@(s.Online ? $"{running} / {total}" : "—")</span>
+                        </a>
+                    </li>
+                }
+            </ul>
+
+            @if (Data.Ceph is { Installed: true } ceph)
+            {
+                <a class="dcs-ceph" href="@AppLinks.Ceph(d.Id)" title="@CephTitle(ceph)">
+                    <span class="dcs-ceph-ticks" aria-hidden="true"></span>
+                    <span class="dcs-ceph-head">
+                        <i class="bi bi-diagram-3-fill dcs-ceph-icon @CephHealthTone(CephHealthLevel.Of(ceph))" aria-hidden="true"></i>
+                        <span class="dcs-ceph-title">@T("Ceph")</span>
+                        @if (ceph.Capacity is { } capacity)
+                        {
+                            <span class="dcs-ceph-value @CapacityTone(CephThresholds.Severity(capacity.UsedRatio))">@DisplayFormat.Percent(capacity.UsedRatio)</span>
+                        }
+                        else
+                        {
+                            <span class="dcs-ceph-value">@(ceph.Health is null ? T("illisible") : CephHealthLevel.Word(CephHealthLevel.Of(ceph)))</span>
+                        }
+                    </span>
+                    @if (ceph.Capacity is { } bar)
+                    {
+                        <span class="dcs-ceph-bar">
+                            <span class="dcs-ceph-fill @CapacityTone(CephThresholds.Severity(bar.UsedRatio))" style="width:@CssLength.Percent(bar.UsedRatio)"></span>
+                            <span class="dcs-ceph-marker" style="left:@CssLength.Percent(CephThresholds.Marker)"></span>
+                        </span>
+                    }
+                    <span class="dcs-ceph-facts">
+                        @if (ceph.Osds is { } osds)
+                        {
+                            <span class="@(TileLevels.Osds(osds) is null ? null : "dcs-ceph-bad")">@T("OSD {0} / {1}", osds.Up, osds.Total)</span>
+                        }
+                        @if (ceph.PgsTotal > 0)
+                        {
+                            <span>@T("PG {0} / {1}", ceph.PgsClean, ceph.PgsTotal)</span>
+                        }
+                        @foreach (var flag in ceph.Flags)
+                        {
+                            <span class="dcs-ceph-flag"><i class="bi bi-flag-fill" aria-hidden="true"></i><span>@flag</span></span>
+                        }
+                    </span>
+                </a>
+            }
+        }
+    </div>
+
+    @if (WebLinks.HasUi(d))
+    {
+        <footer class="dcs-card-foot @(fallback ? "dcs-card-foot-fallback" : null)">
+            <i class="bi bi-signpost-split-fill" role="img" aria-label="@(fallback ? T("URL de secours") : T("URL active"))"></i>
+            <span class="dcs-foot-url" title="@UrlTitle(d, fallback)">
+                @if (fallback)
+                {
+                    <span>@T("secours")</span>
+                    <span class="dcs-sep" aria-hidden="true">·</span>
+                }
+                <span class="dcs-foot-host">@DatacenterCardRules.Host(WebLinks.Ui(d))</span>
+            </span>
+            <a class="dcs-foot-link" href="@WebLinks.Root(d)" target="_blank" rel="noopener" title="@(T("Interface web Proxmox ({0})", WebLinks.Ui(d)))">
+                <span>@T("Proxmox")</span><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i>
+            </a>
+        </footer>
+    }
+</section>
+
+@code {
+    private readonly string _TitleId = "dc-card-" + Guid.NewGuid().ToString("N")[..8];
+
+    /// <summary>Node maintenance (VMs to bring back, maintenance in progress): one reading for the whole card, read again as jobs go.</summary>
+    private IReadOnlyList<NodeMaintenanceStatusDto>? _Statuses;
+
+    private string? _StatusKey;
+    private readonly Dictionary<string, string?> _FollowedPhases = new(StringComparer.Ordinal);
+
+    /// <summary>Datacenter, its nodes (versions, updates), its HA and its Ceph.</summary>
+    [Parameter, EditorRequired]
+    public DatacenterNodesDto Data { get; set; } = null!;
+
+    /// <summary>Roof tint (1, 2 or 3: <see cref="DatacenterCardRules.RoofTone" />).</summary>
+    [Parameter]
+    public int Tone { get; set; } = 1;
+
+    /// <summary>Last Health report (roof pill), null as long as it is not read.</summary>
+    [Parameter]
+    public HealthReportDto? Health { get; set; }
+
+    /// <summary>Color thresholds of the Ceph capacity (Health settings) and marker of the base bar.</summary>
+    [Parameter]
+    public CephCapacityThresholds CephThresholds { get; set; } = CephCapacityThresholds.Default;
+
+    /// <summary>Changes at each re-reading of the page: the node maintenance state is read again with it.</summary>
+    [Parameter]
+    public int RefreshKey { get; set; }
+
+    private int _PeakHours = 24;
+
+    private TokenRightsDialog? _Rights;
+
+    private static string UnreadableTitle => T("Proxmox ne renvoie ni CPU ni RAM : droit Sys.Audit manquant au jeton");
+
+    private async Task OpenRightsAsync()
+    {
+        if (_Rights is not null)
+            await _Rights.OpenAsync(Data.Datacenter);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _Hub.JobUpdated += OnJobUpdated;
+        _PeakHours = (int)await _Settings.GetIntegerAsync(InterfaceSettings.PeakHours);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = $"{Data.Datacenter.Id}|{RefreshKey}";
+        if (key == _StatusKey)
+            return;
+        _StatusKey = key;
+        await LoadStatusesAsync();
+    }
+
+    private async Task LoadStatusesAsync()
+    {
+        // The state is read with the whole datacenter: no call (nor audited refusal) for someone who only sees a pool or VMs.
+        await _Access.EnsureLoadedAsync();
+        if (!Data.Health.Reachable || !_Access.ReadsWholeDatacenter(Data.Datacenter.Id))
+        {
+            _Statuses = [];
+            return;
+        }
+
+        _Statuses = (await _Api.GetMaintenanceStatusAsync(Data.Datacenter.Id)).Data ?? _Statuses;
+    }
+
+    private NodeMaintenanceStatusDto? StatusOf(string node) => _Statuses?.FirstOrDefault(s => s.Node == node);
+
+    // Maintenance, evacuation or return on this datacenter: state read again when the subtask changes (not at each step) and at the end.
+    private void OnJobUpdated(JobDto job)
+    {
+        if (job.DatacenterId != Data.Datacenter.Id || job.Tool is not (ToolIds.Maintenance or ToolIds.Evacuate or ToolIds.ReturnGuests))
+            return;
+        var phase = JobPhases.Current(job)?.Label;
+        // The dictionary is only touched on the render thread (several jobs at once corrupted it), and forgets a finished job.
+        _ = InvokeAsync(async () =>
+        {
+            if (!job.IsFinished && _FollowedPhases.TryGetValue(job.Id, out var followed) && followed == phase)
+                return;
+            if (job.IsFinished)
+                _FollowedPhases.Remove(job.Id);
+            else
+                _FollowedPhases[job.Id] = phase;
+            await LoadStatusesAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose() => _Hub.JobUpdated -= OnJobUpdated;
+
+    /// <summary>
+    ///     Health pill: its points to look at on this datacenter (alerts and warnings, same count as the page and Health),
+    ///     tint of the most serious one, "OK" otherwise; a click opens Health.
+    /// </summary>
+    private RenderFragment HealthPill => __builder =>
+    {
+        // Not checked yet (added since the last check): no "OK" that Health did not give.
+        if (Health is not { } health || !HealthOverview.Checked(health.Sections, Data.Datacenter.Id))
+            return;
+        var (critical, warning, _) = NodeRules.Alerts(health.Sections, Data.Datacenter.Id);
+        var worst = DatacenterCardRules.Worst(critical, warning);
+        var points = HealthOverview.PointCount(health.Sections, Data.Datacenter.Id);
+        var checkedAt = DisplayFormat.TimeOrDate(HealthOverview.CheckedAt(health, Data.Datacenter.Id));
+        var counts = new List<string>();
+        if (critical > 0)
+            counts.Add(Words.N(critical, T("critique"), T("critiques")));
+        if (warning > 0)
+            counts.Add(Words.N(warning, T("avertissement"), T("avertissements")));
+        var title = counts.Count == 0 ? T("Santé OK à {0}", checkedAt) : T("{0} · Santé à {1}", string.Join(" · ", counts), checkedAt);
+        <a class="dcs-health @(worst switch { HealthSeverity.Critical => "dcs-health-critical", HealthSeverity.Warning => "dcs-health-warning", _ => "dcs-health-ok" })"
+           href="/health?dc=@AppLinks.Dc(Data.Datacenter.Id)" title="@title">
+            @switch (worst)
+            {
+                case HealthSeverity.Critical:
+                    <i class="bi bi-x-octagon-fill" aria-hidden="true"></i>
+                    <span>@points</span>
+                    break;
+                case HealthSeverity.Warning:
+                    <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                    <span>@points</span>
+                    break;
+                default:
+                    <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+                    <span>@T("OK")</span>
+                    break;
+            }
+            <span class="visually-hidden">@title</span>
+        </a>
+    };
+
+    private string ClusterTitle => Data.Health.ClusterName is not { } cluster
+        ? T("Nœud isolé (pas de cluster)")
+        : Data.Health.Quorate switch
+        {
+            true => T("Cluster {0} : quorum OK", cluster),
+            false => T("Cluster {0} : quorum perdu", cluster),
+            null => T("Cluster {0}", cluster)
+        };
+
+    private string HaTitle(int resources)
+    {
+        var master = Data.Ha.MasterNode is { } node ? T(", maître {0}", node) : "";
+        var errors = Data.Ha.Error > 0 ? T(", {0} en erreur", Data.Ha.Error) : "";
+        return Words.Of(resources, T("{0} ressource HA{1}{2}", resources, master, errors), T("{0} ressources HA{1}{2}", resources, master, errors));
+    }
+
+    /// <summary>Pill of a brick (and of the page legend): circle online, triangle to watch, square offline.</summary>
+    internal static string StateIcon(NodeBrickState state) => state switch
+    {
+        NodeBrickState.Offline => "bi-square-fill",
+        NodeBrickState.Attention => "bi-triangle-fill",
+        _ => "bi-circle-fill"
+    };
+
+    internal static string StateLabel(NodeBrickState state) => state switch
+    {
+        NodeBrickState.Offline => T("Hors ligne"),
+        NodeBrickState.Attention => T("À regarder"),
+        _ => T("En ligne")
+    };
+
+    /// <summary>Tooltip of a brick: what the old host table gave in columns (IP, uptime, version, reboot, packages…).</summary>
+    private static string BrickTitle(NodeOverviewDto node, NodeMaintenanceStatusDto? maintenance)
+    {
+        var s = node.Summary;
+        var parts = new List<string> { s.Name };
+        if (!s.Online)
+        {
+            parts.Add(T("hors ligne"));
+            if (s.Ip is not null)
+                parts.Add(s.Ip);
+            return string.Join(" · ", parts);
+        }
+
+        if (s.Ip is not null)
+            parts.Add(s.Ip);
+        parts.Add($"uptime {DisplayFormat.Uptime(s.UptimeSeconds)}");
+        if (node.HaMaster)
+            parts.Add(T("maître HA"));
+        if (node.LrmState is { } lrm)
+            parts.Add(T("agent HA {0}", NodesTable.LrmLabel(lrm)));
+        if (node.PveVersion is not null)
+            parts.Add(T("Proxmox VE {0}", node.PveVersion));
+        if (node.RebootRequired)
+            parts.Add(T("redémarrage requis (noyau {0} installé, {1} en cours)", node.InstalledKernel, node.RunningKernel));
+        else if (node.KernelUpdatePending)
+            parts.Add(T("nouveau noyau en attente : redémarrage à prévoir"));
+        parts.Add(node.PendingUpdates switch
+        {
+            > 1 and var many => Words.N(many, T("paquet en attente"), T("paquets en attente")),
+            1 => T("1 paquet en attente"),
+            0 => T("à jour"),
+            _ => node.FactsError is { } error ? T("mises à jour illisibles ({0})", error) : T("mises à jour pas encore lues")
+        });
+        if (maintenance is { PendingReturn: > 0 } back)
+        {
+            var at = back.EvacuatedAt is { } when ? T(" le {0}", DisplayFormat.Date(when)) : "";
+            var by = back.EvacuatedBy is { } who ? T(" par {0}", Sidebar.DisplayName(who)) : "";
+            parts.Add(Words.Of(back.PendingReturn, T("{0} VM évacuée{1}{2}, à récupérer", back.PendingReturn, at, by), T("{0} VM évacuées{1}{2}, à récupérer", back.PendingReturn, at, by)));
+        }
+
+        if (maintenance is { ActiveJobId: not null } active)
+            parts.Add(active.ActivePhase is { } phase ? T("maintenance en cours : {0}", phase) : T("maintenance en cours"));
+        var (running, total) = NodeRules.Guests(node);
+        // Unreadable statistics (missing Sys.Audit right): the same cause as the brick, never "CPU 0 %".
+        parts.Add(s.StatsUnavailable
+            ? UnreadableTitle
+            : T("CPU {0} ({1} threads), RAM {2} / {3}", DisplayFormat.Percent(s.CpuUsage), s.CpuCores, DisplayFormat.Bytes(s.MemUsed), DisplayFormat.Bytes(s.MemTotal)));
+        parts.Add(T("{0} / {1} VM en marche", running, total) + (node.Templates > 0 ? T(" (hors {0})", Words.N(node.Templates, "template", "templates")) : ""));
+        return string.Join(" · ", parts);
+    }
+
+    private string CephTitle(CephDatacenterDto ceph)
+    {
+        var parts = new List<string> { T("Page Ceph de {0} : {1}", Data.Datacenter.Name, (ceph.Health is null ? T("statut illisible") : CephHealthLevel.Word(CephHealthLevel.Of(ceph)))) };
+        if (ceph.Capacity is { } capacity)
+        {
+            parts.Add(T("{0} / {1} bruts, repère à {2:0} %", DisplayFormat.Bytes(capacity.Used), DisplayFormat.Bytes(capacity.Total), CephThresholds.Marker * 100));
+            if (DatacenterSheetRules.CephNet(capacity) is { } net)
+                parts.Add(T("utilisé {0} sur {1} utiles", DisplayFormat.Bytes(net.Used), DisplayFormat.Bytes(net.Total)));
+        }
+        if (ceph.Osds is { } osds)
+            parts.Add(T("OSD up {0} / {1}, in {2} / {3}", osds.Up, osds.Total, osds.In, osds.Total));
+        if (ceph.PgsTotal > 0)
+            parts.Add(T("PG active+clean {0} / {1}", ceph.PgsClean, ceph.PgsTotal));
+        if (ceph.Alerts > 0)
+            parts.Add(Words.N(ceph.Alerts, T("alerte hors sourdine"), T("alertes hors sourdine")));
+        if (ceph.Flags.Count > 0)
+            parts.Add($"{Words.Of(ceph.Flags.Count, "flag", "flags")} {ObjectList.Values(ceph.Flags)}");
+        if (ceph.Error is { } error)
+            parts.Add(error);
+        return string.Join(" · ", parts);
+    }
+
+    /// <summary>Tint of the Ceph icon: same rule as the word (CephHealthLevel), "Degraded" in red.</summary>
+    private static string CephHealthTone(CephLevel level) => "dcs-tone-" + SeverityTone.Word(SeverityTone.Of(level));
+
+    private static string? CapacityTone(HealthSeverity? severity) =>
+        SeverityTone.Of(severity) is SeverityKind.Ok ? null : "dcs-tone-" + SeverityTone.Word(SeverityTone.Of(severity));
+
+    private static string UrlTitle(DatacenterDto datacenter, bool fallback) => fallback
+        ? T("L'URL principale {0} ne répond pas : l'application passe par la secours {1}", datacenter.ApiUrl, WebLinks.Ui(datacenter))
+        : T("URL active : {0} (celle qui sert les requêtes de l'application et que les liens vers Proxmox ouvrent)", WebLinks.Ui(datacenter));
+}

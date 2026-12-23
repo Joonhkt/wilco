@@ -1,0 +1,145 @@
+@namespace Wilco.Shared.Components.Guests
+
+@*
+    VMs checked in a table like the Inventory's (action scheduler): "Name, ID, tag" search, state All / Running / Stopped,
+    node, counter of selected VMs, then a table with checkboxes ("Check all" for the visible ones, clickable row), limited to MaxRows rows.
+    No API call: the parent provides the VMs and nodes, the selected set is modified in place then SelectedChanged is raised. Rules in
+    GuestPickRules (pure core, shared with the Inventory). The parent sets @key on the datacenter: the filters are reset along with it.
+*@
+<div class="gp-filters">
+    <input type="search" class="form-control form-control-sm gp-search" placeholder="@T("Nom, n°, tag")" aria-label="@T("Rechercher une VM")" @bind="_Filters.Search" @bind:event="oninput"/>
+    <MultiSelect TValue="string" Label="@T("Statut")" Options="StatusOptions" @bind-Selected="_Filters.Statuses"/>
+    <MultiSelect TValue="string" Label="HA" Options="HaOptions" @bind-Selected="_Filters.Ha"/>
+    <MultiSelect TValue="string" Label="@T("Nœud")" Options="NodeOptions" @bind-Selected="_Filters.Nodes"/>
+    <MultiSelect TValue="string" Label="@T("Tags")" Options="TagOptions" @bind-Selected="_Filters.Tags"/>
+    @if (VnetOptions is { Count: > 0 } vnetOptions)
+    {
+        <MultiSelect TValue="string" Label="VNet" Options="vnetOptions" @bind-Selected="_Filters.Vnets"/>
+    }
+    <strong class="gp-count" aria-live="polite">@Words.N(Selected.Count, "VM", T("VM@@pluriel")) @Words.Of(Selected.Count, T("choisie"), T("choisies"))</strong>
+</div>
+@if (Loading)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    var visible = Visible();
+    // "Check all" only targets the rows shown: VMs beyond the limit are not seen, so they are not checked.
+    var shown = visible.Take(MaxRows).ToList();
+    <div class="gp-scroll">
+        <table class="table gp-table">
+            <thead>
+            <tr>
+                <th class="gp-check"><input type="checkbox" aria-label="@T("Tout cocher")" checked="@GuestPickRules.AllChecked(shown, SelectedSet)" @onchange="e => CheckAllAsync(shown, e.Value is true)"/></th>
+                <th>@T("Nom")</th>
+                <th>@T("N°")</th>
+                <th>@T("Nœud")</th>
+                <th>@T("État")</th>
+                <th>@T("Tags")</th>
+            </tr>
+            </thead>
+            <tbody>
+            @foreach (var guest in shown)
+            {
+                var id = guest.VmId;
+                <tr class="@(Selected.Contains(id) ? "gp-on" : "")" @onclick="() => ToggleAsync(id)">
+                    <td class="gp-check" @onclick:stopPropagation="true"><input type="checkbox" aria-label="@guest.Name" checked="@Selected.Contains(id)" @onchange="() => ToggleAsync(id)"/></td>
+                    <td><strong>@guest.Name</strong></td>
+                    <td>@guest.VmId</td>
+                    <td>@guest.Node</td>
+                    <td>@(guest.IsRunning ? T("En marche") : T("Arrêtée"))</td>
+                    <td>@string.Join(" ", guest.Tags)</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+    <p class="gp-hint">@T("{0} sur {1} du datacenter. Même tableau que l'Inventaire : recherche, filtres, cases à cocher.", Words.N(visible.Count, "VM", T("VM@@pluriel")), Words.N(Guests.Count, "VM", T("VM@@pluriel")))@(visible.Count > MaxRows ? " " + T("Les {0} premières sont montrées : affinez la recherche.", MaxRows) : "")</p>
+}
+
+@code {
+    private readonly GuestPickRules.Filters _Filters = new();
+
+    /// <summary>Missing QEMU agent per VM, read by the Network report (Status filter); none: no "agent" option.</summary>
+    [Parameter]
+    public IReadOnlyDictionary<int, string?>? AgentGaps { get; set; }
+
+    /// <summary>SDN VNets per VM, read by the Network report (VNet filter); none read: no VNet filter.</summary>
+    [Parameter]
+    public IReadOnlyDictionary<int, IReadOnlyList<string>>? Vnets { get; set; }
+
+    private IReadOnlyList<GuestSummary> Visible() => GuestPickRules.Visible(Guests, _Filters, AgentGaps, Vnets);
+
+    private IReadOnlyList<SelectOption<string>> StatusOptions => SelectionRules.WithCounts(
+        [.. InventoryFilterOptions.Status, .. SelectionRules.FromValues(Guests.Select(g => g.Status).Where(s => InventoryFilterOptions.Status.All(c => c.Value != s)))],
+        Guests.SelectMany(g => InventoryFigures.StatusValues(g, AgentGaps?.GetValueOrDefault(g.VmId))), s => [s]);
+
+    private IReadOnlyList<SelectOption<string>> HaOptions =>
+        SelectionRules.WithCounts(InventoryFilterOptions.Ha, Guests, g => InventoryFilterRules.HaValues(GuestPickRules.HaLevelOf(g)));
+
+    private IReadOnlyList<SelectOption<string>> NodeOptions =>
+        SelectionRules.WithCounts(SelectionRules.FromValues(Guests.Select(g => g.Node).Concat(Nodes)), Guests, g => [g.Node]);
+
+    private IReadOnlyList<SelectOption<string>> TagOptions
+    {
+        get
+        {
+            var tags = SelectionRules.FromValues(Guests.SelectMany(g => g.Tags));
+            if (Guests.Any(g => g.Tags.Count == 0))
+                tags = [.. tags, new SelectOption<string>(InventoryFilterRules.NoTag, T("(sans tag)"))];
+            return SelectionRules.WithCounts(tags, Guests, g => InventoryFilterRules.TagValues(g.Tags));
+        }
+    }
+
+    private IReadOnlyList<SelectOption<string>> VnetOptions
+    {
+        get
+        {
+            var vnets = SelectionRules.FromValues(Vnets?.Values.SelectMany(v => v) ?? []);
+            if (vnets.Count == 0)
+                return [];
+            if (Guests.Any(g => (Vnets?.GetValueOrDefault(g.VmId) ?? []).Count == 0))
+                vnets = [.. vnets, new SelectOption<string>(InventoryFilterRules.NoVnet, T("(sans VNet)"))];
+            return SelectionRules.WithCounts(vnets, Guests, g => InventoryFilterRules.VnetValues(Vnets?.GetValueOrDefault(g.VmId) ?? []));
+        }
+    }
+
+    /// <summary>VMs on offer, in display order.</summary>
+    [Parameter]
+    public IReadOnlyList<GuestSummary> Guests { get; set; } = [];
+
+    /// <summary>Nodes of the "All nodes" list.</summary>
+    [Parameter]
+    public IReadOnlyList<string> Nodes { get; set; } = [];
+
+    /// <summary>IDs of the selected VMs, modified in place.</summary>
+    [Parameter, EditorRequired]
+    public HashSet<int> Selected { get; set; } = [];
+
+    /// <summary>The parent is notified of a change in the selection (counter, bottom bar).</summary>
+    [Parameter]
+    public EventCallback SelectedChanged { get; set; }
+
+    /// <summary>VMs being read: spinner in place of the table, filters kept.</summary>
+    [Parameter]
+    public bool Loading { get; set; }
+
+    /// <summary>Maximum rows shown; beyond that, a prompt to refine the search.</summary>
+    [Parameter]
+    public int MaxRows { get; set; } = 300;
+
+    private IReadOnlySet<int> SelectedSet => Selected;
+
+    private Task ToggleAsync(int id)
+    {
+        GuestPickRules.Toggle(Selected, id);
+        return SelectedChanged.InvokeAsync();
+    }
+
+    private Task CheckAllAsync(IReadOnlyList<GuestSummary> visible, bool on)
+    {
+        GuestPickRules.CheckAll(Selected, visible, on);
+        return SelectedChanged.InvokeAsync();
+    }
+}

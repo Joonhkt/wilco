@@ -1,0 +1,369 @@
+@using Wilco.Pages.Tools
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    Firewall tab of a datacenter page: state (enabled, policies) and wilco's access to the nodes (interface 8006, SSH 22) according to
+    the rules, with "Add the access rules" if it is missing; rules in order (one click: edit, move or delete it),
+    address lists and aliases, security groups read-only. Each change goes through DatacenterFirewallDialog (a single window
+    per action, target and arming at the bottom); the API refuses the one that would cut wilco's access.
+*@
+@if (_Firewall is not { } fw)
+{
+    @if (_Error is not null)
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    }
+    else
+    {
+        <LoadingSpinner/>
+    }
+}
+else
+{
+    @* Re-reading failed: the firewall already read stays displayed, with the error and "Retry". *@
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    <section class="np-card dfw" aria-label="@T("Pare-feu")">
+        <div class="np-card-head">
+            <h2 class="np-card-title"><i class="bi bi-bricks np-muted" aria-hidden="true"></i> @T("Pare-feu")</h2>
+            <span class="np-chip @(fw.Enabled ? "np-chip-ok" : "")">@(fw.Enabled ? T("activé") : T("désactivé"))</span>
+            <span class="np-note" title="@T("Entrée {0} · Sortie {1}", fw.PolicyIn, fw.PolicyOut)">@T("Par défaut : entrée {0}, sortie {1}", Policy(fw.PolicyIn), Policy(fw.PolicyOut))</span>
+            <span class="dfw-spacer"></span>
+            @if (CanManage)
+            {
+                <button type="button" disabled="@(fw.WriteBlocked is not null)" title="@fw.WriteBlocked" class="btn btn-outline-secondary btn-sm" @onclick="() => _Dialog!.ShowOptionsAsync(fw)"><i class="bi bi-gear" aria-hidden="true"></i> @T("Réglages")</button>
+            }
+        </div>
+        <div class="dfw-access @(fw.Access.Missing ? "dfw-access-warn" : "")"
+             title="@(fw.LocalNetwork is { } local ? T("Réseau du cluster {0} : ouvert d'office à 8006 et 22 par Proxmox", local) : null)">
+            @if (fw.Access.WilcoAddress is null)
+            {
+                <span>@T("Adresse de {app} inconnue : l'accès aux nœuds ne peut pas être vérifié. Renseignez-la dans Paramètres.")</span>
+            }
+            else
+            {
+                <i class="bi @(fw.Access.Missing ? "bi-exclamation-triangle" : "bi-check-circle dfw-ok")" aria-hidden="true"></i>
+                <span>@AccessSentence(fw)</span>
+                @if (fw.Access.Missing && CanManage)
+                {
+                    <button type="button" disabled="@(fw.WriteBlocked is not null)" title="@fw.WriteBlocked" class="btn btn-primary btn-sm" @onclick="() => _Dialog!.ShowAccessAsync(fw)"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Ajouter les règles d'accès")</button>
+                }
+            }
+        </div>
+        @* Automatic firewall rollback impossible to set (key, script): every change is greyed out with the reason. *@
+        @if (CanManage && fw.WriteBlocked is { } blocked)
+        {
+            <div class="dfw-access dfw-access-warn"><i class="bi bi-lock" aria-hidden="true"></i><span>@blocked</span></div>
+        }
+        @if (CephAtRisk(fw))
+        {
+            <div class="dfw-access dfw-access-warn">
+                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                <span>@(fw.Enabled ? T("Ceph est bloqué entre les nœuds : aucune règle ne l'ouvre.") : T("Ceph sera bloqué entre les nœuds si le pare-feu est activé."))</span>
+                @if (CanManage)
+                {
+                    <button type="button" disabled="@(fw.WriteBlocked is not null)" title="@fw.WriteBlocked" class="btn btn-primary btn-sm" @onclick="() => _Dialog!.ShowCephAsync(fw)"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Ajouter la règle Ceph")</button>
+                }
+            </div>
+        }
+    </section>
+
+    @* Security groups: create, edit (rules of the group), delete (refused as long as it is referenced). *@
+    <section class="np-card dfw" aria-label="@T("Groupes de sécurité")">
+        <div class="np-card-head">
+            <h2 class="np-card-title">@T("Groupes de sécurité")</h2>
+            <span class="dfw-spacer"></span>
+            @if (CanManage)
+            {
+                <button type="button" disabled="@(fw.WriteBlocked is not null)" title="@fw.WriteBlocked" class="btn btn-outline-secondary btn-sm" @onclick="() => _Dialog!.ShowGroupAsync(fw, null, null)"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Nouveau groupe")</button>
+            }
+        </div>
+        @if (fw.Groups.Count == 0)
+        {
+            <EmptyState Icon="bi-inbox" Title="@T("Aucun groupe.")" AdditionalClass="empty-state-compact"/>
+        }
+        else
+        {
+            <div class="tile-grid-s">
+                @foreach (var group in fw.Groups)
+                {
+                    var current = group;
+                    var usage = _Usage?.FirstOrDefault(u => u.Group == group.Name);
+                    <div class="dfw-item dfw-gcard @(CanManage ? "dfw-click" : "")" @onclick="() => EditGroupAsync(fw, current, usage)" title="@(CanManage ? T("Modifier le groupe") : null)">
+                        <span class="dfw-item-head">
+                            <b>@group.Name</b>
+                            @if (usage is not null)
+                            {
+                                <span class="np-chip @(usage.Used ? "np-chip-ok" : "")">@(usage.Used ? T("utilisé") : T("inutilisé"))</span>
+                                @if (usage.ReadOnly is { } readOnly)
+                                {
+                                    <span class="np-chip np-chip-warning" title="@readOnly">@T("lecture seule")</span>
+                                }
+                            }
+                        </span>
+                        <span class="text-muted">@group.Comment</span>
+                        <span class="small">@Words.N(group.RuleCount, T("règle"), T("règles"))@(usage is null ? "" : $" · {(usage.Guests.Count > 0 ? T("{0} VM", usage.Guests.Count) : T("aucune VM"))}")</span>
+                    </div>
+                }
+            </div>
+        }
+    </section>
+
+    <section class="np-card dfw" aria-label="@T("Règles")">
+        <div class="np-card-head">
+            <h2 class="np-card-title">@T("Règles")</h2>
+            <span class="np-note">@T("dans l'ordre : la première qui correspond décide")</span>
+            <span class="dfw-spacer"></span>
+            @if (fw.Rules.Count > 0)
+            {
+                <CsvExportButton FileName="datacenter-pare-feu-regles" Build="() => RulesCsv(fw)"/>
+            }
+            @if (CanManage)
+            {
+                <button type="button" disabled="@(fw.WriteBlocked is not null)" title="@fw.WriteBlocked" class="btn btn-outline-secondary btn-sm" @onclick="() => _Dialog!.ShowRuleAsync(fw, null)"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Ajouter une règle")</button>
+                @* Firewall profiles: on the datacenter and its nodes, never cutting wilco's access (8006, 22). *@
+                <button type="button" disabled="@(fw.WriteBlocked is not null)" title="@fw.WriteBlocked" class="btn btn-cmd btn-sm act-blue" @onclick="() => OpenProfilesAsync(fw)"><i class="bi bi-shield-lock" aria-hidden="true"></i> @T("Appliquer des profils")</button>
+            }
+        </div>
+        @if (fw.Rules.Count == 0)
+        {
+            <EmptyState Icon="bi-inbox" Title="@T("Aucune règle : seule la politique d'entrée s'applique.")" AdditionalClass="empty-state-compact"/>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-sm dfw-table">
+                    <thead><tr><th>#</th><th>@T("Sens")</th><th>@T("Action")</th><th>@T("Source")</th><th>@T("Destination")</th><th>@T("Service")</th><th>@T("Commentaire")</th><th></th></tr></thead>
+                    <tbody>
+                    @foreach (var rule in fw.Rules)
+                    {
+                        <tr class="@(rule.Enabled ? "" : "dfw-off") @(CanManage ? "dfw-click" : "")" title="@(CanManage ? T("Modifier, déplacer ou supprimer") : null)"
+                            @onclick="() => EditAsync(fw, rule)">
+                            <td class="text-muted">@rule.Pos</td>
+                            <td>@Direction(rule.Type)</td>
+                            <td><span class="np-chip @ActionCss(rule)">@rule.Action</span></td>
+                            <td><code>@(rule.Source ?? T("tous"))</code></td>
+                            <td><code>@(rule.Dest ?? T("tous"))</code></td>
+                            <td>@Service(rule)</td>
+                            <td class="text-muted">
+                                @rule.Comment
+                                @if (!rule.Enabled)
+                                {
+                                    <span class="np-chip">@T("inactive")</span>
+                                }
+                            </td>
+                            @* The line opens with one click; the pencil shows it. *@
+                            <td class="text-end">
+                                @if (CanManage)
+                                {
+                                    <i class="bi bi-pencil text-muted" aria-hidden="true"></i>
+                                }
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+
+    <div class="dfw-cols">
+        <section class="np-card dfw" aria-label="@T("Listes d'adresses")">
+            <div class="np-card-head">
+                <h2 class="np-card-title">@T("Listes d'adresses")</h2>
+                <span class="dfw-spacer"></span>
+                @if (CanManage)
+                {
+                    <button type="button" disabled="@(fw.WriteBlocked is not null)" title="@fw.WriteBlocked" class="btn btn-outline-secondary btn-sm" @onclick="() => _Dialog!.ShowNewIpSetAsync(fw)"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Nouvelle liste")</button>
+                }
+            </div>
+            @if (fw.IpSets.Count == 0)
+            {
+                <EmptyState Icon="bi-inbox" Title="@T("Aucune liste.")" AdditionalClass="empty-state-compact"/>
+            }
+            @foreach (var set in fw.IpSets)
+            {
+                <div class="dfw-item @(CanManage ? "dfw-click" : "")" @onclick="() => EditSetAsync(fw, set)" title="@(CanManage ? T("Modifier la liste") : null)">
+                    <span class="dfw-item-head"><b>@set.Name</b> <span class="text-muted">@set.Comment</span></span>
+                    <span class="dfw-chips">
+                        @foreach (var entry in set.Entries)
+                        {
+                            <span class="np-chip @(entry.NoMatch ? "np-chip-warning" : "")" title="@(entry.NoMatch ? T("exclue") : entry.Comment)">@entry.Cidr</span>
+                        }
+                        @if (set.Entries.Count == 0)
+                        {
+                            <span class="text-muted">@T("vide")</span>
+                        }
+                    </span>
+                </div>
+            }
+        </section>
+
+        <section class="np-card dfw" aria-label="@T("Alias")">
+            <div class="np-card-head">
+                <h2 class="np-card-title">@T("Alias")</h2>
+                <span class="dfw-spacer"></span>
+                @if (CanManage)
+                {
+                    <button type="button" disabled="@(fw.WriteBlocked is not null)" title="@fw.WriteBlocked" class="btn btn-outline-secondary btn-sm" @onclick="() => _Dialog!.ShowAliasAsync(fw, null)"><i class="bi bi-shield-plus" aria-hidden="true"></i> @T("Nouvel alias")</button>
+                }
+            </div>
+            @if (fw.Aliases.Count == 0)
+            {
+                <EmptyState Icon="bi-inbox" Title="@T("Aucun alias.")" AdditionalClass="empty-state-compact"/>
+            }
+            @foreach (var alias in fw.Aliases)
+            {
+                <div class="dfw-item @(CanManage ? "dfw-click" : "")" @onclick="() => EditAliasAsync(fw, alias)" title="@(CanManage ? T("Modifier l'alias") : null)">
+                    <span class="dfw-item-head"><b>@alias.Name</b> <code>@alias.Cidr</code></span>
+                    <span class="text-muted">@alias.Comment</span>
+                </div>
+            }
+        </section>
+    </div>
+
+    <DatacenterFirewallDialog @ref="_Dialog" Datacenter="fw.Datacenter" OnChanged="Changed" OnStale="LoadAsync"/>
+    <FirewallProfileApplyDialog @ref="_ProfilesDialog" OnApplied="_ => LoadAsync()"/>
+}
+
+@code {
+    private ClusterFirewallDto? _Firewall;
+    private FirewallProfileApplyDialog? _ProfilesDialog;
+
+    /// <summary>"Apply profiles": the datacenter checked, its nodes offered for checking.</summary>
+    private async Task OpenProfilesAsync(ClusterFirewallDto fw)
+    {
+        var datacenter = new FirewallProfileTargetItem(new FirewallProfileTarget { Kind = FirewallTargetKind.Datacenter, DatacenterId = fw.Datacenter.Id },
+            fw.Datacenter.Name, fw.Datacenter);
+        var nodes = (await _Api.GetDatacenterNodesAsync(fw.Datacenter.Id)).Data?.Nodes ?? [];
+        IReadOnlyList<FirewallProfileTargetItem> choices =
+        [
+            datacenter, .. nodes.Select(n => new FirewallProfileTargetItem(
+                new FirewallProfileTarget { Kind = FirewallTargetKind.Node, DatacenterId = fw.Datacenter.Id, Node = n.Summary.Name }, n.Summary.Name, fw.Datacenter))
+        ];
+        await _ProfilesDialog!.ShowAsync([datacenter], choices);
+    }
+    private ErrorDetail? _Error;
+    private DatacenterFirewallDialog? _Dialog;
+    private string? _LoadedFor;
+
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    private bool CanManage => _Access.CanOnDatacenter(Capabilities.NodesMaintenance, DatacenterId) && !_Access.IsViewingAs;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedFor == DatacenterId)
+            return;
+        _LoadedFor = DatacenterId;
+        (_Firewall, _Error) = (null, null);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var id = DatacenterId;
+        var response = await _Api.GetClusterFirewallAsync(id);
+        // Another datacenter displayed during the reading: the old one's firewall is not shown under the new one.
+        if (id != DatacenterId)
+            return;
+        (_Firewall, _Error) = response.Success ? (response.Data, null) : (_Firewall, response.Error);
+        await LoadUsageAsync();
+    }
+
+    // Where each group is referenced (VMs, rules, nodes): read after the firewall, the page is displayed without waiting for it.
+    private IReadOnlyList<FirewallGroupUsageDto>? _Usage;
+
+    private async Task LoadUsageAsync()
+    {
+        if (_Firewall is not { Groups.Count: > 0 })
+            return;
+        var id = DatacenterId;
+        var response = await _Api.GetFirewallGroupUsageAsync(id);
+        if (id != DatacenterId)
+            return;
+        _Usage = response.Success ? response.Data : null;
+        StateHasChanged();
+    }
+
+    private Task EditGroupAsync(ClusterFirewallDto fw, FirewallGroupDto group, FirewallGroupUsageDto? usage) =>
+        CanManage ? _Dialog!.ShowGroupAsync(fw, group, usage) : Task.CompletedTask;
+
+    /// <summary>After a change: the firewall read again by the API.</summary>
+    private async Task Changed(ClusterFirewallDto firewall)
+    {
+        _Firewall = firewall;
+        await LoadUsageAsync();
+    }
+
+    private Task EditAsync(ClusterFirewallDto fw, FirewallRuleDto rule) => CanManage ? _Dialog!.ShowRuleAsync(fw, rule) : Task.CompletedTask;
+
+    private Task EditSetAsync(ClusterFirewallDto fw, FirewallIpSetDto set) => CanManage ? _Dialog!.ShowIpSetAsync(fw, set.Name) : Task.CompletedTask;
+
+    private Task EditAliasAsync(ClusterFirewallDto fw, FirewallAliasDto alias) => CanManage ? _Dialog!.ShowAliasAsync(fw, alias) : Task.CompletedTask;
+
+    /// <summary>CSV of the rules in evaluation order, as on screen.</summary>
+    private static string RulesCsv(ClusterFirewallDto fw) => CsvExport.Build(fw.Rules,
+    [
+        new CsvColumn<FirewallRuleDto>("#", r => r.Pos),
+        new CsvColumn<FirewallRuleDto>(T("Sens"), r => Direction(r.Type)),
+        new CsvColumn<FirewallRuleDto>(T("Action"), r => r.Action),
+        new CsvColumn<FirewallRuleDto>(T("Source"), r => r.Source ?? T("tous")),
+        new CsvColumn<FirewallRuleDto>(T("Destination"), r => r.Dest ?? T("tous")),
+        new CsvColumn<FirewallRuleDto>(T("Service"), r => Service(r)),
+        new CsvColumn<FirewallRuleDto>(T("Active"), r => r.Enabled),
+        new CsvColumn<FirewallRuleDto>(T("Commentaire"), r => r.Comment)
+    ]);
+
+    internal static string Direction(string type) => type switch
+    {
+        "in" => T("entrée"),
+        "out" => T("sortie"),
+        _ => T("groupe")
+    };
+
+    private static string ActionCss(FirewallRuleDto rule) => rule.Action switch
+    {
+        "ACCEPT" => "np-chip-ok",
+        "DROP" or "REJECT" => "np-chip-danger",
+        _ => "np-chip-info"
+    };
+
+    /// <summary>Policy put in words: DROP blocks without answering, REJECT refuses, ACCEPT allows.</summary>
+    private static string Policy(string policy) => policy switch
+    {
+        "ACCEPT" => T("autorisée"),
+        "REJECT" => T("refusée"),
+        _ => T("bloquée")
+    };
+
+    /// <summary>wilco's access in one sentence: "wilco 198.51.100.2 is not allowed on 8006." (in the future tense if the firewall is
+    /// off).</summary>
+    private static string AccessSentence(ClusterFirewallDto fw)
+    {
+        var access = fw.Access;
+        var lost = (access.Gui, access.Ssh) switch
+        {
+            (false, false) => T("ni sur 8006 ni sur 22 (SSH)"),
+            (false, true) => T("sur 8006 (interface)"),
+            (true, false) => T("sur 22 (SSH)"),
+            _ => null
+        };
+        var wilcoText = fw.Enabled ? T("{app} {0}", access.WilcoAddress) : T("Si le pare-feu est activé, {app} {0}", access.WilcoAddress);
+        // "neither … nor" is built without "not": "is allowed neither on 8006 nor on 22".
+        var both = access is { Gui: false, Ssh: false };
+        var (allowed, refused) = fw.Enabled
+            ? (T("est autorisé"), both ? T("n'est autorisé") : T("n'est pas autorisé"))
+            : (T("sera autorisé"), both ? T("ne sera autorisé") : T("ne sera pas autorisé"));
+        return lost is null ? T("{0} {1} sur 8006 et 22.", wilcoText, allowed) : $"{wilcoText} {refused} {lost}.";
+    }
+
+    /// <summary>Ceph runs without a rule from the cluster network while input blocks: warned, the Ceph rule offered.</summary>
+    private static bool CephAtRisk(ClusterFirewallDto fw) => fw.CephRuleMissing && fw.PolicyIn != "ACCEPT";
+
+    /// <summary>Macro, otherwise protocol and ports; "all" with nothing.</summary>
+    private static string Service(FirewallRuleDto rule) =>
+        rule.Macro ?? (rule.Proto is null ? T("tous") : rule.Dport is null ? rule.Proto : $"{rule.Proto} {rule.Dport}");
+}

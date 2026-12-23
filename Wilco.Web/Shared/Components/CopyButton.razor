@@ -1,0 +1,139 @@
+@implements IDisposable
+@inject IJSRuntime _Js
+
+@*
+    "Copy" button of a log or a technical output. Goes through clipboardHelper.copy (dialog-helper.js), which has a fallback
+    method when navigator.clipboard does not exist (application served over HTTP); if the copy still fails, the button invites you to
+    select the text. Small icon and text ("Copy", then "Copied"); compact: icon only (tooltip and
+    aria-label), to be placed at the top right of a block (div.copy-block), which leaves room for the message if the copy fails.
+*@
+<button @ref="_Button" type="button" class="@ButtonClass" @onclick="CopyAsync" title="@CurrentTitle" aria-label="@(Compact ? CurrentTitle : null)">
+    @if (_State == CopyState.Copied)
+    {
+        @* "Copied" takes the place of the icon for 2.5 s, without a toast. *@
+        <span class="copy-done">@CurrentLabel</span>
+    }
+    else if (Compact && _State != CopyState.Failed)
+    {
+        <i class="bi bi-clipboard" aria-hidden="true"></i>
+    }
+    else
+    {
+        <i class="bi bi-clipboard" aria-hidden="true"></i> <span>@CurrentLabel</span>
+    }
+</button>
+<span class="visually-hidden" role="status">@(_State == CopyState.Idle ? "" : CurrentLabel)</span>
+
+@code {
+    // Duration of the visual feedback; a failure stays displayed longer, long enough to read the instruction.
+    private static readonly TimeSpan _CopiedFeedback = TimeSpan.FromMilliseconds(2500);
+    private static readonly TimeSpan _FailedFeedback = TimeSpan.FromSeconds(6);
+
+    // Cancels the delay of the visual feedback when the component is disposed (window closed, another task displayed).
+    private readonly CtsSlot _Disposal = new();
+    private ElementReference _Button;
+    private CopyState _State;
+    private int _Clicks;
+    private bool _Disposed;
+
+    /// <summary>Text to copy (ignored if <see cref="GetText" /> is given).</summary>
+    [Parameter]
+    public string? Text { get; set; }
+
+    /// <summary>Computes the text at the time of the click: long log, or one that grows live.</summary>
+    [Parameter]
+    public Func<string>? GetText { get; set; }
+
+    /// <summary>Label of the button (tooltip and aria-label in compact mode).</summary>
+    [Parameter]
+    public string Label { get; set; } = T("Copier");
+
+    /// <summary>Tooltip; the label by default.</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>Icon only, without border: at the top right of a block.</summary>
+    [Parameter]
+    public bool Compact { get; set; }
+
+    /// <summary>Called after a successful copy ("Copied" toast of a page that wants it).</summary>
+    [Parameter]
+    public EventCallback OnCopied { get; set; }
+
+    /// <summary>Added CSS classes (btn-sm…).</summary>
+    [Parameter]
+    public string? CssClass { get; set; }
+
+    private string ButtonClass =>
+        $"{(Compact ? "copy-btn copy-btn-compact" : "btn btn-outline-secondary copy-btn")} {StateClass} {CssClass}".TrimEnd();
+
+    private string StateClass => _State switch
+    {
+        CopyState.Copied => "copy-btn-done",
+        CopyState.Failed => "copy-btn-failed",
+        _ => ""
+    };
+
+    private string CurrentLabel => _State switch
+    {
+        CopyState.Copied => T("Copié"),
+        CopyState.Failed => T("Copie impossible : sélectionnez le texte"),
+        _ => Label
+    };
+
+    private string CurrentTitle => _State == CopyState.Idle ? Title ?? Label : CurrentLabel;
+
+    private async Task CopyAsync()
+    {
+        var text = GetText?.Invoke() ?? Text ?? "";
+        bool copied;
+        try
+        {
+            // The button is passed to the page: in a dialog opened on top of another one, the fallback text area must
+            // be placed in the button's dialog, the only active one.
+            copied = await _Js.InvokeAsync<bool>("clipboardHelper.copy", text, _Button);
+        }
+        catch (JSException)
+        {
+            copied = false;
+        }
+
+        // Window closed during the copy: nothing to show or to wait for.
+        if (_Disposed)
+            return;
+
+        _State = copied ? CopyState.Copied : CopyState.Failed;
+        StateHasChanged();
+        if (copied)
+            await OnCopied.InvokeAsync();
+
+        // Goes back to the initial label, unless a more recent click has restarted the delay (that one will do it).
+        var click = ++_Clicks;
+        try
+        {
+            await Task.Delay(copied ? _CopiedFeedback : _FailedFeedback, _Disposal.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (click == _Clicks)
+            _State = CopyState.Idle;
+    }
+
+    public void Dispose()
+    {
+        if (_Disposed)
+            return;
+        _Disposed = true;
+        _Disposal.Dispose();
+    }
+
+    private enum CopyState
+    {
+        Idle,
+        Copied,
+        Failed
+    }
+}

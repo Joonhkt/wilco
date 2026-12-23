@@ -1,0 +1,162 @@
+@inject IProxmoxApiClient _Api
+@inject AccessState _Access
+
+@*
+    Datastores tab of the PBS: datastores (path, usage, namespaces, "New namespace") and disks of the
+    server, read only; a free disk offers "Create a datastore" (formatting announced in the window, disk name to type).
+*@
+<div class="pbd-head">
+    <span class="text-muted small">@Words.N(Overview.Datastores.Count, T("datastore"), T("datastores"))</span>
+    <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+        <button type="button" class="btn btn-primary btn-sm" disabled="@(_Config is null || _Access.IsViewingAs)" @onclick="() => _DatastoreDialog!.ShowAsync(null)">
+            <i class="bi bi-database-add" aria-hidden="true"></i> @T("Nouveau datastore")
+        </button>
+    </AuthorizeView>
+</div>
+<ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+
+<SortableTable TItem="PbsDatastoreDto" ExportFileName="pbs-datastores" Items="Overview.Datastores" DefaultSortColumn="Datastore_0" ColumnCount="5" ContainerCssClass="px-table-auto">
+    <EmptyTemplate>
+        <p class="text-muted small m-0">@T("Aucun datastore")</p>
+    </EmptyTemplate>
+    <HeaderTemplate Context="sort">
+        @sort.Header("Datastore", d => d.Name)
+        @sort.Header("Chemin", d => PathOf(d.Name))
+        @sort.Header("Occupation", d => d.Total > 0 ? (double)d.Used / d.Total : 0)
+        @sort.Header("Namespaces", d => PbsContentRules.NamespaceCount(d.Namespaces))
+        <th><span class="visually-hidden">@T("Actions")</span></th>
+    </HeaderTemplate>
+    <RowTemplate Context="store">
+        <td class="fw-semibold">@store.Name</td>
+        <td class="small font-mono">@(PathOf(store.Name) ?? "—")</td>
+        <td>@(store.UsageReadable && store.Total > 0 ? DisplayFormat.Percent((double)store.Used / store.Total) : "—")</td>
+        <td>@Words.N(PbsContentRules.NamespaceCount(store.Namespaces), T("namespace"), T("namespaces"))</td>
+        <td class="pbd-actions">
+            <AuthorizeView Roles="@UserRoles.OperatePbs">
+                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_Access.IsViewingAs" @onclick="() => _NamespaceDialog!.ShowAsync(store)">
+                    <i class="bi bi-folder-plus" aria-hidden="true"></i> @T("Nouveau namespace")
+                </button>
+            </AuthorizeView>
+        </td>
+    </RowTemplate>
+</SortableTable>
+
+<div class="pbd-head pbd-section">
+    <h3 class="h6 mb-0">@T("Disques du serveur")</h3>
+    <span class="text-muted small">@T("lecture seule : un disque libre sert à créer un datastore")</span>
+</div>
+@if (_Config is null && _Error is null)
+{
+    <LoadingSpinner Inline/>
+}
+else if (_Config?.DisksError is { } disksError)
+{
+    <p class="pbs-text-warn"><i class="bi bi-eye-slash" aria-hidden="true"></i> @T("Disques non lisibles : {0}", disksError)</p>
+}
+else if (_Config is { } config)
+{
+    <SortableTable TItem="PbsDiskDto" ExportFileName="pbs-disques" Items="config.Disks" DefaultSortColumn="Disque_0" ColumnCount="6" ContainerCssClass="px-table-auto">
+        <EmptyTemplate>
+            <p class="text-muted small m-0">@T("Aucun disque.")</p>
+        </EmptyTemplate>
+        <HeaderTemplate Context="sort">
+            @sort.Header("Disque", d => d.Name)
+            @sort.Header("Taille", d => d.Size)
+            @sort.Header("Modèle du disque", d => d.Model)
+            @sort.Header("Usage", d => Usage(d))
+            @sort.Header("SMART", d => d.Smart)
+            <th><span class="visually-hidden">@T("Actions")</span></th>
+        </HeaderTemplate>
+        <RowTemplate Context="disk">
+            <td class="fw-semibold">@disk.Name</td>
+            <td>@DisplayFormat.Bytes(disk.Size)</td>
+            <td class="small">@disk.Model</td>
+            <td>
+                @if (IsFree(disk))
+                {
+                    <span class="badge badge-success">@T("libre")</span>
+                }
+                else
+                {
+                    @Usage(disk)
+                }
+            </td>
+            <td>
+                @if (string.Equals(disk.Smart, "passed", StringComparison.OrdinalIgnoreCase))
+                {
+                    <span class="badge badge-success">PASSED</span>
+                }
+                else if (string.Equals(disk.Smart, "failed", StringComparison.OrdinalIgnoreCase))
+                {
+                    <span class="badge badge-danger">FAILED</span>
+                }
+                else
+                {
+                    <span class="text-muted">—</span>
+                }
+            </td>
+            <td class="pbd-actions">
+                @if (IsFree(disk))
+                {
+                    <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_Access.IsViewingAs" @onclick="() => _DatastoreDialog!.ShowAsync(disk.Name)">
+                            <i class="bi bi-database-add" aria-hidden="true"></i> @T("Créer un datastore")
+                        </button>
+                    </AuthorizeView>
+                }
+            </td>
+        </RowTemplate>
+    </SortableTable>
+}
+
+@if (_Config is { } loaded)
+{
+    <PbsDatastoreDialog @ref="_DatastoreDialog" Server="Overview.Server" Config="loaded" OnDone="ChangedAsync"/>
+}
+<PbsNamespaceDialog @ref="_NamespaceDialog" Server="Overview.Server" OnDone="ChangedAsync"/>
+
+@code {
+    private PbsConfigDto? _Config;
+    private ErrorDetail? _Error;
+    private PbsDatastoreDialog? _DatastoreDialog;
+    private PbsNamespaceDialog? _NamespaceDialog;
+
+    [Parameter, EditorRequired]
+    public PbsOverviewDto Overview { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var response = await _Api.GetPbsConfigAsync(Overview.Server.Id);
+        (_Config, _Error) = (response.Data, response.Error);
+    }
+
+    private async Task ChangedAsync()
+    {
+        await LoadAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private string? PathOf(string store) => _Config?.Datastores.FirstOrDefault(d => d.Name == store)?.Path;
+
+    /// <summary>Free in the wilco sense: PBS says it is "unused", with no partition and no datastore (the API rule, PbsConfigRules.DiskRefusal).</summary>
+    private static bool IsFree(PbsDiskDto disk) =>
+        string.Equals(disk.Used, PbsConfigRules.Unused, StringComparison.OrdinalIgnoreCase) && disk.Partitions.Count == 0 && disk.Datastore is null;
+
+    private static string Usage(PbsDiskDto disk) => disk.Datastore ?? (IsFree(disk) ? T("libre") : disk.Used.ToLowerInvariant() switch
+    {
+        "partitions" => T("partitionné"),
+        "filesystem" => T("système de fichiers"),
+        "mounted" => T("monté"),
+        "lvm" => "LVM",
+        "zfs" => "ZFS",
+        "devicemapper" => "device-mapper",
+        "" => "—",
+        _ => disk.Used
+    });
+}

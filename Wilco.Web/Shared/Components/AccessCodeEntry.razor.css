@@ -1,0 +1,19 @@
+/* Code to accept an access request: in the bell row, the People row or the open request. */
+.ace { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; position: relative; z-index: 1; color: var(--text-primary); }
+.ace-label { flex-basis: 100%; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.ace-digits {
+    padding: 0 0.625rem;
+    line-height: 2.25rem;
+    border-radius: var(--radius-8);
+    background: var(--warning-bg);
+    color: var(--text-primary);
+    font-family: var(--font-num, var(--font-mono)); font-variant-numeric: tabular-nums;
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: 0.2em;
+    user-select: none;
+}
+.ace-hint { flex-basis: 100%; color: var(--text-muted); font-size: 0.75rem; }
+.ace-error { flex-basis: 100%; color: var(--danger-text); font-size: 0.8125rem; font-weight: 600; }
+.ace-error:empty { display: none; }
+.ace-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }

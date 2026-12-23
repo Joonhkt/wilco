@@ -1,0 +1,85 @@
+/* "Upgrade to 9" of a node's maintenance. */
+.mu {
+    display: grid;
+    gap: .5rem;
+}
+
+.mu-title {
+    font-size: 1.1rem;
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .5rem;
+}
+
+.mu-sub {
+    font-size: .875rem;
+    font-weight: 400;
+    color: var(--text-secondary);
+}
+
+.mu-lines {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: .25rem;
+    font-size: .875rem;
+}
+
+.mu-lines span,
+.mu-lines i:not(.bi) {
+    color: var(--text-secondary);
+}
+
+.mu-ok,
+.mu-lines .mu-ok i {
+    color: var(--success);
+}
+
+.mu-warning i {
+    color: var(--warning);
+}
+
+.mu-blocking i {
+    color: var(--danger);
+}
+
+.mu-label {
+    margin: 0;
+    font-size: .875rem;
+    font-weight: 600;
+}
+
+.mu-report summary {
+    cursor: pointer;
+    font-size: .875rem;
+}
+
+.mu-raw {
+    max-height: 18rem;
+    overflow: auto;
+    font-size: .75rem;
+    background: var(--bg-input);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+    border-radius: .375rem;
+    padding: .5rem;
+    white-space: pre-wrap;
+}
+
+.mu-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .75rem;
+}
+
+.mu-confirm-label {
+    font-size: .875rem;
+}
+
+.mu-confirm {
+    max-width: 22rem;
+}

@@ -1,0 +1,11 @@
+.ha-step-repair {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+    margin-left: 0.5rem;
+}
+
+.ha-step-reason {
+    color: var(--danger);
+}

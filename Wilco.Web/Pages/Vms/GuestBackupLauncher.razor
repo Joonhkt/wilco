@@ -1,0 +1,63 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    "Back up now" outside the VM page (Reports › Backups, Backups tab of a datacenter): the VM, its datacenter
+    and its backup storages read on click, then the Back up window of the page (GuestBackupDialog), as is, on the spot.
+*@
+@if (_Guest is not null && _Data is not null && _Datacenter is not null)
+{
+    <GuestBackupDialog @ref="_Dialog" Guest="_Guest" Datacenter="_Datacenter" Data="_Data" Locked="GuestLockRules.IsBusyLock(_Guest.Summary.Lock)"/>
+}
+
+@code {
+    private GuestBackupDialog? _Dialog;
+    private GuestDetailDto? _Guest;
+    private GuestBackupsDto? _Data;
+    private DatacenterRef? _Datacenter;
+    private bool _Open;
+
+    /// <summary>VM being read ("Back up now" greyed out meanwhile); null otherwise.</summary>
+    public int? Opening { get; private set; }
+
+    /// <summary>Reads the VM, its datacenter and its backup storages, then opens the Back up window.</summary>
+    public async Task OpenAsync(string datacenterId, int vmId)
+    {
+        Opening = vmId;
+        var guestTask = _Api.GetGuestAsync(datacenterId, vmId);
+        var dcTask = _Api.GetDatacenterAsync(datacenterId);
+        var dataTask = _Api.GetBackupsAsync(datacenterId, vmId);
+        var (guest, dc, data) = (await guestTask, await dcTask, await dataTask);
+        Opening = null;
+        if (guest.Data is not { } detail || dc.Data is not { } datacenter)
+        {
+            _Toasts.ShowError(guest.Error ?? dc.Error, T("VM illisible"));
+            return;
+        }
+
+        // A template is backed up like a VM (page, bulk bar): only the function counts.
+        if (!detail.Allows(Capabilities.VmBackups))
+        {
+            _Toasts.ShowError(T("Vous ne pouvez pas sauvegarder cette VM."), detail.Summary.Name);
+            return;
+        }
+
+        if (data.Data is not { } backups)
+        {
+            _Toasts.ShowError(data.Error, T("Sauvegardes de la VM illisibles"));
+            return;
+        }
+
+        (_Guest, _Data, _Datacenter, _Open) = (detail, backups, new DatacenterRef(datacenter.Id, datacenter.Name, datacenter.Protection), true);
+        StateHasChanged();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_Open && _Dialog is not null)
+        {
+            _Open = false;
+            await _Dialog.ShowAsync();
+        }
+    }
+}

@@ -1,0 +1,76 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    "Latest tasks" of a node Summary: the 5 most recent, running ones included (state, kind,
+    target, author, time); "All" opens the Tasks tab.
+*@
+<section class="np-card" aria-label="@T("Dernières tâches")">
+    <div class="np-card-head">
+        <h2 class="np-section-title">@T("Dernières tâches")</h2>
+        <a class="np-more" href="@AppLinks.Node(Detail.Datacenter.Id, Detail.Node.Summary.Name, "tasks")"
+           title="@T("Toutes les tâches du nœud, avec leur journal")">@T("Toutes") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+    </div>
+    @if (!Detail.Node.Summary.Online)
+    {
+        <p class="text-muted small mb-0">@T("Nœud hors ligne : ses tâches ne sont pas lisibles.")</p>
+    }
+    else if (_Error is not null)
+    {
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    }
+    else if (_Tasks is null)
+    {
+        <LoadingSpinner Inline/>
+    }
+    else if (_Tasks.Count == 0)
+    {
+        <p class="text-muted small mb-0">@T("Aucune tâche récente.")</p>
+    }
+    else
+    {
+        <ul class="nrt-list">
+            @foreach (var task in _Tasks)
+            {
+                <li class="nrt-row" @key="task.Upid">
+                    <TaskStateIcon State="task.State" ExitStatus="@task.ExitStatus"/>
+                    <strong class="nrt-title" title="@task.Type">@TaskDisplay.TitleOn(task, Detail.Node.Summary.Name)</strong>
+                    <span class="nrt-detail"><TaskTargetLink Task="task"/> · @TaskTable.UserName(task)</span>
+                    <span class="nrt-when" title="@DisplayFormat.DateTime(task.StartedAt)">@TaskDisplay.Start(task.StartedAt, DateTimeOffset.UtcNow, TimeZoneInfo.Local)</span>
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+@code {
+    private const int Count = 5;
+
+    private IReadOnlyList<TaskDto>? _Tasks;
+    private ErrorDetail? _Error;
+    private int? _LoadedKey;
+
+    [Parameter, EditorRequired]
+    public NodeDetailDto Detail { get; set; } = null!;
+
+    /// <summary>Changes at each re-reading of the page: the tasks are read again.</summary>
+    [Parameter]
+    public int ReloadKey { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedKey == ReloadKey)
+            return;
+        _LoadedKey = ReloadKey;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (!Detail.Node.Summary.Online)
+            return;
+        var response = await _Api.GetNodeTasksAsync(Detail.Datacenter.Id, Detail.Node.Summary.Name);
+        (_Tasks, _Error) = response.Success
+            ? ([.. (response.Data ?? []).OrderByDescending(t => t.StartedAt).Take(Count)], null)
+            : (_Tasks, response.Error);
+    }
+}

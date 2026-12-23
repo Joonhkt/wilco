@@ -1,0 +1,35 @@
+/* Mark of the state of an environment: solid shapes (running, partial, off) or icon (expired, failed, in progress). */
+
+.mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+    font-size: 0.875rem;
+    line-height: 1;
+}
+
+.shape {
+    display: block;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+}
+
+.mark-running .shape { background: var(--success); }
+
+/* Half green, half rail: some of the VMs are running. */
+.mark-partial .shape { background: linear-gradient(90deg, var(--success) 50%, var(--bar-track) 50%); }
+
+.mark-stopped .shape {
+    width: 11px;
+    height: 11px;
+    border-radius: 2px;
+    background: var(--text-muted);
+}
+
+.mark-expired { color: var(--warning); }
+.mark-failed { color: var(--danger); }
+.mark-busy { color: var(--primary); }

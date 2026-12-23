@@ -1,0 +1,15 @@
+/* "Where" of an API/MCP key: two choices side by side, the list of object groups, the resulting scope in words. Theme tokens only. */
+.tkp { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.5rem; flex-basis: 100%; }
+.tkp legend { width: 100%; }
+.tkp-choices { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.tkp-choice { display: grid; grid-template-columns: auto 1fr; column-gap: 0.5rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-8); background: var(--bg-secondary); cursor: pointer; }
+.tkp-choice.on { background: var(--bg-hover); }
+.tkp-choice input { grid-row: span 2; align-self: center; }
+.tkp-choice-label { font-weight: 600; }
+.tkp-choice-hint,
+.tkp-closed,
+.tkp-note { color: var(--text-muted); font-size: 0.85rem; }
+.tkp-pick { min-height: 40px; display: flex; }
+.tkp p { margin: 0; }
+.tkp-sentence { font-size: 0.875rem; }
+.tkp-lost { font-size: 0.85rem; color: var(--danger-text); }

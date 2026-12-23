@@ -1,0 +1,752 @@
+@page "/"
+@attribute [Authorize(Roles = UserRoles.ReadDashboard)]
+@implements IDisposable
+@inject RouteResolver _Routes
+@inject UiState _Ui
+@inject IProxmoxApiClient _Api
+@inject HubService _Hub
+@inject NavigationManager _Navigation
+@inject AccessState _Access
+@inject IToastService _Toast
+@inject IDialogService _Dialogs
+@inject IJSRuntime _Js
+@inject PublicSettingsState _Settings
+@using System.Security.Claims
+@using Entities.Settings
+@using Wilco.Shared.Components.Widgets
+
+<PageTitle>@T("Tableau de bord - {app}")</PageTitle>
+
+@*
+    Editable dashboard: a grid of widgets (DashboardCatalog catalog), in the person's layout, otherwise that of their
+    role. Edit mode: add from the catalog (according to their rights), remove, move (drag and drop or ← →), resize,
+    configure, undo, go back to the default; an admin can also set the default layout of each role (management included).
+    Header: title, datacenter choice, Refresh and "More actions" (print, edit, CLI equivalent).
+*@
+<div class="page-header dash-page-header" data-row-fit="actions">
+    <h1>@T("Tableau de bord")<span class="dash-title-dot" aria-hidden="true">.</span></h1>
+    @if (ReadsInventory && _Data.Dashboard(null)?.Data?.Totals is { NodesTotal: > 0 })
+    {
+        @* No CPU / RAM / storage pills; the datacenter choice filters the dashboard (like the tabs). *@
+        @if (ShowTabs)
+        {
+            <SingleSelect TValue="string" Icon="bi-buildings" Id="dash-dc" CssClass="w-auto dash-no-print" Options="DcOptions" Value="@(SelectedDc ?? "")" ValueChanged="@(v => SelectAsync(string.IsNullOrEmpty(v) ? null : v))"/>
+        }
+        <LiveBadge CssClass="dash-no-print"/>
+    }
+    <span class="dash-print-date">@T("Imprimé le {0}", DisplayFormat.DateAt(DateTimeOffset.Now))</span>
+    <div class="dash-header-actions dash-no-print" data-rf-keep>
+        <RefreshButton OnClick="() => LoadDataAsync(slow: true)" Loading="@_Loading" />
+        @* Visible pencil: edit one's layout in one click, no longer hidden in "⋯". *@
+        @if (!_Editing && CanEdit && _Reading is null)
+        {
+            <button class="btn btn-outline-secondary btn-icon" @onclick="StartEditing" disabled="@(_Layout is null)" title="@T("Modifier : ajouter, retirer, déplacer, redimensionner les widgets")"
+                    aria-label="@T("Modifier le dashboard")">
+                <i class="bi bi-pencil" aria-hidden="true"></i>
+            </button>
+        }
+        @if (!_Editing)
+        {
+            @* page-more: the host of the row's "⋯" (row-fit.js), otherwise the script adds a second one at 900 px. *@
+            <DropdownMenu CssClass="page-more">
+                <Trigger Context="menu">
+                    <button class="btn btn-outline-secondary btn-icon @(menu.IsOpen ? "active" : "")" @onclick="menu.Toggle"
+                            aria-expanded="@menu.Expanded" aria-haspopup="menu" title="@T("Plus d'actions : imprimer, modifier, équivalent CLI")"
+                            aria-label="@T("Plus d'actions")">
+                        <i class="bi bi-three-dots" aria-hidden="true"></i>
+                    </button>
+                </Trigger>
+                <ChildContent>
+                    <button type="button" class="vm-more-item" role="menuitem" @onclick="PrintAsync" title="@T("Vue imprimable (comité de direction)")"><i class="bi bi-printer" aria-hidden="true"></i> @T("Imprimer")</button>
+                    @if (ReadsInventory)
+                    {
+                        <button type="button" class="vm-more-item" role="menuitem" @onclick="CopyStatusAsync" title="@T("Copier une phrase datée sur l'état de l'infrastructure")"><i class="bi bi-clipboard" aria-hidden="true"></i> @T("Copier l'état")</button>
+                    }
+                    @if (CanEdit && _Reading is not null)
+                    {
+                        <button type="button" class="vm-more-item" role="menuitem" @onclick="TakeReading" disabled="@(_Layout is null)"
+                                title="@T("Partir de cette lecture pour sa propre mise en page")">
+                            <i class="bi bi-person-check" aria-hidden="true"></i> @T("Reprendre dans ma mise en page")
+                        </button>
+                    }
+                    @if (ReadsInventory)
+                    {
+                        <a class="vm-more-item" role="menuitem" href="/wall" title="@T("Plein écran sombre, lisible de loin")"><i class="bi bi-fullscreen" aria-hidden="true"></i> @T("Écran mural")</a>
+                    }
+                    @if (ReadsInventory && ManagesDefaults)
+                    {
+                        @* Same right as the wall screen editor: the list of all screens, to edit them. *@
+                        <a class="vm-more-item act-blue" role="menuitem" href="/reports/walls" title="@T("Voir, créer et modifier les écrans muraux")"><i class="bi bi-tv" aria-hidden="true"></i> @T("Modifier les écrans muraux")</a>
+                    }
+                    @if (ReadsInventory)
+                    {
+                        <button type="button" class="vm-more-item" role="menuitem" @onclick="OpenCliAsync" title="@T("Commandes Proxmox équivalentes")"><i class="bi bi-terminal" aria-hidden="true"></i> @T("Équivalent CLI")</button>
+                    }
+                </ChildContent>
+            </DropdownMenu>
+        }
+    </div>
+</div>
+@if (ReadsInventory)
+{
+    <CliHelp @ref="_Cli" Commands="_Commands" ShowButton="false"/>
+}
+
+@if (!_Editing && _Readings.Count > 0)
+{
+    <nav class="dash-readings dash-no-print" aria-label="@T("Lectures du dashboard")">
+        <a class="dash-reading @(_Reading is null ? "active" : "")" href="@Url(SelectedDc, null)" @onclick="() => ChooseReadingAsync(null)" @onclick:preventDefault>
+            @T("Ma mise en page")
+        </a>
+        @foreach (var reading in _Readings)
+        {
+            <a class="dash-reading @(_Reading?.Id == reading.Id ? "active" : "")" href="@Url(SelectedDc, reading.Id)"
+               @onclick="() => ChooseReadingAsync(reading.Id)" @onclick:preventDefault>
+                @T(reading.Label)
+            </a>
+        }
+    </nav>
+}
+
+@if (_Editing)
+{
+    <div class="dash-toolbar dash-no-print" role="toolbar" aria-label="@T("Modifier le dashboard")">
+        <div class="dash-toolbar-main">
+            <strong><i class="bi bi-pencil-square"></i> @T("Mode édition")</strong>
+            @if (ManagesDefaults)
+            {
+                <div class="dash-target">
+                    <label for="dash-target">@T("Mise en page :")</label>
+                    <SingleSelect TValue="string" Icon="bi-bullseye" Id="dash-target" CssClass="w-auto" Options="TargetOptions" Value="@(_Target ?? "")" ValueChanged="ChangeTargetAsync"/>
+                </div>
+                @if (_Target is not null)
+                {
+                    <button class="btn btn-outline-secondary btn-sm" @onclick="CopyMine" title="@T("Partir de ma propre mise en page (les widgets que ce rôle ne peut pas voir seront retirés à l'enregistrement)")">
+                        <i class="bi bi-person-check" aria-hidden="true"></i> @T("Reprendre la mienne")
+                    </button>
+                }
+            }
+            <span class="text-muted small">@_Widgets.Count / @_MaxWidgets widgets</span>
+        </div>
+        <div class="dash-toolbar-actions">
+            <button class="btn btn-outline-secondary btn-sm" @onclick="() => _Catalog = !_Catalog" aria-expanded="@(_Catalog ? "true" : "false")"
+                    disabled="@(_Widgets.Count >= _MaxWidgets)" title="@(_Widgets.Count >= _MaxWidgets ? T("{0} widgets au plus (Paramètres)", _MaxWidgets) : T("Ajouter un widget du catalogue"))">
+                <i class="bi bi-grid" aria-hidden="true"></i> @T("Ajouter un widget")
+            </button>
+            <button class="btn btn-outline-secondary btn-sm" @onclick="ResetAsync" title="@(_Target is null ? T("Oublier ma mise en page : celle de mon rôle s'applique") : T("Revenir à la mise en page livrée avec l'application pour ce rôle"))">
+                <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Revenir au défaut")
+            </button>
+            <button class="btn btn-outline-secondary btn-sm" @onclick="Cancel"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+            <button class="btn btn-primary btn-sm" @onclick="SaveAsync" disabled="@_Saving">
+                <i class="bi bi-check-lg" aria-hidden="true"></i> @(_Target is null ? T("Enregistrer") : T("Enregistrer pour le rôle {0}", DashboardLayouts.RoleLabel(_Target)))
+            </button>
+        </div>
+        @if (_Catalog)
+        {
+            <div class="dash-catalog">
+                @* Widget search: on the title and the description. *@
+                <input type="search" class="form-control form-control-sm dash-catalog-search" placeholder="@T("Rechercher un widget")" aria-label="@T("Rechercher un widget")"
+                       @bind="_CatalogSearch" @bind:event="oninput"/>
+                @if (!DashboardLayouts.Search(Catalog(), _CatalogSearch).Any())
+                {
+                    <EmptyState Icon="bi-search" Title="@T("Aucun widget")" AdditionalClass="empty-state-compact"/>
+                }
+                @foreach (var group in DashboardLayouts.Search(Catalog(), _CatalogSearch).GroupBy(t => t.Category))
+                {
+                    <h3 class="dash-catalog-title">@(group.Key switch { WidgetCategory.Direction => T("Pilotage (direction)"), WidgetCategory.Clients => T("Clients"), _ => T("Infrastructure") })</h3>
+                    <div class="dash-catalog-grid">
+                        @foreach (var type in group)
+                        {
+                            <button type="button" class="dash-catalog-item" @onclick="() => Add(type.Type)" disabled="@(_Widgets.Count >= _MaxWidgets)">
+                                <i class="bi @type.Icon" aria-hidden="true"></i>
+                                <span><strong>@type.Title</strong><small>@type.Description</small></span>
+                                @if (_Widgets.Any(w => w.Type == type.Type))
+                                {
+                                    <span class="badge badge-secondary" title="@T("Déjà sur le dashboard : un second exemplaire peut viser un autre datacenter")">@T("déjà là")</span>
+                                }
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        <p class="dash-toolbar-hint">
+            @T("Glissez un widget par sa poignée, ou utilisez ← → au clavier ; S, M, L et ↔ règlent sa largeur ;") <i class="bi bi-sliders"></i> @T("le règle (datacenter visé, période…). Rien n'est enregistré avant « Enregistrer ».")
+        </p>
+    </div>
+}
+
+@if (_LayoutError is not null)
+{
+    <ApiErrorAlert Error="_LayoutError" OnRetry="InitializeLayoutAsync" CssClass="mb-3"/>
+}
+else if (_Layout is null)
+{
+    <LoadingSpinner/>
+}
+else
+{
+    @if (_Layout.Hidden > 0 && !_Editing && _Reading is null)
+    {
+        <div class="alert alert-secondary mb-3 dash-no-print">
+            <i class="bi bi-eye-slash"></i>
+            <span>@T("Widgets de cette mise en page non affichés ({0}) : ils demandent un droit qui n'est pas (ou plus) donné.", _Layout.Hidden)</span>
+        </div>
+    }
+
+    @* A datacenter or PBS unreachable, or a reading too slow: the last reading stays displayed, marked "Data from …". *@
+    <StaleDataBanner At="_Data.LoadedAt" Unreachable="_Data.Unreachable" Slow="_Data.TimedOut"/>
+
+    @if (ShowTabs)
+    {
+        @* Never on two lines: "⋯" then icons only (TabFitMore, tab-fit.js). *@
+        <div class="dashboard-tabs mb-3 dash-no-print" data-tab-fit>
+            <button class="tab-btn @(SelectedDc is null ? "tab-active" : "")" @onclick="() => SelectAsync(null)" title="@T("Tous")" aria-label="@T("Tous")" data-fit-item>
+                <i class="bi bi-grid" aria-hidden="true"></i> <span class="tab-fit-label">@T("Tous")</span>
+            </button>
+            @foreach (var dc in _Data.Datacenters)
+            {
+                <button class="tab-btn @(SelectedDc == dc.Datacenter.Id ? "tab-active" : "")" @onclick="() => SelectAsync(dc.Datacenter.Id)"
+                        title="@(dc.Reachable ? $"{dc.Datacenter.Name} : {dc.ClusterName}" : $"{dc.Datacenter.Name} : {dc.Error?.Message}")" aria-label="@dc.Datacenter.Name" data-fit-item>
+                    <i class="bi bi-buildings" aria-hidden="true"></i> <span class="tab-fit-label">@dc.Datacenter.Name</span>
+                    @if (!dc.Reachable)
+                    {
+                        <span class="status-dot status-error"></span>
+                    }
+                </button>
+            }
+            <TabFitMore Items="DcTabs" Current="@(SelectedDc ?? AllTabKey)" OnSelect="@((string k) => SelectAsync(k == AllTabKey ? null : k))"/>
+        </div>
+    }
+
+    @* The administrator's first steps (first installation wizard); once closed, the "no datacenter" reminder below takes over. *@
+    <GettingStartedCard DatacenterCount="@(_Data.Dashboard(null)?.Data?.Datacenters.Count ?? 0)" VisibleChanged="@(v => _StartCardOpen = v)"/>
+
+    @* No datacenter: a reminder above the grid, which stays displayed (steering widgets, edit mode). *@
+    @if (!_StartCardOpen && ReadsInventory && _Data.Dashboard(null)?.Data is { Datacenters.Count: 0 } && Shown.Any(w => DashboardCatalog.Find(w.Type)?.Category == WidgetCategory.Infrastructure))
+    {
+        <div class="alert alert-info mb-3 dash-no-print">
+            <i class="bi bi-hdd-network"></i>
+            <span>@T("Aucun datacenter configuré : les widgets d'infrastructure restent vides.")</span>
+            <AuthorizeView Roles="@UserRoles.ManageDatacenters">
+                <a href="/infrastructure" class="btn btn-primary btn-sm ms-2">@T("Ajouter un datacenter") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+            </AuthorizeView>
+        </div>
+    }
+
+    @if (Shown.Count == 0)
+    {
+        <EmptyState Icon="bi-grid-1x2" Title="@T("Aucun widget sur ce dashboard.")" Reason="@T("Un dashboard n'affiche que les widgets qu'on y a posés.")">
+            @if (CanEdit && !_Editing)
+            {
+                <button class="btn btn-outline-primary" @onclick="StartEditing"><i class="bi bi-grid" aria-hidden="true"></i> @T("Ajouter des widgets")</button>
+            }
+        </EmptyState>
+    }
+    else
+    {
+        var board = new WidgetContext(_Data, SelectedDc, _RamThreshold, _CriticalThreshold, _IdleCpu, _TrendMinDays, _TrendRecentDays);
+        <div class="dash-grid">
+            @foreach (var (widget, index) in Shown.Select((w, i) => (w, i)))
+            {
+                var type = DashboardCatalog.Find(widget.Type);
+                if (type is null || (!_Editing && widget.Type == DashboardCatalog.Ongoing && IsIdle(widget)))
+                    continue;
+                <WidgetFrame @key="widget.Id" Widget="widget" Type="type" Title="@TitleOf(widget, type)" Editing="_Editing" Index="index" Count="_Widgets.Count"
+                             Flat="@(widget.Type is DashboardCatalog.Gauges or DashboardCatalog.NodeLoad)" Datacenters="_Data.Datacenters"
+                             Dragged="@(_DragId == widget.Id)"
+                             Compact="@(widget.Type == DashboardCatalog.DatacenterMap && !DatacenterMap.IsTall(_Data.Dashboard(null)?.Data?.Nodes))"
+                             OnMove="delta => Change(DashboardLayouts.MoveBy(_Widgets, widget.Id, delta))"
+                             OnResize="size => Change(DashboardLayouts.Resize(_Widgets, widget.Id, size))"
+                             OnRemove="() => Change(DashboardLayouts.Remove(_Widgets, widget.Id))"
+                             OnConfigure="setting => ConfigureAsync(widget.Id, setting.Key, setting.Value)"
+                             OnDragStarted="() => _DragId = widget.Id" OnDragEnded="() => _DragId = null" OnDropped="() => Drop(widget.Id)">
+                    <WidgetBody Board="board" Widget="widget"/>
+                </WidgetFrame>
+            }
+        </div>
+    }
+}
+
+@code {
+    private bool _StartCardOpen;
+
+    /// <summary>Nothing running and no recent failure: the "Running" card takes no room.</summary>
+    private bool IsIdle(WidgetPlacement widget)
+    {
+        if (_Data.RecentJobs?.Data is not { } jobs)
+            return false;
+        var tasks = _Data.Tasks?.Data ?? [];
+        var hours = widget.Settings.TryGetValue(DashboardCatalog.HoursKey, out var text) && int.TryParse(text, CultureInfo.InvariantCulture, out var h) ? h : 24;
+        return OngoingWork.Items(jobs, tasks, 1).Count == 0 && OngoingWork.Failures(tasks, DateTimeOffset.UtcNow.AddHours(-hours)) == 0;
+    }
+
+    private static IReadOnlyList<(string, string)> _Commands =>
+    [
+        ("pvesh get /cluster/resources --output-format json", T("Nœuds, VM/CT et stockages du cluster en un seul appel (source des jauges et de la charge).")),
+        ("pvesh get /cluster/status", T("Nom du cluster, quorum et adresse IP de chaque nœud.")),
+        ("pvesh get /nodes/<nœud>/rrddata --timeframe day --cf MAX", T("Historique d'un nœud : les maxima de CPU et de RAM des cartes de charge.")),
+        ("qm list / pct list", T("VM et conteneurs du nœud courant uniquement."))
+    ];
+
+    private readonly DashboardData _Data = new();
+    private DashboardLayoutDto? _Layout;
+    private IReadOnlyList<WidgetPlacement> _Widgets = [];
+    private IReadOnlyList<WidgetPlacement> _Before = [];
+
+    /// <summary>Draft of one's own layout, kept while an admin sets the default of a role.</summary>
+    private IReadOnlyList<WidgetPlacement> _PersonalDraft = [];
+    private IReadOnlyList<DashboardDefaultDto>? _Defaults;
+    private ErrorDetail? _LayoutError;
+    private UiAccess _View = UiAccess.Of(_ => false, null, false);
+    private bool _Loading;
+    private int _LoadTimeout = Default(DashboardSettings.LoadTimeoutSeconds);
+    private bool _ReloadPending;
+    private bool _ReloadSlow;
+    private bool _Editing;
+    private bool _Saving;
+    private bool _Catalog;
+    private string? _Target;
+
+    // Layout modified: one's own (empty value), or the default one of a role.
+    private static IReadOnlyList<SelectOption<string>> TargetOptions =>
+        [new("", T("la mienne")), .. DashboardLayouts.Roles.Select(role => new SelectOption<string>(role, T("par défaut du rôle {0}", DashboardLayouts.RoleLabel(role))))];
+
+    private string? _DragId;
+    private CliHelp? _Cli;
+    private Timer? _RefreshTimer;
+    private readonly CtsSlot _Debounce = new();
+    // Defaults from the settings catalog, replaced by the values in use as soon as the public settings are read.
+    private int _RefreshSeconds = Default(DashboardSettings.RefreshSeconds);
+    private int _SlowMinutes = Default(DashboardSettings.SlowRefreshMinutes);
+    private int _MaxWidgets = Default(DashboardSettings.MaxWidgets);
+    private double _RamThreshold = Default(DashboardSettings.RamThresholdPercent) / 100.0;
+    private double _CriticalThreshold = Default(DashboardSettings.CriticalPercent) / 100.0;
+    private double _IdleCpu = Default(DashboardSettings.IdleCpuPercent) / 100.0;
+    private int _TrendMinDays = Default(DashboardSettings.TrendMinDays);
+    private int _TrendRecentDays = Default(DashboardSettings.TrendRecentDays);
+
+    // Ready-made views offered (according to rights) and the one displayed (null: one's layout).
+    private IReadOnlyList<DashboardReading> _Readings = [];
+    private DashboardReading? _Reading;
+
+    [SupplyParameterFromQuery(Name = "dc")]
+    public string? SelectedDc { get; set; }
+
+    /// <summary>"?dc=" by name ("?dc=labo") or id: the datacenter is found before any loading.</summary>
+    public override async Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+        SelectedDc = await _Routes.DatacenterQueryAsync(SelectedDc);
+        await base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    [SupplyParameterFromQuery(Name = "reading")]
+    public string? ReadingId { get; set; }
+
+    /// <summary>Displayed widgets: those of the chosen view, otherwise those of one's layout.</summary>
+    private IReadOnlyList<WidgetPlacement> Shown => _Editing ? _Widgets : _Reading?.Widgets ?? _Widgets;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    private bool ReadsInventory => _View.InAny(UserRoles.ReadInventory);
+
+    /// <summary>Readable PBS servers: the datacenter map shows their banner.</summary>
+    private bool ReadsPbs => _View.InAny(UserRoles.ReadPbs);
+
+    /// <summary>Edit one's layout: never in "view as" (read-only).</summary>
+    private bool CanEdit => !_View.ViewingAs;
+
+    private bool ManagesDefaults => !_View.ViewingAs && _View.InAny(UserRoles.ManageDashboards);
+
+    /// <summary>Datacenter tabs: only if a widget follows them.</summary>
+    private bool ShowTabs => ReadsInventory && _Data.Datacenters.Count > 0 && Shown.Any(DashboardData.FollowsTab);
+
+    // Key of "All" in the bar's "⋯" menu (a datacenter identifier is never "*").
+    private const string AllTabKey = "*";
+
+    private IReadOnlyList<SelectOption<string>> DcOptions =>
+        [new("", T("Tous les datacenters")), .. _Data.Datacenters.Select(dc => new SelectOption<string>(dc.Datacenter.Id, dc.Datacenter.Name))];
+
+    private IReadOnlyList<SheetTab> DcTabs =>
+    [
+        new(AllTabKey, "Tous", "bi-grid"),
+        .. _Data.Datacenters.Select(dc => new SheetTab(dc.Datacenter.Id, dc.Datacenter.Name, "bi-buildings",
+            dc.Reachable ? null : "!", dc.Reachable ? null : "critical", dc.Reachable ? null : dc.Error?.Message))
+    ];
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = _AuthenticationState is null ? new ClaimsPrincipal() : (await _AuthenticationState).User;
+        await _Access.EnsureLoadedAsync();
+        _View = _Access.Ui(user);
+        // Opened on "/", the session of a client-facing role (Support) lands on the Clients home, only once.
+        if (_Ui.TakeHome() && _View.Home == Spaces.Clients)
+        {
+            _Navigation.NavigateTo("/clients", replace: true);
+            return;
+        }
+
+        _Readings = DashboardReadings.For(_View.InAny);
+        _Reading = DashboardReadings.Find(_Readings, ReadingId);
+        _Hub.InventoryChanged += OnInventoryChanged;
+        _Hub.DatacentersChanged += OnDatacentersChanged;
+        _Hub.Reconnected += OnReconnected;
+        _Hub.HealthUpdated += OnHealthUpdated;
+        // Prerender (F5, typed address): the page and the spinner of each part right away, the reads once the page is interactive.
+        if (!RendererInfo.IsInteractive)
+            return;
+
+        if ((await _Settings.GetValuesAsync()) is { } values)
+        {
+            _RefreshSeconds = Read(values, DashboardSettings.RefreshSeconds);
+            _LoadTimeout = Read(values, DashboardSettings.LoadTimeoutSeconds);
+            _SlowMinutes = Read(values, DashboardSettings.SlowRefreshMinutes);
+            _MaxWidgets = Read(values, DashboardSettings.MaxWidgets);
+            _RamThreshold = Read(values, DashboardSettings.RamThresholdPercent) / 100.0;
+            _CriticalThreshold = Read(values, DashboardSettings.CriticalPercent) / 100.0;
+            _IdleCpu = Read(values, DashboardSettings.IdleCpuPercent) / 100.0;
+            _TrendMinDays = Read(values, DashboardSettings.TrendMinDays);
+            _TrendRecentDays = Read(values, DashboardSettings.TrendRecentDays);
+        }
+
+        _RefreshTimer = new Timer(_ => _ = InvokeAsync(() => LoadDataAsync(slow: _Data.SlowLoadedAt is { } at && DateTimeOffset.UtcNow - at >= TimeSpan.FromMinutes(_SlowMinutes))),
+            null, TimeSpan.FromSeconds(_RefreshSeconds), TimeSpan.FromSeconds(_RefreshSeconds));
+        await InitializeLayoutAsync();
+
+        static int Read(IReadOnlyDictionary<string, string> values, SettingDefinition setting) =>
+            (int)SettingRules.IntegerOf(setting, values);
+    }
+
+    private static int Default(SettingDefinition setting) => (int)SettingRules.DefaultInteger(setting);
+
+    private async Task InitializeLayoutAsync()
+    {
+        var response = await _Api.GetDashboardLayoutAsync(DashboardCatalog.Home);
+        if (!response.Success || response.Data is null)
+        {
+            _LayoutError = response.Error;
+            return;
+        }
+
+        _LayoutError = null;
+        _Layout = response.Data;
+        _Widgets = response.Data.Widgets;
+        await LoadDataAsync(slow: true);
+    }
+
+    private async Task LoadDataAsync(bool slow)
+    {
+        if (_Loading)
+        {
+            // Reading in progress (automatic refresh): a single other one follows it, for a widget added or configured in the meantime.
+            _ReloadPending = true;
+            _ReloadSlow |= slow;
+            return;
+        }
+
+        _Loading = true;
+        StateHasChanged();
+        try
+        {
+            await _Data.LoadAsync(_Api, Shown, SelectedDc, slow, ReadsInventory, DateTimeOffset.UtcNow, ReadsPbs, _Access.ReadsWholeDatacenter, TimeSpan.FromSeconds(_LoadTimeout));
+            while (_ReloadPending)
+            {
+                var again = _ReloadSlow;
+                _ReloadPending = _ReloadSlow = false;
+                await _Data.LoadAsync(_Api, Shown, SelectedDc, again, ReadsInventory, DateTimeOffset.UtcNow, ReadsPbs, _Access.ReadsWholeDatacenter, TimeSpan.FromSeconds(_LoadTimeout));
+            }
+        }
+        finally
+        {
+            _Loading = false;
+        }
+
+        StateHasChanged();
+    }
+
+    private async Task SelectAsync(string? datacenterId)
+    {
+        SelectedDc = datacenterId;
+        _Navigation.NavigateTo(Url(datacenterId, _Reading?.Id), replace: true);
+        await LoadDataAsync(slow: false);
+    }
+
+    /// <summary>Home address: chosen tab (datacenter) and view.</summary>
+    private static string Url(string? datacenterId, string? reading)
+    {
+        var query = new[]
+        {
+            datacenterId is null ? null : $"dc={AppLinks.Dc(datacenterId)}",
+            reading is null ? null : $"reading={Uri.EscapeDataString(reading)}"
+        }.OfType<string>().ToList();
+        return query.Count == 0 ? "/" : $"/?{string.Join('&', query)}";
+    }
+
+    private async Task ChooseReadingAsync(string? id)
+    {
+        _Reading = DashboardReadings.Find(_Readings, id);
+        _Navigation.NavigateTo(Url(SelectedDc, _Reading?.Id), replace: true);
+        await LoadDataAsync(slow: false);
+    }
+
+    /// <summary>Start from a view: it becomes the draft of one's own layout (nothing is saved before "Save").</summary>
+    private void TakeReading()
+    {
+        if (_Reading is not { } reading)
+            return;
+        StartEditing();
+        _Widgets = reading.Widgets;
+        _Reading = null;
+        _Navigation.NavigateTo(Url(SelectedDc, null), replace: true);
+    }
+
+    private string TitleOf(WidgetPlacement widget, WidgetType type) =>
+        widget.Settings.GetValueOrDefault(DashboardCatalog.DatacenterKey) is { Length: > 0 } dc
+            ? $"{type.Title} · {(dc == DashboardCatalog.AllDatacenters ? T("tous les datacenters") : _Data.NameOf(dc))}"
+            : type.Title;
+
+    /// <summary>Types that the target of the edit can see: the person, or the role whose default is being set.</summary>
+    private IReadOnlyList<WidgetType> Catalog() =>
+        _Target is { } role
+            ? DashboardCatalog.AllowedFor(set => set.Split(',').Contains(role, StringComparer.Ordinal) && _View.InAny(set))
+            : DashboardCatalog.AllowedFor(_View.InAny);
+
+    // ------------------------------------------------------------------ Edit mode
+
+    private void StartEditing()
+    {
+        _Before = _Widgets;
+        _PersonalDraft = _Widgets;
+        _Editing = true;
+        _Target = null;
+    }
+
+    private void Change(IReadOnlyList<WidgetPlacement> widgets) => _Widgets = widgets;
+
+    private async Task Add(string type)
+    {
+        _Widgets = DashboardLayouts.Add(_Widgets, type);
+        await LoadDataAsync(slow: false);
+    }
+
+    private async Task ConfigureAsync(string id, string key, string? value)
+    {
+        _Widgets = DashboardLayouts.Configure(_Widgets, id, key, value);
+        await LoadDataAsync(slow: false);
+    }
+
+    private void Drop(string targetId)
+    {
+        if (_DragId is { } dragged)
+            _Widgets = DashboardLayouts.MoveOnto(_Widgets, dragged, targetId);
+        _DragId = null;
+    }
+
+    private void Cancel()
+    {
+        _Widgets = _Before;
+        _Target = null;
+        _Editing = false;
+        _Catalog = false;
+        _ = LoadDataAsync(slow: false);
+    }
+
+    /// <summary>Admins: set the default layout of a role (or go back to their own).</summary>
+    private async Task ChangeTargetAsync(string? target)
+    {
+        if (_Target is null)
+            _PersonalDraft = _Widgets;
+        _Target = string.IsNullOrEmpty(target) ? null : target;
+        if (_Target is null)
+        {
+            _Widgets = _PersonalDraft;
+        }
+        else
+        {
+            var defaults = await _Api.GetDashboardDefaultsAsync(DashboardCatalog.Home);
+            if (!defaults.Success || defaults.Data is null)
+            {
+                _Toast.ShowError(defaults.Error, T("Mises en page par défaut illisibles"));
+                _Target = null;
+                return;
+            }
+
+            _Defaults = defaults.Data;
+            _Widgets = _Defaults.FirstOrDefault(d => d.Role == _Target)?.Widgets ?? [];
+        }
+
+        await LoadDataAsync(slow: false);
+    }
+
+    private void CopyMine() => _Widgets = _PersonalDraft;
+
+    private string _CatalogSearch = "";
+
+    private async Task SaveAsync()
+    {
+        if (_Saving)
+            return;
+
+        var max = _MaxWidgets;
+        if (DashboardLayouts.Validate(_Widgets, max) is { } error)
+        {
+            _Toast.ShowError(error, T("Mise en page non enregistrée"));
+            return;
+        }
+
+        _Saving = true;
+        var request = new DashboardLayoutRequest { Widgets = _Widgets };
+        if (_Target is { } role)
+        {
+            var saved = await _Api.SaveDashboardDefaultAsync(DashboardCatalog.Home, role, request);
+            _Saving = false;
+            if (!saved.Success || saved.Data is null)
+            {
+                _Toast.ShowError(saved.Error, T("Mise en page par défaut non enregistrée"));
+                return;
+            }
+
+            _Toast.ShowSuccess(T("Mise en page par défaut du rôle {0} enregistrée.", saved.Data.Label)
+                               + (saved.Data.Dropped > 0 ? " " + T("{0} : ce rôle ne peut pas les voir.", Words.N(saved.Data.Dropped, T("widget retiré"), T("widgets retirés"))) : ""));
+            // Back to one's own layout, unchanged.
+            _Widgets = _Before;
+            _Target = null;
+            _Editing = false;
+            _Catalog = false;
+            await LoadDataAsync(slow: false);
+            return;
+        }
+
+        var response = await _Api.SaveDashboardLayoutAsync(DashboardCatalog.Home, request);
+        _Saving = false;
+        if (!response.Success || response.Data is null)
+        {
+            _Toast.ShowError(response.Error, T("Mise en page non enregistrée"));
+            return;
+        }
+
+        _Layout = response.Data;
+        _Widgets = response.Data.Widgets;
+        _Editing = false;
+        _Catalog = false;
+        _Toast.ShowSuccess(T("Votre mise en page est enregistrée."));
+    }
+
+    private async Task ResetAsync()
+    {
+        if (_Target is { } role)
+        {
+            if (!await _Dialogs.ConfirmAsync(T("Revenir au défaut livré pour le rôle {0} ?", DashboardLayouts.RoleLabel(role)),
+                    T("La mise en page par défaut enregistrée pour ce rôle est oubliée : les personnes de ce rôle qui n'ont pas la leur verront celle livrée avec l'application."),
+                    T("Revenir au défaut")))
+                return;
+            var reset = await _Api.ResetDashboardDefaultAsync(DashboardCatalog.Home, role);
+            if (!reset.Success || reset.Data is null)
+            {
+                _Toast.ShowError(reset.Error, T("Retour au défaut impossible"));
+                return;
+            }
+
+            _Widgets = reset.Data.Widgets;
+            _Toast.ShowSuccess(T("Rôle {0} : mise en page livrée avec l'application.", reset.Data.Label));
+            await LoadDataAsync(slow: false);
+            return;
+        }
+
+        if (!await _Dialogs.ConfirmAsync(T("Revenir à la mise en page par défaut ?"),
+                T("Votre mise en page est oubliée : vous retrouvez celle de votre rôle. Vous pourrez la modifier de nouveau."), T("Revenir au défaut")))
+            return;
+        var response = await _Api.ResetDashboardLayoutAsync(DashboardCatalog.Home);
+        if (!response.Success || response.Data is null)
+        {
+            _Toast.ShowError(response.Error, T("Retour au défaut impossible"));
+            return;
+        }
+
+        _Layout = response.Data;
+        _Widgets = response.Data.Widgets;
+        _Before = _Widgets;
+        _Editing = false;
+        _Catalog = false;
+        _Toast.ShowSuccess(T("Mise en page par défaut rétablie."));
+        await LoadDataAsync(slow: false);
+    }
+
+    private async Task PrintAsync() => await _Js.InvokeVoidAsync("print");
+
+    /// <summary>Copies "14:32: 3 of 3 datacenters responding, 0 critical, 1 alert, 2 failures in 24 h" (reads Health and tasks if the widgets have
+    /// not already done so).</summary>
+    private async Task CopyStatusAsync()
+    {
+        var health = _Data.Health ?? await _Api.GetHealthAsync();
+        var tasks = _Data.Tasks ?? await _Api.GetTasksAsync();
+        if (health.Data is not { } report || tasks.Data is not { } list)
+        {
+            _Toast.ShowError(health.Error ?? tasks.Error, T("État non copié"));
+            return;
+        }
+
+        var now = DateTimeOffset.Now;
+        var text = DashboardSummary.Sentence(now, _Data.Datacenters.Count, _Data.Datacenters.Count(d => d.Reachable),
+            report.Findings.Count(f => f.Severity == HealthSeverity.Critical), report.Findings.Count(f => f.Severity == HealthSeverity.Warning),
+            OngoingWork.Failures(list, now.AddHours(-24)));
+        bool copied;
+        try
+        {
+            copied = await _Js.InvokeAsync<bool>("clipboardHelper.copy", text, null);
+        }
+        catch (JSException)
+        {
+            copied = false;
+        }
+
+        if (copied)
+            _Toast.ShowSuccess(T("État copié : {0}", text));
+        else
+            _Toast.ShowError(text, T("Copie impossible"));
+    }
+
+    private async Task OpenCliAsync()
+    {
+        if (_Cli is not null)
+            await _Cli.OpenAsync();
+    }
+
+    // ------------------------------------------------------------------ Real time
+
+    // Several tasks finishing together: a single reload.
+    private void OnInventoryChanged(string datacenterId)
+    {
+        var token = _Debounce.Renew();
+        _ = _Settings.DebounceAsync(token).ContinueWith(t =>
+        {
+            if (!t.IsCanceled)
+                _ = InvokeAsync(() => LoadDataAsync(slow: false));
+        }, TaskScheduler.Default);
+    }
+
+    private void OnDatacentersChanged() => _ = InvokeAsync(() => LoadDataAsync(slow: true));
+
+    /// <summary>New Health result, alert ignored or re-enabled: the "To handle" counters are read again at once (the state number
+    /// changed).</summary>
+    private void OnHealthUpdated(HealthStatusDto status)
+    {
+        if (_Data.Health?.Data?.Status is { } known && known.Revision != status.Revision)
+            _ = InvokeAsync(() => LoadDataAsync(slow: true));
+    }
+
+    /// <summary>Real time back after an outage: the page is read again (what was pushed in the meantime is lost).</summary>
+    private void OnReconnected() => _ = InvokeAsync(() => LoadDataAsync(slow: true));
+
+    public void Dispose()
+    {
+        _Hub.InventoryChanged -= OnInventoryChanged;
+        _Hub.DatacentersChanged -= OnDatacentersChanged;
+        _Hub.Reconnected -= OnReconnected;
+        _Hub.HealthUpdated -= OnHealthUpdated;
+        _RefreshTimer?.Dispose();
+        _Debounce.Dispose();
+    }
+}

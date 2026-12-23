@@ -1,0 +1,49 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    "Log" block of the Ceph page: the last lines of the Ceph log (DBG left out), most recent first,
+    reread when the tab is opened and through "Refresh". Read only.
+*@
+<div class="clb-head">
+    <span class="text-muted small">@(_Log is { } log ? T("{0} · actualisé à l'ouverture", Words.N(log.Lines.Count, T("dernière ligne"), T("dernières lignes"))) : T("Lecture du journal"))</span>
+    <RefreshButton OnClick="LoadAsync" Loading="_Busy"/>
+</div>
+@if (_Error is { } error)
+{
+    <p class="text-muted mb-0">@error</p>
+}
+else if (_Log is { Lines.Count: 0 })
+{
+    <p class="text-muted mb-0">@T("Journal vide.")</p>
+}
+else if (_Log is { } current)
+{
+    <ul class="clb-lines">
+        @foreach (var line in current.Lines)
+        {
+            <li>
+                <span class="clb-at font-num">@(line.At is { } at ? at.ToLocalTime().ToString("dd/MM HH:mm:ss", System.Globalization.CultureInfo.CurrentCulture) : "")</span>
+                <span class="clb-level clb-@line.Level.ToLowerInvariant()">@line.Level</span>
+                <span class="clb-text">@line.Text</span>
+            </li>
+        }
+    </ul>
+}
+
+@code {
+    private CephLogDto? _Log;
+    private string? _Error;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _Busy = true;
+        var response = await _Api.GetCephLogAsync(DatacenterId);
+        (_Log, _Error, _Busy) = (response.Data, response.Data is null ? response.Error?.Message ?? T("Journal illisible.") : null, false);
+    }
+}

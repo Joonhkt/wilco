@@ -1,0 +1,223 @@
+/* Connection card: rounded white card, navy tile with a turquoise icon, gray state block
+   (degraded orange, unreachable red), facts as a list, full-width Test button. Colors: theme tokens only. */
+
+.infra-card {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    min-width: 0;
+    padding: 22px;
+    border: 1px solid var(--infra-card-border, transparent);
+    border-radius: var(--radius-18);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-card);
+}
+
+/* Degraded or unreachable: an inner border on the card, wilco yellow or red. */
+.infra-card-degraded {
+    box-shadow: inset 0 0 0 2px var(--brand-yellow), var(--shadow-card);
+}
+
+.infra-card-down {
+    box-shadow: inset 0 0 0 2px var(--danger), var(--shadow-card);
+}
+
+.infra-card-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.infra-card-icon {
+    display: flex;
+    flex: 0 0 2.875rem;
+    align-items: center;
+    justify-content: center;
+    width: 2.875rem;
+    height: 2.875rem;
+    border-radius: var(--radius-14);
+    background: var(--brand-navy);
+    color: var(--login-accent-infra);
+    font-size: 1.344rem;
+}
+
+.infra-card-title {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.infra-card-name {
+    overflow: hidden;
+    color: var(--text-primary);
+    font-size: 1.1875rem;
+    font-weight: 600;
+    text-decoration: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.infra-card-name:hover {
+    color: var(--primary-text);
+}
+
+/* Full description, wrapping if needed: the cards of a row keep the same height (stretched grid). */
+.infra-card-description {
+    min-width: 0;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+}
+
+.infra-protection {
+    display: inline-flex;
+    align-self: flex-start;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: var(--radius-12);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+}
+
+.infra-protection.production {
+    background: var(--danger-bg);
+    color: var(--danger-text);
+}
+
+.infra-protection.test {
+    background: var(--success-bg);
+    color: var(--success-text);
+}
+
+/* ------------------------------------------------------------------ State block */
+
+.infra-status {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px;
+    border-radius: var(--radius-14);
+    background: var(--bg-secondary);
+}
+
+.infra-status-icon {
+    flex: 0 0 auto;
+    color: var(--text-disabled);
+    font-size: 1.969rem;
+    line-height: 1;
+}
+
+.infra-card-up .infra-status-icon {
+    color: var(--success);
+}
+
+.infra-status-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.infra-status-text strong {
+    color: var(--text-primary);
+    font-size: 1.375rem;
+    line-height: 1.1;
+}
+
+.infra-status-text span {
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.infra-card-degraded .infra-status {
+    background: var(--warning-bg);
+}
+
+.infra-card-degraded .infra-status-icon {
+    color: var(--warning);
+}
+
+.infra-card-degraded .infra-status-text strong,
+.infra-card-degraded .infra-status-text span {
+    color: var(--warning-text);
+}
+
+.infra-card-down .infra-status {
+    background: var(--danger-bg);
+}
+
+.infra-card-down .infra-status-icon {
+    color: var(--danger);
+}
+
+.infra-card-down .infra-status-text strong,
+.infra-card-down .infra-status-text span {
+    color: var(--danger-text);
+}
+
+/* ------------------------------------------------------------------ Faits : TLS, URL, jeton */
+
+.infra-facts {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    font-size: 0.8125rem;
+    list-style: none;
+}
+
+.infra-facts li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.infra-facts code {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.infra-fact-icon {
+    color: var(--primary-text);
+}
+
+.infra-fact-tls {
+    color: var(--success);
+}
+
+.infra-fact-tls.weak {
+    color: var(--warning);
+}
+
+.infra-fact-count {
+    padding: 2px 8px;
+    border-radius: var(--radius-10);
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.infra-card-test {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    height: var(--btn-h);
+    margin-top: auto;
+    font-weight: 600;
+}

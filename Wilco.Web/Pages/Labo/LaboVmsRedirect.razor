@@ -1,0 +1,9 @@
+@page "/lab/vms"
+@attribute [Authorize(Roles = UserRoles.UseLabo)]
+@inject NavigationManager _Navigation
+
+@* Old address of the lab VMs: they are on "My lab" ("Lab VMs" table). *@
+
+@code {
+    protected override void OnInitialized() => _Navigation.NavigateTo("/lab", replace: true);
+}

@@ -1,0 +1,52 @@
+/* Token guide: token level (read only, read and write), above the scripts. */
+.tg-level {
+    margin: 1rem 0 0.5rem;
+}
+
+.tg-choice {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: var(--radius-10);
+    background: var(--bg-secondary);
+}
+
+.tg-choice button {
+    height: 2.125rem;
+    padding: 0 0.9rem;
+    border: none;
+    border-radius: var(--radius-7);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.tg-choice button:hover {
+    color: var(--text-primary);
+}
+
+.tg-choice button.active {
+    background: var(--selected-bg);
+    color: var(--selected-text);
+    font-weight: var(--selected-weight);
+    letter-spacing: var(--selected-tracking);
+}
+
+.token-more {
+    margin-bottom: 0.75rem;
+}
+
+.token-more > summary {
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    cursor: pointer;
+}
+
+.tg-choice button:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--input-focus-ring);
+}

@@ -1,0 +1,124 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    Enable or cut off the Proxmox alerts of a datacenter, a single window: the address (the alert one of
+    {app}, reused), the test mail checked, then the target and arming at the bottom. A refused test leaves the target in place and states the
+    relay's message. Cutting off says where the alerts go back to. Rules: ProxmoxAlertsRules.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="pad" Title="@Title" TitleIcon="@(_Disable ? "bi-bell-slash" : "bi-bell")">
+    <ChildContent>
+        @if (_State is { } state && _Target is { } target)
+        {
+            @if (_Disable)
+            {
+                <div class="pad-note pad-warn" role="note">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <span>@T("Les alertes de Proxmox (isolement, mises à jour, sauvegardes) retournent à root de chaque hôte, où personne ne les lit. La cible de {app} est retirée de Proxmox.")</span>
+                </div>
+            }
+            else
+            {
+                <div class="pad-note pad-info" role="note">
+                    <i class="bi bi-info-circle" aria-hidden="true"></i>
+                    <span>@T("Proxmox écrira à cette adresse par le relais de l'hôte : {app} pose dans {0} une cible et une règle qui lui envoient toutes les alertes. Rien d'autre n'est changé dans Proxmox.", state.DatacenterName)</span>
+                </div>
+                <div>
+                    <label class="form-label" for="pad-to">@T("Envoyer à")</label>
+                    <input id="pad-to" class="form-control" type="email" @bind="_Address" @bind:event="oninput" disabled="@_Done" autocomplete="off"/>
+                    @if (_Address.Length > 0 && ProxmoxAlertsRules.Address(_Address) is { } invalid)
+                    {
+                        <small class="text-danger">@invalid</small>
+                    }
+                    else
+                    {
+                        <small class="text-muted">@T("Adresse d'alerte de {app}, reprise ici.")</small>
+                    }
+                </div>
+                <label class="pad-check">
+                    <input type="checkbox" class="form-check-input" @bind="_SendTest" disabled="@_Done"/>
+                    <span><strong>@T("Envoyer un mail d'essai tout de suite")</strong><small>@T("Pour vérifier que l'adresse reçoit.")</small></span>
+                </label>
+                @if (_TestError is { } testError)
+                {
+                    <div class="pad-note pad-bad" role="alert">
+                        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                        <span>@T("Mail d'essai refusé : « {0} ». La cible est posée mais l'essai a échoué : vérifier le relais de mail de l'hôte.", testError)</span>
+                    </div>
+                }
+            }
+            <ApiErrorAlert Error="_Error"/>
+            <OperationTargetCard @ref="_TargetCard" Target="target" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Done || (!_Disable && ProxmoxAlertsRules.Address(_Address) is not null))"
+                     Tone="@(_Disable ? ActionTone.Yellow : ActionTone.Blue)" OnClick="RunAsync">
+            <i class="bi @(_Disable ? "bi-slash-circle" : "bi-bell")" aria-hidden="true"></i> @(_Disable ? T("Désactiver") : T("Activer"))
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private ProxmoxAlertsDto? _State;
+    private OperationTarget? _Target;
+    private bool _Disable;
+    private string _Address = "";
+    private bool _SendTest = true;
+    private string? _TestError;
+    private ErrorDetail? _Error;
+    private bool _Ready;
+    private bool _Busy;
+
+    // Test refused: the target is set, the button stays grey (nothing to redo from this window).
+    private bool _Done;
+
+    /// <summary>State re-read after the action (the card updates).</summary>
+    [Parameter]
+    public EventCallback<ProxmoxAlertsDto> OnChanged { get; set; }
+
+    private string Title => _State is null ? T("Alertes de Proxmox")
+        : _Disable ? T("Désactiver les alertes de Proxmox pour {0}", _State.DatacenterName)
+        : T("Alertes de Proxmox pour {0}", _State.DatacenterName);
+
+    /// <summary>Opens the window: enable (suggested address) or cut off.</summary>
+    public async Task ShowAsync(ProxmoxAlertsDto state, DatacenterRef datacenter, bool disable)
+    {
+        (_State, _Disable, _TestError, _Error, _Done, _Busy, _Ready, _SendTest) = (state, disable, null, null, false, false, false, true);
+        _Address = state.MailTo ?? state.DefaultAddress;
+        _Target = new OperationTarget(datacenter, T("alertes de {0}", datacenter.Name),
+            Passkey: PasskeyPlan.ForAudits([disable ? AuditActions.ProxmoxAlertsOff : AuditActions.ProxmoxAlertsOn], count: 1));
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_Busy)
+            return;
+
+        if (_State is not { } state)
+            return;
+        (_Busy, _Error, _TestError) = (true, null, null);
+        var label = _Disable ? T("Alertes de Proxmox coupées — {0}", state.DatacenterName) : T("Alertes de Proxmox — {0}", state.DatacenterName);
+        var result = _Disable
+            ? await _Runner.RunValueInFormAsync(() => _Api.DisableProxmoxAlertsAsync(state.DatacenterId), label, T("Alertes de Proxmox coupées"), error => _Error = error)
+            : await _Runner.RunValueInFormAsync(() => _Api.EnableProxmoxAlertsAsync(state.DatacenterId, new ProxmoxAlertsRequest { Address = _Address.Trim(), SendTest = _SendTest }),
+                label, T("Alertes de Proxmox activées"), error => _Error = error);
+        _Busy = false;
+        if (result is null)
+            return;
+        await OnChanged.InvokeAsync(result);
+        if (result.TestError is { } testError)
+        {
+            (_TestError, _Done) = (testError, true);
+            return;
+        }
+
+        await _Dialog.CloseAsync();
+    }
+}

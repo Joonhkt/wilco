@@ -1,0 +1,278 @@
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+
+@*
+    "Put Ceph in maintenance" or "End the Ceph maintenance" (Ceph page), a single window per action: the flags of the
+    pause (read by the API at opening), what prevents acting, then the target and the arming at the bottom (OperationTargetCard).
+    Rules: CephPauseRules.
+*@
+<ArmedDialog @ref="_Dialog" CssClass="cpd" Title="@Title" OnClose="OnClosed">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Open)
+        {
+            @if (_State is not { } state)
+            {
+                @if (_Error is null)
+                {
+                    <LoadingSpinner/>
+                }
+            }
+            else
+            {
+                @if (_Flag is { } one)
+                {
+                    <ul class="cpd-flags">
+                        <li class="cpd-flag">
+                            <span class="cpd-flag-icon"><i class="bi @Icon(one)" aria-hidden="true"></i></span>
+                            <span class="cpd-flag-text"><strong>@one</strong><small>@CephFlagTexts.Of(one, null)</small></span>
+                        </li>
+                    </ul>
+                }
+                else
+                {
+                    <p class="cpd-intro">
+                        @(_Resume
+                            ? T("Ceph recopie de nouveau les données quand un nœud s'arrête.")
+                            : T("Ceph ne recopie pas les données pendant qu'un nœud est arrêté."))
+                    </p>
+                    <ul class="cpd-flags">
+                        @foreach (var flag in Shown(state))
+                        {
+                            <li class="cpd-flag">
+                                <span class="cpd-flag-icon"><i class="bi @Icon(flag.Name)" aria-hidden="true"></i></span>
+                                <span class="cpd-flag-text"><strong>@flag.Name</strong><small>@Hint(flag.Name)</small></span>
+                            </li>
+                        }
+                    </ul>
+                }
+                @if (AsksNoout)
+                {
+                    @* noout set before the maintenance, not by wilco: kept by default; on click, 1 min to choose. *@
+                    <div class="alert @(_Asking ? "alert-warning" : "alert-info") cpd-noout" role="group" aria-label="@T("noout")">
+                        <i class="bi @(_Asking ? "bi-question-circle" : "bi-info-circle")" aria-hidden="true"></i>
+                        <div>
+                            <div>@T("noout était déjà posé avant la maintenance : {app} ne l'a pas posé.")</div>
+                            @if (_Asking)
+                            {
+                                <div class="cpd-countdown" role="timer" aria-live="off">@T("Garder noout dans {0} s", _Remaining)</div>
+                                <div class="cpd-choices">
+                                    <button type="button" class="btn btn-secondary btn-sm" data-tone="none" disabled="@_Busy" @onclick="() => AnswerAsync(false, false)"><i class="bi bi-pause-circle" aria-hidden="true"></i> @T("Garder noout")</button>
+                                    <button type="button" class="btn btn-secondary btn-sm" data-tone="none" disabled="@_Busy" @onclick="() => AnswerAsync(true, false)"><i class="bi bi-x-circle" aria-hidden="true"></i> @T("Retirer noout")</button>
+                                </div>
+                            }
+                            else
+                            {
+                                <div>@T("Il reste en place par défaut : vous pourrez le retirer après avoir cliqué.")</div>
+                            }
+                        </div>
+                    </div>
+                }
+                @if (state.Error is { } error)
+                {
+                    <div class="alert alert-danger">
+                        <i class="bi bi-x-octagon" aria-hidden="true"></i>
+                        <div>@error</div>
+                    </div>
+                }
+                else if (Refusal(state) is { } refusal)
+                {
+                    <div class="alert alert-warning">
+                        <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                        <div>@refusal</div>
+                    </div>
+                }
+                else
+                {
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, T("Ceph"), Passkey: PasskeyPlan.ForAudits([AuditActions.CephFlag], count: 1)))" ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(!CanAct || _Asking)" OnClick="SubmitAsync">
+            <i class="bi @(_Resume ? "bi-check2-circle" : "bi-wrench-adjustable")" aria-hidden="true"></i> @SubmitLabel
+        </ArmedSubmit>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private readonly CtsSlot _Reads = new();
+
+    public void Dispose()
+    {
+        _Reads.Dispose();
+        StopCountdown();
+    }
+
+    private ArmedDialog _Dialog = null!;
+    private OperationTargetCard? _TargetCard;
+    private CephPauseDto? _State;
+    private ErrorDetail? _Error;
+    private bool _Open;
+    private bool _Resume;
+    private string? _Flag;
+    private bool _Ready;
+    private bool _Busy;
+
+    // noout question asked after the click on "Finish": countdown (setting), then "keep" if nobody answers.
+    private bool _Asking;
+    private int _Remaining;
+    private CancellationTokenSource? _Countdown;
+
+    /// <summary>End of the full maintenance with a noout that wilco did not set: the question is asked in this window.</summary>
+    private bool AsksNoout => _Resume && _Flag is null && _State is { AskNoout: true, Error: null } state && Refusal(state) is null;
+
+    [Parameter, EditorRequired]
+    public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>Flags changed: the page rereads Ceph.</summary>
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    /// <summary>Flags task launched: the flags change when it ends, the page then rereads Ceph.</summary>
+    [Parameter]
+    public EventCallback<TaskDto> OnTaskLaunched { get; set; }
+
+    private string Title => _Flag is { } one
+        ? (_Resume ? T("Retirer le flag {0}", one) : T("Poser le flag {0}", one))
+        : _Resume ? T("Terminer la maintenance Ceph") : T("Mettre Ceph en maintenance");
+
+    private string SubmitLabel => _Flag is not null
+        ? (_Resume ? T("Retirer le flag") : T("Poser le flag"))
+        : _Resume ? T("Terminer la maintenance") : T("Mettre en maintenance");
+
+    private bool CanAct => _State is { Error: null } state && Refusal(state) is null;
+
+    /// <summary>Pause: the flags it sets; resume: those that are set and will be removed.</summary>
+    private IEnumerable<CephPauseFlagDto> Shown(CephPauseDto state) =>
+        _Resume ? state.Flags.Where(f => f.Set) : state.Flags.Where(f => CephPauseRules.Basic.Contains(f.Name));
+
+    /// <summary>Reason not to act: Ceph operation in progress, or nothing to change.</summary>
+    private string? Refusal(CephPauseDto state) => _Flag is { } one
+        ? state.Blocked ?? (_Resume != IsSet(state, one) ? (_Resume ? T("Le flag {0} n'est pas posé.", one) : T("Le flag {0} est déjà posé.", one)) : null)
+        : state.Blocked ?? (_Resume != state.Paused ? (_Resume ? T("Ceph n'est pas en maintenance.") : T("Ceph est déjà en maintenance.")) : null);
+
+    private static bool IsSet(CephPauseDto state, string flag) => state.Flags.Any(f => f.Set && f.Name == flag) || state.OtherFlags.Contains(flag);
+
+    /// <summary>Maintenance (set or end); with <paramref name="flag" />, only this flag is set (<paramref name="resume" /> false) or removed.</summary>
+    public async Task ShowAsync(bool resume, string? flag = null)
+    {
+        _Busy = false;
+        var ct = _Reads.Renew();
+        _Flag = flag;
+        StopCountdown();
+        (_Open, _Resume, _Ready, _Busy, _State, _Error) = (true, resume, false, false, null, null);
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await ReadAsync(ct);
+    }
+
+    private Task LoadAsync() => ReadAsync(_Reads.Renew());
+
+    private async Task ReadAsync(CancellationToken ct)
+    {
+        _Error = null;
+        var response = await _Api.GetCephPauseAsync(Datacenter.Id);
+        if (ct.IsCancellationRequested)
+            return;
+        (_State, _Error) = (response.Data, response.Error);
+        StateHasChanged();
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    /// <summary>"Finish": with an earlier noout, the question starts its countdown; otherwise the request is sent.</summary>
+    private Task SubmitAsync()
+    {
+        if (!AsksNoout)
+            return RunAsync(null, false);
+        StartCountdown();
+        return Task.CompletedTask;
+    }
+
+    private void StartCountdown()
+    {
+        StopCountdown();
+        var cts = _Countdown = new CancellationTokenSource();
+        (_Asking, _Remaining) = (true, Math.Max(1, _State?.NooutQuestionSeconds ?? 60));
+        _ = CountdownAsync(cts.Token);
+    }
+
+    private async Task CountdownAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            while (_Remaining > 0 && await tick.WaitForNextTickAsync(ct))
+            {
+                _Remaining--;
+                await InvokeAsync(StateHasChanged);
+            }
+
+            // Nobody answered: the default (keep) is applied, and the audit says so.
+            await InvokeAsync(() => AnswerAsync(false, true));
+        }
+        catch (OperationCanceledException)
+        {
+            // Answer given or window closed: nothing is sent.
+        }
+    }
+
+    private void StopCountdown()
+    {
+        _Countdown?.Cancel();
+        _Countdown?.Dispose();
+        (_Countdown, _Asking) = (null, false);
+    }
+
+    private Task AnswerAsync(bool removeNoout, bool byDefault)
+    {
+        StopCountdown();
+        return RunAsync(removeNoout, byDefault);
+    }
+
+    private async Task RunAsync(bool? removeNoout, bool byDefault)
+    {
+        if (_Busy)
+            return;
+
+        _Busy = true;
+        var request = new CephPauseRequest { Pause = !_Resume, Flag = _Flag, RemoveNoout = AsksNoout ? removeNoout : null, NooutAnsweredByDefault = AsksNoout && byDefault };
+        var result = await _Runner.RunInFormAsync(() => _Api.SetCephPauseAsync(Datacenter.Id, request), Title);
+        _Busy = false;
+        if (result is null)
+            return;
+        await CloseAsync();
+        // The task is followed before the reread: its end during the reread is not lost.
+        if (result.Task is { } task)
+            await OnTaskLaunched.InvokeAsync(task);
+        await OnDone.InvokeAsync();
+    }
+
+    private Task CloseAsync() => _Dialog.CloseAsync();
+
+    private void OnClosed()
+    {
+        _Reads.Cancel();
+        StopCountdown();
+        (_Open, _State) = (false, null);
+    }
+
+    private static string Icon(string flag) => flag switch
+    {
+        "noout" => "bi-pause",
+        "norebalance" => "bi-arrow-left-right",
+        _ => "bi-slash-circle"
+    };
+
+    private static string Hint(string flag) => flag switch
+    {
+        "noout" => T("un disque arrêté reste dans le cluster"),
+        "norebalance" => T("pas de rééquilibrage"),
+        "nobackfill" => T("pas de recopie des données mal placées"),
+        "norecover" => T("pas de reconstruction des copies"),
+        _ => ""
+    };
+}

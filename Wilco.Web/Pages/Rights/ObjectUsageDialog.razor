@@ -1,0 +1,114 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    "Where is it used?" (Permissions › Objects): one click on an object or a group, everywhere it appears. The groups that
+    contain it (directly, or through which chain), then the people, groups of people and keys that reach it, with the role and the
+    group that explain it. Each line opens the page. Read-only; also works for a "not found" object.
+*@
+<DetailDialog @ref="_Dialog" TitleIcon="bi-signpost-split" CssClass="oud-dialog" Title="@T("{0} · Où est-il utilisé ?", _Name)" OnClose="Forget">
+    <ChildContent>
+        <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+        @if (_Usage is null)
+        {
+            @if (_Error is null)
+            {
+                <LoadingSpinner/>
+            }
+        }
+        else if (_Usage is { Groups.Count: 0, Holders.Count: 0 })
+        {
+            <EmptyState Icon="bi-signpost-split" Title="@T("Utilisé nulle part.")" AdditionalClass="empty-state-compact"
+                        Reason="@T("Dans aucun groupe d'objets. Un droit sur « Tout », son datacenter ou son pool l'atteint quand même.")"/>
+        }
+        else
+        {
+            var usage = _Usage;
+            @if (usage.Groups.Count > 0)
+            {
+                <p class="oud-title">@T("Groupes")</p>
+                <ul class="oud-list">
+                    @foreach (var group in usage.Groups)
+                    {
+                        <li><i class="bi bi-folder2-open" aria-hidden="true"></i> <span>@ObjectGroupViewRules.ChainText(group)</span>@if (group.BuiltIn) { <span class="oud-tag">@T("d'office")</span> }</li>
+                    }
+                </ul>
+            }
+            @foreach (var (kind, title, icon) in Sections())
+            {
+                var holders = usage.Holders.Where(h => h.Kind == kind).ToList();
+                if (holders.Count == 0)
+                {
+                    continue;
+                }
+
+                <p class="oud-title">@title</p>
+                <ul class="oud-list">
+                    @foreach (var holder in holders)
+                    {
+                        var current = holder;
+                        <li>
+                            <i class="bi @icon" aria-hidden="true"></i>
+                            <button type="button" class="oud-link" @onclick="() => OpenHolderAsync(current)" title="@T("Ouvrir la fiche")">@current.Name</button>
+                            @if (current.Kind == ObjectHolderKind.Key && !string.IsNullOrEmpty(current.Owner))
+                            {
+                                <span class="oud-owner">@T("de {0}", current.Owner)</span>
+                            }
+                            <span class="oud-reason">@ObjectGroupViewRules.HolderReason(current, usage)</span>
+                        </li>
+                    }
+                </ul>
+            }
+        }
+    </ChildContent>
+</DetailDialog>
+
+@code {
+    private DetailDialog _Dialog = null!;
+    private ObjectMemberType _Type;
+    private string _Id = "";
+    private string _Name = "";
+    private ObjectUsageDto? _Usage;
+    private ErrorDetail? _Error;
+
+    // Read at each render: the person's language, never that of the first display.
+    private static (ObjectHolderKind Kind, string Title, string Icon)[] Sections() =>
+    [
+        (ObjectHolderKind.Person, T("Personnes"), "bi-person"),
+        (ObjectHolderKind.PeopleGroup, T("Groupes de personnes"), "bi-people"),
+        (ObjectHolderKind.Key, T("Clés API/MCP"), "bi-key")
+    ];
+
+    /// <summary>A person, a group of people or a key chosen: the page opens its page.</summary>
+    [Parameter]
+    public EventCallback<ObjectHolderDto> OnOpenHolder { get; set; }
+
+    public async Task OpenAsync(ObjectMemberType type, string id, string name)
+    {
+        (_Type, _Id, _Name, _Usage, _Error) = (type, id, name, null, null);
+        // Rendered right away: the component has no changing parameter, without this the title and body stay those from before.
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Error = null;
+        var (type, id) = (_Type, _Id);
+        var response = await _Api.GetObjectUsageAsync(type, id);
+        // Another object opened during the reading: this one is discarded.
+        if ((type, id) != (_Type, _Id))
+            return;
+        _Usage = response.Data;
+        _Error = response.Error;
+        StateHasChanged();
+    }
+
+    private async Task OpenHolderAsync(ObjectHolderDto holder)
+    {
+        await _Dialog.CloseAsync();
+        await OnOpenHolder.InvokeAsync(holder);
+    }
+
+    private void Forget() => _Usage = null;
+}
