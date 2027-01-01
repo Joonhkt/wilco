@@ -1,0 +1,43 @@
+# Each version tag: its images on ghcr.io and its installation kit on the release page. By hand for a tag that already exists.
+name: Images
+on:
+  push:
+    tags: [ "v*" ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build, such as v1.0.0-beta.4"
+        required: true
+permissions:
+  contents: write
+  packages: write
+concurrency: images
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+      WILCO_REGISTRY: ghcr.io/joonhkt/
+    steps:
+      - name: Sources of the tag, and the kit script of this workflow
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$ ]]
+          git clone --quiet --depth 1 --branch "$TAG" "https://github.com/$GITHUB_REPOSITORY.git" wilco
+          git clone --quiet --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" main
+          cp main/deploy/package.sh wilco/deploy/package.sh
+      - name: Build
+        working-directory: wilco
+        run: deploy/build-images.sh "${TAG#v}" && deploy/build-images.sh "${TAG#v}" demo
+      - name: Push
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for name in api web portail connecteur api-demo web-demo fakepve; do docker push "${WILCO_REGISTRY}wilco-$name:${TAG#v}"; done
+          docker logout ghcr.io
+      - name: Kit on the release page
+        run: |
+          wilco/deploy/package.sh "$WILCO_REGISTRY" .
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --prerelease --title "wilco ${TAG#v}" --notes ""
+          gh release upload "$TAG" "wilco-${TAG#v}.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber

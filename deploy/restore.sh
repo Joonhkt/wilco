@@ -20,6 +20,8 @@ done
 version=$(cat "$folder/version")
 start="Start wilco $version" checkout="git checkout v$version"
 [[ "$version" != unknown ]] || start="Its number could not be read. Start the version of this backup" checkout="git checkout <its tag>"
+# Installed from the kit: no sources here, the kit of that version goes over this folder.
+[[ -e .git ]] || checkout="tar xzf wilco-$version.tar.gz --strip-components 1   # the kit of that version, from its release page"
 project=$(docker compose config | sed -n 's/^name: //p')
 
 echo "Everything done in wilco since this backup of wilco $version will be lost: $folder"
@@ -49,9 +51,9 @@ on_postgres dropdb -U wilco wilco_old
 state=
 
 cat <<END
-== Restored. $start, with its own sources and its own images:
+== Restored. $start, with its own files and its own images:
   $checkout
   cp $folder/env .env
   docker compose up -d
-What was there before is in $now. To come back to it: the sources of that version again, then deploy/restore.sh $now
+What was there before is in $now. To come back to it: the files of that version again, then deploy/restore.sh $now
 END

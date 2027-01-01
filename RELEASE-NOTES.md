@@ -44,6 +44,7 @@ What may ask something of you:
 - Node where a passkey signs the orders: sign “Update the script” once, before creating a container from a Helper-Script.
 - Client portal with a remote connector: list the pools in the file of the connector.
 - Two datacenters that share a backup storage: a scheduled backup with retention that is already in place keeps running as before. If a VM or container has the same number in both, remove the retention from these schedules, or give each datacenter its own storage or PBS namespace.
+- wilco used in French: add `WILCO_LANGUAGE=fr` to the `.env`, otherwise the sign-in page is in English in a new browser.
 
 The [installation guide](docs/en/installation.md#mise-a-jour-de-lapplication) says how to go back.
 
@@ -202,7 +203,7 @@ Actions that now reach their end, answers that are now right, protections that n
 - **Clients and their portal (optional, off by default)**: rights and VMs are checked again before each action.
 
 <details>
-<summary>What else changes (127)</summary>
+<summary>What else changes (129)</summary>
 
 **Everywhere**
 
@@ -211,6 +212,8 @@ Actions that now reach their end, answers that are now right, protections that n
 
 **Installation**
 
+- Installation kit: ready-made images, and the demo in one command. Nothing to build.
+- New installation: in English, or in French with `WILCO_LANGUAGE=fr`. An installed wilco keeps its language once signed in.
 - Container logs: bounded (5 files of 10 MB each), adjustable.
 - Database container: at most 1 GB of memory, adjustable.
 - Older version on a newer database: refused if it would lose a protection.

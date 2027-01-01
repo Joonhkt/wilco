@@ -50,6 +50,12 @@ public interface ISettingsService : IConnecteurSettings
     /// </summary>
     Task ImportPresetAsync(CancellationToken ct);
 
+    /// <summary>
+    ///     New database only: its default language is the one of <c>Wilco:Language</c> (WILCO_LANGUAGE of the docker compose), unless the presets
+    ///     gave one. An installed wilco keeps its own.
+    /// </summary>
+    Task StartInLanguageAsync(CancellationToken ct);
+
     /// <summary>A parameter changed (saved or reset).</summary>
     event Action<SettingDefinition>? Changed;
 }
@@ -390,6 +396,21 @@ internal sealed class SettingsService(
         }
     }
 
+    public async Task StartInLanguageAsync(CancellationToken ct)
+    {
+        if (Languages.Normalize(configuration["Wilco:Language"]) is not { } language || language == InterfaceSettings.Language.Default)
+            return;
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        if (await db.AppSettings.AnyAsync(s => s.Key == InterfaceSettings.Language.Key, ct)
+            || FirstLaunchRules.IsInstalled(await FirstLaunchService.FactsAsync(db, ct)))
+            return;
+        var row = new SettingRow { Key = InterfaceSettings.Language.Key, Value = language, UpdatedAt = time.GetUtcNow(), UpdatedBy = AppUser.System.Email };
+        db.AppSettings.Add(row);
+        await db.SaveChangesAsync(ct);
+        _Saved[row.Key] = row;
+        ApplyDefaultLanguage();
+    }
+
     /// <summary>
     ///     Built-in roles renamed by the presets (white label): a role still with its original name takes that of the file, a role
     ///     not yet created is created under this name with its original functions; a name already taken is discarded.
@@ -490,6 +511,7 @@ internal sealed class SettingsLoader(ISettingsService settings) : IHostedService
     {
         await settings.ReloadAsync(cancellationToken);
         await settings.ImportPresetAsync(cancellationToken);
+        await settings.StartInLanguageAsync(cancellationToken);
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

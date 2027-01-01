@@ -61,6 +61,27 @@ public sealed class SettingsPresetIntegrationTests
         }
     }
 
+    [Test]
+    public async Task Start_WhenALanguageIsGiven_ShouldSetItOnANewDatabaseOnly()
+    {
+        var factory = await _Hosts.GetAsync(settings: new Dictionary<string, string> { ["Wilco:Language"] = "en" });
+        using var client = factory.CreateClient();
+        var settings = factory.Services.GetRequiredService<Wilco.Api.Services.ISettingsService>();
+        Assert.That(settings.GetText(InterfaceSettings.Language), Is.EqualTo("en"), "base neuve");
+
+        // Back to French in Settings, with a datacenter: a restart changes nothing.
+        using (var reset = await client.DeleteAsync($"/api/settings/{InterfaceSettings.Language.Key}"))
+            Assert.That(reset.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        await using (var db = await factory.Services.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<Wilco.Api.Data.WilcoDbContext>>().CreateDbContextAsync())
+        {
+            db.AppSettings.Add(new Wilco.Api.Data.SettingRow { Key = "systeme.premier-lancement", Value = "2027", UpdatedAt = DateTimeOffset.UnixEpoch, UpdatedBy = "system" });
+            await db.SaveChangesAsync();
+        }
+
+        await settings.StartInLanguageAsync(CancellationToken.None);
+        Assert.That(settings.GetText(InterfaceSettings.Language), Is.EqualTo("fr"), "wilco installé : sa langue reste");
+    }
+
     /// <summary>"Reset" refuses, like save, to cross the pair "VM IP: from / to".</summary>
     [Test]
     public async Task ResetAsync_WhenTheDefaultWouldCrossThePair_ShouldRefuseIt()

@@ -2,7 +2,7 @@
 # One file, no variable to set: database, keys, API (with the local connector), interface and portal. Everything else is set
 # in the first installation wizard, then in Administration › Settings.
 # Optional overrides (environment variables or .env file): WILCO_PORT (HTTPS, 8443), WILCO_HTTP_PORT (8080),
-# WILCO_TUNNEL_PORT (7424), WILCO_PORTAIL_PORT (8444), WILCO_BIND (address in front of these ports, with its colon: "127.0.0.1:"; every address by default), WILCO_VERSION, WILCO_REGISTRY, WILCO_EDITION (-demo), WILCO_CONNECTEUR_IMAGE, WILCO_WS_ORIGINES (extra WebSocket origins).
+# WILCO_TUNNEL_PORT (7424), WILCO_PORTAIL_PORT (8444), WILCO_BIND (address in front of these ports, with its colon: "127.0.0.1:"; every address by default), WILCO_VERSION, WILCO_REGISTRY, WILCO_EDITION (-demo), WILCO_CONNECTEUR_IMAGE, WILCO_WS_ORIGINES (extra WebSocket origins), WILCO_LANGUAGE (en, or fr: language of a new installation).
 # Pinned images: WILCO_API_IMAGE, WILCO_WEB_IMAGE, WILCO_PORTAIL_IMAGE (local ID sha256:…, written in the .env by
 # deploy/build-images.sh) and WILCO_CONNECTEUR_IMAGE; an image set here wins over WILCO_VERSION. To update:
 # build (or pull) the new version with this script, then docker compose up -d.
@@ -15,7 +15,7 @@
 # To back up: all volumes; the "cles" volume (keys) separately, offline: without it, the database and the vault are unreadable.
 # Exceptions, by profile: demo (fake Proxmox and fake services, with its own .env.demo and project name), demo-connexion (fake directory and fake SSO on
 # top), connecteur (VM of a remote site that only runs the connector: docker compose --profile connecteur up -d connecteur).
-# Images are built with deploy/build-images.sh <version> [demo] as long as ghcr.io is not open.
+# Images: downloaded by the installation kit of the release (deploy/package.sh), or built here with deploy/build-images.sh <version> [demo].
 #
 # Volumes are prefixed with the name of the Compose project.
 name: wilco
@@ -112,6 +112,8 @@ services:
     environment:
       # Administrator's consent to the update of server scripts only, at startup (see the header); false by default.
       Wilco__ScriptsAuto: ${WILCO_SCRIPTS_AUTO:-false}
+      # Default language of a new installation; an installed wilco keeps the one of its Settings.
+      Wilco__Language: ${WILCO_LANGUAGE:-en}
       # Image named by the command of the "Add a production" wizard: the one the connecteur profile pulls.
       Wilco__ConnecteurImage: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.4}}
     ports:
@@ -143,6 +145,8 @@ services:
     environment:
       # HTTPS port as seen by the browser: target of the redirect from the HTTP port.
       Tls__PublicHttpsPort: ${WILCO_PORT:-8443}
+      # Language of the pages shown before the sign-in, for a browser that wilco does not know yet.
+      Wilco__Language: ${WILCO_LANGUAGE:-en}
       # WebSocket origins on top of the public address and the certificate names (comma-separated list); empty by default.
       Security__WebSocketOrigins: ${WILCO_WS_ORIGINES:-}
     ports:

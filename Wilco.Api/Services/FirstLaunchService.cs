@@ -361,7 +361,7 @@ internal sealed class FirstLaunchService(
             throw ApiException.InvalidState(Messages.FirstLaunch_Done);
     }
 
-    private static async Task<InstallationFacts> FactsAsync(WilcoDbContext db, CancellationToken ct) => new(
+    internal static async Task<InstallationFacts> FactsAsync(WilcoDbContext db, CancellationToken ct) => new(
         await db.AppSettings.AnyAsync(s => s.Key == DoneMarker, ct),
         await db.Users.AnyAsync(ct) ? 1 : 0,
         await db.ExternalPeople.AnyAsync(ct) ? 1 : 0,

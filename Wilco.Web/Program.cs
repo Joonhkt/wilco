@@ -138,10 +138,10 @@ builder.Services.AddSingleton<OpenRelays>();
 builder.Services.AddLocalization();
 builder.Services.Configure<RequestLocalizationOptions>(options =>
 {
-    // Person's language: cookie set by /langue/{code}, never the browser's one; without a cookie, French, then
+    // Person's language: cookie set by /langue/{code}, never the browser's one; without a cookie, WILCO_LANGUAGE, then
     // LanguageSync reloads the page in the language chosen in My account or the one from Settings.
     var supported = Entities.Localization.Languages.Cultures.ToList();
-    options.DefaultRequestCulture = new RequestCulture(Entities.Localization.Languages.FrenchCulture);
+    options.DefaultRequestCulture = new RequestCulture(Entities.Localization.Languages.CultureOf(builder.Configuration["Wilco:Language"]));
     options.SupportedCultures = supported;
     options.SupportedUICultures = supported;
     options.RequestCultureProviders = [new CookieRequestCultureProvider()];

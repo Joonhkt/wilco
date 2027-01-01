@@ -16,7 +16,7 @@
 
 You need a server with Docker ([prerequisites](#prerequis)). At the end of these steps, the interface is open and the assistant guides you through the rest.
 
-1. Build the images: `deploy/build-images.sh <version>`. The images stay on this host.
+1. Download the kit `wilco-<version>.tar.gz` from the page of the release on GitHub, then extract it: `tar xzf wilco-<version>.tar.gz && cd wilco`. To build the images yourself, take the sources instead and run `deploy/build-images.sh <version>`: the images stay on this host.
 2. Start the kit: `docker compose up -d`. There is no `.env` file and no secret to prepare: the `cles` service creates the keys in the `cles` volume.
 3. Open `https://<host>:8443` and read the installation code in `docker compose logs api`, then follow [the assistant](premiers-pas.md#assistant-de-premiere-installation).
 
@@ -51,9 +51,10 @@ The browser never talks to Proxmox or to the API.
 
 The demo shows every page with fake data, on your workstation or a test server. It touches no real system.
 
-1. `deploy/build-images.sh <version> demo`
-2. `docker compose -p wilco-demo --env-file .env.demo --profile demo up -d`
-3. Open `http://localhost:8080`.
+1. In the folder of the kit: `docker compose --env-file demo.env up -d`.
+2. Open `http://localhost:8080`.
+
+From the sources: `deploy/build-images.sh <version> demo`, then `docker compose -p wilco-demo --env-file .env.demo --profile demo up -d`.
 
 - **Never expose the demo**: its `Dev` authentication makes every visitor an administrator. The script writes its settings in `.env.demo`, where the ports only answer on this machine.
 - **It never touches a real installation**: it has its own project name (`wilco-demo`), so its own volumes, and never writes in the `.env`.
@@ -100,6 +101,7 @@ No variable is required. To change a value, put it in the environment or in a `.
 | `WILCO_VERSION` | Image version | that of the delivered file |
 | `WILCO_REGISTRY` | Image prefix, for a registry (empty: local images) | empty |
 | `WILCO_EDITION` | `-demo` for the demo images | empty |
+| `WILCO_LANGUAGE` | Language of a new installation: `en` or `fr`. An existing installation keeps its own (Settings), except its sign-in page, which follows this variable in a new browser | `en` |
 | `WILCO_CONNECTEUR_IMAGE` | Full image of a remote site's connector | that of the version |
 | `WILCO_API_IMAGE`, `WILCO_WEB_IMAGE`, `WILCO_PORTAIL_IMAGE` | Image pinned by its local ID (`sha256:…`), written by `build-images.sh` | that of the version |
 | `WILCO_API_MEMOIRE`, `WILCO_API_PROCESSUS` | Maximum memory and processes of the API | 2g, 1024 |
@@ -370,6 +372,8 @@ The other volumes:
 ## Updating the application {#mise-a-jour-de-lapplication}
 
 > **Back up first.** {app} 1.0.0-beta.3 does not start on a database updated by 1.0.0-beta.4 or later: without the backup, there is no way back.
+
+With the kit, extract the one of the new version over the old one, then: `deploy/backup.sh && docker compose up -d`. The `.env` and the data stay. From the sources:
 
 1. Get the sources of the new version (`git pull`).
 2. Back up, build the new images and restart the kit. If a step fails, the next ones do not run:
