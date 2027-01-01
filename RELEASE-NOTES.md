@@ -8,7 +8,17 @@
 
 May your nodes stay green, your backups restore and your nights be quiet.
 
-wilco acts on real servers. For this version I put new features aside and worked on the resilience of its actions: check again right before acting, touch only what you chose, pick up after a cut, and say clearly what was done.
+#### In this release
+
+wilco acts on real servers. For this version I worked mostly on the resilience of its actions: check again right before acting, touch only what you chose, pick up after a cut, and say clearly what was done.
+
+- 😴 **Automatic actions**: approved once, when you save the schedule.
+- 🤝 **Adding a server**: you check its fingerprint once, then wilco pins it.
+- 🚚 **Migrating a replicated VM**: wilco shows which node already has its copy.
+- 🔗 **Production on another site**: linked with one code to compare.
+- 🚪 **Sign-in page**: a new look, light and dark.
+- 🧰 **VM page and vulnerabilities**: fewer windows, and each flaw leads to its fix.
+- ⏪ **Updating wilco**: back up and go back, in one command each.
 
 | Bugs fixed | |
 |---|---|
