@@ -16,7 +16,7 @@
 
 Il vous faut un serveur avec Docker ([prérequis](#prerequis)). À la fin de ces étapes, l'interface est ouverte et l'assistant vous guide pour la suite.
 
-1. Téléchargez le kit `wilco-<version>.tar.gz` depuis la page de la version sur GitHub, puis extrayez-le : `tar xzf wilco-<version>.tar.gz && cd wilco`. Pour construire les images vous-même, prenez plutôt les sources et lancez `deploy/build-images.sh <version>` : les images restent sur cet hôte.
+1. Téléchargez `docker-compose.yml` depuis la page de la version sur GitHub : ce fichier suffit, les images se téléchargent au premier démarrage. Pour construire les images vous-même, prenez plutôt les sources et lancez `deploy/build-images.sh <version>` : les images restent sur cet hôte.
 2. Lancez le kit : `docker compose up -d`. Il n'y a ni fichier `.env` ni secret à préparer : le service `cles` crée les clés dans le volume `cles`.
 3. Ouvrez `https://<hôte>:8443` et lisez le code d'installation dans `docker compose logs api`, puis suivez [l'assistant](premiers-pas.md#assistant-de-premiere-installation).
 
@@ -51,10 +51,11 @@ Le navigateur ne parle jamais à Proxmox ni à l'API.
 
 La démo montre toutes les pages avec de fausses données, sur votre poste ou un serveur de test. Elle ne touche à aucun système réel.
 
-1. Dans le dossier du kit : `docker compose --env-file demo.env up -d`.
-2. Ouvrez `http://localhost:8080`.
+1. Téléchargez `docker-compose.yml` et `demo.env` depuis la page de la version, dans le même dossier.
+2. `docker compose --env-file demo.env up -d`
+3. Ouvrez `http://localhost:8088`.
 
-Depuis les sources : `deploy/build-images.sh <version> demo`, puis `docker compose -p wilco-demo --env-file .env.demo --profile demo up -d`.
+Depuis les sources : `deploy/build-images.sh <version> demo`, puis `docker compose -p wilco-demo --env-file .env.demo --profile demo up -d`, et `http://localhost:8080`.
 
 - **N'exposez jamais la démo** : son authentification `Dev` fait de tout visiteur un administrateur. Le script écrit ses réglages dans `.env.demo`, où les ports ne répondent que sur cette machine.
 - **Elle ne touche jamais à une vraie installation** : elle a son nom de projet (`wilco-demo`), donc ses volumes, et n'écrit jamais dans le `.env`.
@@ -157,7 +158,7 @@ L'interface est servie en HTTPS sur `WILCO_PORT` (8443), et `WILCO_HTTP_PORT` (8
 - **HSTS** n'est actif qu'en mode `file`, et derrière un proxy en mode `off`.
 - **API et MCP** : utilisez toujours l'adresse `https://` (8443). En HTTP, une requête vers `/api` ou `/mcp`, ou qui porte un jeton, reçoit un refus 400. Elle n'est jamais redirigée, pour que le jeton ne passe pas en clair.
 - **Entra ID** : l'URI de redirection de l'application est `https://<hôte>:8443/signin-oidc`, et l'adresse publique commence par `https://`.
-- **Erreur 403 sur la console ou l'interface en direct** : vous joignez {app} par une adresse inconnue. Ajoutez-la aux noms du certificat (Paramètres › Sécurité), ou à la liste `WILCO_WS_ORIGINES` (virgules, vide par défaut). L'adresse publique est toujours acceptée.
+- **Erreur 403 sur la console ou l'interface en direct** : un proxy inverse devant {app} ne transmet pas l'adresse du navigateur. Ajoutez cette adresse aux noms du certificat (Paramètres › Sécurité), ou à la liste `WILCO_WS_ORIGINES` (virgules, vide par défaut). L'adresse publique est toujours acceptée.
 
 ### Reverse proxy TLS
 
@@ -373,7 +374,7 @@ Les autres volumes :
 
 > **Sauvegardez d'abord.** {app} 1.0.0-beta.3 ne démarre pas sur une base passée en 1.0.0-beta.4 ou plus récente : sans la sauvegarde, aucun retour n'est possible.
 
-Avec le kit, extrayez celui de la nouvelle version par-dessus l'ancien, puis : `deploy/backup.sh && docker compose up -d`. Le `.env` et les données restent. Depuis les sources :
+Installé depuis la page de la version : téléchargez-y `backup.sh`, `restore.sh` et le nouveau `docker-compose.yml`, à la place de l'ancien, puis lancez `bash backup.sh && docker compose up -d`. Le `.env` et les données restent. La sauvegarde va dans `wilco-backups`, à côté, et `bash restore.sh <dossier>` la remet. Depuis les sources :
 
 1. Récupérez les sources de la nouvelle version (`git pull`).
 2. Sauvegardez, construisez les nouvelles images et relancez le kit. Si une étape échoue, les suivantes ne partent pas :

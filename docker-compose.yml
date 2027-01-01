@@ -15,7 +15,7 @@
 # To back up: all volumes; the "cles" volume (keys) separately, offline: without it, the database and the vault are unreadable.
 # Exceptions, by profile: demo (fake Proxmox and fake services, with its own .env.demo and project name), demo-connexion (fake directory and fake SSO on
 # top), connecteur (VM of a remote site that only runs the connector: docker compose --profile connecteur up -d connecteur).
-# Images: downloaded by the installation kit of the release (deploy/package.sh), or built here with deploy/build-images.sh <version> [demo].
+# Images: downloaded with the docker-compose.yml of the release page (deploy/package.sh), or built here with deploy/build-images.sh <version> [demo].
 #
 # Volumes are prefixed with the name of the Compose project.
 name: wilco

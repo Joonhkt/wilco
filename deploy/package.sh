@@ -1,26 +1,25 @@
 #!/usr/bin/env bash
-# The installation kit of a release, for a server that downloads the images instead of building them:
-#   deploy/package.sh <registry> [folder]      e.g. ghcr.io/joonhkt/ ; writes wilco-<version>.tar.gz in the folder (the current one by default)
-# Inside, in wilco/: docker-compose.yml with this registry by default, demo.env (the demo), backup.sh and restore.sh, the license.
+# The files of a release page, for a server that downloads the images instead of building them:
+#   deploy/package.sh <registry> <folder>      e.g. ghcr.io/joonhkt/
+# docker-compose.yml with this registry by default (enough to start), demo.env (the demo), backup.sh and restore.sh.
 set -euo pipefail
-registry=${1:?usage: deploy/package.sh <registry> [folder]}
-out=$(realpath "${2:-.}")
+registry=${1:?usage: deploy/package.sh <registry> <folder>}
+out=$(realpath -e "${2:?usage: deploy/package.sh <registry> <folder>}")
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 [[ "$registry" =~ ^[a-z0-9.:/-]+/$ ]] || { echo "!! The registry ends with a slash: ghcr.io/joonhkt/" >&2; exit 1; }
-version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | tr -d "\r" | head -1)
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/wilco/deploy"
-sed -e "s/\r\$//" -e "s|\${WILCO_REGISTRY-}|\${WILCO_REGISTRY-$registry}|g" docker-compose.yml > "$work/wilco/docker-compose.yml"
-cat > "$work/wilco/demo.env" <<'DEMO'
-# The demo, with fake Proxmox clusters and its own data: docker compose --env-file demo.env up -d     then http://localhost:8080
-# It has no sign-in: reachable from this machine only.
+[[ "$out" != "$PWD" ]] || { echo "!! Another folder than the sources: their docker-compose.yml would be replaced" >&2; exit 1; }
+sed -e "s/\r\$//" -e "s|\${WILCO_REGISTRY-}|\${WILCO_REGISTRY-$registry}|g" docker-compose.yml > "$out/docker-compose.yml"
+cat > "$out/demo.env" <<'DEMO'
+# The demo, with fake Proxmox clusters and its own data: docker compose --env-file demo.env up -d     then http://localhost:8088
+# It has no sign-in: reachable from this machine only. Its own ports: a real wilco can run beside it.
 COMPOSE_PROJECT_NAME=wilco-demo
 COMPOSE_PROFILES=demo
 WILCO_EDITION=-demo
 WILCO_BIND=127.0.0.1:
+WILCO_HTTP_PORT=8088
+WILCO_PORT=8453
+WILCO_TUNNEL_PORT=7434
+WILCO_PORTAIL_PORT=8454
 DEMO
-cp deploy/backup.sh deploy/restore.sh "$work/wilco/deploy/"
-cp LICENSE "$work/wilco/"
-tar czf "$out/wilco-$version.tar.gz" --owner=0 --group=0 -C "$work" wilco
-echo "== $out/wilco-$version.tar.gz"
+cp deploy/backup.sh deploy/restore.sh "$out/"
+echo "== $out"

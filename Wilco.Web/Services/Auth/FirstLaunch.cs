@@ -262,7 +262,7 @@ internal static class FirstLaunchEndpoints
         // go to the API, which validates everything again.
         app.MapPost(Path, async (HttpContext context, IFormCollection posted, IAntiforgery antiforgery, FirstLaunchClient client, LocalAccountClient accounts,
             LocalSessions sessions, BrandState brand, InstallationUploads uploads, IConfiguration configuration, TimeProvider time,
-            ILogger<FirstLaunchPage> logger) =>
+            WebConfigurationLoader webConfiguration, ILogger<FirstLaunchPage> logger) =>
         {
             if (!await client.IsPendingAsync(context.RequestAborted))
                 return Results.Redirect(LocalAuthentication.LoginPath);
@@ -349,6 +349,8 @@ internal static class FirstLaunchEndpoints
             brand.Invalidate();
             // Title of the first page (before any read of the public settings): already the new name.
             AppIdentity.Set(form.Name.Trim());
+            // Address just saved: read right away, otherwise the first page opens before the next reading and its WebSocket is refused (403).
+            await webConfiguration.RefreshAsync(CancellationToken.None);
             await SignInAsync(context, done, accounts, sessions, time);
             await accounts.RecordAsync(done.Login ?? "", ip, LocalLoginOutcome.Succeeded, CancellationToken.None);
             return Results.LocalRedirect("/");

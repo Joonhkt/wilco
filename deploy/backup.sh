@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Backs up the stack of this folder: the database, the volumes that go with it, the .env (pinned images), the version.
 #   deploy/backup.sh [--stay-stopped] [folder]      by default ../wilco-backups/<date>, beside the sources
+#   bash backup.sh [--stay-stopped] [folder]        next to docker-compose.yml, without the sources: by default wilco-backups/<date>
 # wilco stops for the copy, so that the parts belong together, then starts again. SHA256SUMS is written last: a folder without it is not a
 # backup, and deploy/restore.sh refuses it. cles.tgz holds the keys of wilco: keep it elsewhere, offline.
 set -euo pipefail
 umask 077
 stay=; [[ "${1:-}" != "--stay-stopped" ]] || { stay=1; shift; }
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-folder=$(realpath -m "${1:-$root/../wilco-backups/$(date +%Y-%m-%d-%H%M%S)}")
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) backups=wilco-backups
+[[ -f "$root/docker-compose.yml" ]] || root=$(dirname "$root") backups=../wilco-backups
+folder=$(realpath -m "${1:-$root/$backups/$(date +%Y-%m-%d-%H%M%S)}")
 cd "$root"
 
 [[ ! -e "$folder" ]] || { echo "!! $folder already exists" >&2; exit 1; }

@@ -16,7 +16,7 @@
 
 You need a server with Docker ([prerequisites](#prerequis)). At the end of these steps, the interface is open and the assistant guides you through the rest.
 
-1. Download the kit `wilco-<version>.tar.gz` from the page of the release on GitHub, then extract it: `tar xzf wilco-<version>.tar.gz && cd wilco`. To build the images yourself, take the sources instead and run `deploy/build-images.sh <version>`: the images stay on this host.
+1. Download `docker-compose.yml` from the page of the release on GitHub: this file is enough, the images are downloaded at the first start. To build the images yourself, take the sources instead and run `deploy/build-images.sh <version>`: the images stay on this host.
 2. Start the kit: `docker compose up -d`. There is no `.env` file and no secret to prepare: the `cles` service creates the keys in the `cles` volume.
 3. Open `https://<host>:8443` and read the installation code in `docker compose logs api`, then follow [the assistant](premiers-pas.md#assistant-de-premiere-installation).
 
@@ -51,10 +51,11 @@ The browser never talks to Proxmox or to the API.
 
 The demo shows every page with fake data, on your workstation or a test server. It touches no real system.
 
-1. In the folder of the kit: `docker compose --env-file demo.env up -d`.
-2. Open `http://localhost:8080`.
+1. Download `docker-compose.yml` and `demo.env` from the page of the release, in the same folder.
+2. `docker compose --env-file demo.env up -d`
+3. Open `http://localhost:8088`.
 
-From the sources: `deploy/build-images.sh <version> demo`, then `docker compose -p wilco-demo --env-file .env.demo --profile demo up -d`.
+From the sources: `deploy/build-images.sh <version> demo`, then `docker compose -p wilco-demo --env-file .env.demo --profile demo up -d`, and `http://localhost:8080`.
 
 - **Never expose the demo**: its `Dev` authentication makes every visitor an administrator. The script writes its settings in `.env.demo`, where the ports only answer on this machine.
 - **It never touches a real installation**: it has its own project name (`wilco-demo`), so its own volumes, and never writes in the `.env`.
@@ -157,7 +158,7 @@ The interface is served over HTTPS on `WILCO_PORT` (8443), and `WILCO_HTTP_PORT`
 - **HSTS** is only on in `file` mode, and behind a proxy in `off` mode.
 - **API and MCP**: always use the `https://` address (8443). Over HTTP, a request to `/api` or `/mcp`, or one carrying a token, gets a 400 refusal. It is never redirected, so that the token never travels in clear.
 - **Entra ID**: the redirect URI of the application is `https://<host>:8443/signin-oidc`, and the public address starts with `https://`.
-- **403 error on the console or the live interface**: you are reaching {app} through an unknown address. Add it to the certificate names (Settings › Security), or to the `WILCO_WS_ORIGINES` list (commas, empty by default). The public address is always accepted.
+- **403 error on the console or the live interface**: a reverse proxy in front of {app} does not pass on the address of the browser. Add that address to the certificate names (Settings › Security), or to the `WILCO_WS_ORIGINES` list (commas, empty by default). The public address is always accepted.
 
 ### TLS reverse proxy {#reverse-proxy-tls}
 
@@ -373,7 +374,7 @@ The other volumes:
 
 > **Back up first.** {app} 1.0.0-beta.3 does not start on a database updated by 1.0.0-beta.4 or later: without the backup, there is no way back.
 
-With the kit, extract the one of the new version over the old one, then: `deploy/backup.sh && docker compose up -d`. The `.env` and the data stay. From the sources:
+Installed from the release page: download `backup.sh`, `restore.sh` and the new `docker-compose.yml` there, over the old one, then run `bash backup.sh && docker compose up -d`. The `.env` and the data stay. The backup goes to `wilco-backups`, next to them, and `bash restore.sh <folder>` puts it back. From the sources:
 
 1. Get the sources of the new version (`git pull`).
 2. Back up, build the new images and restart the kit. If a step fails, the next ones do not run:

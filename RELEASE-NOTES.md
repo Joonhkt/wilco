@@ -203,7 +203,7 @@ Actions that now reach their end, answers that are now right, protections that n
 - **Clients and their portal (optional, off by default)**: rights and VMs are checked again before each action.
 
 <details>
-<summary>What else changes (129)</summary>
+<summary>What else changes (131)</summary>
 
 **Everywhere**
 
@@ -212,10 +212,12 @@ Actions that now reach their end, answers that are now right, protections that n
 
 **Installation**
 
-- Installation kit: ready-made images, and the demo in one command. Nothing to build.
+- Installation: one file to download, with ready-made images. One more for the demo. Nothing to build.
 - New installation: in English, or in French with `WILCO_LANGUAGE=fr`. An installed wilco keeps its language once signed in.
 - Container logs: bounded (5 files of 10 MB each), adjustable.
 - Database container: at most 1 GB of memory, adjustable.
+- End of the first-launch wizard: opens the Dashboard at once, instead of a “Session expired”.
+- wilco opened by another address than the one in Settings, such as its IP: pages stay live.
 - Older version on a newer database: refused if it would lose a protection.
 - Second wilco on the same database: refused while the first one runs.
 - First start of several databases on a new PostgreSQL server: no longer refused.
@@ -1069,50 +1071,25 @@ Sign-in, permissions, arming, audit log, mail and Teams messages stay in the cor
 
 ## 1.0.0-beta.3
 
-First public release.
+First public release. This is where wilco starts in public: one self-hosted web interface for all your Proxmox VE clusters and Proxmox Backup
+Servers.
 
-#### Changes
+#### What wilco does
 
-##### Everywhere
+- **Health**: every site on one page. What is wrong, sorted by severity, and often the button that fixes it.
+- **Inventory**: all your VMs and containers in one list. Search by name, IP or tag, act on one or on many.
+- **Maintenance**: pick a node. wilco works out where each VM goes, then evacuates, updates, reboots and brings them back.
+- **Vulnerabilities**: the software of your VMs and nodes, checked against public databases. Flaws already being attacked come first.
+- **Capacity**: what happens if a node fails, and which resource runs out first.
+- **Services and network**: what runs where, on which port, behind which proxy, on a map that draws itself.
+- **Lab**: developers get ready-to-use VMs on their own, within the limits that you set.
+- **API and AI assistants**: everything through a REST API and a built-in MCP server.
 
-- Tiles, cards and headers: consistent icon sizes.
-- Clients space: hidden by default, to be shown in Settings.
+#### Made for production
 
-##### Dashboard
-
-- Datacenter map: larger node tiles.
-
-##### Help
-
-- Every page: shorter, with an introduction, a summary and the current screens.
-- English help: screenshots in English.
-
-##### Installation
-
-- Demo: its own settings file, its own data, and an answer on this machine only.
-- Images: local by default, no prefix to set.
-
-#### Bug fixes
-
-##### Installation
-
-- Demo images: never written in the settings of a real installation any more, which they would have opened without sign-in.
-- Remote connector: start commands corrected in the help.
-
-##### Everywhere
-
-- Number rows: wrongly tighter with the shipped theme.
-- Number rows: the first tile no longer touches the edge.
-- “…” menus: open next to their button, even with reduced motion.
-- English: wrong or untranslated labels fixed.
-
-##### Permissions
-
-- Built-in roles: named in the language of the person, also in the bell.
-
-##### Help
-
-- “Getting started” tiles: no longer empty in English.
+- A production datacenter is read-only until you arm it, for a limited time.
+- Every action says what it will do before it starts, and is written to the audit log.
+- If wilco stops, your VMs, HA and backups carry on without it.
 
 #### Known limits
 

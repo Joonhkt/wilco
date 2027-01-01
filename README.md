@@ -224,33 +224,31 @@ This is the plan, it may still move. What it will ask of you is in the [release 
 
 ## Getting started
 
-You need a Linux x86-64 machine with Docker Engine 26 or later and the Compose plugin. Get the kit, its images are downloaded at the
-first start:
-
-```sh
-curl -L https://github.com/Joonhkt/wilco/releases/download/v1.0.0-beta.4/wilco-1.0.0-beta.4.tar.gz | tar xz
-cd wilco
-```
+You need a Linux x86-64 machine with Docker Engine 26 or later and the Compose plugin. One file is enough, the images are
+downloaded at the first start.
 
 **Demo**, with simulated Proxmox clusters (never expose it, it has no login):
 
 ```sh
+curl -LO https://github.com/Joonhkt/wilco/releases/download/v1.0.0-beta.4/docker-compose.yml
+curl -LO https://github.com/Joonhkt/wilco/releases/download/v1.0.0-beta.4/demo.env
 docker compose --env-file demo.env up -d
 ```
 
-Then open <http://localhost:8080>. The demo has its own data and only answers on this machine. To erase it, run the same command with
+Then open <http://localhost:8088>. The demo has its own data and only answers on this machine. To erase it, run the same command with
 `down -v` instead of `up -d`.
 
 **Real installation**:
 
 ```sh
+curl -LO https://github.com/Joonhkt/wilco/releases/download/v1.0.0-beta.4/docker-compose.yml
 docker compose up -d
-docker compose logs api   # the installation code
+docker compose logs api | grep -i code   # the installation code
 ```
 
 Then open `https://<your server>:8443`, and follow the [installation guide](docs/en/installation.md) and [first steps](docs/en/premiers-pas.md).
-wilco speaks English and French: `WILCO_LANGUAGE=fr docker compose up -d` starts a new installation in French. To build the images yourself, see
-the guide.
+wilco speaks English and French: `WILCO_LANGUAGE=fr docker compose up -d` starts a new installation in French. The release page also has
+`backup.sh` and `restore.sh`, to put next to this file. To build the images yourself, see the guide.
 
 **Update from an earlier beta**: back up wilco first, then read “Before you update” in the [release notes](RELEASE-NOTES.md).
 

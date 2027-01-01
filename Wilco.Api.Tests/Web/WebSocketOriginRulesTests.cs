@@ -1,4 +1,10 @@
+extern alias WilcoWeb;
+using Entities.Models;
 using Entities.Services;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Configuration;
+using WilcoWeb::Wilco.Services;
 
 namespace Wilco.Api.Tests.Web;
 
@@ -24,4 +30,22 @@ public sealed class WebSocketOriginRulesTests
     [Test]
     public void Allowed_WhenNothingConfigured_ShouldLeaveTheDefaultSameHostCheck() =>
         Assert.That(WebSocketOriginRules.Allowed("https://evil.example", null, [], [8443], null), Is.True);
+
+    /// <summary>wilco opened by its IP while the address typed in the wizard is a name: the live page works all the same.</summary>
+    [TestCase("https://198.51.100.9:8443", StatusCodes.Status200OK)]
+    [TestCase("https://evil.example:8443", StatusCodes.Status403Forbidden)]
+    public async Task InvokeAsync_WhenTheBrowserIsNotOnThePublicAddress_ShouldOnlyAcceptItsOwnHost(string origin, int expected)
+    {
+        var state = new WebConfigurationState(_ => null, false);
+        state.Apply(new WebConfigurationDto { PublicUrl = "https://wilco.example.org" });
+        var context = new DefaultHttpContext();
+        context.Features.Set(Substitute.For<IHttpWebSocketFeature>());
+        context.Features.Get<IHttpWebSocketFeature>()!.IsWebSocketRequest.Returns(true);
+        context.Request.Host = new HostString("198.51.100.9:8443");
+        context.Request.Headers.Origin = origin;
+
+        await new WebSocketOriginMiddleware(_ => Task.CompletedTask, state, new ConfigurationBuilder().Build()).InvokeAsync(context);
+
+        Assert.That(context.Response.StatusCode, Is.EqualTo(expected));
+    }
 }
